@@ -5,8 +5,10 @@
 //! `weapon_register` (`models/weapons/g_<model>.md3`). Servers can replace
 //! item models with the `sv_model_*` cvars; the viewer shows the defaults.
 
-const ITEMS: [(&str, &str); 17] = [
+const ITEMS: [(&str, &str); 18] = [
     ("item_rockets", "models/items/a_rockets.md3"),
+    // An MD3 file despite its extension.
+    ("item_bullets", "models/items/a_bullets.mdl"),
     ("item_cells", "models/items/a_cells.md3"),
     ("item_shells", "models/items/a_shells.md3"),
     ("item_armor_small", "models/items/g_a1.md3"),
@@ -100,6 +102,7 @@ mod tests {
     #[test]
     fn maps_items_and_weapons() {
         assert_eq!(model_for("item_health_mega").as_deref(), Some("models/items/g_h100.md3"));
+        assert_eq!(model_for("item_bullets").as_deref(), Some("models/items/a_bullets.mdl"));
         assert_eq!(model_for("weapon_rocketlauncher").as_deref(), Some("models/weapons/g_rl.md3"));
         assert_eq!(weapon_model_name("rocketlauncher"), Some("rl"));
         assert_eq!(weapon_model_name("shotgun"), Some("shotgun"));

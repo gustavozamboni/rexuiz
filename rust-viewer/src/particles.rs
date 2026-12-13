@@ -1012,8 +1012,11 @@ lightcolor 6 3 1
         }
         let text = String::from_utf8_lossy(&vfs.read(EFFECT_INFO).unwrap()).into_owned();
         let info = EffectInfo::parse(&text);
-        for name in ["laser_impact", "shotgun_impact", "rocket_explode", "TR_ROCKET"] {
-            assert!(info.has(name), "{name}");
+        use crate::weapons::ImpactKind;
+        for kind in [ImpactKind::Laser, ImpactKind::Pellet, ImpactKind::Bullet, ImpactKind::Rocket, ImpactKind::Grenade] {
+            for name in std::iter::once(kind.effect().0).chain(kind.trail()) {
+                assert!(info.has(name), "{name}");
+            }
         }
         let mut p = Particles::new(info, font_tiles(None));
         let spawned = p.effect("rocket_explode", Vec3::ZERO, Vec3::ZERO, false);

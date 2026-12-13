@@ -96,15 +96,16 @@ rockets 25, cells 50); a weapon comes with its ammunition; a powerup adds
 `g_pickup_respawntime_*` (15 to 30 s, 120 s ± 10 for powerups). You start
 with the laser, the shotgun and 40 shells. The title shows health, armour,
 ammunition, number of weapons and powerups; each item picked up is printed
-in the terminal. Not ported: keys, the mushroom, team-linked items, the
-effect of powerups (they only count down) and `item_bullets` (`.mdl`
-model).
+in the terminal. `item_bullets` gives 40 nails for the uzi; its
+`models/items/a_bullets.mdl` is an MD3 despite its extension. Not ported:
+keys, the mushroom, team-linked items and the effect of powerups (they only
+count down).
 
 Firing (`weapons.rs`, after `server/weapon/laser.qc` and `shotgun.qc`): left
 click to fire, right click for the secondary fire (burst of 3 with the
 shotgun, back to the previous weapon with the laser), keys 1 to 9 (top row)
 and the mouse wheel to switch weapons. Only the laser, the shotgun, the
-rocket launcher and the grenade launcher fire. As in `weapon_setup_shotdir`, the shot leaves 14 units
+uzi, the rocket launcher and the grenade launcher fire. As in `weapon_setup_shotdir`, the shot leaves 14 units
 in front of the eyes, shifted right and down by the `shot` tag of
 `models/weapons/h_<weapon>.dpm`, and aims at the point under the crosshair.
 Laser projectiles are drawn with `models/laser.mdl` (an MD3 despite its
@@ -138,6 +139,13 @@ ones spinning at 1000°/s while in the air, and leave the `TR_KNIGHTSPIKE`
 trail; they explode with `grenade_explode`. Not ported: the grenade's box
 offset (`'0 -3 -3'` for bouncing ones, a point here) and the trail's offset
 behind the model.
+The uzi (key 3, to pick up on the map; `weapon/uzi.qc`) fires bullets like
+the shotgun's pellets, one nail each, at 18000 units/s. Held, the left
+button fires every 0.1 s: a first bullet (35 damage, force 50, spread
+0.015), then sustained ones (20 damage, force 27, spread 0.05). The right
+button fires single first bullets every 0.2 s. After any shot, a new press
+waits 0.2 s. A bullet hitting a wall produces `machinegun_impact`. Not
+ported: muzzle flashes, bullet tracers and casings, as for the shotgun.
 
 Effects come from the game's `effectinfo.txt` file, read by `particles.rs`
 with the rules of `cl_particles.c` (counters per block, trails spaced by

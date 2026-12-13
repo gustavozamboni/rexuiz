@@ -1446,6 +1446,7 @@ fn main() -> Result<()> {
         shotgun_shot_tag: shot_tag(&vfs, "shotgun"),
         rocket_shot_tag: shot_tag(&vfs, "rocketlauncher"),
         grenade_shot_tag: shot_tag(&vfs, "grenadelauncher"),
+        uzi_shot_tag: shot_tag(&vfs, "uzi"),
         ..weapons::Params::default()
     };
     let mut app = App {
@@ -1623,6 +1624,25 @@ fn animate(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "needs the Rexuiz game data"]
+    fn every_firing_weapon_has_a_shot_tag() {
+        let mut vfs = Vfs::new();
+        for dir in rexuiz_assets::default_game_dirs() {
+            vfs.mount_game_dir(&dir).unwrap();
+        }
+        for weapon in ["laser", "shotgun", "uzi", "grenadelauncher", "rocketlauncher"] {
+            let tag = shot_tag(&vfs, weapon);
+            // Forward of the eyes, as `weapon_setup_shotdir` needs.
+            assert!(tag.x > 0.0, "{weapon}: {tag}");
+        }
+        // The nails box, for the uzi: an MD3 named `.mdl`.
+        let shaders = rexuiz_assets::ShaderLibrary::load(&vfs);
+        let path = rexuiz_assets::items::model_for("item_bullets").unwrap();
+        let parts = rexuiz_assets::map::load_model(&vfs, &shaders, &path).unwrap();
+        assert!(!parts.is_empty());
+    }
 
     #[test]
     fn a_corpse_box_is_5_units_high() {

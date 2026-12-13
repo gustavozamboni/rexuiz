@@ -12,8 +12,7 @@
 //! random jitter for powerups. `g_weapon_stay 0`: weapons disappear too.
 //!
 //! Not ported: keys, the mushroom, team-linked items (`team` key), bot
-//! ratings, sounds and the effects of powerups (they only count down),
-//! and `item_bullets`, whose `.mdl` model the viewer cannot draw.
+//! ratings, sounds and the effects of powerups (they only count down).
 
 use glam::Vec3;
 use rexuiz_assets::Map;
@@ -89,6 +88,7 @@ impl Gift {
             "item_armor_big" => Some((Gift::Armor(50.0), 30.0)),
             "item_armor_large" => Some((Gift::Armor(100.0), 30.0)),
             "item_shells" => Some((Gift::Ammo(Ammo::Shells, n(15.0)), 15.0)),
+            "item_bullets" => Some((Gift::Ammo(Ammo::Nails, n(40.0)), 15.0)),
             "item_rockets" => Some((Gift::Ammo(Ammo::Rockets, n(25.0)), 15.0)),
             "item_cells" => Some((Gift::Ammo(Ammo::Cells, n(50.0)), 15.0)),
             "item_strength" => powerup("strength"),
@@ -350,6 +350,7 @@ mod tests {
         assert_eq!(health.health, 250.0);
         // A count key changes the amount.
         assert_eq!(Gift::for_class("item_cells", Some(10.0)).unwrap().0, Gift::Ammo(Ammo::Cells, 10.0));
+        assert_eq!(Gift::for_class("item_bullets", None).unwrap(), (Gift::Ammo(Ammo::Nails, 40.0), 15.0));
         assert_eq!(Gift::for_class("weapon_railgun", None), None);
     }
 

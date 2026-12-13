@@ -52,11 +52,27 @@
 //!   player or after 2.5 s, has 10 health and is pushed 4 times as hard.
 //!   Both: 70 damage, 38 at the edge of 140 units, force 400.
 //!
+//! - `weapon_uzi` (`server/weapon/uzi.qc`): bullets like the shotgun's
+//!   pellets, one nail each, at 18000 units/s with gravity. Held, the
+//!   primary fires every 0.1 s (`weapon_uzi_fire1_02`, scheduled from the
+//!   previous shot as `weapon_thinkf` does): the first bullet of the
+//!   stream is a "first" one (35 damage, force 50, spread 0.015), the
+//!   next ones are "sustained" (20 damage, force 27, spread 0.05). Every
+//!   shot holds the next press back for 0.2 s (`first_refire`), so tapping
+//!   is no faster than holding. The secondary fires single "first"
+//!   bullets every 0.2 s (`g_balance_uzi_first 1`).
+//!
+//! Bullets never go through walls or players with the default cvars:
+//! `bullet_leave_solid` lets one through only when it could go deeper than
+//! `g_ballistics_mindistance` (16 units), and the uzi's bullets reach 13.1
+//! (`0.5 * speed² * bulletconstant / g_ballistics_materialconstant`), the
+//! shotgun's 3.8.
+//!
 //! Not ported: the other weapons (they can be carried and selected but
 //! do not fire), `g_shootfromeye` and `g_shootfromcenter` (modes only),
-//! recoil, pellets going through thin walls (`bullet_leave_solid`) and
-//! through players without armour, headshots, the strength powerup, and
-//! all sounds and effects.
+//! recoil, magazines (`magazinecapacity 0` by default), headshots, the
+//! strength powerup, shell casings, muzzle flashes, bullet tracers
+//! (`tr_bullet`), and all sounds.
 
 use glam::Vec3;
 
@@ -87,6 +103,14 @@ pub struct Params {
     pub grenade_shot_tag: Vec3,
     pub grenade_primary: Grenades,
     pub grenade_secondary: Grenades,
+    /// The `shot` tag of `models/weapons/h_uzi.dpm`.
+    pub uzi_shot_tag: Vec3,
+    /// `g_balance_uzi_first_*`: the first bullet of a stream, and the
+    /// secondary. `refire` is `first_refire`, the hold-off after any shot.
+    pub uzi_first: Pellets,
+    /// `g_balance_uzi_sustained_*`: the next bullets of a held primary,
+    /// `refire` apart.
+    pub uzi_sustained: Pellets,
 }
 
 /// `g_balance_grenadelauncher_primary_*` or `_secondary_*`.
@@ -142,7 +166,7 @@ pub struct Splash {
     pub force: f32,
 }
 
-/// One shotgun shot.
+/// One shotgun shot, or one uzi bullet (`count` 1).
 #[derive(Debug, Clone, Copy)]
 pub struct Pellets {
     pub count: u32,
@@ -227,6 +251,29 @@ impl Default for Params {
                 health: 10.0,
                 damage_force_scale: 4.0,
             },
+            uzi_shot_tag: Vec3::ZERO,
+            uzi_first: Pellets {
+                count: 1,
+                damage: 35.0,
+                force: 50.0,
+                spread: 0.015,
+                speed: 18000.0,
+                refire: 0.2,
+                animtime: 0.2,
+                ammo: 1.0,
+                gravity_factor: 1.0,
+            },
+            uzi_sustained: Pellets {
+                count: 1,
+                damage: 20.0,
+                force: 27.0,
+                spread: 0.05,
+                speed: 18000.0,
+                refire: 0.1,
+                animtime: 0.1,
+                ammo: 1.0,
+                gravity_factor: 1.0,
+            },
         }
     }
 }
@@ -280,6 +327,8 @@ pub type WorldTrace<'a> = dyn Fn(Vec3, Vec3) -> (f32, Vec3, Vec3) + 'a;
 pub enum ImpactKind {
     Laser,
     Pellet,
+    /// An uzi bullet (`EFFECT_IMPACT_BULLET`).
+    Bullet,
     Rocket,
     Grenade,
 }
@@ -291,6 +340,7 @@ impl ImpactKind {
         match self {
             ImpactKind::Laser => ("laser_impact", 6.0, true),
             ImpactKind::Pellet => ("shotgun_impact", 2.0, true),
+            ImpactKind::Bullet => ("machinegun_impact", 2.0, true),
             ImpactKind::Rocket => ("rocket_explode", 12.0, false),
             ImpactKind::Grenade => ("grenade_explode", 12.0, false),
         }
@@ -301,7 +351,7 @@ impl ImpactKind {
         match self {
             ImpactKind::Rocket => Some("TR_ROCKET"),
             ImpactKind::Grenade => Some("TR_KNIGHTSPIKE"),
-            ImpactKind::Laser | ImpactKind::Pellet => None,
+            ImpactKind::Laser | ImpactKind::Pellet | ImpactKind::Bullet => None,
         }
     }
 }
@@ -326,7 +376,7 @@ pub struct Aim {
 
 /// Weapons this module can fire.
 fn fires(name: &str) -> bool {
-    matches!(name, "laser" | "shotgun" | "rocketlauncher" | "grenadelauncher")
+    matches!(name, "laser" | "shotgun" | "uzi" | "rocketlauncher" | "grenadelauncher")
 }
 
 /// Weapon slot keys (`i` in `WEAPON_REGISTER`): `1` laser, `2` shotgun,
@@ -452,6 +502,9 @@ pub struct Arsenal {
     ready_at: f32,
     /// Shots left in a shotgun burst and when the next one fires.
     burst: Option<(u8, f32)>,
+    /// When a held uzi primary next fires or stops
+    /// (`weapon_uzi_fire1_02`).
+    uzi_stream: Option<f32>,
     /// `g_balance_weaponswitchdelay`.
     switch_delay: f32,
     time: f32,
@@ -472,6 +525,7 @@ fn ammo_per_shot(name: &str, p: &Params) -> Option<(usize, f32)> {
     use crate::pickups::Ammo;
     match name {
         "shotgun" => Some((Ammo::Shells as usize, p.shotgun_primary.ammo)),
+        "uzi" => Some((Ammo::Nails as usize, p.uzi_first.ammo)),
         "rocketlauncher" => Some((Ammo::Rockets as usize, p.rocket.ammo)),
         "grenadelauncher" => Some((Ammo::Rockets as usize, p.grenade_primary.ammo)),
         _ => None,
@@ -479,6 +533,7 @@ fn ammo_per_shot(name: &str, p: &Params) -> Option<(usize, f32)> {
 }
 
 const SHELLS: usize = crate::pickups::Ammo::Shells as usize;
+const NAILS: usize = crate::pickups::Ammo::Nails as usize;
 const ROCKETS: usize = crate::pickups::Ammo::Rockets as usize;
 
 impl Arsenal {
@@ -491,6 +546,7 @@ impl Arsenal {
             attack_finished: 0.0,
             ready_at: 0.0,
             burst: None,
+            uzi_stream: None,
             time: 0.0,
             last_think: 0.0,
             projectiles: Vec::new(),
@@ -606,6 +662,7 @@ impl Arsenal {
             self.fire(primary, secondary, aim, ammo, p, gravity, world, bodies, &mut hits);
         } else {
             self.burst = None;
+            self.uzi_stream = None;
         }
         self.move_projectiles(dt, aim, p, gravity, world, bodies, &mut hits);
         hits
@@ -631,9 +688,42 @@ impl Arsenal {
                 self.ready_at = self.time + p.shotgun_secondary.animtime;
                 if ammo[SHELLS] >= p.shotgun_secondary.ammo {
                     ammo[SHELLS] -= p.shotgun_secondary.ammo;
-                    self.shotgun(aim, &p.shotgun_secondary, p, gravity, world, bodies, hits);
+                    self.bullets(aim, &p.shotgun_secondary, p.shotgun_shot_tag, ImpactKind::Pellet, p, gravity, world, bodies, hits);
                 }
             }
+            return;
+        }
+        // A held uzi primary goes on every `sustained_refire`
+        // (`weapon_uzi_fire1_02`), each step scheduled from the last.
+        if let Some(at) = self.uzi_stream {
+            if self.time < at {
+                return;
+            }
+            let s = &p.uzi_sustained;
+            if self.current != "uzi" || self.switching.is_some() {
+                // A switch was asked for: ready at once.
+                self.uzi_stream = None;
+                self.ready_at = self.time;
+                return;
+            }
+            if !primary {
+                // Released: ready one more step later.
+                self.uzi_stream = None;
+                self.ready_at = at + s.refire;
+                return;
+            }
+            if ammo[NAILS] < s.ammo {
+                // `weapon_switch_force(self, weapon_best(self))`.
+                self.uzi_stream = None;
+                self.ready_at = self.time;
+                self.switch_to("laser");
+                return;
+            }
+            ammo[NAILS] -= s.ammo;
+            self.attack_finished = self.time + p.uzi_first.refire;
+            self.uzi_stream = Some(at + s.refire);
+            self.ready_at = at + s.refire;
+            self.bullets(aim, s, p.uzi_shot_tag, ImpactKind::Bullet, p, gravity, world, bodies, hits);
             return;
         }
         if !fires(&self.current) {
@@ -653,7 +743,7 @@ impl Arsenal {
         }
         // Out of ammunition: `weapon_prepareattack` switches to the best
         // weapon left, the laser.
-        let uses_ammo = primary || (secondary && matches!(self.current.as_str(), "shotgun" | "grenadelauncher"));
+        let uses_ammo = primary || (secondary && matches!(self.current.as_str(), "shotgun" | "uzi" | "grenadelauncher"));
         if let Some((kind, needed)) = ammo_per_shot(&self.current, p)
             && uses_ammo
             && ammo[kind] < needed
@@ -679,12 +769,29 @@ impl Arsenal {
                 if primary && self.prepare_attack(p.shotgun_primary.refire) {
                     self.ready_at = self.time + p.shotgun_primary.animtime;
                     ammo[SHELLS] -= p.shotgun_primary.ammo;
-                    self.shotgun(aim, &p.shotgun_primary, p, gravity, world, bodies, hits);
+                    self.bullets(aim, &p.shotgun_primary, p.shotgun_shot_tag, ImpactKind::Pellet, p, gravity, world, bodies, hits);
                 } else if secondary && self.prepare_attack(p.shotgun_secondary.refire) {
                     self.ready_at = self.time + p.shotgun_secondary.animtime;
                     ammo[SHELLS] -= p.shotgun_secondary.ammo;
-                    self.shotgun(aim, &p.shotgun_secondary, p, gravity, world, bodies, hits);
+                    self.bullets(aim, &p.shotgun_secondary, p.shotgun_shot_tag, ImpactKind::Pellet, p, gravity, world, bodies, hits);
                     self.burst = Some((BURST_EXTRA, self.time + p.shotgun_secondary.animtime));
+                }
+            }
+            "uzi" => {
+                // `weapon_prepareattack(…, 0)`: no refire of its own; each
+                // shot sets `WEAPON_ATTACK_FINISHED` to `first_refire`.
+                let first = &p.uzi_first;
+                if (primary || secondary) && self.prepare_attack(0.0) {
+                    ammo[NAILS] -= first.ammo;
+                    self.attack_finished = self.time + first.refire;
+                    if primary {
+                        let step = p.uzi_sustained.refire;
+                        self.uzi_stream = Some(self.time + step);
+                        self.ready_at = self.time + step;
+                    } else {
+                        self.ready_at = self.time + first.animtime;
+                    }
+                    self.bullets(aim, first, p.uzi_shot_tag, ImpactKind::Bullet, p, gravity, world, bodies, hits);
                 }
             }
             "rocketlauncher" => {
@@ -742,11 +849,23 @@ impl Arsenal {
     }
 
 
-    /// `bullet` for each pellet: a tossed trace in 200 segments over its
-    /// lifetime, stopping at the first wall or other player.
+    /// `bullet` for each pellet or bullet: a tossed trace in 200 segments
+    /// over its lifetime, stopping at the first wall or other player.
+    /// `tag` is the weapon's shot tag, `kind` the impact on walls.
     #[allow(clippy::too_many_arguments)]
-    fn shotgun(&mut self, aim: Aim, s: &Pellets, p: &Params, gravity: f32, world: &WorldTrace, bodies: &[Body], hits: &mut Vec<Hit>) {
-        let (start, forward) = shot_setup(aim, p.shotgun_shot_tag, p, world);
+    fn bullets(
+        &mut self,
+        aim: Aim,
+        s: &Pellets,
+        tag: Vec3,
+        kind: ImpactKind,
+        p: &Params,
+        gravity: f32,
+        world: &WorldTrace,
+        bodies: &[Body],
+        hits: &mut Vec<Hit>,
+    ) {
+        let (start, forward) = shot_setup(aim, tag, p, world);
         let others: Vec<Body> = bodies.iter().copied().filter(|b| b.target != Target::Player).collect();
         for _ in 0..s.count {
             let dir = forward + self.random_vec() * s.spread;
@@ -765,10 +884,10 @@ impl Arsenal {
                     break;
                 }
                 if fraction < 1.0 {
-                    // `bullet` sends `EFFECT_IMPACT_PELLET` where it
-                    // stops in a wall.
+                    // `bullet` sends `EFFECT_IMPACT_PELLET` (or `_BULLET`)
+                    // where it stops in a wall.
                     let backoff = -velocity.normalize_or_zero();
-                    self.impacts.push(Impact { at: wall, backoff, kind: ImpactKind::Pellet });
+                    self.impacts.push(Impact { at: wall, backoff, kind });
                     break;
                 }
                 origin = end;
@@ -1433,6 +1552,66 @@ mod tests {
         assert_eq!(shells, 37.0);
         run(&mut a, 0.1, false, true, &mut shells, &[]);
         assert_eq!(shells, 36.0);
+    }
+
+    fn nails(n: f32) -> [f32; 5] {
+        let mut ammo = [0.0; 5];
+        ammo[NAILS] = n;
+        ammo
+    }
+
+    #[test]
+    fn a_held_uzi_fires_a_first_bullet_then_sustained_ones_every_tenth_of_a_second() {
+        // Close enough that even the sustained spread hits.
+        let target = body(Target::Figure(0), Vec3::new(100.0, 0.0, 0.0));
+        let mut a = Arsenal::new("uzi", &Params::default());
+        let mut ammo = nails(100.0);
+        let hits = run_with(&mut a, 1.0, true, false, &mut ammo, aim_x(), &open, &[target]);
+        // Shots at 0, 0.1, …, 0.9: one nail each.
+        assert_eq!(ammo[NAILS], 90.0);
+        assert_eq!(hits.len(), 10);
+        assert!((hits[0].damage - 35.0).abs() < 0.1 && (hits[0].force.x - 50.0).abs() < 0.1, "{:?}", hits[0]);
+        assert!(hits[1..].iter().all(|h| (h.damage - 20.0).abs() < 0.1 && (h.force.length() - 27.0).abs() < 0.1), "{hits:?}");
+        // The bullets also hit walls: one impact each.
+        let mut a = Arsenal::new("uzi", &Params::default());
+        run_with(&mut a, 1.0, true, false, &mut nails(100.0), aim_x(), &wall_at(500.0), &[]);
+        let impacts = a.take_impacts();
+        assert_eq!(impacts.len(), 10);
+        assert!(impacts.iter().all(|i| i.kind == ImpactKind::Bullet && (i.at.x - 500.0).abs() < 0.1));
+    }
+
+    #[test]
+    fn the_uzi_waits_a_fifth_of_a_second_after_a_shot_and_its_secondary_fires_first_bullets() {
+        let p = Params::default();
+        let mut a = Arsenal::new("uzi", &p);
+        let mut ammo = nails(100.0);
+        // A tap, released before the stream's next step.
+        run_with(&mut a, 0.008, true, false, &mut ammo, aim_x(), &open, &[]);
+        run_with(&mut a, 0.144, false, false, &mut ammo, aim_x(), &open, &[]);
+        assert_eq!(ammo[NAILS], 99.0);
+        // Pressed again 0.15 s after the shot: held back until 0.2 s.
+        run_with(&mut a, 0.040, true, false, &mut ammo, aim_x(), &open, &[]);
+        assert_eq!(ammo[NAILS], 99.0);
+        run_with(&mut a, 0.016, true, false, &mut ammo, aim_x(), &open, &[]);
+        assert_eq!(ammo[NAILS], 98.0);
+
+        // The secondary: one first bullet every 0.2 s.
+        let target = body(Target::Figure(0), Vec3::new(100.0, 0.0, 0.0));
+        let mut a = Arsenal::new("uzi", &p);
+        let mut ammo = nails(100.0);
+        let hits = run_with(&mut a, 1.0, false, true, &mut ammo, aim_x(), &open, &[target]);
+        assert_eq!(ammo[NAILS], 95.0);
+        assert_eq!(hits.len(), 5);
+        assert!(hits.iter().all(|h| (h.damage - 35.0).abs() < 0.1), "{hits:?}");
+    }
+
+    #[test]
+    fn an_uzi_running_dry_switches_to_the_laser() {
+        let mut a = Arsenal::new("uzi", &Params::default());
+        let mut ammo = nails(3.0);
+        run_with(&mut a, 1.0, true, false, &mut ammo, aim_x(), &open, &[]);
+        assert_eq!(ammo[NAILS], 0.0);
+        assert_eq!(a.current, "laser");
     }
 
     #[test]
