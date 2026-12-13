@@ -5,6 +5,12 @@
 //! as in DarkPlacesRM (`mod_q3bsp_curves_collisions 1`). A trace sweeps an
 //! axis-aligned box through them with Quake 3's `CM_TraceThroughBrush`
 //! rules, including its 1/32 unit gap left in front of surfaces.
+//!
+//! The hulls of the map sit in a bounding-volume tree, built at the first
+//! query after they change, so that a trace only tests the hulls near its
+//! path: maps made of many curved surfaces have tens of thousands of
+//! triangles. Boxes from [`Collision::add_box`] move, so they stay out of
+//! the tree and are always tested, as are hulls with an open side.
 
 use crate::bsp::{Bsp, FaceKind, World};
 
@@ -53,6 +59,114 @@ struct Hull {
 #[derive(Debug, Clone, Default)]
 pub struct Collision {
     hulls: Vec<Hull>,
+    /// Indices of the boxes of [`Collision::add_box`].
+    boxes: Vec<usize>,
+    /// The tree over every other hull, built when first needed.
+    tree: std::sync::OnceLock<Tree>,
+}
+
+/// A bounding-volume tree over hull indices.
+#[derive(Debug, Clone, Default)]
+struct Tree {
+    nodes: Vec<Node>,
+    /// Hull indices, each leaf holding a run of them.
+    items: Vec<u32>,
+    /// Hulls left out of the tree and always tested: moving boxes and
+    /// hulls with infinite bounds.
+    always: Vec<u32>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Node {
+    mins: [f32; 3],
+    maxs: [f32; 3],
+    /// A leaf's run in `items` (`count > 0`), or the inner node's first
+    /// child (the second is `first + 1`) when `count == 0`.
+    first: u32,
+    count: u32,
+}
+
+/// Hulls per leaf at most.
+const LEAF_SIZE: usize = 4;
+
+impl Tree {
+    fn build(hulls: &[Hull], boxes: &[usize]) -> Self {
+        let mut tree = Tree::default();
+        let mut items = Vec::new();
+        for (i, h) in hulls.iter().enumerate() {
+            let finite = h.mins.iter().chain(&h.maxs).all(|v| v.is_finite());
+            if boxes.contains(&i) || !finite {
+                tree.always.push(i as u32);
+            } else {
+                items.push(i as u32);
+            }
+        }
+        if !items.is_empty() {
+            tree.nodes.push(Node { mins: [0.0; 3], maxs: [0.0; 3], first: 0, count: 0 });
+            tree.split(0, &mut items, 0, hulls);
+        }
+        tree.items = items;
+        tree
+    }
+
+    /// Fill node `node` with `items[start..]` (the slice given), splitting
+    /// at the median of the longest axis of the hulls' centres.
+    fn split(&mut self, node: usize, items: &mut [u32], start: usize, hulls: &[Hull]) {
+        let mut mins = [f32::INFINITY; 3];
+        let mut maxs = [f32::NEG_INFINITY; 3];
+        let (mut cmin, mut cmax) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
+        for &i in items.iter() {
+            let h = &hulls[i as usize];
+            for a in 0..3 {
+                mins[a] = mins[a].min(h.mins[a]);
+                maxs[a] = maxs[a].max(h.maxs[a]);
+                let c = (h.mins[a] + h.maxs[a]) * 0.5;
+                cmin[a] = cmin[a].min(c);
+                cmax[a] = cmax[a].max(c);
+            }
+        }
+        if items.len() <= LEAF_SIZE {
+            self.nodes[node] = Node { mins, maxs, first: start as u32, count: items.len() as u32 };
+            return;
+        }
+        let axis = (0..3).max_by(|&a, &b| (cmax[a] - cmin[a]).total_cmp(&(cmax[b] - cmin[b]))).unwrap_or(0);
+        let centre = |i: &u32| hulls[*i as usize].mins[axis] + hulls[*i as usize].maxs[axis];
+        let half = items.len() / 2;
+        items.select_nth_unstable_by(half, |a, b| centre(a).total_cmp(&centre(b)));
+        let first = self.nodes.len();
+        self.nodes[node] = Node { mins, maxs, first: first as u32, count: 0 };
+        self.nodes.push(Node { mins, maxs, first: 0, count: 0 });
+        self.nodes.push(Node { mins, maxs, first: 0, count: 0 });
+        let (left, right) = items.split_at_mut(half);
+        self.split(first, left, start, hulls);
+        self.split(first + 1, right, start + half, hulls);
+    }
+
+    /// Call `f` with every hull whose bounds may overlap `lo..hi`.
+    fn visit(&self, lo: [f32; 3], hi: [f32; 3], mut f: impl FnMut(usize)) {
+        for &i in &self.always {
+            f(i as usize);
+        }
+        if self.nodes.is_empty() {
+            return;
+        }
+        let mut stack = vec![0usize];
+        while let Some(n) = stack.pop() {
+            let node = &self.nodes[n];
+            if (0..3).any(|a| node.maxs[a] < lo[a] || node.mins[a] > hi[a]) {
+                continue;
+            }
+            if node.count > 0 {
+                let run = node.first as usize..(node.first + node.count) as usize;
+                for &i in &self.items[run] {
+                    f(i as usize);
+                }
+            } else {
+                stack.push(node.first as usize);
+                stack.push(node.first as usize + 1);
+            }
+        }
+    }
 }
 
 /// The six outward planes of an axis-aligned box.
@@ -153,6 +267,11 @@ impl Collision {
             }
             self.hulls.push(Hull { planes, mins, maxs, contents: contents_of(brush.shader) });
         }
+        self.tree = Default::default();
+    }
+
+    fn tree(&self) -> &Tree {
+        self.tree.get_or_init(|| Tree::build(&self.hulls, &self.boxes))
     }
 
     /// Add the axis-aligned box `mins..maxs` (absolute), such as a
@@ -160,6 +279,8 @@ impl Collision {
     /// [`Collision::set_box`].
     pub fn add_box(&mut self, mins: [f32; 3], maxs: [f32; 3], contents: i32) -> usize {
         self.hulls.push(Hull { planes: box_planes(mins, maxs), mins, maxs, contents });
+        self.boxes.push(self.hulls.len() - 1);
+        self.tree = Default::default();
         self.hulls.len() - 1
     }
 
@@ -174,11 +295,14 @@ impl Collision {
     /// Contents bits of every hull containing `point`, such as
     /// [`CONTENTS_WATER`].
     pub fn point_contents(&self, point: [f32; 3]) -> i32 {
-        self.hulls
-            .iter()
-            .filter(|h| (0..3).all(|i| point[i] >= h.mins[i] && point[i] <= h.maxs[i]))
-            .filter(|h| h.planes.iter().all(|&(n, d)| dot(point, n) <= d))
-            .fold(0, |c, h| c | h.contents)
+        let mut contents = 0;
+        self.tree().visit(point, point, |i| {
+            let h = &self.hulls[i];
+            if (0..3).all(|a| point[a] >= h.mins[a] && point[a] <= h.maxs[a]) && h.planes.iter().all(|&(n, d)| dot(point, n) <= d) {
+                contents |= h.contents;
+            }
+        });
+        contents
     }
 
     /// Whether the box `mins..maxs` at `origin` overlaps any hull, whatever
@@ -211,7 +335,11 @@ impl Collision {
         // Space swept by the box, to skip hulls quickly.
         let lo: [f32; 3] = std::array::from_fn(|i| start[i].min(end[i]) + mins[i] - 1.0);
         let hi: [f32; 3] = std::array::from_fn(|i| start[i].max(end[i]) + maxs[i] + 1.0);
-        for hull in &self.hulls {
+        let mut candidates = Vec::new();
+        self.tree().visit(lo, hi, |i| candidates.push(i));
+        // In map order, as without the tree.
+        candidates.sort_unstable();
+        for hull in candidates.into_iter().map(|i| &self.hulls[i]) {
             if !keep(hull.contents) || (0..3).any(|i| hull.maxs[i] < lo[i] || hull.mins[i] > hi[i]) {
                 continue;
             }
@@ -268,20 +396,30 @@ impl Collision {
     }
 }
 
-/// A thin hull around one triangle of a curved surface: its plane on both
-/// sides, a plane through each edge, and its bounding box as bevels so that
-/// boxes do not catch on the sharp edges.
+/// Depth of a curved surface's triangle hull behind its face, in units.
+/// With no depth, a point trace (zero-size box, as for shots and
+/// particles) enters and leaves the hull at the same fraction and goes
+/// through; four collision epsilons keep the two apart. The face itself
+/// stays in place, so boxes land exactly as before.
+const TRIANGLE_DEPTH: f32 = 4.0 * EPSILON;
+
+/// A thin hull around one triangle of a curved surface: its plane, the same
+/// plane [`TRIANGLE_DEPTH`] behind it, a plane through each edge, and its
+/// bounding box as bevels so that boxes do not catch on the sharp edges.
 fn triangle_hull(p: [[f32; 3]; 3], contents: i32) -> Option<Hull> {
     let normal = normalize(cross(sub(p[1], p[0]), sub(p[2], p[0])))?;
     let d = dot(normal, p[0]);
-    let mut planes = vec![(normal, d), (normal.map(|x| -x), -d)];
+    let mut planes = vec![(normal, d), (normal.map(|x| -x), -(d - TRIANGLE_DEPTH))];
     for i in 0..3 {
         let (a, b) = (p[i], p[(i + 1) % 3]);
         let edge = normalize(cross(sub(b, a), normal))?;
         planes.push((edge, dot(edge, a)));
     }
-    let mins: [f32; 3] = std::array::from_fn(|i| p[0][i].min(p[1][i]).min(p[2][i]));
-    let maxs: [f32; 3] = std::array::from_fn(|i| p[0][i].max(p[1][i]).max(p[2][i]));
+    // The bounding box covers the face and the back face.
+    let back = normal.map(|x| -x * TRIANGLE_DEPTH);
+    let corner = |i: usize, f: fn(f32, f32) -> f32| f(f(p[0][i], p[1][i]), p[2][i]);
+    let mins: [f32; 3] = std::array::from_fn(|i| corner(i, f32::min) + back[i].min(0.0));
+    let maxs: [f32; 3] = std::array::from_fn(|i| corner(i, f32::max) + back[i].max(0.0));
     for axis in 0..3 {
         let mut n = [0.0; 3];
         n[axis] = 1.0;
@@ -319,19 +457,19 @@ mod tests {
 
     #[test]
     fn a_falling_box_stops_just_above_the_floor_and_reports_its_normal() {
-        let world = Collision { hulls: vec![block([-512.0, -512.0, -16.0], [512.0, 512.0, 0.0], CONTENTS_SOLID)] };
+        let world = Collision { hulls: vec![block([-512.0, -512.0, -16.0], [512.0, 512.0, 0.0], CONTENTS_SOLID)], ..Default::default() };
         let t = world.trace([0.0, 0.0, 100.0], [0.0, 0.0, -100.0], PLAYER.0, PLAYER.1, CONTENTS_SOLID);
         assert!((t.end[2] - 24.03125).abs() < 0.01, "stopped at {:?}", t.end);
         assert_eq!(t.normal, [0.0, 0.0, 1.0]);
         assert!(!t.start_solid);
         // Not solid for this mask: nothing is hit.
-        let clip = Collision { hulls: vec![block([-512.0, -512.0, -16.0], [512.0, 512.0, 0.0], CONTENTS_PLAYERCLIP)] };
+        let clip = Collision { hulls: vec![block([-512.0, -512.0, -16.0], [512.0, 512.0, 0.0], CONTENTS_PLAYERCLIP)], ..Default::default() };
         assert_eq!(clip.trace([0.0, 0.0, 100.0], [0.0, 0.0, -100.0], PLAYER.0, PLAYER.1, CONTENTS_SOLID).fraction, 1.0);
     }
 
     #[test]
     fn a_box_inside_a_wall_is_start_solid_and_can_leave_it() {
-        let world = Collision { hulls: vec![block([-64.0, -64.0, -64.0], [64.0, 64.0, 64.0], CONTENTS_SOLID)] };
+        let world = Collision { hulls: vec![block([-64.0, -64.0, -64.0], [64.0, 64.0, 64.0], CONTENTS_SOLID)], ..Default::default() };
         let stuck = world.trace([0.0; 3], [0.0; 3], [-1.0; 3], [1.0; 3], CONTENTS_SOLID);
         assert!(stuck.start_solid && stuck.all_solid && stuck.fraction == 0.0);
         let out = world.trace([0.0; 3], [200.0, 0.0, 0.0], [-1.0; 3], [1.0; 3], CONTENTS_SOLID);
@@ -345,6 +483,7 @@ mod tests {
                 block([0.0; 3], [100.0; 3], CONTENTS_WATER),
                 block([50.0, 0.0, 0.0], [60.0, 100.0, 100.0], CONTENTS_SOLID),
             ],
+            ..Default::default()
         };
         assert_eq!(world.point_contents([10.0; 3]), CONTENTS_WATER);
         assert_eq!(world.point_contents([55.0, 10.0, 10.0]), CONTENTS_WATER | CONTENTS_SOLID);
@@ -360,11 +499,62 @@ mod tests {
         // A ramp rising along +X, its triangle wide enough for the box.
         let ramp = triangle_hull([[-200.0, -200.0, -100.0], [200.0, -200.0, 100.0], [0.0, 400.0, 0.0]], CONTENTS_SOLID)
             .unwrap();
-        let world = Collision { hulls: vec![ramp] };
+        let world = Collision { hulls: vec![ramp], ..Default::default() };
         let t = world.trace([0.0, 0.0, 200.0], [0.0, 0.0, -200.0], [-1.0; 3], [1.0; 3], CONTENTS_SOLID);
         assert!(t.fraction < 1.0 && t.normal[2] > 0.8 && t.normal[0] < 0.0, "{t:?}");
         // Under the ramp's edge, nothing is hit.
         let miss = world.trace([0.0, -300.0, 200.0], [0.0, -300.0, -200.0], [-1.0; 3], [1.0; 3], CONTENTS_SOLID);
         assert_eq!(miss.fraction, 1.0);
+    }
+
+    #[test]
+    fn the_tree_finds_the_same_hits_as_testing_every_hull() {
+        // The same scattered blocks, once in the tree and once as boxes
+        // (always tested, one by one).
+        let mut seed = 12345u32;
+        let mut next = move || {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 8) as f32 / (1u32 << 24) as f32
+        };
+        let mut tree = Collision::default();
+        let mut linear = Collision::default();
+        for _ in 0..500 {
+            let at: [f32; 3] = std::array::from_fn(|_| next() * 2000.0 - 1000.0);
+            let size: [f32; 3] = std::array::from_fn(|_| 4.0 + next() * 60.0);
+            let maxs = std::array::from_fn(|i| at[i] + size[i]);
+            let contents = if next() < 0.2 { CONTENTS_WATER } else { CONTENTS_SOLID };
+            tree.hulls.push(block(at, maxs, contents));
+            linear.add_box(at, maxs, contents);
+        }
+        for _ in 0..500 {
+            let start: [f32; 3] = std::array::from_fn(|_| next() * 2400.0 - 1200.0);
+            let end: [f32; 3] = std::array::from_fn(|_| next() * 2400.0 - 1200.0);
+            let half = next() * 16.0;
+            let (mins, maxs) = ([-half; 3], [half; 3]);
+            assert_eq!(tree.trace(start, end, mins, maxs, CONTENTS_SOLID), linear.trace(start, end, mins, maxs, CONTENTS_SOLID));
+            assert_eq!(tree.point_contents(start), linear.point_contents(start));
+        }
+    }
+
+    #[test]
+    fn a_point_trace_stops_on_a_flat_curved_floor() {
+        // A floor triangle of a patch at z = 160: shots and particles are
+        // points and must not go through it.
+        let floor = triangle_hull([[-200.0, -200.0, 160.0], [200.0, -200.0, 160.0], [0.0, 400.0, 160.0]], CONTENTS_SOLID)
+            .unwrap();
+        let world = Collision { hulls: vec![floor], ..Default::default() };
+        let t = world.trace([0.0, 0.0, 190.0], [0.0, 0.0, -1000.0], [0.0; 3], [0.0; 3], CONTENTS_SOLID);
+        assert!(t.fraction < 1.0, "{t:?}");
+        assert!((t.end[2] - 160.0).abs() <= EPSILON + 1e-3, "{t:?}");
+        assert_eq!(t.normal, [0.0, 0.0, 1.0]);
+        // Fast, from far above: still stopped.
+        let t = world.trace([0.0, 0.0, 5000.0], [0.0, 0.0, -5000.0], [0.0; 3], [0.0; 3], CONTENTS_SOLID);
+        assert!((t.end[2] - 160.0).abs() <= 0.1, "{t:?}");
+        // A box still lands exactly on the face.
+        let t = world.trace([0.0, 0.0, 300.0], [0.0, 0.0, 0.0], [-16.0, -16.0, -24.0], [16.0, 16.0, 45.0], CONTENTS_SOLID);
+        assert!((t.end[2] - 184.0).abs() <= EPSILON + 1e-3, "{t:?}");
+        // From below, a point stops on the back face.
+        let t = world.trace([0.0, 0.0, 100.0], [0.0, 0.0, 200.0], [0.0; 3], [0.0; 3], CONTENTS_SOLID);
+        assert!(t.fraction < 1.0 && t.normal == [0.0, 0.0, -1.0], "{t:?}");
     }
 }

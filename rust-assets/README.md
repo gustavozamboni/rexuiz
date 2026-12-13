@@ -21,7 +21,12 @@
   `CONTENTS_PLAYERCLIP` as well for a player. Items thus fall on curves
   too. The same module gives the contents of a point (liquids) and tests
   whether a box touches a trigger's brushes. `add_box` adds a box, for
-  example a player with `CONTENTS_BODY`;
+  example a player with `CONTENTS_BODY`. Each patch triangle is 1/8 unit
+  thick behind its face, so that point traces (shots, grenades, particles)
+  stop on curved floors instead of going through. The hulls sit in a
+  bounding-volume tree, built at the first trace, and a trace tests only
+  the ones near its path: revdm1's 33,000 hulls cost 0.3 µs a trace
+  instead of 34 µs. Boxes from `add_box` move, so they are always tested;
 - skeletal player models (`skeletal.rs`): ZYM and DPM, recognised by their
   first bytes as in DarkPlacesRM (Rexuiz ships DPMs named `.zym`), with
   `<model>_0.skin` and the animations of `<model>.framegroups` ("first
