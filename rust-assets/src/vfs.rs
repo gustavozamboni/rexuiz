@@ -86,6 +86,44 @@ impl Vfs {
         Ok(mounted)
     }
 
+    /// When `maps/<map>.bsp` is not mounted yet, look in the `dlcache`
+    /// subdirectory of each game directory (where the engine keeps packs
+    /// downloaded from servers) and mount the one archive that holds it,
+    /// above everything mounted so far. Only that archive is mounted: the
+    /// cache can hold hundreds of packs whose textures would override each
+    /// other. Archives named after the map (`<map>-<hash>.pk3`, as the engine
+    /// stores them) are checked first. Returns the archive mounted, or
+    /// `None` when the map was already there or no cached pack has it.
+    pub fn mount_cached_map(&mut self, game_dirs: &[PathBuf], map: &str) -> Option<PathBuf> {
+        let map = map.trim_start_matches("maps/").trim_end_matches(".bsp");
+        let bsp = format!("maps/{map}.bsp").to_ascii_lowercase();
+        if self.exists(&bsp) {
+            return None;
+        }
+        let prefix = map.to_ascii_lowercase();
+        // Later game directories first, like their priority.
+        for dir in game_dirs.iter().rev() {
+            let Ok(entries) = std::fs::read_dir(dir.join("dlcache")) else { continue };
+            let mut pk3s: Vec<PathBuf> = entries
+                .filter_map(|e| e.ok().map(|e| e.path()))
+                .filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("pk3")) && p.is_file())
+                .collect();
+            let named = |p: &PathBuf| {
+                let stem = p.file_stem().map(|s| s.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+                !(stem == prefix || stem.starts_with(&format!("{prefix}-")))
+            };
+            pk3s.sort_by_key(|p| (named(p), p.clone()));
+            for path in pk3s {
+                let Ok(source) = Self::open_pk3(&path) else { continue };
+                if matches!(&source, Source::Pk3 { index, .. } if index.contains_key(&bsp)) {
+                    self.sources.push(source);
+                    return Some(path);
+                }
+            }
+        }
+        None
+    }
+
     /// Mount a single archive with the highest priority so far.
     pub fn mount_pk3(&mut self, path: &Path) -> Result<()> {
         let source = Self::open_pk3(path)?;
@@ -212,6 +250,27 @@ mod tests {
         assert_eq!(vfs.read("maps/three.bsp").as_deref(), Some(&b"loose"[..]));
         assert!(vfs.read("maps/missing.bsp").is_none());
         assert_eq!(vfs.list("maps/", ".bsp"), ["maps/One.bsp", "maps/Three.bsp", "maps/two.bsp"]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_map_missing_from_the_data_is_mounted_from_the_download_cache() {
+        let dir = std::env::temp_dir().join(format!("rexuiz-vfs-dlcache-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("dlcache")).unwrap();
+        write_pk3(&dir.join("base.pk3"), &[("maps/base.bsp", b"base"), ("textures/t.tga", b"base")]);
+        write_pk3(&dir.join("dlcache/other-1.pk3"), &[("textures/t.tga", b"other")]);
+        write_pk3(&dir.join("dlcache/zz-2.pk3"), &[("maps/Cached.bsp", b"cached"), ("textures/t.tga", b"cached")]);
+
+        let mut vfs = Vfs::new();
+        vfs.mount_game_dir(&dir).unwrap();
+        let dirs = vec![dir.clone()];
+        // Already mounted: nothing to do.
+        assert_eq!(vfs.mount_cached_map(&dirs, "base"), None);
+        assert_eq!(vfs.mount_cached_map(&dirs, "cached"), Some(dir.join("dlcache/zz-2.pk3")));
+        assert_eq!(vfs.read("maps/cached.bsp").as_deref(), Some(&b"cached"[..]));
+        // The map's pack overrides the data, other cached packs stay out.
+        assert_eq!(vfs.read("textures/t.tga").as_deref(), Some(&b"cached"[..]));
+        assert_eq!(vfs.mount_cached_map(&dirs, "missing"), None);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

@@ -3,6 +3,9 @@
 `cargo run --release -p rexuiz-viewer -- [CARTE] [--data RÉPERTOIRE]... [--no-vsync] [--no-culling] [--camera X Y Z LACET TANGAGE]`
 
 Sans `--data`, la visionneuse monte `~/Rexuiz/data` puis `~/.rexuiz/data`.
+Une carte absente de ces données mais téléchargée depuis un serveur est
+cherchée dans le sous-répertoire `dlcache` : seul le PK3 qui la contient
+est monté (par exemple `chronic_nex`).
 `--no-vsync` affiche le plus d’images possible pour mesurer les FPS, qui
 apparaissent dans le titre de la fenêtre avec le nombre de triangles
 dessinés. `--no-culling` démarre sans le culling par visibilité.

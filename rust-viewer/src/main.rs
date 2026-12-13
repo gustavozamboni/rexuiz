@@ -7,7 +7,8 @@
 //!
 //! MAP is a name such as `accident` (default: the first map found). Each
 //! `--data` mounts a game directory; without one, the install's `data` and
-//! `~/.rexuiz/data` are used. `--no-vsync` renders as fast as possible to
+//! `~/.rexuiz/data` are used. A map found only in a `dlcache` subdirectory
+//! (packs downloaded from servers) has its own pack mounted. `--no-vsync` renders as fast as possible to
 //! measure the frame rate. `--no-culling` starts with visibility culling
 //! off, to compare. `--camera` starts at a fixed place instead of the first
 //! spawn point (Quake units, angles in degrees), for repeatable views.
@@ -848,6 +849,13 @@ fn main() -> Result<()> {
     let mut vfs = Vfs::new();
     for dir in &dirs {
         vfs.mount_game_dir(dir)?;
+    }
+    // A map downloaded from a server lives only in the download cache: mount
+    // its pack before the shader scripts are read, since it may carry some.
+    if let Some(name) = &map_name {
+        if let Some(pack) = vfs.mount_cached_map(&dirs, name) {
+            println!("{name}: mounted {} from the download cache", pack.display());
+        }
     }
     let shaders = ShaderLibrary::load(&vfs);
     let map_name = match map_name {
