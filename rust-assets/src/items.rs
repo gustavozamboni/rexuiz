@@ -53,6 +53,12 @@ const WEAPONS: [(&str, &str); 21] = [
     ("zapper", "zapper"),
 ];
 
+/// The short name a weapon's model files use (`WEAPON_REGISTER`'s model
+/// name): `rl` for `rocketlauncher`, as in `models/weapons/h_rl.dpm`.
+pub fn weapon_model_name(weapon: &str) -> Option<&'static str> {
+    WEAPONS.iter().find(|(w, _)| *w == weapon).map(|(_, m)| *m)
+}
+
 /// Model path for an entity class, or `None` if it has no fixed model.
 /// A `model` key on the entity (`misc_gamemodel`, `func_static` ...) is
 /// handled by the caller and takes priority.
@@ -83,7 +89,7 @@ pub fn box_height(classname: &str) -> f32 {
 
 #[cfg(test)]
 mod tests {
-    use super::{model_for, spins};
+    use super::{model_for, spins, weapon_model_name};
 
     #[test]
     fn spinning_items() {
@@ -95,6 +101,9 @@ mod tests {
     fn maps_items_and_weapons() {
         assert_eq!(model_for("item_health_mega").as_deref(), Some("models/items/g_h100.md3"));
         assert_eq!(model_for("weapon_rocketlauncher").as_deref(), Some("models/weapons/g_rl.md3"));
+        assert_eq!(weapon_model_name("rocketlauncher"), Some("rl"));
+        assert_eq!(weapon_model_name("shotgun"), Some("shotgun"));
+        assert_eq!(weapon_model_name("railgun"), None);
         assert_eq!(model_for("weapon_nex").as_deref(), Some("models/weapons/g_nex.md3"));
         assert_eq!(model_for("info_player_deathmatch"), None);
         assert_eq!(model_for("weapon_railgun"), None);

@@ -1,9 +1,9 @@
 //! Scorch marks left by impacts, after DarkPlacesRM's decal system.
 //!
-//! The `type decal` blocks of `laser_impact` and `shotgun_impact` in
-//! `effectinfo.txt`, placed by `CL_SpawnDecalParticleForPoint`: from the
-//! effect's origin, 32 traces in random directions within `originjitter`
-//! units, keeping the closest wall. The mark is a square of half-width
+//! The `type decal` blocks of `effectinfo.txt` effects ([`DecalRequest`]),
+//! placed by `CL_SpawnDecalParticleForPoint`: from the effect's origin, 32
+//! traces in random directions within `originjitter` units, keeping the
+//! closest wall. The mark is a square of half-width
 //! `size` lying on that wall, turned like `AnglesFromVectors` of its normal.
 //! It darkens what is behind it by the particle font tile times its colour
 //! (`GL_ZERO, GL_ONE_MINUS_SRC_COLOR`), stays `cl_decals_time` (20 s), then
@@ -17,7 +17,7 @@
 use glam::Vec3;
 use rexuiz_assets::bsp::Vertex;
 
-use crate::weapons::ImpactKind;
+use crate::particles::DecalRequest;
 
 /// Marks kept at once.
 pub const CAPACITY: usize = 1024;
@@ -29,30 +29,13 @@ const FADE: f32 = 1.0;
 /// normal)`, the normal being zero when nothing is hit.
 pub type SurfaceTrace<'a> = dyn Fn(Vec3, Vec3) -> (f32, Vec3, Vec3) + 'a;
 
-/// The decal block of an impact effect: `originjitter`, a random tile in
-/// `tex` (one past the last), `size` range, and `alpha`. Both use the
-/// default colour, white.
-struct Effect {
-    jitter: f32,
-    tiles: (usize, usize),
-    size: (f32, f32),
-    alpha: f32,
-}
-
-/// `laser_impact`: `tex 47 47`, `size 24 24`, `alpha 256 256 0`,
-/// `originjitter 14 14 14`.
-const LASER: Effect = Effect { jitter: 14.0, tiles: (47, 47), size: (24.0, 24.0), alpha: 256.0 };
-/// `shotgun_impact`: `tex 56 59`, `size 5 8`, `alpha 256 256 0`,
-/// `originjitter 10 10 10`.
-const PELLET: Effect = Effect { jitter: 10.0, tiles: (56, 59), size: (5.0, 8.0), alpha: 256.0 };
-
 #[derive(Debug, Clone, Copy)]
 struct Decal {
     origin: Vec3,
     normal: Vec3,
     size: f32,
     /// 0 to 1, the alpha folded in.
-    strength: f32,
+    color: Vec3,
     tile: usize,
     age: f32,
 }
@@ -74,32 +57,21 @@ impl Decals {
         self.list.len()
     }
 
-    /// Leave the mark of an impact effect whose particles start at
-    /// `origin`, if a wall is close enough.
-    pub fn impact(&mut self, kind: ImpactKind, origin: Vec3, trace: &SurfaceTrace) {
-        let e = match kind {
-            ImpactKind::Laser => &LASER,
-            ImpactKind::Pellet => &PELLET,
-        };
+    /// Leave the mark a decal block asks for, if a wall is close enough.
+    pub fn add(&mut self, r: DecalRequest, trace: &SurfaceTrace) {
         let mut best: Option<(f32, Vec3, Vec3)> = None;
         for _ in 0..32 {
             let dir = self.random_in_sphere();
-            let (fraction, end, normal) = trace(origin, origin + dir * e.jitter);
+            let (fraction, end, normal) = trace(r.origin, r.origin + dir * r.reach);
             if fraction < 1.0 && best.is_none_or(|b| fraction < b.0) {
                 best = Some((fraction, end, normal));
             }
         }
         let Some((_, at, normal)) = best else { return };
-        let tile = if e.tiles.1 > e.tiles.0 {
-            (self.random_range(e.tiles.0 as f32, e.tiles.1 as f32) as usize).min(e.tiles.1 - 1)
-        } else {
-            e.tiles.0
-        };
-        let size = self.random_range(e.size.0, e.size.1);
         if self.list.len() >= CAPACITY {
             self.list.remove(0);
         }
-        self.list.push(Decal { origin: at, normal, size, strength: (e.alpha / 255.0).min(1.0), tile, age: 0.0 });
+        self.list.push(Decal { origin: at, normal, size: r.size, color: r.color.min(Vec3::ONE), tile: r.tile, age: 0.0 });
         self.dirty = true;
     }
 
@@ -125,16 +97,16 @@ impl Decals {
         let mut out = Vec::with_capacity(CAPACITY * 4);
         for d in &self.list {
             let fade = 1.0 - ((d.age - STAY) / FADE).clamp(0.0, 1.0);
-            let c = (d.strength * fade * 255.0 + 0.5) as u8;
+            let c = d.color * fade * 255.0 + Vec3::splat(0.5);
             let (right, up) = wall_axes(d.normal);
-            let [s1, t1, s2, t2] = self.tiles[d.tile];
+            let [s1, t1, s2, t2] = self.tiles[d.tile % 64];
             for (a, b, st) in [(-1.0, 1.0, [s1, t1]), (1.0, 1.0, [s2, t1]), (1.0, -1.0, [s2, t2]), (-1.0, -1.0, [s1, t2])] {
                 out.push(Vertex {
                     position: (d.origin + (right * a + up * b) * d.size).into(),
                     texcoord: st,
                     lightmap_coord: [0.5, 0.5],
                     normal: d.normal.into(),
-                    color: [c, c, c, 255],
+                    color: [c.x as u8, c.y as u8, c.z as u8, 255],
                 });
             }
         }
@@ -202,11 +174,17 @@ mod tests {
         crate::particles::font_tiles(None)
     }
 
+    /// The decal of `laser_impact` (`originjitter 14`, `size 24`, `tex
+    /// 47`, `alpha 256`), at `origin`.
+    fn laser(origin: Vec3) -> DecalRequest {
+        DecalRequest { origin, reach: 14.0, size: 24.0, color: Vec3::splat(256.0 / 255.0), tile: 47 }
+    }
+
     #[test]
     fn a_mark_lies_on_the_closest_wall() {
         let mut d = Decals::new(tiles());
         // The laser effect starts 6 units off the wall.
-        d.impact(ImpactKind::Laser, Vec3::new(94.0, 0.0, 50.0), &wall);
+        d.add(laser(Vec3::new(94.0, 0.0, 50.0)), &wall);
         assert_eq!(d.len(), 1);
         let v = d.take_vertices().unwrap();
         // On the wall, a square of half-width 24 in its plane.
@@ -223,14 +201,14 @@ mod tests {
     #[test]
     fn no_mark_without_a_wall_in_reach() {
         let mut d = Decals::new(tiles());
-        d.impact(ImpactKind::Pellet, Vec3::new(50.0, 0.0, 0.0), &wall);
+        d.add(laser(Vec3::new(50.0, 0.0, 0.0)), &wall);
         assert_eq!(d.len(), 0);
     }
 
     #[test]
     fn marks_stay_20_seconds_then_fade_in_one() {
         let mut d = Decals::new(tiles());
-        d.impact(ImpactKind::Pellet, Vec3::new(98.0, 0.0, 0.0), &wall);
+        d.add(laser(Vec3::new(98.0, 0.0, 0.0)), &wall);
         d.take_vertices();
         d.update(19.9);
         assert!(d.take_vertices().is_none());

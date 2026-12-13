@@ -1,38 +1,48 @@
-//! A small particle system for weapon impacts, after DarkPlacesRM's
+//! Particle effects from the game's `effectinfo.txt`, after DarkPlacesRM's
 //! `cl_particles.c`.
 //!
-//! Two effects of `effectinfo.txt` are built in, with their values copied
-//! below (their `type decal` blocks are skipped, as the viewer has no decals
-//! yet, and so are their lights):
-//! - `laser_impact`: a red flare (`type static`), 128 sparks and 4 smoke
-//!   puffs, all added to what is behind them (`PBLEND_ADD`);
-//! - `shotgun_impact`, once per pellet hitting a wall: dark dust drifting
-//!   away and dust staying (`type alphastatic`, alpha blended, spinning),
-//!   and white sparks falling with gravity. Its `count 0.2` and `count 0.5`
-//!   add up over pellets in a per-effect accumulator, as in the engine.
+//! The file is read as `CL_Particles_LoadEffectInfo` does: each `effect
+//! NAME` line starts a block, and an effect is every block of that name.
+//! Keys read: `countabsolute`, `count`, `trailspacing` (which also sets
+//! the count to one per `trailspacing` units), `type`, `blend`,
+//! `orientation`, `color`, `tex`, `size`, `sizeincrease`, `alpha`, `time`,
+//! `gravity`, `airfriction`, `originoffset`, `originjitter`,
+//! `velocityoffset`, `velocityjitter`, `velocitymultiplier`, `rotate`,
+//! `stretchfactor`, `underwater`, `notunderwater`. Other keys are ignored,
+//! notably the lights (the viewer has no dynamic lights), `bounce`
+//! (particles go through walls) and `liquidfriction`.
+//!
+//! Spawning follows `CL_NewParticlesFromEffectinfo`: a block adds
+//! `countabsolute + count` (plus the trail length over `trailspacing` for a
+//! trail) to its own accumulator and spawns one particle per whole unit,
+//! along the trail or at the centre, jittered by one random vector inside
+//! the unit sphere. A `type decal` block asks for one scorch mark per call
+//! instead ([`DecalRequest`]).
 //!
 //! Each frame, as in `CL_MoveParticles`: the size grows by `sizeincrease`
 //! per second, the alpha (0 to 256, drawn clamped) drops by `alphafade` per
-//! second and the particle dies at 0, gravity pulls by `gravity * 800`
-//! units/s², the velocity is scaled by `1 - airfriction * dt`, then the
-//! particle moves. Not ported: `bounce` (particles go through walls) and
-//! `notunderwater`.
+//! second, and the particle dies when its alpha or size reaches 0 or its
+//! `time` is over; gravity pulls by `gravity * 800` units/s², the velocity
+//! is scaled by `1 - airfriction * dt`, then the particle moves.
 //!
 //! The particles are drawn as two model copies of [`CAPACITY`] quads, one
 //! additive and one alpha blended, whose vertices are rewritten every
 //! frame; unused quads collapse to a point.
 
+use std::collections::HashMap;
+
 use glam::Vec3;
 use rexuiz_assets::bsp::Vertex;
 
 use crate::shots::View;
-use crate::weapons::ImpactKind;
 
 /// Particles alive at once for each blend; more are not spawned.
-pub const CAPACITY: usize = 1024;
+pub const CAPACITY: usize = 2048;
 /// The particle font: 64 tiles in an 8 by 8 grid unless
 /// `particles/particlefont.txt` gives their rectangles.
 pub const FONT: &str = "particles/particlefont";
+/// The effect definitions.
+pub const EFFECT_INFO: &str = "effectinfo.txt";
 /// `sv_gravity`, which `cl.movevars_gravity` follows.
 const GRAVITY: f32 = 800.0;
 
@@ -42,8 +52,8 @@ enum Orientation {
     /// A square facing the camera, `size` units from the centre to a side,
     /// turned by its angle.
     Billboard,
-    /// A strip along the velocity, `0.04 * speed` units each side of the
-    /// centre (at least half the size), `size` units wide each side.
+    /// A strip along the velocity, `stretch * 0.04 * speed` units each side
+    /// of the centre (at least half the size), `size` units wide each side.
     Spark,
 }
 
@@ -54,6 +64,190 @@ pub enum Blend {
     Add,
     /// `PBLEND_ALPHA`: mixed by its alpha.
     Alpha,
+}
+
+/// What a block spawns.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Kind {
+    Particles(Orientation, Blend),
+    Decal,
+    /// Beams, blood and other types the viewer does not draw.
+    Unsupported,
+}
+
+/// One `effect` block, with the defaults of `baselineparticleeffectinfo`.
+#[derive(Debug, Clone)]
+struct Block {
+    count_absolute: f32,
+    count: f32,
+    trail_spacing: f32,
+    kind: Kind,
+    underwater: bool,
+    not_underwater: bool,
+    colors: (u32, u32),
+    /// First tile and one past the last; a single tile when equal.
+    tiles: (usize, usize),
+    /// Spawn range and increase per second.
+    size: (f32, f32, f32),
+    /// Spawn range and fade per second.
+    alpha: (f32, f32, f32),
+    time: (f32, f32),
+    gravity: f32,
+    air_friction: f32,
+    origin_offset: Vec3,
+    origin_jitter: Vec3,
+    velocity_offset: Vec3,
+    velocity_jitter: Vec3,
+    velocity_multiplier: f32,
+    /// Start angle range and spin range, in degrees.
+    rotate: (f32, f32, f32, f32),
+    stretch: f32,
+}
+
+impl Default for Block {
+    fn default() -> Self {
+        Self {
+            count_absolute: 0.0,
+            count: 0.0,
+            trail_spacing: 0.0,
+            kind: Kind::Particles(Orientation::Billboard, Blend::Alpha),
+            underwater: false,
+            not_underwater: false,
+            colors: (0xFFFFFF, 0xFFFFFF),
+            tiles: (63, 63),
+            size: (1.0, 1.0, 0.0),
+            alpha: (0.0, 256.0, 256.0),
+            time: (16_777_216.0, 16_777_216.0),
+            gravity: 0.0,
+            air_friction: 0.0,
+            origin_offset: Vec3::ZERO,
+            origin_jitter: Vec3::ZERO,
+            velocity_offset: Vec3::ZERO,
+            velocity_jitter: Vec3::ZERO,
+            velocity_multiplier: 0.0,
+            rotate: (0.0, 0.0, 0.0, 0.0),
+            stretch: 1.0,
+        }
+    }
+}
+
+/// The `type` names and their blend and orientation (`particletype[]`).
+fn particle_type(name: &str) -> Kind {
+    use Blend::*;
+    use Orientation::*;
+    match name {
+        "alphastatic" | "entityparticle" => Kind::Particles(Billboard, Alpha),
+        "static" | "smoke" | "snow" | "bubble" => Kind::Particles(Billboard, Add),
+        "spark" | "rain" => Kind::Particles(Spark, Add),
+        "decal" => Kind::Decal,
+        _ => Kind::Unsupported,
+    }
+}
+
+/// The effects of an `effectinfo.txt`.
+#[derive(Default)]
+pub struct EffectInfo {
+    blocks: Vec<Block>,
+    by_name: HashMap<String, Vec<usize>>,
+}
+
+impl EffectInfo {
+    /// Parse the file. Unknown keys are skipped, as are lines before the
+    /// first `effect`.
+    pub fn parse(text: &str) -> Self {
+        let mut info = Self::default();
+        for line in text.lines() {
+            let line = line.split("//").next().unwrap_or_default();
+            let words: Vec<&str> = line.split_whitespace().collect();
+            let Some((&key, args)) = words.split_first() else { continue };
+            let num = |i: usize| args.get(i).and_then(|a| a.parse::<f32>().ok());
+            let hex = |i: usize| {
+                args.get(i).and_then(|a| {
+                    let a = a.trim_start_matches("0x").trim_start_matches("0X");
+                    u32::from_str_radix(a, 16).ok()
+                })
+            };
+            let vec3 = || Vec3::new(num(0).unwrap_or(0.0), num(1).unwrap_or(0.0), num(2).unwrap_or(0.0));
+            if key == "effect" {
+                if let Some(name) = args.first() {
+                    info.by_name.entry(name.to_string()).or_default().push(info.blocks.len());
+                    info.blocks.push(Block::default());
+                }
+                continue;
+            }
+            let Some(b) = info.blocks.last_mut() else { continue };
+            match key {
+                "countabsolute" => b.count_absolute = num(0).unwrap_or(0.0),
+                "count" => b.count = num(0).unwrap_or(0.0),
+                "trailspacing" => {
+                    b.trail_spacing = num(0).unwrap_or(0.0);
+                    if b.trail_spacing > 0.0 {
+                        b.count = 1.0 / b.trail_spacing;
+                    }
+                }
+                "type" => b.kind = particle_type(args.first().copied().unwrap_or_default()),
+                "blend" => {
+                    if let Kind::Particles(o, _) = b.kind {
+                        b.kind = match args.first().copied() {
+                            Some("add") => Kind::Particles(o, Blend::Add),
+                            Some("alpha") => Kind::Particles(o, Blend::Alpha),
+                            _ => Kind::Unsupported,
+                        };
+                    }
+                }
+                "orientation" => {
+                    if let Kind::Particles(_, blend) = b.kind {
+                        b.kind = match args.first().copied() {
+                            Some("billboard") => Kind::Particles(Orientation::Billboard, blend),
+                            Some("spark") => Kind::Particles(Orientation::Spark, blend),
+                            _ => Kind::Unsupported,
+                        };
+                    }
+                }
+                "underwater" => b.underwater = true,
+                "notunderwater" => b.not_underwater = true,
+                "color" => b.colors = (hex(0).unwrap_or(0xFFFFFF), hex(1).or(hex(0)).unwrap_or(0xFFFFFF)),
+                "tex" => {
+                    let first = num(0).unwrap_or(63.0) as usize;
+                    b.tiles = (first, num(1).map_or(first, |n| n as usize));
+                }
+                "size" => b.size = (num(0).unwrap_or(1.0), num(1).unwrap_or(1.0), b.size.2),
+                "sizeincrease" => b.size.2 = num(0).unwrap_or(0.0),
+                "alpha" => b.alpha = (num(0).unwrap_or(0.0), num(1).unwrap_or(256.0), num(2).unwrap_or(256.0)),
+                "time" => b.time = (num(0).unwrap_or(0.0), num(1).unwrap_or(0.0)),
+                "gravity" => b.gravity = num(0).unwrap_or(0.0),
+                "airfriction" => b.air_friction = num(0).unwrap_or(0.0),
+                "originoffset" => b.origin_offset = vec3(),
+                "originjitter" => b.origin_jitter = vec3(),
+                "velocityoffset" => b.velocity_offset = vec3(),
+                "velocityjitter" => b.velocity_jitter = vec3(),
+                "velocitymultiplier" => b.velocity_multiplier = num(0).unwrap_or(0.0),
+                "rotate" => b.rotate = (num(0).unwrap_or(0.0), num(1).unwrap_or(0.0), num(2).unwrap_or(0.0), num(3).unwrap_or(0.0)),
+                "stretchfactor" => b.stretch = num(0).unwrap_or(1.0),
+                _ => {}
+            }
+        }
+        info
+    }
+
+    /// Whether `name` is defined.
+    #[cfg(test)]
+    pub fn has(&self, name: &str) -> bool {
+        self.by_name.contains_key(name)
+    }
+}
+
+/// A scorch mark a `type decal` block asks for, for [`crate::decals`]:
+/// `CL_SpawnDecalParticleForPoint` at `origin` within `reach` units.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DecalRequest {
+    pub origin: Vec3,
+    pub reach: f32,
+    /// Half-width in units.
+    pub size: f32,
+    /// 0 to 1, the alpha folded into the colour.
+    pub color: Vec3,
+    pub tile: usize,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -69,159 +263,22 @@ struct Particle {
     size_increase: f32,
     air_friction: f32,
     gravity: f32,
+    /// Seconds left.
+    life: f32,
     /// Degrees, and degrees per second.
     angle: f32,
     spin: f32,
+    stretch: f32,
     tile: usize,
     orientation: Orientation,
     blend: Blend,
 }
 
-/// One `effect` block of `effectinfo.txt`, for the keys used here. A key
-/// left out has the engine's default (`baselineparticleeffectinfo`).
-struct Effect {
-    /// `countabsolute` plus `count` (once per call, quality 1).
-    count: f32,
-    orientation: Orientation,
-    blend: Blend,
-    /// First tile and one past the last; a single tile when equal.
-    tiles: (usize, usize),
-    colors: (u32, u32),
-    /// Spawn alpha range and fade per second.
-    alpha: (f32, f32, f32),
-    size: (f32, f32),
-    size_increase: f32,
-    origin_jitter: f32,
-    velocity_jitter: f32,
-    velocity_multiplier: f32,
-    air_friction: f32,
-    gravity: f32,
-    /// `rotate`: start angle range and spin range.
-    rotate: (f32, f32, f32, f32),
-}
-
-const BASE: Effect = Effect {
-    count: 0.0,
-    orientation: Orientation::Billboard,
-    blend: Blend::Alpha,
-    tiles: (63, 63),
-    colors: (0xFFFFFF, 0xFFFFFF),
-    alpha: (0.0, 256.0, 256.0),
-    size: (1.0, 1.0),
-    size_increase: 0.0,
-    origin_jitter: 0.0,
-    velocity_jitter: 0.0,
-    velocity_multiplier: 0.0,
-    air_friction: 0.0,
-    gravity: 0.0,
-    rotate: (0.0, 0.0, 0.0, 0.0),
-};
-
-/// `laser_impact`.
-const LASER_IMPACT: [Effect; 3] = [
-    // `countabsolute 1`, `type static`, `tex 39 39`, `color 0xFF2010
-    // 0xFF2010`, `alpha 256 256 1024`, `size 24 24`.
-    Effect {
-        count: 1.0,
-        blend: Blend::Add,
-        tiles: (39, 39),
-        colors: (0xFF2010, 0xFF2010),
-        alpha: (256.0, 256.0, 1024.0),
-        size: (24.0, 24.0),
-        ..BASE
-    },
-    // `count 128`, `type spark`, `color 0x800000 0xFF8020`, `alpha 256 256
-    // 1024`, `size 4 4`, `airfriction 6`, `velocityjitter 256 256 256`.
-    Effect {
-        count: 128.0,
-        orientation: Orientation::Spark,
-        blend: Blend::Add,
-        colors: (0x800000, 0xFF8020),
-        alpha: (256.0, 256.0, 1024.0),
-        size: (4.0, 4.0),
-        velocity_jitter: 256.0,
-        air_friction: 6.0,
-        ..BASE
-    },
-    // `count 4`, `type smoke`, `tex 48 55`, `color 0x800000 0xFF8020`,
-    // `size 12 12`, `alpha 128 256 256`, `originjitter 1 1 1`,
-    // `velocitymultiplier 0.01`, `velocityjitter 16 16 16`, `sizeincrease 6`.
-    Effect {
-        count: 4.0,
-        blend: Blend::Add,
-        tiles: (48, 55),
-        colors: (0x800000, 0xFF8020),
-        alpha: (128.0, 256.0, 256.0),
-        size: (12.0, 12.0),
-        size_increase: 6.0,
-        origin_jitter: 1.0,
-        velocity_jitter: 16.0,
-        velocity_multiplier: 0.01,
-        ..BASE
-    },
-];
-
-/// `shotgun_impact`.
-const SHOTGUN_IMPACT: [Effect; 3] = [
-    // Dust drifting away: `type alphastatic`, `tex 0 8`, `count 1`, `size
-    // 10 20`, `sizeincrease 25`, `alpha 300 550 756`, `velocityjitter 150
-    // 150 150`, `velocitymultiplier 0.2`, `airfriction 5`, `color 0x473a37
-    // 0x0b0a07`, `rotate 0 360 -50 50`.
-    Effect {
-        count: 1.0,
-        tiles: (0, 8),
-        colors: (0x473a37, 0x0b0a07),
-        alpha: (300.0, 550.0, 756.0),
-        size: (10.0, 20.0),
-        size_increase: 25.0,
-        velocity_jitter: 150.0,
-        velocity_multiplier: 0.2,
-        air_friction: 5.0,
-        rotate: (0.0, 360.0, -50.0, 50.0),
-        ..BASE
-    },
-    // Dust staying: `type alphastatic`, `tex 36 36`, `count 0.2`, `size 10
-    // 11`, `sizeincrease 74`, `alpha 200 350 500`, `velocityjitter 11 11
-    // 11`, `airfriction 5`, `color 0x201d1a 0x000000`, `velocitymultiplier
-    // 0.03`, `rotate 0 360 -50 50` (`bounce 6` not ported).
-    Effect {
-        count: 0.2,
-        tiles: (36, 36),
-        colors: (0x201d1a, 0x000000),
-        alpha: (200.0, 350.0, 500.0),
-        size: (10.0, 11.0),
-        size_increase: 74.0,
-        velocity_jitter: 11.0,
-        velocity_multiplier: 0.03,
-        air_friction: 5.0,
-        rotate: (0.0, 360.0, -50.0, 50.0),
-        ..BASE
-    },
-    // Sparks: `count 0.5`, `type spark`, `tex 40 40`, `color 0xFDFFD9
-    // 0xFDFFD9`, `size 0.6 0.6`, `alpha 0 356 268`, `gravity 1`,
-    // `airfriction 1.1`, `originjitter 1 1 1`, `velocityjitter 200 200 200`,
-    // `velocitymultiplier 0.2` (`bounce 1.5` not ported).
-    Effect {
-        count: 0.5,
-        orientation: Orientation::Spark,
-        blend: Blend::Add,
-        tiles: (40, 40),
-        colors: (0xFDFFD9, 0xFDFFD9),
-        alpha: (0.0, 356.0, 268.0),
-        size: (0.6, 0.6),
-        origin_jitter: 1.0,
-        velocity_jitter: 200.0,
-        velocity_multiplier: 0.2,
-        air_friction: 1.1,
-        gravity: 1.0,
-        ..BASE
-    },
-];
-
 pub struct Particles {
+    info: EffectInfo,
     list: Vec<Particle>,
-    /// `particleaccumulator` of each effect block, laser then shotgun.
-    accumulators: [f32; 6],
+    /// `particleaccumulator` of each block.
+    accumulators: Vec<f32>,
     /// Texture rectangle `[s1, t1, s2, t2]` of each font tile.
     tiles: [[f32; 4]; 64],
     seed: u32,
@@ -229,8 +286,9 @@ pub struct Particles {
 
 impl Particles {
     /// `tiles` from [`font_tiles`].
-    pub fn new(tiles: [[f32; 4]; 64]) -> Self {
-        Self { list: Vec::new(), accumulators: [0.0; 6], tiles, seed: 0x2545_f491 }
+    pub fn new(info: EffectInfo, tiles: [[f32; 4]; 64]) -> Self {
+        let accumulators = vec![0.0; info.blocks.len()];
+        Self { info, list: Vec::new(), accumulators, tiles, seed: 0x2545_f491 }
     }
 
     #[cfg(test)]
@@ -238,63 +296,101 @@ impl Particles {
         self.list.len()
     }
 
-    /// `effect_impact_read` (`client/effect_impact.qc`): the effect starts
-    /// off the wall along `backoff` (6 units for the laser, 2 for a
-    /// pellet) with velocity `backoff * 1000`.
-    pub fn impact(&mut self, kind: ImpactKind, at: Vec3, backoff: Vec3) {
-        let (effects, first, offset) = match kind {
-            ImpactKind::Laser => (&LASER_IMPACT, 0, 6.0),
-            ImpactKind::Pellet => (&SHOTGUN_IMPACT, 3, 2.0),
-        };
-        let origin = at + backoff * offset;
-        let velocity = backoff * 1000.0;
-        for (i, effect) in effects.iter().enumerate() {
-            let acc = &mut self.accumulators[first + i];
-            *acc = (*acc + effect.count).clamp(0.0, 16384.0);
-            while self.accumulators[first + i] >= 1.0 {
-                self.accumulators[first + i] -= 1.0;
-                if self.list.iter().filter(|p| p.blend == effect.blend).count() < CAPACITY {
-                    let particle = self.spawn(effect, origin, velocity);
-                    self.list.push(particle);
+    /// `pointparticles(effect, origin, velocity, 1)`. Returns the marks its
+    /// decal blocks ask for.
+    pub fn effect(&mut self, name: &str, origin: Vec3, velocity: Vec3, underwater: bool) -> Vec<DecalRequest> {
+        self.spawn_effect(name, origin, origin, velocity, underwater, false)
+    }
+
+    /// `trailparticles(entity, effect, from, to)`, for an entity moving at
+    /// `velocity`.
+    pub fn trail(&mut self, name: &str, from: Vec3, to: Vec3, velocity: Vec3, underwater: bool) {
+        self.spawn_effect(name, from, to, velocity, underwater, true);
+    }
+
+    fn spawn_effect(&mut self, name: &str, from: Vec3, to: Vec3, velocity: Vec3, underwater: bool, trail: bool) -> Vec<DecalRequest> {
+        let mut decals = Vec::new();
+        let Some(indices) = self.info.by_name.get(name).cloned() else { return decals };
+        let center = (from + to) * 0.5;
+        let trail_len = (to - from).length();
+        let trail_dir = (to - from).normalize_or_zero();
+        for i in indices {
+            let b = self.info.blocks[i].clone();
+            if (b.underwater && !underwater) || (b.not_underwater && underwater) {
+                continue;
+            }
+            match b.kind {
+                Kind::Unsupported => continue,
+                Kind::Decal => {
+                    let tile = self.pick_tile(b.tiles);
+                    let size = self.random_range(b.size.0, b.size.1);
+                    let color = lerp_color(b.colors.0, b.colors.1, self.random());
+                    let alpha = self.random_range(b.alpha.0, b.alpha.1) / 255.0;
+                    decals.push(DecalRequest { origin: center, reach: b.origin_jitter.x, size, color: color * alpha, tile });
+                    continue;
                 }
+                Kind::Particles(..) => {}
+            }
+            let mut count = b.count_absolute + b.count;
+            if trail && b.trail_spacing > 0.0 {
+                count += trail_len / b.trail_spacing;
+            }
+            if count == 0.0 {
+                continue;
+            }
+            let (mut pos, step) = if trail { (from, trail_len / count) } else { (center, 0.0) };
+            let acc = &mut self.accumulators[i];
+            *acc = (*acc + count).clamp(0.0, 16384.0);
+            while self.accumulators[i] >= 1.0 {
+                self.accumulators[i] -= 1.0;
+                let tile = self.pick_tile(b.tiles);
+                if let Some(p) = self.spawn(&b, tile, pos, velocity)
+                    && self.list.iter().filter(|q| q.blend == p.blend).count() < CAPACITY
+                {
+                    self.list.push(p);
+                }
+                pos += trail_dir * step;
             }
         }
+        decals
     }
 
-    /// `CL_NewParticlesFromEffectinfo` for one particle. As there, one
-    /// random vector inside the unit sphere jitters both the origin and
-    /// the velocity.
-    fn spawn(&mut self, e: &Effect, origin: Vec3, velocity: Vec3) -> Particle {
-        let tile = if e.tiles.1 > e.tiles.0 {
-            (self.random_range(e.tiles.0 as f32, e.tiles.1 as f32) as usize).min(e.tiles.1 - 1)
-        } else {
-            e.tiles.0
-        };
+    fn pick_tile(&mut self, tiles: (usize, usize)) -> usize {
+        if tiles.1 > tiles.0 { (self.random_range(tiles.0 as f32, tiles.1 as f32) as usize).min(tiles.1 - 1) } else { tiles.0 }
+    }
+
+    /// `CL_NewParticle` from a block: one random vector inside the unit
+    /// sphere jitters both the origin and the velocity.
+    fn spawn(&mut self, b: &Block, tile: usize, pos: Vec3, velocity: Vec3) -> Option<Particle> {
+        let Kind::Particles(orientation, blend) = b.kind else { return None };
         let r = self.random_in_sphere();
-        Particle {
-            origin: origin + r * e.origin_jitter,
-            velocity: velocity * e.velocity_multiplier + r * e.velocity_jitter,
-            color: lerp_color(e.colors.0, e.colors.1, self.random()),
-            alpha: self.random_range(e.alpha.0, e.alpha.1),
-            alpha_fade: e.alpha.2,
-            size: self.random_range(e.size.0, e.size.1),
-            size_increase: e.size_increase,
-            air_friction: e.air_friction,
-            gravity: e.gravity,
-            angle: self.random_range(e.rotate.0, e.rotate.1),
-            spin: self.random_range(e.rotate.2, e.rotate.3),
+        Some(Particle {
+            origin: pos + b.origin_offset + b.origin_jitter * r,
+            velocity: velocity * b.velocity_multiplier + b.velocity_offset + b.velocity_jitter * r,
+            color: lerp_color(b.colors.0, b.colors.1, self.random()),
+            alpha: self.random_range(b.alpha.0, b.alpha.1),
+            alpha_fade: b.alpha.2,
+            size: self.random_range(b.size.0, b.size.1),
+            size_increase: b.size.2,
+            air_friction: b.air_friction,
+            gravity: b.gravity,
+            life: self.random_range(b.time.0, b.time.1),
+            angle: self.random_range(b.rotate.0, b.rotate.1),
+            spin: self.random_range(b.rotate.2, b.rotate.3),
+            stretch: b.stretch,
             tile,
-            orientation: e.orientation,
-            blend: e.blend,
-        }
+            orientation,
+            blend,
+        })
     }
 
-    /// Advance by `dt` seconds and remove the faded particles.
+    /// Advance by `dt` seconds and remove the dead particles.
     pub fn update(&mut self, dt: f32) {
         self.list.retain_mut(|p| {
             p.size += p.size_increase * dt;
             p.alpha -= p.alpha_fade * dt;
-            if p.alpha <= 0.0 {
+            p.life -= dt;
+            if p.alpha <= 0.0 || p.size <= 0.0 || p.life <= 0.0 {
                 return false;
             }
             p.angle += p.spin * dt;
@@ -331,7 +427,7 @@ impl Particles {
                 Orientation::Spark => {
                     let speed = p.velocity.length();
                     let along = p.velocity.try_normalize().unwrap_or(view.up);
-                    let length = (0.04 * speed).max(p.size * 0.5);
+                    let length = (p.stretch * 0.04 * speed).max(p.size * 0.5);
                     // `R_CalcBeam_Vertex3f`: the width is across the
                     // strip, facing the camera.
                     let to_eye = view.right.cross(view.up);
@@ -350,7 +446,7 @@ impl Particles {
                     [byte(c.x), byte(c.y), byte(c.z), byte(alpha)]
                 }
             };
-            let [s1, t1, s2, t2] = self.tiles[p.tile];
+            let [s1, t1, s2, t2] = self.tiles[p.tile % 64];
             for (a, b, st) in [(-1.0, 1.0, [s1, t1]), (1.0, 1.0, [s2, t1]), (1.0, -1.0, [s2, t2]), (-1.0, -1.0, [s1, t2])] {
                 out.push(Vertex {
                     position: (p.origin + axis_a * a + axis_b * b).into(),
@@ -405,7 +501,8 @@ fn lerp_color(a: u32, b: u32, t: f32) -> Vec3 {
 }
 
 /// Tile rectangles from `particlefont.txt` (`index s1 t1 s2 t2` lines,
-/// `//` comments), the 8 by 8 grid for tiles it does not list.
+/// `//` comments), the 8 by 8 grid for tiles it does not list. Tiles past
+/// 63 wrap around the grid, as the engine's default layout does.
 pub fn font_tiles(text: Option<&str>) -> [[f32; 4]; 64] {
     let mut tiles: [[f32; 4]; 64] = std::array::from_fn(|i| {
         let (x, y) = ((i % 8) as f32 / 8.0, (i / 8) as f32 / 8.0);
@@ -438,6 +535,75 @@ pub fn premultiply(rgba: &mut [u8]) {
 mod tests {
     use super::*;
 
+    /// `laser_impact` and parts of `shotgun_impact` as in Rexuiz's
+    /// `effectinfo.txt`, and a trail.
+    const EFFECTS: &str = "
+// a comment before any effect
+effect laser_impact
+countabsolute 1
+type decal
+tex 47 47
+size 24 24
+alpha 256 256 0
+originjitter 14 14 14
+lightradius 200
+// flare effect
+effect laser_impact
+countabsolute 1
+type static
+tex 39 39
+color 0xFF2010 0xFF2010
+alpha 256 256 1024
+size 24 24
+effect laser_impact
+count 128
+type spark
+color 0x800000 0xFF8020
+alpha 256 256 1024
+size 4 4
+airfriction 6
+velocityjitter 256 256 256
+effect laser_impact
+count 4
+type smoke
+tex 48 55
+color 0x800000 0xFF8020
+size 12 12
+alpha 128 256 256
+originjitter 1 1 1
+velocitymultiplier 0.01
+velocityjitter 16 16 16
+sizeincrease 6
+effect shotgun_impact
+type alphastatic
+notunderwater
+tex 0 8
+count 1
+effect shotgun_impact
+type alphastatic
+tex 36 36
+count 0.2
+effect shotgun_impact
+count 0.5
+type spark
+tex 40 40
+gravity 1
+effect TR_TEST
+trailspacing 10
+type smoke
+notunderwater
+size 3 3
+velocitymultiplier -0.02
+effect TR_TEST
+underwater
+type bubble
+trailspacing 16
+";
+
+    fn particles() -> Particles {
+        Particles::new(EffectInfo::parse(EFFECTS), font_tiles(None))
+    }
+
     fn view() -> View {
         View::looking(Vec3::X)
     }
@@ -453,8 +619,10 @@ mod tests {
             size_increase: 0.0,
             air_friction: 0.0,
             gravity: 0.0,
+            life: 100.0,
             angle: 0.0,
             spin: 0.0,
+            stretch: 1.0,
             tile: 63,
             orientation,
             blend: Blend::Add,
@@ -462,27 +630,46 @@ mod tests {
     }
 
     #[test]
-    fn a_laser_impact_spawns_the_flare_sparks_and_smoke_off_the_wall() {
-        let mut p = Particles::new(font_tiles(None));
-        p.impact(ImpactKind::Laser, Vec3::new(100.0, 0.0, 0.0), -Vec3::X);
+    fn effect_blocks_are_parsed_with_engine_defaults() {
+        let info = EffectInfo::parse(EFFECTS);
+        assert_eq!(info.by_name["laser_impact"].len(), 4);
+        let flare = &info.blocks[1];
+        assert_eq!(flare.kind, Kind::Particles(Orientation::Billboard, Blend::Add));
+        assert_eq!((flare.count_absolute, flare.tiles, flare.colors), (1.0, (39, 39), (0xFF2010, 0xFF2010)));
+        let smoke = &info.blocks[3];
+        assert_eq!(smoke.size, (12.0, 12.0, 6.0));
+        assert_eq!(smoke.origin_jitter, Vec3::ONE);
+        let spark = &info.blocks[6];
+        // Untouched keys keep `baselineparticleeffectinfo`.
+        assert_eq!((spark.colors, spark.alpha, spark.stretch), ((0xFFFFFF, 0xFFFFFF), (0.0, 256.0, 256.0), 1.0));
+        // `trailspacing` sets the count per unit.
+        assert_eq!(info.blocks[7].count, 0.1);
+        assert!(info.has("TR_TEST") && !info.has("missing"));
+    }
+
+    #[test]
+    fn a_laser_impact_spawns_the_flare_sparks_smoke_and_a_mark() {
+        let mut p = particles();
+        let marks = p.effect("laser_impact", Vec3::new(94.0, 0.0, 0.0), -Vec3::X * 1000.0, false);
         assert_eq!(p.len(), 1 + 128 + 4);
+        assert_eq!(marks.len(), 1);
+        assert_eq!((marks[0].reach, marks[0].size, marks[0].tile), (14.0, 24.0, 47));
+        assert!((marks[0].color - Vec3::splat(256.0 / 255.0)).length() < 1e-5);
         let flare = p.list[0];
         assert_eq!(flare.origin, Vec3::new(94.0, 0.0, 0.0));
-        assert_eq!(flare.tile, 39);
         assert!((flare.color - Vec3::new(1.0, 32.0 / 255.0, 16.0 / 255.0)).length() < 1e-5);
         // Sparks fly at most 256 units/s in any direction; the smoke drifts
         // 10 units/s away from the wall, plus up to 16.
         assert!(p.list[1..129].iter().all(|s| s.velocity.length() <= 256.0 + 1e-3 && s.tile == 63));
         assert!(p.list[129..].iter().all(|s| (48..55).contains(&s.tile) && (s.velocity - Vec3::NEG_X * 10.0).length() <= 16.0 + 1e-3));
-        assert!(p.list.iter().all(|s| s.blend == Blend::Add));
     }
 
     #[test]
     fn pellet_impacts_add_up_fractional_counts() {
-        let mut p = Particles::new(font_tiles(None));
+        let mut p = particles();
         // One shotgun shot: 6 pellets on the wall.
         for _ in 0..6 {
-            p.impact(ImpactKind::Pellet, Vec3::new(100.0, 0.0, 0.0), -Vec3::X);
+            p.effect("shotgun_impact", Vec3::new(98.0, 0.0, 0.0), -Vec3::X * 1000.0, false);
         }
         let dust = p.list.iter().filter(|s| s.blend == Blend::Alpha && s.tile < 8).count();
         let staying = p.list.iter().filter(|s| s.tile == 36).count();
@@ -490,16 +677,32 @@ mod tests {
         // 6 × 1, 6 × 0.2 = 1.2 and 6 × 0.5 = 3; the rest waits for the
         // next shot.
         assert_eq!((dust, staying, sparks), (6, 1, 3));
-        let s = p.list.iter().find(|s| s.tile == 40).unwrap();
-        assert_eq!(s.orientation, Orientation::Spark);
-        assert_eq!(s.blend, Blend::Add);
-        assert!(p.list.iter().all(|s| s.origin.x <= 98.0 + 1.0 + 1e-3));
+        // Under water the `notunderwater` dust is skipped.
+        let mut p = particles();
+        p.effect("shotgun_impact", Vec3::ZERO, Vec3::X, true);
+        assert!(p.list.iter().all(|s| s.tile >= 8));
+    }
+
+    #[test]
+    fn a_trail_spaces_its_particles_along_the_path() {
+        let mut p = particles();
+        // 100 units at one per 10 units, plus the 0.1 count of the call.
+        p.trail("TR_TEST", Vec3::ZERO, Vec3::X * 100.0, Vec3::X * 850.0, false);
+        assert_eq!(p.len(), 10);
+        let xs: Vec<f32> = p.list.iter().map(|s| s.origin.x).collect();
+        assert!(xs.windows(2).all(|w| (w[1] - w[0] - 100.0 / 10.1).abs() < 1e-3), "{xs:?}");
+        // Left behind, drifting back at 2 % of the rocket's speed.
+        assert!(p.list.iter().all(|s| (s.velocity.x + 17.0).abs() < 1e-3));
+        // Under water: the bubbles, not the smoke.
+        let mut p = particles();
+        p.trail("TR_TEST", Vec3::ZERO, Vec3::X * 100.0, Vec3::X * 850.0, true);
+        assert_eq!(p.len(), 6);
     }
 
     #[test]
     fn particles_fade_out_like_in_the_game() {
-        let mut p = Particles::new(font_tiles(None));
-        p.impact(ImpactKind::Laser, Vec3::ZERO, Vec3::Z);
+        let mut p = particles();
+        p.effect("laser_impact", Vec3::ZERO, Vec3::Z * 1000.0, false);
         // Flare and sparks fade at 1024 per second from 256: gone after a
         // quarter second. Smoke fades at 256 from 128 to 256: up to 1 s.
         for _ in 0..24 {
@@ -515,11 +718,14 @@ mod tests {
     }
 
     #[test]
-    fn friction_gravity_and_spin_move_particles() {
-        let mut p = Particles::new(font_tiles(None));
+    fn friction_gravity_spin_time_and_shrinking() {
+        let mut p = particles();
         p.list.push(Particle { air_friction: 6.0, ..particle(Orientation::Spark, Vec3::X * 100.0) });
         p.list.push(Particle { gravity: 1.0, spin: 50.0, ..particle(Orientation::Billboard, Vec3::ZERO) });
+        p.list.push(Particle { life: 0.05, ..particle(Orientation::Billboard, Vec3::ZERO) });
+        p.list.push(Particle { size_increase: -100.0, ..particle(Orientation::Billboard, Vec3::ZERO) });
         p.update(0.1);
+        assert_eq!(p.len(), 2);
         assert!((p.list[0].velocity.x - 40.0).abs() < 1e-3);
         assert!((p.list[0].origin.x - 4.0).abs() < 1e-3);
         assert!((p.list[1].velocity.z + 80.0).abs() < 1e-3);
@@ -528,8 +734,8 @@ mod tests {
 
     #[test]
     fn quads_face_the_camera_and_unused_ones_collapse() {
-        let mut p = Particles::new(font_tiles(None));
-        p.impact(ImpactKind::Laser, Vec3::new(500.0, 0.0, 0.0), -Vec3::X);
+        let mut p = particles();
+        p.effect("laser_impact", Vec3::new(494.0, 0.0, 0.0), -Vec3::X * 1000.0, false);
         let v = p.vertices(Blend::Add, view(), 2.0);
         assert_eq!(v.len(), CAPACITY * 4);
         // The flare: 24 units each side, in the plane facing the camera.
@@ -541,9 +747,7 @@ mod tests {
         assert_eq!(v[0].color, [128, 16, 8, 255]);
         assert_eq!(v[0].texcoord, [0.875, 0.5]);
         assert!(v[(1 + 128 + 4) * 4..].iter().all(|c| c.position == [0.0; 3]));
-        // Nothing alpha blended.
         assert!(!p.any(Blend::Alpha));
-        assert!(p.vertices(Blend::Alpha, view(), 2.0).iter().all(|c| c.position == [0.0; 3]));
         let indices = quad_indices();
         assert_eq!(indices.len(), CAPACITY * 6);
         assert_eq!(&indices[6..12], &[4, 5, 6, 4, 6, 7]);
@@ -551,24 +755,22 @@ mod tests {
 
     #[test]
     fn alpha_blended_dust_keeps_its_alpha_and_turns() {
-        let mut p = Particles::new(font_tiles(None));
-        p.list.push(Particle { blend: Blend::Alpha, alpha: 128.0, angle: 90.0, color: Vec3::new(0.5, 0.5, 0.5), ..particle(Orientation::Billboard, Vec3::ZERO) });
+        let mut p = particles();
+        p.list.push(Particle { blend: Blend::Alpha, alpha: 128.0, angle: 90.0, color: Vec3::splat(0.5), ..particle(Orientation::Billboard, Vec3::ZERO) });
         let v = p.vertices(Blend::Alpha, view(), 1.0);
         assert_eq!(v[0].color, [128, 128, 128, 128]);
         // Turned a quarter: right becomes up and up becomes -right, so the
         // top left corner (-right + up) is at -up - right.
         let view = view();
-        let d = Vec3::from(v[0].position);
-        let expected = (-view.up - view.right) * 4.0;
-        assert!((d - expected).length() < 1e-3, "{d:?} {expected:?}");
+        assert!((Vec3::from(v[0].position) - (-view.up - view.right) * 4.0).length() < 1e-3);
     }
 
     #[test]
     fn a_spark_is_a_strip_along_its_velocity() {
-        let mut p = Particles::new(font_tiles(None));
-        p.list.push(particle(Orientation::Spark, Vec3::Z * 200.0));
+        let mut p = particles();
+        p.list.push(Particle { stretch: 0.5, ..particle(Orientation::Spark, Vec3::Z * 400.0) });
         let v = p.vertices(Blend::Add, view(), 1.0);
-        // 0.04 * 200 = 8 units each way along Z, 4 across (Y).
+        // 0.5 * 0.04 * 400 = 8 units each way along Z, 4 across (Y).
         for corner in &v[..4] {
             let d = Vec3::from(corner.position);
             assert!((d.z.abs() - 8.0).abs() < 1e-3 && (d.y.abs() - 4.0).abs() < 1e-3 && d.x.abs() < 1e-3, "{d:?}");
@@ -583,5 +785,23 @@ mod tests {
         let mut px = [255, 255, 255, 128, 10, 20, 30, 0];
         premultiply(&mut px);
         assert_eq!(px, [128, 128, 128, 128, 0, 0, 0, 0]);
+    }
+
+    #[test]
+    #[ignore = "needs the Rexuiz game data"]
+    fn the_games_weapon_effects_are_found() {
+        let mut vfs = rexuiz_assets::Vfs::new();
+        for dir in rexuiz_assets::default_game_dirs() {
+            vfs.mount_game_dir(&dir).unwrap();
+        }
+        let text = String::from_utf8_lossy(&vfs.read(EFFECT_INFO).unwrap()).into_owned();
+        let info = EffectInfo::parse(&text);
+        for name in ["laser_impact", "shotgun_impact", "rocket_explode", "TR_ROCKET"] {
+            assert!(info.has(name), "{name}");
+        }
+        let mut p = Particles::new(info, font_tiles(None));
+        let marks = p.effect("rocket_explode", Vec3::ZERO, Vec3::ZERO, false);
+        assert_eq!(marks.len(), 1);
+        assert!(p.len() > 32 + 14 + 32, "{}", p.len());
     }
 }

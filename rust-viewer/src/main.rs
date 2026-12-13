@@ -60,7 +60,7 @@ use glam::{Mat4, Vec3};
 use std::collections::HashMap;
 
 use rexuiz_assets::bsp::CONTENTS_SOLID;
-use rexuiz_assets::collision::{CONTENTS_BODY, CONTENTS_PLAYERCLIP};
+use rexuiz_assets::collision::{CONTENTS_BODY, CONTENTS_PLAYERCLIP, CONTENTS_SLIME, CONTENTS_WATER};
 use rexuiz_assets::colormap::{team_colormap, Colormap, DEFAULT_COLORMAP, TEAM_BLUE, TEAM_PINK, TEAM_RED, TEAM_YELLOW};
 use rexuiz_assets::{attach, load_animated_model, load_model, AnimatedModel, Map, ModelPart, ShaderLibrary, Vfs};
 use winit::application::ApplicationHandler;
@@ -250,6 +250,11 @@ struct Figure {
     pain_until: f32,
     /// Its box must follow its life: a corpse's or a standing player's.
     box_changed: bool,
+    /// Its movement, with the player physics and no input: shots push it
+    /// (`damageforcescale`), then it falls and slides to a stop.
+    body: Player,
+    /// Where it stands at the start and comes back after dying.
+    home: Vec3,
 }
 
 /// Progress of a `--benchmark` run.
@@ -276,8 +281,8 @@ struct App {
     instance_bounds: Vec<InstanceBounds>,
     benchmark: Option<Benchmark>,
     models: Vec<PlacedModel>,
-    /// Copies of the laser shot model, if it loaded.
-    shots: Option<shots::Shots>,
+    /// Copies of the laser shot and rocket models, for those that loaded.
+    shots: Vec<(weapons::ImpactKind, shots::Shots)>,
     /// Impact particles and the model copies that draw them (additive,
     /// then alpha blended), if the particle font loaded.
     particles: Option<(particles::Particles, [usize; 2])>,
@@ -420,14 +425,48 @@ impl App {
                 continue;
             }
             let h = &mut self.figure_health[i];
+            // Move with the player physics, its own box lifted out of the
+            // world meanwhile so that it does not block itself. A player
+            // standing still on the ground is left as it is (gravity keeps
+            // a small downward speed there, as in the engine).
+            let still = f.body.on_ground && f.body.velocity.truncate() == glam::Vec2::ZERO;
+            if !still {
+                if let Some(solid) = f.solid {
+                    self.map.collision.set_box(solid, [1e6; 3], [1e6 + 1.0; 3]);
+                }
+                let collision = &self.map.collision;
+                let movers = &self.movers;
+                let trace = |s: Vec3, e: Vec3, mins: Vec3, maxs: Vec3| movers.trace(collision, s, e, mins, maxs);
+                let contents = |p: Vec3| collision.point_contents(p.into());
+                let env = player::Env { trace: &trace, contents: &contents };
+                let input = player::Input { yaw: f.yaw.to_radians(), ..Default::default() };
+                let steps = (dt / MAX_STEP).ceil().max(1.0);
+                for _ in 0..steps as u32 {
+                    f.body.frame(&input, dt / steps, &self.physics, &env);
+                }
+                if f.body.origin != f.origin {
+                    f.origin = f.body.origin;
+                    f.posed = None;
+                    let bounds = figure_bounds(&self.map, f.origin);
+                    for i in std::iter::once(f.instance).chain(f.weapon_instance) {
+                        if let Some(b) = self.instance_bounds.get_mut(i) {
+                            *b = bounds;
+                        }
+                    }
+                }
+                f.box_changed = true;
+            }
             // `player_damage` lowers a corpse's box top to 5 units; a
             // respawn restores the standing box.
             if let (true, Some(solid)) = (std::mem::take(&mut f.box_changed), f.solid) {
                 let (mins, maxs) = figure_box(f.origin, h.is_dead());
                 self.map.collision.set_box(solid, mins.into(), maxs.into());
             }
-            h.frame(dt, &Player::new(f.origin), &self.health_params);
+            h.frame(dt, &f.body, &self.health_params);
             if h.respawn_due(&self.health_params) {
+                // Back where it started, at rest.
+                f.body = Player::new(f.home);
+                f.origin = f.home;
                 *h = Health::spawn(&self.health_params);
                 f.scene = anim::IDLE;
                 f.started = clock;
@@ -537,13 +576,12 @@ impl App {
                     });
                 }
                 let aim = (!dead).then(|| weapons::Aim { eye: player.eye(), forward: self.camera.forward(), velocity: player.velocity });
-                let shells = &mut self.inventory.ammo[pickups::Ammo::Shells as usize];
                 let hits = self.arsenal.think(
                     step,
                     self.fire.0,
                     self.fire.1,
                     aim,
-                    shells,
+                    &mut self.inventory.ammo,
                     &self.weapon_params,
                     self.physics.gravity,
                     &world,
@@ -559,21 +597,30 @@ impl App {
                     let t = collision.trace(s.into(), e.into(), [0.0; 3], [0.0; 3], CONTENTS_SOLID);
                     (t.fraction, Vec3::from(t.end), Vec3::from(t.normal))
                 };
+                // Effects under water or slime use their `underwater` blocks.
+                let underwater = |p: Vec3| collision.point_contents(p.into()) & (CONTENTS_WATER | CONTENTS_SLIME) != 0;
                 for impact in self.arsenal.take_impacts() {
                     let backoff = decals::backoff(impact.at, impact.backoff, &surface);
+                    let (effect, offset, moving) = impact.kind.effect();
+                    let origin = impact.at + backoff * offset;
+                    let velocity = if moving { backoff * 1000.0 } else { Vec3::ZERO };
                     if let Some((particles, _)) = &mut self.particles {
-                        particles.impact(impact.kind, impact.at, backoff);
-                    }
-                    if let Some((decals, _)) = &mut self.decals {
-                        let offset = match impact.kind {
-                            weapons::ImpactKind::Laser => 6.0,
-                            weapons::ImpactKind::Pellet => 2.0,
-                        };
-                        decals.impact(impact.kind, impact.at + backoff * offset, &static_surface);
+                        let marks = particles.effect(effect, origin, velocity, underwater(origin));
+                        if let Some((decals, _)) = &mut self.decals {
+                            for mark in marks {
+                                decals.add(mark, &static_surface);
+                            }
+                        }
                     }
                 }
                 if let Some((particles, _)) = &mut self.particles {
+                    // `PROJECTILE_ROCKET` draws `TR_ROCKET` behind it.
+                    for t in self.arsenal.take_trails() {
+                        particles.trail("TR_ROCKET", t.from, t.to, t.velocity, underwater(t.to));
+                    }
                     particles.update(step);
+                } else {
+                    self.arsenal.take_trails();
                 }
                 if let Some((decals, _)) = &mut self.decals {
                     decals.update(step);
@@ -595,6 +642,11 @@ impl App {
                             h.damage(hit.damage, health::Cause::Shot, &self.health_params);
                             let coin = coin(&mut self.rng);
                             let f = &mut self.figures[i];
+                            // Pushed like you (`damageforcescale 2`).
+                            f.body.velocity += hit.force * self.weapon_params.force_scale;
+                            if hit.force.z > 0.0 {
+                                f.body.on_ground = false;
+                            }
                             if h.is_dead() && !was_dead {
                                 // `player_damage`: die1 or die2 at random,
                                 // and the corpse's box drops to 5 units.
@@ -752,12 +804,7 @@ impl ApplicationHandler for App {
                     let clock = self.started.elapsed().as_secs_f32();
                     let own_shown = self.third_person && self.player.is_some();
                     if let Some(own) = self.own_figure.and_then(|i| self.figures.get(i)) {
-                        let o = own.origin;
-                        let bounds = InstanceBounds {
-                            cluster: self.map.bsp.cluster_at(o.into()),
-                            mins: o + Vec3::new(-64.0, -64.0, -32.0),
-                            maxs: o + Vec3::new(64.0, 64.0, 64.0),
-                        };
+                        let bounds = figure_bounds(&self.map, own.origin);
                         for i in std::iter::once(own.instance).chain(own.weapon_instance) {
                             self.instance_bounds[i] = bounds;
                         }
@@ -788,7 +835,7 @@ impl ApplicationHandler for App {
                         for i in self.items.hidden() {
                             instances[i] = false;
                         }
-                        place_shots(self.shots.as_ref(), &self.arsenal, shots::View::looking(self.camera.forward()), renderer, &mut instances);
+                        place_shots(&self.shots, &self.arsenal, shots::View::looking(self.camera.forward()), renderer, &mut instances);
                         place_particles(self.particles.as_ref(), shots::View::looking(self.camera.forward()), self.settings.overbright, renderer, &mut instances);
                         place_decals(self.decals.as_mut(), renderer, &mut instances);
                         renderer.set_visible(Some(&faces), Some(&instances));
@@ -805,7 +852,7 @@ impl ApplicationHandler for App {
                         for i in self.items.hidden() {
                             instances[i] = false;
                         }
-                        place_shots(self.shots.as_ref(), &self.arsenal, shots::View::looking(self.camera.forward()), renderer, &mut instances);
+                        place_shots(&self.shots, &self.arsenal, shots::View::looking(self.camera.forward()), renderer, &mut instances);
                         place_particles(self.particles.as_ref(), shots::View::looking(self.camera.forward()), self.settings.overbright, renderer, &mut instances);
                         place_decals(self.decals.as_mut(), renderer, &mut instances);
                         renderer.set_visible(None, Some(&instances));
@@ -1076,6 +1123,8 @@ fn main() -> Result<()> {
                 solid: None,
                 pain_until: 0.0,
                 box_changed: false,
+                body: Player::new(origin),
+                home: origin,
             });
         }
         // One copy of the model per colour, as the colours are baked
@@ -1133,20 +1182,22 @@ fn main() -> Result<()> {
     }
     // A pool of laser shots, last so that the copies above keep their
     // numbers; hidden until shots fly.
-    let shots = match load_model(&vfs, &shaders, shots::MODEL) {
-        Ok(parts) => {
-            let base: Vec<Vec<rexuiz_assets::bsp::Vertex>> = parts.iter().map(|p| p.vertices.clone()).collect();
-            let autosprite = parts.iter().map(|p| p.material.info.as_ref().is_some_and(|i| i.autosprite)).collect();
-            let first = models.iter().map(|m| m.instances.len()).sum::<usize>();
-            let instances = (0..shots::POOL).map(|_| Instance { origin: [0.0; 3], spins: false, parts: base.clone() }).collect();
-            models.push(PlacedModel { parts, instances });
-            Some(shots::Shots { base, autosprite, first, trace: laser_trace })
+    let mut shots = Vec::new();
+    for (kind, model, trace, scale) in
+        [(weapons::ImpactKind::Laser, shots::MODEL, laser_trace, 1.0), (weapons::ImpactKind::Rocket, shots::ROCKET_MODEL, 0.0, 2.0)]
+    {
+        match load_model(&vfs, &shaders, model) {
+            Ok(parts) => {
+                let base: Vec<Vec<rexuiz_assets::bsp::Vertex>> = parts.iter().map(|p| p.vertices.clone()).collect();
+                let autosprite = parts.iter().map(|p| p.material.info.as_ref().is_some_and(|i| i.autosprite)).collect();
+                let first = models.iter().map(|m| m.instances.len()).sum::<usize>();
+                let instances = (0..shots::POOL).map(|_| Instance { origin: [0.0; 3], spins: false, parts: base.clone() }).collect();
+                models.push(PlacedModel { parts, instances });
+                shots.push((kind, shots::Shots { base, autosprite, first, trace, scale }));
+            }
+            Err(e) => eprintln!("{model} will not be drawn: {e:#}"),
         }
-        Err(e) => {
-            eprintln!("laser shots will not be drawn: {e:#}");
-            None
-        }
-    };
+    }
     // One copy holding every impact particle, drawn with the particle font.
     let particles = match rexuiz_assets::image::load(&vfs, particles::FONT) {
         Some(mut image) => {
@@ -1164,7 +1215,14 @@ fn main() -> Result<()> {
                 });
             }
             let tiles = particles::font_tiles(layout.as_deref());
-            Some((particles::Particles::new(tiles), [first, first + 1], image, tiles))
+            let info = match vfs.read(particles::EFFECT_INFO) {
+                Some(text) => particles::EffectInfo::parse(&String::from_utf8_lossy(&text)),
+                None => {
+                    eprintln!("{} not found: no particle effects", particles::EFFECT_INFO);
+                    particles::EffectInfo::default()
+                }
+            };
+            Some((particles::Particles::new(info, tiles), [first, first + 1], image, tiles))
         }
         None => {
             eprintln!("impact effects will not be drawn: {} not found", particles::FONT);
@@ -1242,6 +1300,7 @@ fn main() -> Result<()> {
     let weapon_params = weapons::Params {
         laser_shot_tag: shot_tag(&vfs, "laser"),
         shotgun_shot_tag: shot_tag(&vfs, "shotgun"),
+        rocket_shot_tag: shot_tag(&vfs, "rocketlauncher"),
         ..weapons::Params::default()
     };
     let mut app = App {
@@ -1290,17 +1349,27 @@ fn main() -> Result<()> {
     Ok(())
 }
 
-/// The `shot` tag of `models/weapons/h_<weapon>.dpm` in its first pose
+/// The `shot` tag of `models/weapons/h_<model name>.dpm` in its first pose
 /// (`weapon_gettagindex` also tries `tag_shot`), or zero when the model or
 /// tag is missing, which fires from the eyes.
 fn shot_tag(vfs: &Vfs, weapon: &str) -> Vec3 {
-    let path = format!("models/weapons/h_{weapon}.dpm");
+    let name = rexuiz_assets::items::weapon_model_name(weapon).unwrap_or(weapon);
+    let path = format!("models/weapons/h_{name}.dpm");
     let Some(model) = vfs.read(&path).and_then(|d| rexuiz_assets::skeletal::SkeletalModel::parse(&d).ok()) else {
         return Vec3::ZERO;
     };
     let Some(bone) = model.bone("shot").or_else(|| model.bone("tag_shot")) else { return Vec3::ZERO };
     let m = model.bone_matrices(0, 0, 0.0)[bone];
     Vec3::new(m[3], m[7], m[11])
+}
+
+/// Culling bounds of a player model at `origin`, any pose or angle.
+fn figure_bounds(map: &Map, origin: Vec3) -> InstanceBounds {
+    InstanceBounds {
+        cluster: map.bsp.cluster_at(origin.into()),
+        mins: origin + Vec3::new(-64.0, -64.0, -32.0),
+        maxs: origin + Vec3::new(64.0, 64.0, 64.0),
+    }
 }
 
 /// The solid box of a standing player at `origin`, or of its corpse.
@@ -1351,24 +1420,25 @@ fn place_particles(
 /// Show one pooled copy per laser shot in flight, turned along its
 /// velocity, and hide the rest. Shots past the pool are not drawn.
 fn place_shots(
-    shots: Option<&shots::Shots>,
+    shots: &[(weapons::ImpactKind, shots::Shots)],
     arsenal: &weapons::Arsenal,
     view: shots::View,
     renderer: &mut Renderer,
     visible: &mut [bool],
 ) {
-    let Some(shots) = shots else { return };
-    let mut flying = arsenal.projectiles();
-    for i in shots.first..shots.first + shots::POOL {
-        let shown = match flying.next() {
-            Some((origin, velocity, start)) => {
-                renderer.update_instance(i, &shots.place(origin, velocity, start, view));
-                true
+    for (kind, shots) in shots {
+        let mut flying = arsenal.projectiles().filter(|f| f.kind == *kind);
+        for i in shots.first..shots.first + shots::POOL {
+            let shown = match flying.next() {
+                Some(f) => {
+                    renderer.update_instance(i, &shots.place(f.origin, f.velocity, f.start, view));
+                    true
+                }
+                None => false,
+            };
+            if let Some(v) = visible.get_mut(i) {
+                *v = shown;
             }
-            None => false,
-        };
-        if let Some(v) = visible.get_mut(i) {
-            *v = shown;
         }
     }
 }

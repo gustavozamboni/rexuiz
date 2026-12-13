@@ -27,6 +27,16 @@
 //!   front of the eyes (`g_shootforward`), moved right and down by the
 //!   `shot` tag of the weapon model, and fly towards the crosshair point.
 //!
+//! - `weapon_rocketlauncher` (`server/weapon/rocketlauncher.qc`,
+//!   `weapons.in`): a rocket at 850 units/s costing 5 rockets, refire 1 s,
+//!   that explodes on contact or after 30 s: 105 damage at the centre, 40
+//!   at the edge of 150 units, force 600. The primary fires once per press
+//!   (`rl_release`); held on, it steers the last rocket towards the
+//!   crosshair at up to 90°/s after 0.15 s (`guiderate`, `guidedelay`,
+//!   `guidegoal 512`). The secondary detonates the rockets in flight once
+//!   they are 0.2 s old (`detonatedelay`), as long as the last one fired is
+//!   still flying.
+//!
 //! Not ported: the other weapons (they can be carried and selected but
 //! do not fire), `g_shootfromeye` and `g_shootfromcenter` (modes only),
 //! recoil, pellets going through thin walls (`bullet_leave_solid`) and
@@ -50,12 +60,38 @@ pub struct Params {
     pub laser_lifetime: f32,
     pub shotgun_primary: Pellets,
     pub shotgun_secondary: Pellets,
-    /// The `shot` tag of `models/weapons/h_laser.dpm` and `h_shotgun.dpm`
+    /// The `shot` tag of `models/weapons/h_laser.dpm`, `h_shotgun.dpm` and
+    /// `h_rl.dpm`
     /// in model units (X forward, Y left, Z up). Zero means no tag: the
     /// shot leaves from the eyes along the view, as in `weapon_setup_shotdir`
     /// when the tag's X is not positive.
     pub laser_shot_tag: Vec3,
     pub shotgun_shot_tag: Vec3,
+    pub rocket_shot_tag: Vec3,
+    pub rocket: Rockets,
+}
+
+/// `g_balance_rocketlauncher_*`.
+#[derive(Debug, Clone, Copy)]
+pub struct Rockets {
+    pub splash: Splash,
+    pub refire: f32,
+    pub animtime: f32,
+    pub ammo: f32,
+    /// Units per second: launch speed, cruise speed and acceleration
+    /// towards it.
+    pub speed_start: f32,
+    pub speed: f32,
+    pub speed_accel: f32,
+    pub lifetime: f32,
+    /// Seconds before a remote detonation is allowed.
+    pub detonate_delay: f32,
+    /// Degrees per second, seconds to reach that rate, distance ahead to
+    /// aim at, and seconds before steering starts.
+    pub guide_rate: f32,
+    pub guide_rate_delay: f32,
+    pub guide_goal: f32,
+    pub guide_delay: f32,
 }
 
 /// An explosion: damage at the centre and at the edge of `radius`.
@@ -109,6 +145,22 @@ impl Default for Params {
             shotgun_secondary: Pellets { spread: 0.1, refire: 1.35, ..pellets },
             laser_shot_tag: Vec3::ZERO,
             shotgun_shot_tag: Vec3::ZERO,
+            rocket_shot_tag: Vec3::ZERO,
+            rocket: Rockets {
+                splash: Splash { damage: 105.0, edge_damage: 40.0, radius: 150.0, force: 600.0 },
+                refire: 1.0,
+                animtime: 0.3,
+                ammo: 5.0,
+                speed_start: 850.0,
+                speed: 850.0,
+                speed_accel: 0.0,
+                lifetime: 30.0,
+                detonate_delay: 0.2,
+                guide_rate: 90.0,
+                guide_rate_delay: 0.01,
+                guide_goal: 512.0,
+                guide_delay: 0.15,
+            },
         }
     }
 }
@@ -162,6 +214,19 @@ pub type WorldTrace<'a> = dyn Fn(Vec3, Vec3) -> (f32, Vec3) + 'a;
 pub enum ImpactKind {
     Laser,
     Pellet,
+    Rocket,
+}
+
+impl ImpactKind {
+    /// `effect_impact_read`: the `effectinfo.txt` effect, how far off the
+    /// wall it starts, and whether it moves away at `backoff * 1000`.
+    pub fn effect(self) -> (&'static str, f32, bool) {
+        match self {
+            ImpactKind::Laser => ("laser_impact", 6.0, true),
+            ImpactKind::Pellet => ("shotgun_impact", 2.0, true),
+            ImpactKind::Rocket => ("rocket_explode", 12.0, false),
+        }
+    }
 }
 
 /// Where a shot ended: the point, the direction back from what it hit,
@@ -184,7 +249,7 @@ pub struct Aim {
 
 /// Weapons this module can fire.
 fn fires(name: &str) -> bool {
-    matches!(name, "laser" | "shotgun")
+    matches!(name, "laser" | "shotgun" | "rocketlauncher")
 }
 
 /// Weapon slot keys (`i` in `WEAPON_REGISTER`): `1` laser, `2` shotgun,
@@ -205,12 +270,40 @@ pub fn slot(name: &str) -> u8 {
 }
 
 struct Projectile {
+    kind: ImpactKind,
     /// Where it was fired from, for drawing its trace.
     start: Vec3,
     origin: Vec3,
     velocity: Vec3,
     die_at: f32,
     splash: Splash,
+    /// Rockets: the last one fired (`lastrocket`), steered while the
+    /// primary is held.
+    last: bool,
+    /// Rockets: when steering may start (`pushltime`) and when a remote
+    /// detonation is allowed (`spawnshieldtime`).
+    guide_from: f32,
+    detonate_from: f32,
+    /// Rockets: asked to detonate (`rl_detonate_later`).
+    detonate: bool,
+}
+
+/// A rocket or laser shot in flight, for drawing.
+#[derive(Debug, Clone, Copy)]
+pub struct Flying {
+    pub kind: ImpactKind,
+    pub origin: Vec3,
+    pub velocity: Vec3,
+    /// Where it was fired from.
+    pub start: Vec3,
+}
+
+/// A rocket's path during one step, for its smoke trail.
+#[derive(Debug, Clone, Copy)]
+pub struct TrailStep {
+    pub from: Vec3,
+    pub to: Vec3,
+    pub velocity: Vec3,
 }
 
 /// The shooter's weapon state and the projectiles in flight.
@@ -235,12 +328,25 @@ pub struct Arsenal {
     seed: u32,
     /// Explosions not yet taken by [`Arsenal::take_impacts`].
     impacts: Vec<Impact>,
+    /// Rocket moves not yet taken by [`Arsenal::take_trails`].
+    trails: Vec<TrailStep>,
+    /// The rocket launcher's primary was released since its last shot.
+    rl_release: bool,
 }
 
-/// The ammunition a weapon fires, if any: `(shells per shot)`.
-fn shells_per_shot(name: &str) -> f32 {
-    if name == "shotgun" { 1.0 } else { 0.0 }
+/// The ammunition a weapon fires and how much a primary shot takes:
+/// indices into the ammunition array are [`crate::pickups::Ammo`].
+fn ammo_per_shot(name: &str, p: &Params) -> Option<(usize, f32)> {
+    use crate::pickups::Ammo;
+    match name {
+        "shotgun" => Some((Ammo::Shells as usize, p.shotgun_primary.ammo)),
+        "rocketlauncher" => Some((Ammo::Rockets as usize, p.rocket.ammo)),
+        _ => None,
+    }
 }
+
+const SHELLS: usize = crate::pickups::Ammo::Shells as usize;
+const ROCKETS: usize = crate::pickups::Ammo::Rockets as usize;
 
 impl Arsenal {
     pub fn new(weapon: &str, p: &Params) -> Self {
@@ -256,6 +362,8 @@ impl Arsenal {
             last_think: 0.0,
             projectiles: Vec::new(),
             impacts: Vec::new(),
+            trails: Vec::new(),
+            rl_release: true,
             seed: 0x6d2b_79f5,
         }
     }
@@ -266,10 +374,14 @@ impl Arsenal {
         std::mem::take(&mut self.impacts)
     }
 
-    /// Projectiles in flight, for drawing: origin, velocity and where it was
-    /// fired from, in units and units per second.
-    pub fn projectiles(&self) -> impl Iterator<Item = (Vec3, Vec3, Vec3)> + '_ {
-        self.projectiles.iter().map(|p| (p.origin, p.velocity, p.start))
+    /// Rocket moves since the last call, for their trails.
+    pub fn take_trails(&mut self) -> Vec<TrailStep> {
+        std::mem::take(&mut self.trails)
+    }
+
+    /// Projectiles in flight, for drawing.
+    pub fn projectiles(&self) -> impl Iterator<Item = Flying> + '_ {
+        self.projectiles.iter().map(|p| Flying { kind: p.kind, origin: p.origin, velocity: p.velocity, start: p.start })
     }
 
     /// Start switching to `name` (`weapon_switch`), unless already there.
@@ -335,7 +447,7 @@ impl Arsenal {
         primary: bool,
         secondary: bool,
         aim: Option<Aim>,
-        shells: &mut f32,
+        ammo: &mut [f32],
         p: &Params,
         gravity: f32,
         world: &WorldTrace,
@@ -351,11 +463,11 @@ impl Arsenal {
             }
         }
         if let Some(aim) = aim {
-            self.fire(primary, secondary, aim, shells, p, gravity, world, bodies, &mut hits);
+            self.fire(primary, secondary, aim, ammo, p, gravity, world, bodies, &mut hits);
         } else {
             self.burst = None;
         }
-        self.move_projectiles(dt, world, bodies, &mut hits);
+        self.move_projectiles(dt, aim, p, world, bodies, &mut hits);
         hits
     }
 
@@ -365,7 +477,7 @@ impl Arsenal {
         primary: bool,
         secondary: bool,
         aim: Aim,
-        shells: &mut f32,
+        ammo: &mut [f32],
         p: &Params,
         gravity: f32,
         world: &WorldTrace,
@@ -377,8 +489,8 @@ impl Arsenal {
             if self.time >= at {
                 self.burst = (left > 1).then_some((left - 1, at + p.shotgun_secondary.animtime));
                 self.ready_at = self.time + p.shotgun_secondary.animtime;
-                if *shells >= p.shotgun_secondary.ammo {
-                    *shells -= p.shotgun_secondary.ammo;
+                if ammo[SHELLS] >= p.shotgun_secondary.ammo {
+                    ammo[SHELLS] -= p.shotgun_secondary.ammo;
                     self.shotgun(aim, &p.shotgun_secondary, p, gravity, world, bodies, hits);
                 }
             }
@@ -387,9 +499,25 @@ impl Arsenal {
         if !fires(&self.current) {
             return;
         }
-        // Out of shells: `weapon_prepareattack` switches to the best
+        // The rocket launcher's secondary detonates without ammunition
+        // (`WEAPON_REQUEST_THINK`), and its primary fires once per press.
+        if self.current == "rocketlauncher" {
+            if secondary {
+                for r in self.projectiles.iter_mut().filter(|r| r.kind == ImpactKind::Rocket) {
+                    r.detonate = true;
+                }
+            }
+            if !primary {
+                self.rl_release = true;
+            }
+        }
+        // Out of ammunition: `weapon_prepareattack` switches to the best
         // weapon left, the laser.
-        if (primary || secondary) && *shells < shells_per_shot(&self.current) {
+        let uses_ammo = primary || (secondary && self.current == "shotgun");
+        if let Some((kind, needed)) = ammo_per_shot(&self.current, p)
+            && uses_ammo
+            && ammo[kind] < needed
+        {
             if self.prepare_check_only() {
                 self.switch_to("laser");
             }
@@ -402,11 +530,16 @@ impl Arsenal {
                     let (origin, dir) = shot_setup(aim, p.laser_shot_tag, p, world);
                     let velocity = newton_velocity(aim.velocity, dir * p.laser_speed);
                     self.projectiles.push(Projectile {
+                        kind: ImpactKind::Laser,
                         start: origin,
                         origin,
                         velocity,
                         die_at: self.time + p.laser_lifetime,
                         splash: p.laser,
+                        last: false,
+                        guide_from: 0.0,
+                        detonate_from: 0.0,
+                        detonate: false,
                     });
                 } else if secondary && self.switching.is_none() && self.time >= self.ready_at {
                     let previous = self.previous.clone();
@@ -416,13 +549,41 @@ impl Arsenal {
             "shotgun" => {
                 if primary && self.prepare_attack(p.shotgun_primary.refire) {
                     self.ready_at = self.time + p.shotgun_primary.animtime;
-                    *shells -= p.shotgun_primary.ammo;
+                    ammo[SHELLS] -= p.shotgun_primary.ammo;
                     self.shotgun(aim, &p.shotgun_primary, p, gravity, world, bodies, hits);
                 } else if secondary && self.prepare_attack(p.shotgun_secondary.refire) {
                     self.ready_at = self.time + p.shotgun_secondary.animtime;
-                    *shells -= p.shotgun_secondary.ammo;
+                    ammo[SHELLS] -= p.shotgun_secondary.ammo;
                     self.shotgun(aim, &p.shotgun_secondary, p, gravity, world, bodies, hits);
                     self.burst = Some((BURST_EXTRA, self.time + p.shotgun_secondary.animtime));
+                }
+            }
+            "rocketlauncher" => {
+                let r = &p.rocket;
+                if primary && self.rl_release && self.prepare_attack(r.refire) {
+                    self.ready_at = self.time + r.animtime;
+                    self.rl_release = false;
+                    ammo[ROCKETS] -= r.ammo;
+                    // `weapon_rocketlauncher_attack`: 3 units back so that
+                    // it hits a close wall at the right point.
+                    let (origin, dir) = shot_setup(aim, p.rocket_shot_tag, p, world);
+                    let origin = origin - aim.forward * 3.0;
+                    let velocity = newton_velocity(aim.velocity, dir * r.speed_start);
+                    for other in &mut self.projectiles {
+                        other.last = false;
+                    }
+                    self.projectiles.push(Projectile {
+                        kind: ImpactKind::Rocket,
+                        start: origin,
+                        origin,
+                        velocity,
+                        die_at: self.time + r.lifetime,
+                        splash: r.splash,
+                        last: true,
+                        guide_from: self.time + r.guide_delay,
+                        detonate_from: self.time + r.detonate_delay,
+                        detonate: false,
+                    });
                 }
             }
             _ => {}
@@ -470,34 +631,98 @@ impl Arsenal {
         }
     }
 
-    /// Fly the projectiles: explode on the first wall or other player.
-    fn move_projectiles(&mut self, dt: f32, world: &WorldTrace, bodies: &[Body], hits: &mut Vec<Hit>) {
+    /// Fly the projectiles: steer and detonate rockets
+    /// (`weapon_rocketlauncher_think`), then explode on the first wall or
+    /// other player, or at the end of a rocket's life.
+    fn move_projectiles(&mut self, dt: f32, aim: Option<Aim>, p: &Params, world: &WorldTrace, bodies: &[Body], hits: &mut Vec<Hit>) {
         let time = self.time;
+        let r = p.rocket;
+        let holding_launcher = self.current == "rocketlauncher";
+        // `self.lastrocket.lastrocket`: older rockets only detonate while
+        // the last one fired still flies.
+        let last_flying = self.projectiles.iter().any(|q| q.last);
+        // The shooter is the projectiles' owner: never touched.
+        let others: Vec<Body> = bodies.iter().copied().filter(|b| b.target != Target::Player).collect();
         let mut i = 0;
         while i < self.projectiles.len() {
             let pr = &mut self.projectiles[i];
+            let mut explode_at = None;
             if time >= pr.die_at {
-                self.projectiles.swap_remove(i);
-                continue;
+                if pr.kind != ImpactKind::Rocket {
+                    self.projectiles.swap_remove(i);
+                    continue;
+                }
+                explode_at = Some((pr.origin, None));
             }
-            let end = pr.origin + pr.velocity * dt;
-            let (fraction, wall) = world(pr.origin, end);
-            // The shooter is the projectile's owner: never touched.
-            let others: Vec<Body> = bodies.iter().copied().filter(|b| b.target != Target::Player).collect();
-            let direct = first_body(pr.origin, wall, &others);
-            if direct.is_some() || fraction < 1.0 {
-                let at = direct.map_or(wall, |(t, _)| pr.origin + (wall - pr.origin) * t);
-                let splash = pr.splash;
+            if pr.kind == ImpactKind::Rocket && explode_at.is_none() {
+                // Speed up towards the cruise speed.
+                let dir = pr.velocity.normalize_or_zero();
+                let missing = r.speed - pr.velocity.dot(dir);
+                if missing > 0.0 {
+                    pr.velocity += dir * (r.speed_accel * dt).min(missing);
+                }
+                if holding_launcher && let Some(aim) = aim {
+                    if pr.last && !self.rl_release && r.guide_rate > 0.0 && time > pr.guide_from {
+                        let f = if r.guide_rate_delay > 0.0 { ((time - pr.guide_from) / r.guide_rate_delay).clamp(0.0, 1.0) } else { 1.0 };
+                        let speed = pr.velocity.length();
+                        let (shot_origin, shot_dir) = shot_setup(aim, p.rocket_shot_tag, p, world);
+                        // Aim `guidegoal` units ahead of the rocket's
+                        // place along the line of sight.
+                        let goal = shot_origin + ((pr.origin - shot_origin).dot(shot_dir) + r.guide_goal) * shot_dir;
+                        let turn = (r.guide_rate * f * dt).min(180.0);
+                        let new_dir = steer_to(pr.velocity.normalize_or_zero(), (goal - pr.origin).normalize_or_zero(), turn);
+                        pr.velocity = new_dir * speed;
+                    }
+                    if pr.detonate && last_flying && time >= pr.detonate_from {
+                        explode_at = Some((pr.origin, None));
+                    }
+                }
+            }
+            if explode_at.is_none() {
+                let end = pr.origin + pr.velocity * dt;
+                let (fraction, wall) = world(pr.origin, end);
+                let direct = first_body(pr.origin, wall, &others);
+                if direct.is_some() || fraction < 1.0 {
+                    let at = direct.map_or(wall, |(t, _)| pr.origin + (wall - pr.origin) * t);
+                    explode_at = Some((at, direct.map(|(_, b)| b.target)));
+                } else {
+                    if pr.kind == ImpactKind::Rocket {
+                        self.trails.push(TrailStep { from: pr.origin, to: end, velocity: pr.velocity });
+                    }
+                    pr.origin = end;
+                }
+            }
+            if let Some((at, direct)) = explode_at {
+                let (splash, kind) = (pr.splash, pr.kind);
                 let backoff = -pr.velocity.normalize_or_zero();
+                if pr.kind == ImpactKind::Rocket {
+                    self.trails.push(TrailStep { from: pr.origin, to: at, velocity: pr.velocity });
+                }
                 self.projectiles.swap_remove(i);
-                self.impacts.push(Impact { at, backoff, kind: ImpactKind::Laser });
-                hits.extend(radius_damage(at, &splash, bodies, direct.map(|(_, b)| b.target)));
+                self.impacts.push(Impact { at, backoff, kind });
+                hits.extend(radius_damage(at, &splash, bodies, direct));
                 continue;
             }
-            pr.origin = end;
             i += 1;
         }
     }
+}
+
+/// `weapon_rocketlauncher_rocket_steerto`: turn `this` towards `goal` by at
+/// most `max_degrees`, in steps of at most 45°.
+fn steer_to(this: Vec3, goal: Vec3, max_degrees: f32) -> Vec3 {
+    let mut this = this;
+    let mut max = max_degrees.to_radians();
+    if this.dot(goal) > max.cos() {
+        return goal;
+    }
+    while max > 45f32.to_radians() {
+        this = steer_to(this, goal, 45.0);
+        max -= 45f32.to_radians();
+    }
+    let v = goal - this;
+    let steer = (v + v.dot(goal) * this).normalize_or_zero();
+    (steer * max.tan() + this).normalize_or_zero()
 }
 
 /// `weapon_setup_shotdir` with `g_shootfromeye 0` and `g_shootfromcenter
@@ -612,13 +837,122 @@ mod tests {
     }
 
     fn run(a: &mut Arsenal, seconds: f32, primary: bool, secondary: bool, shells: &mut f32, bodies: &[Body]) -> Vec<Hit> {
+        let mut ammo = [0.0; 5];
+        ammo[SHELLS] = *shells;
+        let hits = run_with(a, seconds, primary, secondary, &mut ammo, aim_x(), &open, bodies);
+        *shells = ammo[SHELLS];
+        hits
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn run_with(
+        a: &mut Arsenal,
+        seconds: f32,
+        primary: bool,
+        secondary: bool,
+        ammo: &mut [f32; 5],
+        aim: Aim,
+        world: &WorldTrace,
+        bodies: &[Body],
+    ) -> Vec<Hit> {
         let p = Params::default();
         let mut hits = Vec::new();
         let dt = 1.0 / 125.0;
         for _ in 0..(seconds / dt).round() as usize {
-            hits.extend(a.think(dt, primary, secondary, Some(aim_x()), shells, &p, 800.0, &open, bodies));
+            hits.extend(a.think(dt, primary, secondary, Some(aim), ammo, &p, 800.0, world, bodies));
         }
         hits
+    }
+
+    fn rockets(n: f32) -> [f32; 5] {
+        let mut ammo = [0.0; 5];
+        ammo[ROCKETS] = n;
+        ammo
+    }
+
+    #[test]
+    fn a_rocket_fires_once_per_press_and_explodes_on_a_player() {
+        let target = body(Target::Figure(1), Vec3::new(1000.0, 0.0, 24.0));
+        let mut a = Arsenal::new("rocketlauncher", &Params::default());
+        let mut ammo = rockets(20.0);
+        // Held 2 s: one rocket, 850 units/s, on the player within 1.2 s.
+        let hits = run_with(&mut a, 2.0, true, false, &mut ammo, aim_x(), &open, &[target]);
+        assert_eq!(ammo[ROCKETS], 15.0);
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].target, Target::Figure(1));
+        // A direct hit: the full 105.
+        assert!((hits[0].damage - 105.0).abs() < 1e-3, "{:?}", hits[0]);
+        let impacts = a.take_impacts();
+        assert_eq!(impacts.len(), 1);
+        assert_eq!(impacts[0].kind, ImpactKind::Rocket);
+        assert!(!a.take_trails().is_empty());
+        // Released, then pressed again: a second rocket.
+        run_with(&mut a, 0.1, false, false, &mut ammo, aim_x(), &open, &[]);
+        run_with(&mut a, 0.1, true, false, &mut ammo, aim_x(), &open, &[]);
+        assert_eq!(ammo[ROCKETS], 10.0);
+    }
+
+    #[test]
+    fn holding_the_primary_steers_the_rocket_to_the_crosshair() {
+        let mut a = Arsenal::new("rocketlauncher", &Params::default());
+        let mut ammo = rockets(5.0);
+        run_with(&mut a, 0.2, true, false, &mut ammo, aim_x(), &open, &[]);
+        // Look 90° to the left and keep holding: it turns at up to 90°/s.
+        let left = Aim { forward: Vec3::Y, ..aim_x() };
+        run_with(&mut a, 0.5, true, false, &mut ammo, left, &open, &[]);
+        let f = a.projectiles().next().unwrap();
+        let turned = f.velocity.normalize().angle_between(Vec3::X).to_degrees();
+        assert!(turned > 35.0 && turned < 46.0, "{turned}");
+        assert!((f.velocity.length() - 850.0).abs() < 0.1);
+        // Released: it flies straight on.
+        run_with(&mut a, 0.2, false, false, &mut ammo, left, &open, &[]);
+        let g = a.projectiles().next().unwrap();
+        assert!(g.velocity.normalize().angle_between(f.velocity.normalize()) < 1e-3);
+    }
+
+    #[test]
+    fn the_secondary_detonates_rockets_once_they_are_old_enough() {
+        let target = body(Target::Figure(0), Vec3::new(180.0, 100.0, 35.0));
+        let mut a = Arsenal::new("rocketlauncher", &Params::default());
+        let mut ammo = rockets(5.0);
+        run_with(&mut a, 0.1, true, false, &mut ammo, aim_x(), &open, &[]);
+        // Asked at 0.1 s, it waits until it is 0.2 s old: 170 units from
+        // where it left, 11 units ahead of the eyes (14 forward, 3 back).
+        let hits = run_with(&mut a, 0.2, false, true, &mut ammo, aim_x(), &open, &[target]);
+        assert_eq!(a.projectiles().count(), 0);
+        let impact = a.take_impacts()[0];
+        assert!((impact.at.x - 181.0).abs() < 1.0, "{:?}", impact.at);
+        // Splash on the player 100 units aside: less than the full damage.
+        let on_figure: Vec<_> = hits.iter().filter(|h| h.target == Target::Figure(0)).collect();
+        assert_eq!(on_figure.len(), 1);
+        assert!(on_figure[0].damage < 105.0 && on_figure[0].damage > 40.0, "{:?}", on_figure[0]);
+    }
+
+    #[test]
+    fn a_rocket_hits_the_wall_and_without_rockets_the_laser_comes_out() {
+        let wall = |s: Vec3, e: Vec3| {
+            if e.x <= 300.0 { (1.0, e) } else { let f = (300.0 - s.x) / (e.x - s.x); (f, s + (e - s) * f) }
+        };
+        let mut a = Arsenal::new("rocketlauncher", &Params::default());
+        let mut ammo = rockets(5.0);
+        run_with(&mut a, 0.5, true, false, &mut ammo, aim_x(), &wall, &[]);
+        let impacts = a.take_impacts();
+        assert_eq!(impacts.len(), 1);
+        assert!((impacts[0].at.x - 300.0).abs() < 1e-3);
+        // No rockets left: the next press switches to the laser.
+        run_with(&mut a, 0.1, false, false, &mut ammo, aim_x(), &open, &[]);
+        run_with(&mut a, 1.0, true, false, &mut ammo, aim_x(), &open, &[]);
+        assert_eq!(a.current, "laser");
+    }
+
+    #[test]
+    fn steering_turns_by_at_most_the_given_angle() {
+        let d = steer_to(Vec3::X, Vec3::Y, 30.0);
+        assert!((d.angle_between(Vec3::X).to_degrees() - 30.0).abs() < 1e-3);
+        let d = steer_to(Vec3::X, -Vec3::X + Vec3::Y * 0.01, 100.0);
+        // In 45° steps the game's formula lands near, not exactly on, 100°.
+        assert!((d.angle_between(Vec3::X).to_degrees() - 100.0).abs() < 1.0, "{d:?}");
+        assert_eq!(steer_to(Vec3::X, Vec3::X, 10.0), Vec3::X);
     }
 
     #[test]
@@ -701,8 +1035,9 @@ mod tests {
         let p = Params { laser_shot_tag: Vec3::new(34.6, -8.3, -12.7), ..Params::default() };
         let mut a = Arsenal::new("laser", &p);
         let mut shells = 0.0;
-        a.think(0.008, true, false, Some(aim_x()), &mut shells, &p, 800.0, &wall, &[]);
-        let (origin, velocity, start) = a.projectiles().next().unwrap();
+        let mut ammo = [shells; 5];
+        a.think(0.008, true, false, Some(aim_x()), &mut ammo, &p, 800.0, &wall, &[]);
+        let Flying { origin, velocity, start, .. } = a.projectiles().next().unwrap();
         // Fired 14 forward, 8.3 right (-Y looking along +X) and 12.7 down.
         assert!((start - Vec3::new(14.0, -8.3, 35.0 - 12.7)).length() < 1e-3, "{start:?}");
         // Aimed at the crosshair point on the wall, (1000, 0, 35).

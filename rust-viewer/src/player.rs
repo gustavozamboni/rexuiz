@@ -524,6 +524,22 @@ mod tests {
     }
 
     #[test]
+    fn a_pushed_player_slides_to_a_full_stop() {
+        // Players at spawn points are only simulated while moving: friction
+        // must bring them exactly to a stop on the ground.
+        let trace = world(0.0);
+        let mut player = Player::new(Vec3::new(0.0, 0.0, 24.1));
+        run(&mut player, Input::default(), 0.2, &trace);
+        player.velocity += Vec3::new(400.0, 0.0, 300.0);
+        player.on_ground = false;
+        run(&mut player, Input::default(), 3.0, &trace);
+        assert!(player.on_ground, "{player:?}");
+        // Gravity keeps a small downward speed on the ground.
+        assert_eq!(player.velocity.truncate(), glam::Vec2::ZERO, "{player:?}");
+        assert!(player.origin.x > 100.0, "{player:?}");
+    }
+
+    #[test]
     fn a_ladder_holds_the_player_and_looking_up_climbs() {
         let trace = world(0.0);
         let mut player = Player::new(Vec3::new(0.0, 0.0, 300.0));

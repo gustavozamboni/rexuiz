@@ -21,6 +21,8 @@ use rexuiz_assets::bsp::Vertex;
 
 /// Model of a laser shot.
 pub const MODEL: &str = "models/laser.mdl";
+/// Model of a rocket (`PROJECTILE_ROCKET`), drawn twice its size.
+pub const ROCKET_MODEL: &str = "models/rocket.md3";
 /// Shots drawn at once. The laser refires every 0.7 s and its shots fly at
 /// 9000 units/s, so a few are in the air at a time; more are not drawn.
 pub const POOL: usize = 16;
@@ -33,6 +35,8 @@ pub struct Shots {
     pub first: usize,
     /// Longest trace drawn behind a shot, in units; 0 draws the model as is.
     pub trace: f32,
+    /// The entity's `scale`: 2 for rockets (`client/projectile.qc`).
+    pub scale: f32,
 }
 
 /// Default of `--laser-trace`, in units.
@@ -76,6 +80,7 @@ impl Shots {
                         if local.x < 0.0 {
                             local.x *= stretch;
                         }
+                        local *= self.scale;
                         (v, local)
                     })
                     .map(|(v, local)| Vertex {
@@ -146,7 +151,7 @@ mod tests {
     #[test]
     fn placed_vertices_are_moved_and_full_bright() {
         let v = Vertex { position: [10.0, 0.0, 0.0], texcoord: [0.5, 0.5], lightmap_coord: [0.0; 2], normal: [1.0, 0.0, 0.0], color: [0; 4] };
-        let shots = Shots { base: vec![vec![v]], autosprite: vec![false], first: 0, trace: TRACE };
+        let shots = Shots { base: vec![vec![v]], autosprite: vec![false], first: 0, trace: TRACE, scale: 1.0 };
         let placed = shots.place(Vec3::new(100.0, 0.0, 50.0), Vec3::Y * 9000.0, Vec3::new(100.0, 0.0, 50.0), View::looking(Vec3::X));
         let p = placed[0][0];
         assert!(close(Vec3::from(p.position), Vec3::new(100.0, 10.0, 50.0)));
@@ -160,7 +165,7 @@ mod tests {
         // The laser core: a square of half-width 8.7 in the model's XZ plane.
         let corner = |x: f32, z: f32| Vertex { position: [x, 0.0, z], ..Default::default() };
         let quad = vec![corner(8.7, 8.7), corner(-8.7, 8.7), corner(-8.7, -8.7), corner(8.7, -8.7)];
-        let shots = Shots { base: vec![quad], autosprite: vec![true], first: 0, trace: TRACE };
+        let shots = Shots { base: vec![quad], autosprite: vec![true], first: 0, trace: TRACE, scale: 1.0 };
         let view = View::looking(Vec3::new(0.0, 1.0, 0.0));
         let origin = Vec3::new(10.0, 20.0, 30.0);
         for velocity in [Vec3::Y, Vec3::X, Vec3::new(1.0, 2.0, 3.0)] {
@@ -193,7 +198,7 @@ mod tests {
     fn the_trail_stretches_back_to_the_gun_up_to_the_trace_length() {
         // The laser trail: from 2.5 in front to 30 behind the origin.
         let at = |x: f32| Vertex { position: [x, 0.0, 3.0], ..Default::default() };
-        let mut shots = Shots { base: vec![vec![at(2.5), at(-30.0)]], autosprite: vec![false], first: 0, trace: TRACE };
+        let mut shots = Shots { base: vec![vec![at(2.5), at(-30.0)]], autosprite: vec![false], first: 0, trace: TRACE, scale: 1.0 };
         let tail_x = |shots: &Shots, travelled: f32| {
             let placed = shots.place(Vec3::new(travelled, 0.0, 0.0), Vec3::X * 9000.0, Vec3::ZERO, View::looking(Vec3::Y));
             (placed[0][0].position[0], placed[0][1].position[0])

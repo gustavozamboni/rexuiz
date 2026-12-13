@@ -105,8 +105,8 @@ décomptent seulement) et `item_bullets` (modèle `.mdl`).
 Tir (`weapons.rs`, d’après `server/weapon/laser.qc` et `shotgun.qc`) : clic
 gauche pour tirer, clic droit pour le tir secondaire (rafale de 3 au fusil
 à pompe, retour à l’arme précédente au laser), touches 1 à 9 (rangée du
-haut) et molette pour changer d’arme. Seuls le laser et le fusil à pompe
-tirent. Comme dans `weapon_setup_shotdir`, le tir part 14 unités devant
+haut) et molette pour changer d’arme. Seuls le laser, le fusil à pompe et
+le lance-roquettes tirent. Comme dans `weapon_setup_shotdir`, le tir part 14 unités devant
 les yeux, décalé à droite et vers le bas par le tag `shot` de
 `models/weapons/h_<arme>.dpm`, et vise le point sous le réticule. Les
 projectiles du laser sont dessinés avec `models/laser.mdl` (un MD3 malgré
@@ -116,9 +116,21 @@ affichés à la fois). Ajout de la visionneuse : la traînée du modèle
 s’allonge vers l’arme pour montrer la trajectoire, jusqu’à 400 unités ;
 `--laser-trace N` change cette longueur et `--laser-trace 0` garde l’aspect
 du jeu.
-À l’impact, `particles.rs` reprend l’effet `laser_impact` de
-`effectinfo.txt` avec les règles de `cl_particles.c` : éclat rouge, 128
-étincelles et 4 fumées, en mode additif avec `particles/particlefont.tga`.
+Le lance-roquettes (touche 9, à ramasser sur la carte ; `weapon/rocketlauncher.qc`,
+valeurs de `weapons.in`) tire une roquette à 850 unités/s pour 5
+roquettes, une fois par appui. Tant que le clic gauche reste appuyé, la
+dernière roquette tourne vers le réticule (90°/s au plus, après 0,15 s).
+Le clic droit fait exploser en vol les roquettes âgées d’au moins 0,2 s,
+tant que la dernière tirée vole encore. Explosion : 105 de dégâts au
+centre, 40 au bord d’un rayon de 150, force 600. La roquette est dessinée
+avec `models/rocket.md3` à deux fois sa taille, et laisse la traînée
+`TR_ROCKET`.
+
+Les effets viennent du fichier `effectinfo.txt` du jeu, lu par
+`particles.rs` avec les règles de `cl_particles.c` (compteurs par bloc,
+traînées espacées par `trailspacing`, blocs `underwater` et
+`notunderwater`) et dessinés avec `particles/particlefont.tga`. Un
+impact de laser produit `laser_impact`, une roquette `rocket_explode`.
 Chaque plomb du fusil qui touche un mur produit `shotgun_impact` :
 poussière sombre mélangée par alpha qui tourne sur elle-même, et
 étincelles qui retombent. Ses `count 0.2` et `count 0.5` s’additionnent
@@ -134,9 +146,11 @@ et `surfaceparm nomarks`.
 Touché, un joueur posé sur un point d’apparition joue `pain1` ou `pain2`
 pendant 0,5 s (`pain_finished`) ; tué, `die1` ou `die2` au hasard, et sa
 boîte descend à 5 unités de haut pour qu’on puisse marcher sur le corps.
-Il réapparaît après `g_respawn_delay` (2 s). Pas encore repris : le recul
-sous les coups (les joueurs restent immobiles) et le corps qui reste au
-sol après la réapparition.
+Il réapparaît après `g_respawn_delay` (2 s) à son point de départ. Les
+tirs le poussent comme vous (`damageforcescale 2`) : il suit alors la
+même physique que le joueur, sans commandes, jusqu’à s’arrêter. Pas
+encore repris : le corps qui reste au sol après la réapparition, le choix
+d’un autre point d’apparition, et les dégâts de chute de ces joueurs.
 
 Pas encore repris : les doubles sauts et sauts muraux et l’esquive
 (désactivés par défaut, `g_walljump 0`, `g_dodging 0`), le contrôle aérien
