@@ -165,6 +165,9 @@ pub struct Renderer {
     camera_group: wgpu::BindGroup,
     pipelines: Vec<(Pass, wgpu::RenderPipeline)>,
     vertex_buffer: wgpu::Buffer,
+    /// Vertices of each moving brush model: first vertex and the model's
+    /// vertices as stored in the map, to transform when it moves.
+    movers: Vec<(u32, Vec<GpuVertex>)>,
     index_buffer: wgpu::Buffer,
     materials: Vec<GpuMaterial>,
     lightmaps: Vec<wgpu::BindGroup>,
@@ -214,6 +217,7 @@ impl Renderer {
         models: &[PlacedModel],
         vsync: bool,
         quality: Quality,
+        mover_models: &[usize],
     ) -> anyhow::Result<Self> {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle().with_env());
         let surface = instance.create_surface(window.clone())?;
@@ -507,10 +511,29 @@ impl Renderer {
             }
             first_instance += model.instances.len() as u32;
         }
+        // World vertices are built face by face and a brush model's faces
+        // are consecutive, so each model owns one range of vertices.
+        let movers = mover_models
+            .iter()
+            .map(|&model| {
+                let faces = map.bsp.models.get(model).map_or(0..0, |m| {
+                    let first = m.first_face.max(0) as usize;
+                    first..first + m.face_count.max(0) as usize
+                });
+                let used = faces
+                    .filter_map(|f| map.world.face_ranges.get(f))
+                    .flat_map(|r| &map.world.indices[r.start as usize..r.end as usize]);
+                let (lo, hi) = used.fold((u32::MAX, 0), |(lo, hi), &i| (lo.min(i), hi.max(i + 1)));
+                if lo >= hi {
+                    return (0, Vec::new());
+                }
+                (lo, vertices[lo as usize..hi as usize].to_vec())
+            })
+            .collect();
         let vertex_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("vertices"),
             contents: bytemuck::cast_slice(&vertices),
-            usage: wgpu::BufferUsages::VERTEX,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
         });
         // Uploaded once. Culling only chooses which ranges to draw, so
         // nothing is sent to the GPU when the view changes.
@@ -659,6 +682,7 @@ impl Renderer {
             camera_group,
             pipelines,
             vertex_buffer,
+            movers,
             index_buffer,
             materials,
             lightmaps,
@@ -740,6 +764,21 @@ impl Renderer {
                 texture_binding_view_dimension: None,
             })
             .create_view(&Default::default())
+    }
+
+    /// Place moving brush model `index` (in `mover_models` order) at
+    /// `origin + rotation * stored position`.
+    pub fn move_model(&mut self, index: usize, origin: glam::Vec3, rotation: glam::Mat3) {
+        let Some((first, base)) = self.movers.get(index) else { return };
+        if base.is_empty() {
+            return;
+        }
+        let moved: Vec<GpuVertex> = base
+            .iter()
+            .map(|v| GpuVertex { position: (origin + rotation * glam::Vec3::from(v.position)).into(), ..*v })
+            .collect();
+        let offset = u64::from(*first) * std::mem::size_of::<GpuVertex>() as u64;
+        self.queue.write_buffer(&self.vertex_buffer, offset, bytemuck::cast_slice(&moved));
     }
 
     pub fn resize(&mut self, width: u32, height: u32) {

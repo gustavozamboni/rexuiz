@@ -40,14 +40,22 @@ repris : la nage (eau, lave et slime ralentissent, Espace remonte, la vue
 oriente la nage, sortie de l’eau sur un rebord), les téléporteurs
 (`trigger_teleport`, vitesse conservée, 0,1 s sans contrôle) et les jump
 pads (`trigger_push`, formule de `trigger_push_calculate_velocity` gardée
-telle quelle). Les `func_wall` bloquent comme le monde. Pas encore repris :
-les échelles, les doubles sauts et sauts muraux, l’esquive, le contrôle
-aérien CPMA, les portes et plateformes mobiles (traversables pour l’instant),
-les dégâts de la lave et du slime, les équipes des déclencheurs.
+telle quelle). Les `func_wall` bloquent comme le monde. Les éléments mobiles
+suivent `func.qc` (`movers.rs`) : portes coulissantes et pivotantes
+(`func_door`, `func_door_rotating`, ouvertes à l’approche, liées quand elles
+se touchent), ascenseurs (`func_plat`), boutons (`func_button`),
+`func_rotating`, `func_bobbing`, et `trigger_multiple`/`trigger_once` qui
+activent leurs cibles. Ils portent et poussent le joueur ; une porte
+bloquée repart en sens inverse. Le titre de la fenêtre indique le mode
+(« walking » ou « flying »). Pas encore repris : les échelles, les doubles
+sauts et sauts muraux, l’esquive, le contrôle aérien CPMA, les dégâts (lave,
+slime, portes écrasantes), les boutons et portes à tirer, les clés,
+`func_train`, les portes secrètes et les équipes des déclencheurs.
 `cargo test -p rexuiz-viewer -- --ignored` (données du jeu installées
 nécessaires) fait marcher et sauter un joueur depuis chaque point
 d’apparition de `accident`, essaie chaque téléporteur d’`accident` et chaque
-jump pad de `silvercity`, et fait nager un joueur dans `slimepit`.
+jump pad de `silvercity`, fait nager un joueur dans `slimepit`, et vérifie ascenseurs, portes,
+boutons et déclencheurs sur plusieurs cartes.
 
 Limites : les modèles restent sur leur première image, et il n’y
 a ni ZYM/DPM, ni `rgbGen`/`deformVertexes`, ni ciel en couches de nuages,

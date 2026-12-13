@@ -32,6 +32,7 @@
 //! `--camera` or `--benchmark` it starts flying. O cycles the overbright
 //! factor, L shows the lighting alone, V turns visibility culling off and on.
 
+mod movers;
 mod player;
 mod render;
 mod triggers;
@@ -189,6 +190,9 @@ struct App {
     player: Option<Player>,
     physics: player::Params,
     triggers: triggers::Triggers,
+    movers: movers::Movers,
+    /// Last transform sent to the renderer for each mover.
+    mover_placed: Vec<Option<(Vec3, glam::Mat3)>>,
     keys: Keys,
     settings: Settings,
     captured: bool,
@@ -266,15 +270,19 @@ impl App {
     fn update(&mut self, dt: f32) {
         let k = &self.keys;
         let axis = |pos: bool, neg: bool| f32::from(u8::from(pos)) - f32::from(u8::from(neg));
+        let steps = (dt / MAX_STEP).ceil().max(1.0);
+        if self.player.is_none() {
+            for _ in 0..steps as u32 {
+                self.movers.update(dt / steps, None, &self.map.collision);
+            }
+        }
         if let Some(player) = &mut self.player {
             let collision = &self.map.collision;
-            let trace = |s: Vec3, e: Vec3, mins: Vec3, maxs: Vec3| {
-                collision.trace(s.into(), e.into(), mins.into(), maxs.into(), CONTENTS_SOLID | CONTENTS_PLAYERCLIP)
-            };
             let contents = |p: Vec3| collision.point_contents(p.into());
-            let env = player::Env { trace: &trace, contents: &contents };
-            let steps = (dt / MAX_STEP).ceil().max(1.0);
             for _ in 0..steps as u32 {
+                let movers = &self.movers;
+                let trace = |s: Vec3, e: Vec3, mins: Vec3, maxs: Vec3| movers.trace(collision, s, e, mins, maxs);
+                let env = player::Env { trace: &trace, contents: &contents };
                 let input = player::Input {
                     forward: if k.forward { FORWARD_SPEED } else { 0.0 } - if k.back { BACK_SPEED } else { 0.0 },
                     side: SIDE_SPEED * axis(k.right, k.left),
@@ -284,6 +292,7 @@ impl App {
                     crouch: k.down,
                 };
                 player.frame(&input, dt / steps, &self.physics, &env);
+                self.movers.update(dt / steps, Some(player), collision);
                 if let Some(triggers::Event::Teleported { yaw, pitch }) = self.triggers.touch(player, self.physics.gravity) {
                     self.camera.yaw = yaw;
                     self.camera.pitch = pitch;
@@ -314,7 +323,8 @@ impl ApplicationHandler for App {
                 return;
             }
         };
-        match Renderer::new(window.clone(), &self.map, &self.models, self.vsync, self.quality) {
+        let mover_models: Vec<usize> = self.movers.movers.iter().map(|m| m.model).collect();
+        match Renderer::new(window.clone(), &self.map, &self.models, self.vsync, self.quality, &mover_models) {
             Ok(renderer) => {
                 println!("GPU: {}, {} draw calls per frame", renderer.adapter_name, renderer.draw_count());
                 self.renderer = Some(renderer);
@@ -371,6 +381,13 @@ impl ApplicationHandler for App {
                     self.update(dt);
                 }
                 if let Some(renderer) = &mut self.renderer {
+                    for (i, mover) in self.movers.movers.iter().enumerate() {
+                        let placed = Some(mover.transform());
+                        if self.mover_placed[i] != placed {
+                            renderer.move_model(i, placed.unwrap().0, placed.unwrap().1);
+                            self.mover_placed[i] = placed;
+                        }
+                    }
                     let aspect = renderer.aspect();
                     let view_proj = self.camera.view_proj(aspect);
                     // Cluster visibility and the view frustum change with every
@@ -403,9 +420,9 @@ impl ApplicationHandler for App {
                 if elapsed.as_secs_f32() >= 1.0 {
                     let fps = *frames as f32 / elapsed.as_secs_f32();
                     let (triangles, draws) = self.renderer.as_ref().map_or((0, 0), |r| (r.visible_triangles, r.draw_calls()));
-                    let speed = self
-                        .player
-                        .map_or(String::new(), |p| format!(" - speed {:.0}", p.velocity.truncate().length()));
+                    let speed = self.player.map_or(" - flying (F to walk)".to_string(), |p| {
+                        format!(" - walking, speed {:.0}", p.velocity.truncate().length())
+                    });
                     if let Some(window) = &self.window {
                         window.set_title(&format!(
                             "Rexuiz viewer - {} - {fps:.0} FPS - {triangles} triangles - {draws} draws{speed}",
@@ -565,7 +582,13 @@ fn main() -> Result<()> {
         }
     };
     let triggers = triggers::Triggers::new(&map);
-    println!("collision: {} hulls, {} teleporters and jump pads", map.collision.hull_count(), triggers.len());
+    let movers = movers::Movers::new(&map);
+    println!(
+        "collision: {} hulls, {} teleporters and jump pads, {} moving brush entities",
+        map.collision.hull_count(),
+        triggers.len(),
+        movers.movers.len()
+    );
     let mut app = App {
         map,
         quality,
@@ -581,6 +604,8 @@ fn main() -> Result<()> {
         player,
         physics: player::Params::default(),
         triggers,
+        mover_placed: vec![None; movers.movers.len()],
+        movers,
         keys: Keys::default(),
         settings: Settings { overbright: 2.0, lighting_only: false },
         captured: false,
