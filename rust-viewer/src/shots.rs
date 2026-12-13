@@ -30,6 +30,9 @@ pub const ELECTRO_BEAM_MODEL: &str = "models/elaser.mdl";
 /// Model of the electro's ball (`PROJECTILE_ELECTRO`), an MD3 despite its
 /// extension.
 pub const ELECTRO_BALL_MODEL: &str = "models/ebomb.mdl";
+/// Model of a crylink projectile (`PROJECTILE_CRYLINK`), an MD3 despite
+/// its extension.
+pub const CRYLINK_MODEL: &str = "models/plasmatrail.mdl";
 /// Shots drawn at once. The laser refires every 0.7 s and its shots fly at
 /// 9000 units/s, so a few are in the air at a time; more are not drawn.
 pub const POOL: usize = 16;

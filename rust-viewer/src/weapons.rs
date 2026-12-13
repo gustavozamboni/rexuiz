@@ -78,6 +78,23 @@
 //!   explodes as a ball. `comboradius 0` for the beam and the combo: no
 //!   other search for balls around an explosion.
 //!
+//! - `weapon_crylink` (`server/weapon/crylink.qc`): linked projectiles at
+//!   7000 units/s (`MOVETYPE_BOUNCEMISSILE`: no gravity, mirrored off
+//!   walls). The primary (refire 0.4 s, 3 cells) fires 5 in a star: one
+//!   along the aim and 4 spread diagonally by 0.03 (yaws 315°, 45°, 135°,
+//!   225° of `makevectors`, on the view's right and up axes). Each
+//!   bounces once: on the first wall it splashes at half strength
+//!   (`bouncedamagefactor 0.5`) and goes on, able to hit its own shooter
+//!   from then (`self.owner = world`); on a player or a second wall it
+//!   explodes: 18 damage, 1 at the edge of 80 units, force -55 (a pull).
+//!   The secondary (refire 0.5 s, 4 cells) fires 7 in a horizontal line
+//!   spread by 0.08, which turn parallel to the aim after 0.3 s
+//!   (`spread_time`) and explode on the first wall or player: 18 damage
+//!   over 3 units, force -55. Crylink projectiles vanish without
+//!   exploding at the end of their life: 5 s, or 2 s for the line's
+//!   outer ones. `link_explode 0`: one hitting a player does not set off
+//!   the others.
+//!
 //! Bullets never go through walls or players with the default cvars:
 //! `bullet_leave_solid` lets one through only when it could go deeper than
 //! `g_ballistics_mindistance` (16 units), and the uzi's bullets reach 13.1
@@ -135,6 +152,33 @@ pub struct Params {
     pub electro_balls: Grenades,
     /// `g_balance_electro_combo_*`.
     pub electro_combo: Splash,
+    /// The `shot` tag of `models/weapons/h_crylink.dpm`.
+    pub crylink_shot_tag: Vec3,
+    /// `g_balance_crylink_primary_*` and `_secondary_*`.
+    pub crylink_primary: Crylink,
+    pub crylink_secondary: Crylink,
+}
+
+/// One crylink shot: `shots` linked projectiles.
+#[derive(Debug, Clone, Copy)]
+pub struct Crylink {
+    pub splash: Splash,
+    pub speed: f32,
+    pub spread: f32,
+    /// Seconds after which the projectiles fly parallel to the aim, if
+    /// they have not bounced; 0 never.
+    pub spread_time: f32,
+    pub shots: u32,
+    /// Walls touched before exploding on the next one.
+    pub bounces: u32,
+    /// Share of the splash on each bounce (`bouncedamagefactor`).
+    pub bounce_damage_factor: f32,
+    /// Life of the middle projectile and of the others.
+    pub middle_lifetime: f32,
+    pub other_lifetime: f32,
+    pub refire: f32,
+    pub animtime: f32,
+    pub ammo: f32,
 }
 
 /// A projectile flying straight and exploding on any contact, such as the
@@ -338,6 +382,35 @@ impl Default for Params {
                 spread: 0.05,
             },
             electro_combo: Splash { damage: 80.0, edge_damage: 0.0, radius: 250.0, force: 200.0 },
+            crylink_shot_tag: Vec3::ZERO,
+            crylink_primary: Crylink {
+                splash: Splash { damage: 18.0, edge_damage: 1.0, radius: 80.0, force: -55.0 },
+                speed: 7000.0,
+                spread: 0.03,
+                spread_time: 0.0,
+                shots: 5,
+                bounces: 1,
+                bounce_damage_factor: 0.5,
+                middle_lifetime: 5.0,
+                other_lifetime: 5.0,
+                refire: 0.4,
+                animtime: 0.3,
+                ammo: 3.0,
+            },
+            crylink_secondary: Crylink {
+                splash: Splash { damage: 18.0, edge_damage: 0.0, radius: 3.0, force: -55.0 },
+                speed: 7000.0,
+                spread: 0.08,
+                spread_time: 0.3,
+                shots: 7,
+                bounces: 0,
+                bounce_damage_factor: 0.5,
+                middle_lifetime: 5.0,
+                other_lifetime: 2.0,
+                refire: 0.5,
+                animtime: 0.3,
+                ammo: 4.0,
+            },
         }
     }
 }
@@ -402,6 +475,10 @@ pub enum ImpactKind {
     /// A ball set off by a beam or another combo
     /// (`EFFECT_IMPACT_PLASMA_COMBO`).
     PlasmaCombo,
+    /// The crylink's secondary (`EFFECT_IMPACT_CRYLINK`).
+    Crylink,
+    /// The crylink's primary and its bounces (`EFFECT_IMPACT_CRYLINK_BIG`).
+    CrylinkBig,
 }
 
 impl ImpactKind {
@@ -417,6 +494,8 @@ impl ImpactKind {
             ImpactKind::Plasma => ("electro_impact", 6.0, false),
             ImpactKind::PlasmaBall => ("electro_ballexplode", 6.0, false),
             ImpactKind::PlasmaCombo => ("electro_combo", 6.0, false),
+            ImpactKind::Crylink => ("crylink_impact", 2.0, false),
+            ImpactKind::CrylinkBig => ("crylink_impactbig", 2.0, false),
         }
     }
 
@@ -426,6 +505,7 @@ impl ImpactKind {
             ImpactKind::Rocket => Some("TR_ROCKET"),
             ImpactKind::Grenade => Some("TR_KNIGHTSPIKE"),
             ImpactKind::Plasma | ImpactKind::PlasmaBall | ImpactKind::PlasmaCombo => Some("TR_NEXUIZPLASMA"),
+            ImpactKind::Crylink | ImpactKind::CrylinkBig => Some("TR_CRYLINKPLASMA"),
             ImpactKind::Laser | ImpactKind::Pellet | ImpactKind::Bullet => None,
         }
     }
@@ -451,7 +531,7 @@ pub struct Aim {
 
 /// Weapons this module can fire.
 fn fires(name: &str) -> bool {
-    matches!(name, "laser" | "shotgun" | "uzi" | "grenadelauncher" | "electro" | "rocketlauncher")
+    matches!(name, "laser" | "shotgun" | "uzi" | "grenadelauncher" | "electro" | "crylink" | "rocketlauncher")
 }
 
 /// Weapon slot keys (`i` in `WEAPON_REGISTER`): `1` laser, `2` shotgun,
@@ -499,6 +579,17 @@ struct Projectile {
     gravity: bool,
     bounce: bool,
     on_ground: bool,
+    /// Crylink: mirrored off walls without gravity
+    /// (`MOVETYPE_BOUNCEMISSILE`), `wall_bounces` times before exploding
+    /// on the next wall, splashing at `bounce_splash` times its strength
+    /// on each bounce; after one it can hit its shooter.
+    reflect: bool,
+    wall_bounces: u32,
+    bounce_splash: f32,
+    hits_owner: bool,
+    /// Crylink: when its velocity becomes the second value, unless it
+    /// bounced first (`weapon_crylink_velocity_change`).
+    straighten: Option<(f32, Vec3)>,
     /// The direction it last moved in and when it was fired, for drawing.
     heading: Vec3,
     born: f32,
@@ -524,6 +615,11 @@ impl Projectile {
             gravity: false,
             bounce: false,
             on_ground: false,
+            reflect: false,
+            wall_bounces: 0,
+            bounce_splash: 0.0,
+            hits_owner: false,
+            straighten: None,
             heading: velocity,
             born: 0.0,
         }
@@ -601,6 +697,7 @@ fn ammo_per_shot(name: &str, p: &Params, secondary: bool) -> Option<(usize, f32)
     use crate::pickups::Ammo;
     match name {
         "electro" => Some((Ammo::Cells as usize, if secondary { p.electro_balls.ammo } else { p.electro_beam.ammo })),
+        "crylink" => Some((Ammo::Cells as usize, if secondary { p.crylink_secondary.ammo } else { p.crylink_primary.ammo })),
         "shotgun" => Some((Ammo::Shells as usize, p.shotgun_primary.ammo)),
         "uzi" => Some((Ammo::Nails as usize, p.uzi_first.ammo)),
         "rocketlauncher" => Some((Ammo::Rockets as usize, p.rocket.ammo)),
@@ -823,7 +920,7 @@ impl Arsenal {
         }
         // Out of ammunition: `weapon_prepareattack` switches to the best
         // weapon left, the laser.
-        let uses_ammo = primary || (secondary && matches!(self.current.as_str(), "shotgun" | "uzi" | "grenadelauncher" | "electro"));
+        let uses_ammo = primary || (secondary && matches!(self.current.as_str(), "shotgun" | "uzi" | "grenadelauncher" | "electro" | "crylink"));
         if let Some((kind, needed)) = ammo_per_shot(&self.current, p, !primary)
             && uses_ammo
             && ammo[kind] < needed
@@ -948,6 +1045,33 @@ impl Arsenal {
                     });
                 }
             }
+            "crylink" => {
+                let c = if primary { &p.crylink_primary } else { &p.crylink_secondary };
+                if (primary || secondary) && self.prepare_attack(c.refire) {
+                    self.ready_at = self.time + c.animtime;
+                    ammo[CELLS] -= c.ammo;
+                    let (origin, dir) = shot_setup(aim, p.crylink_shot_tag, p, world);
+                    let right = aim.forward.cross(Vec3::Z).try_normalize().unwrap_or(Vec3::NEG_Y);
+                    let up = right.cross(aim.forward);
+                    let kind = if primary { ImpactKind::CrylinkBig } else { ImpactKind::Crylink };
+                    for n in 0..c.shots {
+                        let offset = if primary { crylink_star(n, c.shots) } else { crylink_line(n, c.shots) };
+                        let spread = right * offset.x + up * offset.y;
+                        let velocity = newton_velocity(aim.velocity, (dir + spread * c.spread) * c.speed);
+                        // The middle one lives longer (`counter == (shots - 1) / 2`
+                        // with QuakeC's float division; the star's middle is the first).
+                        let middle = if primary { n == 0 } else { n as f32 == (c.shots as f32 - 1.0) / 2.0 };
+                        let life = if middle { c.middle_lifetime } else { c.other_lifetime };
+                        self.projectiles.push(Projectile {
+                            reflect: c.bounce_damage_factor != 0.0,
+                            wall_bounces: c.bounces,
+                            bounce_splash: c.bounce_damage_factor,
+                            straighten: (c.spread_time > 0.0).then_some((self.time + c.spread_time, dir * c.speed)),
+                            ..Projectile::new(kind, origin, velocity, self.time + life, c.splash)
+                        });
+                    }
+                }
+            }
             _ => {}
         }
     }
@@ -1032,8 +1156,9 @@ impl Arsenal {
             let pr = &mut self.projectiles[i];
             let mut explode_at = None;
             if time >= pr.die_at {
-                // Laser shots vanish; rockets and grenades explode.
-                if pr.kind == ImpactKind::Laser {
+                // Laser and crylink shots vanish (`stdproc_remove`);
+                // the others explode.
+                if matches!(pr.kind, ImpactKind::Laser | ImpactKind::Crylink | ImpactKind::CrylinkBig) {
                     self.projectiles.swap_remove(i);
                     continue;
                 }
@@ -1041,6 +1166,12 @@ impl Arsenal {
             }
             if pr.shot_down_at.is_some_and(|at| time > at) {
                 explode_at = Some((pr.origin, None));
+            }
+            if let Some((at, velocity)) = pr.straighten
+                && time >= at
+            {
+                pr.velocity = velocity;
+                pr.straighten = None;
             }
             if pr.kind == ImpactKind::Rocket && explode_at.is_none() {
                 // Speed up towards the cruise speed.
@@ -1066,14 +1197,16 @@ impl Arsenal {
                     }
                 }
             }
-            if explode_at.is_none() && pr.gravity {
-                let (moved, hit) = toss(pr, dt, gravity, world, &others);
+            let mut bounced = Vec::new();
+            if explode_at.is_none() && (pr.gravity || pr.reflect) {
+                let (moved, hit, bounces) = toss(pr, dt, gravity, world, &others, bodies);
                 if let Some(trail) = pr.kind.trail()
                     && moved.0 != moved.1
                 {
                     self.trails.push(TrailStep { effect: trail, from: moved.0, to: moved.1, velocity: pr.velocity });
                 }
                 explode_at = hit;
+                bounced = bounces;
             } else if explode_at.is_none() {
                 let end = pr.origin + pr.velocity * dt;
                 let (fraction, wall, _) = world(pr.origin, end);
@@ -1088,6 +1221,19 @@ impl Arsenal {
                     pr.origin = end;
                 }
             }
+            // `weapon_crylink_touch` on a wall with bounces left: a weaker
+            // splash where it touched (`EFFECT_IMPACT_CRYLINK_BIG`).
+            if !bounced.is_empty() {
+                let f = pr.bounce_splash;
+                let s = Splash { damage: pr.splash.damage * f, edge_damage: pr.splash.edge_damage * f, radius: pr.splash.radius, force: pr.splash.force * f };
+                for (at, velocity) in bounced {
+                    let backoff = -velocity.normalize_or_zero();
+                    self.impacts.push(Impact { at, backoff, kind: ImpactKind::CrylinkBig });
+                    hits.extend(radius_damage(at, &s, bodies, None));
+                    blast_projectiles(&mut self.projectiles, at, &s, ImpactKind::CrylinkBig, time, p);
+                }
+            }
+            let pr = &mut self.projectiles[i];
             if let Some((at, direct)) = explode_at {
                 let (splash, kind) = (pr.splash, pr.kind);
                 // `damage_radius`: the blast faces along the velocity, or
@@ -1101,35 +1247,55 @@ impl Arsenal {
                 self.projectiles.swap_remove(i);
                 self.impacts.push(Impact { at, backoff, kind });
                 hits.extend(radius_damage(at, &splash, bodies, direct));
-                // The other projectiles with health around (rockets,
-                // bouncing grenades) take the blast too, and leave the
-                // ground if pushed.
-                for other in self.projectiles.iter_mut().filter(|o| o.health > 0.0 && o.shot_down_at.is_none()) {
-                    let size = if other.kind == ImpactKind::Rocket { ROCKET_SIZE } else { Vec3::ZERO };
-                    let body = Body { target: Target::Player, mins: other.origin - size, maxs: other.origin + size, center: other.origin };
-                    for hit in radius_damage(at, &splash, &[body], None) {
-                        other.velocity += hit.force * other.force_scale;
-                        if hit.force != Vec3::ZERO && other.force_scale != 0.0 {
-                            other.on_ground = false;
-                        }
-                        other.health -= hit.damage;
-                        if other.health <= 0.0 {
-                            other.shot_down_at = Some(time);
-                            // `weapon_electro_damage`: a ball killed by a
-                            // beam (`plasma_prim`) or a combo
-                            // (`plasma_chain`) becomes a combo.
-                            if other.kind == ImpactKind::PlasmaBall && matches!(kind, ImpactKind::Plasma | ImpactKind::PlasmaCombo) {
-                                other.kind = ImpactKind::PlasmaCombo;
-                                other.splash = p.electro_combo;
-                            }
-                        }
-                    }
-                }
+                blast_projectiles(&mut self.projectiles, at, &splash, kind, time, p);
                 continue;
             }
             i += 1;
         }
     }
+}
+
+/// The other projectiles with health around a blast (rockets, bouncing
+/// grenades, electro balls) take it too, and leave the ground if pushed.
+fn blast_projectiles(projectiles: &mut [Projectile], at: Vec3, splash: &Splash, kind: ImpactKind, time: f32, p: &Params) {
+    for other in projectiles.iter_mut().filter(|o| o.health > 0.0 && o.shot_down_at.is_none()) {
+        let size = if other.kind == ImpactKind::Rocket { ROCKET_SIZE } else { Vec3::ZERO };
+        let body = Body { target: Target::Player, mins: other.origin - size, maxs: other.origin + size, center: other.origin };
+        for hit in radius_damage(at, splash, &[body], None) {
+            other.velocity += hit.force * other.force_scale;
+            if hit.force != Vec3::ZERO && other.force_scale != 0.0 {
+                other.on_ground = false;
+            }
+            other.health -= hit.damage;
+            if other.health <= 0.0 {
+                other.shot_down_at = Some(time);
+                // `weapon_electro_damage`: a ball killed by a beam
+                // (`plasma_prim`) or a combo (`plasma_chain`) becomes a
+                // combo.
+                if other.kind == ImpactKind::PlasmaBall && matches!(kind, ImpactKind::Plasma | ImpactKind::PlasmaCombo) {
+                    other.kind = ImpactKind::PlasmaCombo;
+                    other.splash = p.electro_combo;
+                }
+            }
+        }
+    }
+}
+
+/// Where the `n`th of `shots` crylink primary projectiles goes, on the
+/// view's (right, up) axes before `spread`: the first along the aim, the
+/// others on a circle at yaws `360 * (0.75 + (n - 0.5) / (shots - 1))`.
+fn crylink_star(n: u32, shots: u32) -> glam::Vec2 {
+    if n == 0 || shots < 2 {
+        return glam::Vec2::ZERO;
+    }
+    let yaw = (360.0 * (0.75 + (n as f32 - 0.5) / (shots - 1) as f32)).to_radians();
+    glam::Vec2::new(yaw.cos(), yaw.sin())
+}
+
+/// The secondary's line: from -1 to 1 along the right axis, centred
+/// (`((n + 0.5) / shots) * 2 - 1`).
+fn crylink_line(n: u32, shots: u32) -> glam::Vec2 {
+    glam::Vec2::new((n as f32 + 0.5) / shots as f32 * 2.0 - 1.0, 0.0)
 }
 
 /// `SV_Physics_Toss` for a grenade (`MOVETYPE_TOSS`, or `MOVETYPE_BOUNCE`
@@ -1138,17 +1304,32 @@ impl Arsenal {
 /// `sv_gameplayfix_grenadebouncedownslopes 1`. On the ground it stays put
 /// unless moving up by at least 1/32 unit/s. A grenade that does not
 /// bounce explodes on the first wall; any grenade explodes on a player.
-/// Returns where it went this step and where it exploded, if it did.
+/// A crylink projectile (`reflect`, `MOVETYPE_BOUNCEMISSILE`) has no
+/// gravity and is mirrored off walls (overbounce 2) while it has bounces
+/// left. `others` are the bodies it can hit, `bodies` everyone, its
+/// shooter included once it has bounced.
+/// Returns where it went this step, where it exploded, if it did, and
+/// where it bounced with its velocity then.
 #[allow(clippy::type_complexity)]
-fn toss(pr: &mut Projectile, dt: f32, gravity: f32, world: &WorldTrace, others: &[Body]) -> ((Vec3, Vec3), Option<(Vec3, Option<Target>)>) {
+fn toss(
+    pr: &mut Projectile,
+    dt: f32,
+    gravity: f32,
+    world: &WorldTrace,
+    others: &[Body],
+    bodies: &[Body],
+) -> ((Vec3, Vec3), Option<(Vec3, Option<Target>)>, Vec<(Vec3, Vec3)>) {
     let from = pr.origin;
+    let mut bounced = Vec::new();
     if pr.on_ground {
         if pr.velocity.z < 1.0 / 32.0 {
-            return ((from, from), None);
+            return ((from, from), None, bounced);
         }
         pr.on_ground = false;
     }
-    pr.velocity.z -= gravity * dt;
+    if pr.gravity {
+        pr.velocity.z -= gravity * dt;
+    }
     let mut left = dt;
     for _ in 0..5 {
         if left <= 0.0 {
@@ -1159,16 +1340,31 @@ fn toss(pr: &mut Projectile, dt: f32, gravity: f32, world: &WorldTrace, others: 
         }
         let end = pr.origin + pr.velocity * left;
         let (fraction, wall, normal) = world(pr.origin, end);
-        if let Some((t, body)) = first_body(pr.origin, wall, others) {
+        let targets = if pr.hits_owner { bodies } else { others };
+        if let Some((t, body)) = first_body(pr.origin, wall, targets) {
             let at = pr.origin + (wall - pr.origin) * t;
-            return ((from, at), Some((at, Some(body.target))));
+            return ((from, at), Some((at, Some(body.target))), bounced);
         }
         pr.origin = wall;
         if fraction >= 1.0 {
             break;
         }
+        if pr.reflect {
+            // `weapon_crylink_touch`: explode without bounces left.
+            if pr.wall_bounces == 0 {
+                return ((from, wall), Some((wall, None)), bounced);
+            }
+            pr.wall_bounces -= 1;
+            bounced.push((wall, pr.velocity));
+            pr.hits_owner = true;
+            pr.straighten = None;
+            left *= 1.0 - fraction.min(1.0);
+            // `ClipVelocity` with overbounce 1 + `bouncefactor` 1.
+            pr.velocity -= normal * (pr.velocity.dot(normal) * 2.0);
+            continue;
+        }
         if !pr.bounce {
-            return ((from, wall), Some((wall, None)));
+            return ((from, wall), Some((wall, None)), bounced);
         }
         left *= 1.0 - fraction.min(1.0);
         // `ClipVelocity` with overbounce 1 + `bouncefactor`.
@@ -1179,7 +1375,7 @@ fn toss(pr: &mut Projectile, dt: f32, gravity: f32, world: &WorldTrace, others: 
             break;
         }
     }
-    ((from, pr.origin), None)
+    ((from, pr.origin), None, bounced)
 }
 
 /// Half the size of a rocket's box (`sv_projectile_rocket_size "3 -3 3"`).
@@ -1841,6 +2037,100 @@ mod tests {
         run_with(&mut a, 0.5, true, false, &mut ammo, aim_x(), &open, &[]);
         assert_eq!(ammo[CELLS], 2.0);
         assert_eq!(a.current, "laser");
+    }
+
+    /// Walls at x = 500 and x = -500, facing each other.
+    fn corridor(s: Vec3, e: Vec3) -> (f32, Vec3, Vec3) {
+        for (x, normal) in [(500.0, Vec3::NEG_X), (-500.0, Vec3::X)] {
+            if (e.x - x) * normal.x < 0.0 {
+                let f = (x - s.x) / (e.x - s.x);
+                return (f, s + (e - s) * f, normal);
+            }
+        }
+        (1.0, e, Vec3::ZERO)
+    }
+
+    #[test]
+    fn the_crylink_star_and_line_follow_their_formulas() {
+        // The star: along the aim, then 315°, 45°, 135° and 225°.
+        let h = std::f32::consts::FRAC_1_SQRT_2;
+        let expected = [(0.0, 0.0), (h, -h), (h, h), (-h, h), (-h, -h)];
+        for (n, (x, y)) in expected.into_iter().enumerate() {
+            let v = crylink_star(n as u32, 5);
+            assert!((v.x - x).abs() < 1e-5 && (v.y - y).abs() < 1e-5, "{n}: {v}");
+        }
+        // The line: 7 evenly spaced from -6/7 to 6/7.
+        for (n, x) in [(0, -6.0 / 7.0), (3, 0.0), (6, 6.0 / 7.0)] {
+            assert!((crylink_line(n, 7).x - x).abs() < 1e-6, "{n}");
+        }
+    }
+
+    #[test]
+    fn the_crylink_primary_bounces_once_then_explodes_on_the_next_wall() {
+        let mut a = Arsenal::new("crylink", &Params::default());
+        let mut ammo = cells(100.0);
+        let mut kinds = Vec::new();
+        let mut impacts = Vec::new();
+        for i in 0..40 {
+            run_with(&mut a, 0.008, i == 0, false, &mut ammo, aim_x(), &corridor, &[]);
+            for imp in a.take_impacts() {
+                kinds.push(imp.kind);
+                impacts.push(imp);
+            }
+        }
+        assert_eq!(ammo[CELLS], 97.0);
+        // 5 bounces on the far wall, then 5 explosions on the near one.
+        assert_eq!(kinds, [ImpactKind::CrylinkBig; 10]);
+        assert!(impacts[..5].iter().all(|i| (i.at.x - 500.0).abs() < 0.1), "{impacts:?}");
+        assert!(impacts[5..].iter().all(|i| (i.at.x + 500.0).abs() < 0.1), "{impacts:?}");
+        assert_eq!(a.projectiles().count(), 0);
+    }
+
+    #[test]
+    fn a_bounced_crylink_can_hit_its_shooter_and_pulls() {
+        // Back from the wall, the middle projectile hits the shooter.
+        let me = body(Target::Player, Vec3::new(0.0, 0.0, 24.0));
+        let mut a = Arsenal::new("crylink", &Params::default());
+        let hits = run_with(&mut a, 0.3, true, false, &mut cells(100.0), aim_x(), &wall_at(500.0), &[me]);
+        let direct: Vec<_> = hits.iter().filter(|h| h.target == Target::Player && (h.damage - 18.0).abs() < 1e-3).collect();
+        assert!(!direct.is_empty(), "{hits:?}");
+        // Force -55: towards where it came from, the wall.
+        assert!(direct.iter().all(|h| h.force.x > 0.0), "{direct:?}");
+        // Before bouncing, the shooter is never hit.
+        let mut a = Arsenal::new("crylink", &Params::default());
+        let hits = run_with(&mut a, 0.3, true, false, &mut cells(100.0), aim_x(), &open, &[me]);
+        assert!(hits.is_empty(), "{hits:?}");
+    }
+
+    #[test]
+    fn the_crylink_line_straightens_and_vanishes_without_exploding() {
+        let p = Params::default();
+        let mut a = Arsenal::new("crylink", &p);
+        let mut ammo = cells(100.0);
+        run_with(&mut a, 0.008, false, true, &mut ammo, aim_x(), &open, &[]);
+        assert_eq!(ammo[CELLS], 96.0);
+        assert_eq!(a.projectiles().count(), 7);
+        assert!(a.projectiles().any(|f| f.velocity.y.abs() > 100.0));
+        // After 0.3 s, all parallel to the aim.
+        run_with(&mut a, 0.3, false, false, &mut ammo, aim_x(), &open, &[]);
+        assert!(a.projectiles().all(|f| f.velocity == Vec3::X * 7000.0));
+        // The outer ones vanish at 2 s, the middle one at 5 s, silently.
+        run_with(&mut a, 1.8, false, false, &mut ammo, aim_x(), &open, &[]);
+        assert_eq!(a.projectiles().count(), 1);
+        run_with(&mut a, 3.0, false, false, &mut ammo, aim_x(), &open, &[]);
+        assert_eq!(a.projectiles().count(), 0);
+        assert!(a.take_impacts().is_empty());
+        // On a wall: 7 small explosions, no bounce.
+        let mut a = Arsenal::new("crylink", &p);
+        run_with(&mut a, 0.2, false, true, &mut cells(100.0), aim_x(), &wall_at(500.0), &[]);
+        let impacts = a.take_impacts();
+        assert_eq!(impacts.len(), 7);
+        assert!(impacts.iter().all(|i| i.kind == ImpactKind::Crylink));
+        // A player hit is pulled towards the shooter.
+        let target = body(Target::Figure(0), Vec3::new(300.0, 0.0, 24.0));
+        let mut a = Arsenal::new("crylink", &p);
+        let hits = run_with(&mut a, 0.2, false, true, &mut cells(100.0), aim_x(), &open, &[target]);
+        assert!(!hits.is_empty() && hits.iter().all(|h| (h.damage - 18.0).abs() < 1e-3 && h.force.x < 0.0), "{hits:?}");
     }
 
     #[test]

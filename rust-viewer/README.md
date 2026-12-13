@@ -105,7 +105,8 @@ Firing (`weapons.rs`, after `server/weapon/laser.qc` and `shotgun.qc`): left
 click to fire, right click for the secondary fire (burst of 3 with the
 shotgun, back to the previous weapon with the laser), keys 1 to 9 (top row)
 and the mouse wheel to switch weapons. Only the laser, the shotgun, the
-uzi, the grenade launcher, the electro and the rocket launcher fire. As in `weapon_setup_shotdir`, the shot leaves 14 units
+uzi, the grenade launcher, the electro, the crylink and the rocket
+launcher fire. As in `weapon_setup_shotdir`, the shot leaves 14 units
 in front of the eyes, shifted right and down by the `shot` tag of
 `models/weapons/h_<weapon>.dpm`, and aims at the point under the crosshair.
 Laser projectiles are drawn with `models/laser.mdl` (an MD3 despite its
@@ -158,6 +159,18 @@ beam's explosion becomes a combo: 80 damage over 250 units, which can set
 off the next balls in turn. Killed by anything else, a ball explodes as a
 ball. Both leave the `TR_NEXUIZPLASMA` trail and explode with
 `electro_impact`, `electro_ballexplode` or `electro_combo`.
+The crylink (key 6, to pick up on the map; `weapon/crylink.qc`) uses cells
+and fires linked projectiles at 7000 units/s, drawn with
+`models/plasmatrail.mdl` and leaving the `TR_CRYLINKPLASMA` trail. Their
+force is negative: a hit pulls players towards the blast. Left click
+(refire 0.4 s, 3 cells): 5 in a star, one along the aim and 4 on the
+diagonals. Each bounces once off a wall, mirrored and without gravity,
+with a splash at half strength (`crylink_impactbig`), and can then hit
+you. On a player or a second wall it explodes: 18 damage, 1 at the edge of
+80 units. Right click (refire 0.5 s, 4 cells): 7 in a horizontal line that
+stops widening after 0.3 s; each explodes on the first wall or player
+(`crylink_impact`, 18 damage over 3 units). Crylink projectiles that hit
+nothing vanish after 5 s (2 s for the line's outer ones).
 
 Effects come from the game's `effectinfo.txt` file, read by `particles.rs`
 with the rules of `cl_particles.c` (counters per block, trails spaced by

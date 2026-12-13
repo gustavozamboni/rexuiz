@@ -1330,6 +1330,8 @@ fn main() -> Result<()> {
             (weapons::ImpactKind::Grenade, shots::GRENADE_MODEL, 0.0, 1.0),
             (weapons::ImpactKind::Plasma, shots::ELECTRO_BEAM_MODEL, 0.0, 1.0),
             (weapons::ImpactKind::PlasmaBall, shots::ELECTRO_BALL_MODEL, 0.0, 1.0),
+            (weapons::ImpactKind::Crylink, shots::CRYLINK_MODEL, 0.0, 1.0),
+            (weapons::ImpactKind::CrylinkBig, shots::CRYLINK_MODEL, 0.0, 1.0),
         ]
     {
         match load_model(&vfs, &shaders, model) {
@@ -1450,6 +1452,7 @@ fn main() -> Result<()> {
         grenade_shot_tag: shot_tag(&vfs, "grenadelauncher"),
         uzi_shot_tag: shot_tag(&vfs, "uzi"),
         electro_shot_tag: shot_tag(&vfs, "electro"),
+        crylink_shot_tag: shot_tag(&vfs, "crylink"),
         ..weapons::Params::default()
     };
     let mut app = App {
@@ -1635,7 +1638,7 @@ mod tests {
         for dir in rexuiz_assets::default_game_dirs() {
             vfs.mount_game_dir(&dir).unwrap();
         }
-        for weapon in ["laser", "shotgun", "uzi", "grenadelauncher", "electro", "rocketlauncher"] {
+        for weapon in ["laser", "shotgun", "uzi", "grenadelauncher", "electro", "crylink", "rocketlauncher"] {
             let tag = shot_tag(&vfs, weapon);
             // Forward of the eyes, as `weapon_setup_shotdir` needs.
             assert!(tag.x > 0.0, "{weapon}: {tag}");
