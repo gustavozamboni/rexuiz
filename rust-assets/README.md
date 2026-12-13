@@ -1,52 +1,51 @@
-# Lecture des données Rexuiz en Rust
+# Reading Rexuiz data in Rust
 
-`rexuiz-assets` lit les données du jeu sans dépendre d’un moteur de rendu :
+`rexuiz-assets` reads the game data without depending on a renderer:
 
-- système de fichiers virtuel : les PK3 d’un répertoire sont montés dans
-  l’ordre alphabétique, un PK3 plus tardif remplace un plus ancien, et les
-  fichiers libres du répertoire passent avant les archives. Un répertoire
-  monté ensuite (`~/.rexuiz/data`) remplace le précédent. Les noms sont
-  comparés sans tenir compte de la casse, comme dans DarkPlacesRM ;
-- cartes Quake 3 (IBSP 46) : surfaces, maillages, patchs de Bézier
-  (8 segments par section), entités, visibilité par cluster, grille de
-  lumière (pas de 64×64×128 ou clé `gridsize` du worldspawn) ;
-- modèles MD3 (première image), avec le fichier `<modèle>_0.skin` s’il
-  existe. Les objets et armes des entités utilisent les modèles par défaut
-  de `1vs1/qcsrc` (`items.rs`) ; les cvars `sv_model_*` ne sont pas lues ;
-- ciel : six images `<base>_rt … _dn` du `skyparms` d’un shader, sinon de la
-  clé `sky` du worldspawn sous `env/` ;
-- collisions : brosses solides du monde et triangles des patchs courbes
-  (`collision.rs`), traversés par une boîte comme dans
-  `CM_TraceThroughBrush` de Quake 3 (écart de 1/32 unité). Le masque de
-  contenu choisit les brosses : `CONTENTS_PLAYERCLIP` en plus pour un
-  joueur. Les objets tombent ainsi aussi sur les courbes. Le même module
-  donne le contenu d’un point (liquides) et teste le contact d’une boîte
-  avec les brosses d’un déclencheur. `add_box` ajoute une boîte, par
-  exemple un joueur avec `CONTENTS_BODY` ;
-- modèles squelettiques des joueurs (`skeletal.rs`) : ZYM et DPM, reconnus
-  par leurs premiers octets comme dans DarkPlacesRM (Rexuiz livre des DPM
-  nommés `.zym`), avec `<modèle>_0.skin` et les animations de
-  `<modèle>.framegroups` (« première nombre fps boucle »). Les poses sont
-  interpolées entre deux images ; les normales sont recalculées à chaque
-  pose. `attach` place un modèle dans un os, comme `setattachment` ;
-- couleurs des joueurs (`colormap.rs`) : couches `<image>_shirt` et
-  `<image>_pants` ajoutées à la texture avec les couleurs de
-  `gfx/colormap_palette.lmp`, comme `CL_SetEntityColormapColors`. Le
-  numéro porte la chemise dans les 4 bits hauts et le pantalon dans les
-  4 bits bas (`_cl_color` 102 par défaut, `17 × (équipe − 1)` en équipe).
-  Les couleurs sont cuites dans la texture avant l’éclairage, alors que le
-  moteur les ajoute après : seuls les texels plus clairs que le blanc
-  diffèrent ;
-- scripts de shaders Q3 : image de base, ciel, transparence, test alpha ;
-- images TGA, PNG et JPG, essayées dans l’ordre de DarkPlacesRM, avec le
-  canal alpha d’un fichier `<nom>_alpha.jpg`. Un nom sans répertoire (skins
-  des joueurs) est cherché dans `override/`, puis `textures/`, puis tel
-  quel, comme `imageformats_nopath`. Lightmaps internes ou
-  externes (`maps/<carte>/lm_NNNN`).
+- virtual file system: the PK3s of a directory are mounted in alphabetical
+  order, a later PK3 overriding an earlier one, and loose files in the
+  directory come before the archives. A directory mounted afterwards
+  (`~/.rexuiz/data`) overrides the previous one. Names are compared without
+  regard to case, as in DarkPlacesRM;
+- Quake 3 maps (IBSP 46): surfaces, meshes, Bézier patches (8 segments per
+  section), entities, cluster visibility, light grid (64×64×128 spacing or
+  the worldspawn's `gridsize` key);
+- MD3 models (first frame), with the `<model>_0.skin` file if it exists.
+  Entity items and weapons use the default models of `1vs1/qcsrc`
+  (`items.rs`); the `sv_model_*` cvars are not read;
+- sky: six `<base>_rt … _dn` images from a shader's `skyparms`, else from
+  the worldspawn's `sky` key under `env/`;
+- collisions: solid world brushes and curved patch triangles
+  (`collision.rs`), crossed by a box as in Quake 3's `CM_TraceThroughBrush`
+  (1/32 unit epsilon). The contents mask picks the brushes:
+  `CONTENTS_PLAYERCLIP` as well for a player. Items thus fall on curves
+  too. The same module gives the contents of a point (liquids) and tests
+  whether a box touches a trigger's brushes. `add_box` adds a box, for
+  example a player with `CONTENTS_BODY`;
+- skeletal player models (`skeletal.rs`): ZYM and DPM, recognised by their
+  first bytes as in DarkPlacesRM (Rexuiz ships DPMs named `.zym`), with
+  `<model>_0.skin` and the animations of `<model>.framegroups` ("first
+  count fps loop"). Poses are interpolated between two frames; normals are
+  recomputed for each pose. `attach` places a model in a bone, like
+  `setattachment`;
+- player colours (`colormap.rs`): `<image>_shirt` and `<image>_pants`
+  layers added to the texture with the colours of
+  `gfx/colormap_palette.lmp`, like `CL_SetEntityColormapColors`. The number
+  holds the shirt in its high 4 bits and the pants in its low 4 bits
+  (`_cl_color` 102 by default, `17 × (team − 1)` in teams). The colours are
+  baked into the texture before lighting, while the engine adds them
+  afterwards: only texels brighter than white differ;
+- Q3 shader scripts: base image, sky, transparency, alpha test;
+- TGA, PNG and JPG images, tried in DarkPlacesRM's order, with the alpha
+  channel of a `<name>_alpha.jpg` file. A name without a directory (player
+  skins) is looked for in `override/`, then `textures/`, then as is, like
+  `imageformats_nopath`. Internal or external lightmaps
+  (`maps/<map>/lm_NNNN`).
 
-`cargo run --release -p rexuiz-assets --bin rexuiz-check [RÉPERTOIRE...]`
-charge toutes les cartes et indique les textures manquantes, les surfaces
-invalides, la présence d’un ciel et les modèles d’entités chargés. Sans argument, il monte `~/Rexuiz/data` puis `~/.rexuiz/data`.
-Il charge aussi chaque modèle `models/player/*.zym` et ses textures
-(détail de chacun avec `REXUIZ_CHECK_VERBOSE=1`).
-Le code de sortie vaut 1 si une carte ne se charge pas.
+`cargo run --release -p rexuiz-assets --bin rexuiz-check [DIRECTORY...]`
+loads every map and reports missing textures, invalid surfaces, whether
+there is a sky and the entity models loaded. Without arguments, it mounts
+`~/Rexuiz/data`, then `~/.rexuiz/data`.
+It also loads each `models/player/*.zym` model and its textures (details for
+each with `REXUIZ_CHECK_VERBOSE=1`).
+The exit code is 1 if a map fails to load.

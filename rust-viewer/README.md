@@ -1,200 +1,189 @@
-# Visionneuse de cartes Rexuiz
+# Rexuiz map viewer
 
-`cargo run --release -p rexuiz-viewer -- [CARTE] [--data RÉPERTOIRE]... [--no-vsync] [--no-culling] [--camera X Y Z LACET TANGAGE]`
+`cargo run --release -p rexuiz-viewer -- [MAP] [--data DIRECTORY]... [--no-vsync] [--no-culling] [--camera X Y Z YAW PITCH]`
 
-Sans `--data`, la visionneuse monte `~/Rexuiz/data` puis `~/.rexuiz/data`.
-Une carte absente de ces données mais téléchargée depuis un serveur est
-cherchée dans le sous-répertoire `dlcache` : seul le PK3 qui la contient
-est monté (par exemple `chronic_nex`).
-`--no-vsync` affiche le plus d’images possible pour mesurer les FPS, qui
-apparaissent dans le titre de la fenêtre avec le nombre de triangles
-dessinés. `--no-culling` démarre sans le culling par visibilité.
-`--benchmark` mesure comme la commande `timerefresh` de DarkPlacesRM :
-128 images à la position de la caméra en tournant de 0 à 360°, trois fois.
-`--picmip N`, `--picmip-world N`, `--no-lightmaps` et `--no-sky` reprennent
-`gl_picmip`, `gl_picmip_world`, `mod_q3bsp_nolightmaps` et `r_sky` ; `--low`
-les règle comme une configuration basse (4, 16, sans lightmaps ni ciel).
-`--camera` place la caméra à une position fixe (unités Quake, angles en
-degrés) au lieu du premier point d’apparition, pour des vues reproductibles.
+Without `--data`, the viewer mounts `~/Rexuiz/data`, then `~/.rexuiz/data`.
+A map missing from that data but downloaded from a server is looked for in
+the `dlcache` subdirectory: only the PK3 holding it is mounted (for example
+`chronic_nex`).
+`--no-vsync` draws as many frames as possible to measure the FPS, which
+show in the window title with the number of triangles drawn.
+`--no-culling` starts without visibility culling.
+`--benchmark` measures like DarkPlacesRM's `timerefresh` command: 128 frames
+at the camera position while turning from 0 to 360°, three times.
+`--picmip N`, `--picmip-world N`, `--no-lightmaps` and `--no-sky` follow
+`gl_picmip`, `gl_picmip_world`, `mod_q3bsp_nolightmaps` and `r_sky`; `--low`
+sets them like a low-end configuration (4, 16, no lightmaps, no sky).
+`--camera` puts the camera at a fixed position (Quake units, angles in
+degrees) instead of the first spawn point, for reproducible views.
 
-Commandes, selon la position des touches (ZQSD sur AZERTY, WASD sur QWERTY) :
-clic pour capturer la souris, Échap pour la libérer. La visionneuse démarre
-à pied depuis un point d’apparition, avec la physique du jeu : Espace pour
-sauter, C (ou Ctrl) pour s’accroupir. F passe en vol à travers les murs et
-revient à pied ; en vol, Espace et C montent et descendent, Maj accélère.
-Avec `--camera` ou `--benchmark`, elle démarre en vol. O change le facteur de surbrillance
-(×2 par défaut, puis ×4 et ×1), L affiche l’éclairage seul, V active ou
-désactive le culling par visibilité, T passe à la troisième personne.
+Controls, by key position (ZQSD on AZERTY, WASD on QWERTY): click to capture
+the mouse, Escape to release it. The viewer starts on foot at a spawn point,
+with the game's physics: Space to jump, C (or Ctrl) to crouch. F switches
+to flying through walls and back to walking; while flying, Space and C go
+up and down, Shift speeds up. With `--camera` or `--benchmark`, it starts
+flying. O changes the overbright factor (×2 by default, then ×4 and ×1),
+L shows the lighting alone, V turns visibility culling on or off, T
+switches to third person.
 
-Un joueur se tient à chaque point d’apparition (`info_player_*`) et joue
-son animation de repos. En troisième personne, votre propre modèle suit les
-règles de `player_body_animation_update` (`body.qc`) : course, pas de côté,
-marche arrière, saut, accroupi. Le modèle par défaut est celui de
-`_cl_playermodel`, `models/player/marine.zym` ; `--player-model CHEMIN` en
-choisit un autre et `--no-players` les retire. `--benchmark` n’en place
-pas, pour rester comparable à une partie vide. Les joueurs des points
-d’apparition d’équipe (`info_player_team1` à `4`) portent les couleurs
-rouge, bleue, jaune ou rose ; les autres, `_cl_color` 102. Chacun tient
-le fusil à pompe (on apparaît avec le laser et le fusil) dans l’os
-`bip01 r hand`, comme `weapon_model_attach_to_player` : modèle
-`models/weapons/o_<arme>.md3` s’il existe, sinon `v_<arme>.md3`.
-`--player-weapon NOM` choisit l’arme (`laser`, `nex`, `rocketlauncher`…).
-Ces joueurs sont solides : une boîte de joueur (`PL_MIN`/`PL_MAX`, contenu
-`CONTENTS_BODY`) arrête la marche et porte celui qui monte dessus, comme
-`SUPERCONTENTS_BODY` dans le moteur ; les objets lâchés passent au
-travers. Le point d’apparition où vous démarrez reste libre. Les poses sont calculées sur
-le processeur, au plus 60 fois par seconde et seulement pour les joueurs
-visibles.
+A player stands at each spawn point (`info_player_*`) and plays its idle
+animation. In third person, your own model follows the rules of
+`player_body_animation_update` (`body.qc`): running, strafing, walking
+backwards, jumping, crouching. The default model is the one of
+`_cl_playermodel`, `models/player/marine.zym`; `--player-model PATH` picks
+another one and `--no-players` removes them. `--benchmark` places none, to
+stay comparable with an empty game. The players at team spawn points
+(`info_player_team1` to `4`) wear the red, blue, yellow or pink colours;
+the others, `_cl_color` 102. Each holds the shotgun (you spawn with the
+laser and the shotgun) in the `bip01 r hand` bone, like
+`weapon_model_attach_to_player`: the `models/weapons/o_<weapon>.md3` model if
+it exists, else `v_<weapon>.md3`. `--player-weapon NAME` picks the weapon
+(`laser`, `nex`, `rocketlauncher`…). These players are solid: a player box
+(`PL_MIN`/`PL_MAX`, `CONTENTS_BODY` contents) stops walking and carries
+whoever climbs on it, like `SUPERCONTENTS_BODY` in the engine; dropped items
+fall through. The spawn point where you start stays free. Poses are
+computed on the CPU, at most 60 times per second and only for visible
+players.
 
-Le rendu utilise wgpu (Vulkan, Metal ou DirectX 12). Il dessine le ciel,
-les objets et armes des entités (éclairés par la grille de lumière) et ne
-garde que les surfaces visibles depuis le cluster de la caméra. Les objets
-tombent jusqu’au sol comme dans `item_drop_to_floor` (sauf `spawnflags` 1)
-et les armes et bonus marqués `MF_ROTATE` tournent à 100° par seconde. Les
-shaders animés gèrent `tcMod scroll`, `scale`, `rotate`, `transform` et
-`animMap` sur l’étage qui porte l’image.
+Rendering uses wgpu (Vulkan, Metal or DirectX 12). It draws the sky and the
+entities' items and weapons (lit by the light grid), and keeps only the
+surfaces visible from the camera's cluster. Items fall to the floor as in
+`item_drop_to_floor` (except with `spawnflags` 1), and weapons and powerups
+marked `MF_ROTATE` turn at 100° per second. Animated shaders handle
+`tcMod scroll`, `scale`, `rotate`, `transform` and `animMap` on the stage
+that holds the image.
 
-La marche reprend `physics_player_frame` et `physics_move` de
-`1vs1/qcsrc/client-server/physics.qc` avec les valeurs de
-`1vs1/cfg/physics.in` (vitesse 400, en l’air 220, gravité 800, saut 300,
-marche de 34 unités, frottement 7, boîte de joueur ±16 × −24..45, yeux à
-35 unités, 15 accroupi). Le pas de physique ne dépasse pas 1/125 s. Ne sont
-repris : la nage (eau, lave et slime ralentissent, Espace remonte, la vue
-oriente la nage, sortie de l’eau sur un rebord), les téléporteurs
-(`trigger_teleport`, vitesse conservée, 0,1 s sans contrôle) et les jump
-pads (`trigger_push`, formule de `trigger_push_calculate_velocity` gardée
-telle quelle). Les `func_wall` bloquent comme le monde. Les éléments mobiles
-suivent `func.qc` (`movers.rs`) : portes coulissantes et pivotantes
-(`func_door`, `func_door_rotating`, ouvertes à l’approche, liées quand elles
-se touchent), ascenseurs (`func_plat`), boutons (`func_button`),
-`func_rotating`, `func_bobbing`, et `trigger_multiple`/`trigger_once` qui
-activent leurs cibles. Ils portent et poussent le joueur ; une porte
-bloquée repart en sens inverse. Le titre de la fenêtre indique le mode
-(« walking » ou « flying »).
+Walking follows `physics_player_frame` and `physics_move` from
+`1vs1/qcsrc/client-server/physics.qc` with the values of
+`1vs1/cfg/physics.in` (speed 400, 220 in the air, gravity 800, jump 300,
+34-unit steps, friction 7, player box ±16 × −24..45, eyes at 35 units, 15
+crouched). The physics step is at most 1/125 s. Also ported: swimming
+(water, lava and slime slow you down, Space goes up, the view steers the
+swimming, climbing out of water onto a ledge), teleporters
+(`trigger_teleport`, speed kept, 0.1 s without control) and jump pads
+(`trigger_push`, with the formula of `trigger_push_calculate_velocity` kept
+as is). `func_wall` entities block like the world. Moving parts follow
+`func.qc` (`movers.rs`): sliding and rotating doors (`func_door`,
+`func_door_rotating`, opened on approach, linked when they touch), lifts
+(`func_plat`), buttons (`func_button`), `func_rotating`, `func_bobbing`, and
+`trigger_multiple`/`trigger_once`, which activate their targets. They carry
+and push the player; a blocked door goes back the other way. The window
+title shows the mode ("walking" or "flying").
 
-Échelles (`func_ladder`, `func_ladder_touch`) : en l’air, sur une échelle,
-la gravité disparaît, le frottement du sol s’applique et la direction du
-regard fait monter ou descendre ; Espace ajoute la vitesse de saut. Au sol
-on marche normalement, comme en QuakeC : on monte en sautant sur l’échelle.
+Ladders (`func_ladder`, `func_ladder_touch`): in the air, on a ladder,
+gravity is gone, ground friction applies and the view direction makes you
+climb up or down; Space adds the jump speed. On the ground you walk
+normally, as in QuakeC: you climb by jumping onto the ladder.
 
-Santé (`health.rs`, valeurs de `1vs1/cfg/player.in`) : 150 points au
-départ, 0 d’armure ; la santé redescend vers 100 (10 % de l’écart par
-seconde, après 10 s) et remonte vers 100 après une blessure (après 5 s).
-L’armure absorbe 60 % des dégâts. Dégâts repris : `trigger_hurt` (1000 par
-défaut, une fois par seconde au plus), lave (4 par dixième de seconde et
-par niveau d’immersion), slime (2), noyade (5 toutes les demi-secondes
-après 12 s sous l’eau), chute (5 % de la vitesse perdue au-delà de 1000,
-50 au plus) et portes ou ascenseurs écrasants (`dmg`, 10000 pour les
-indicateurs d’écrasement) à chaque pas bloqué. Mort, la vue tombe au sol,
-votre modèle joue l’animation de mort et vous réapparaissez 2 s plus tard
-(`g_forced_respawn`, `g_respawn_delay`) à votre point d’apparition. Le
-titre de la fenêtre affiche la santé et l’armure. En vol, rien ne blesse.
+Health (`health.rs`, values of `1vs1/cfg/player.in`): 150 points at the
+start, 0 armour; health goes down towards 100 (10 % of the gap per second,
+after 10 s) and back up towards 100 after an injury (after 5 s). Armour
+absorbs 60 % of the damage. Damage ported: `trigger_hurt` (1000 by
+default, at most once per second), lava (4 per tenth of a second and per
+immersion level), slime (2), drowning (5 every half second after 12 s under
+water), falls (5 % of the speed lost beyond 1000, 50 at most) and crushing
+doors or lifts (`dmg`, 10000 for crush indicators) at each blocked step.
+Once dead, the view drops to the floor, your model plays the death
+animation and you respawn 2 s later (`g_forced_respawn`,
+`g_respawn_delay`) at your spawn point. The window title shows health and
+armour. While flying, nothing hurts.
 
-Objets (`pickups.rs`, `item_give_to` et `1vs1/cfg/pickup.in`) : on
-ramasse un objet en touchant sa boîte. Santé (5, 25, 50, 100) et armure
-(5, 25, 50, 100) s’ajoutent jusqu’à 999 puis redescendent vers 100 ;
-munitions (cartouches 15, roquettes 25, cellules 50) ; une arme s’ajoute
-avec ses munitions ; un bonus ajoute 30 s (`g_powerup_addition 1`). L’objet
-disparaît puis revient après `g_pickup_respawntime_*` (15 à 30 s, 120 s
-± 10 pour les bonus). On démarre avec le laser, le fusil à pompe et 40
-cartouches. Le titre affiche santé, armure, munitions, nombre d’armes et
-bonus ; chaque objet ramassé s’affiche dans le terminal. Pas repris : les
-clés, le champignon, les objets liés en équipe, l’effet des bonus (ils se
-décomptent seulement) et `item_bullets` (modèle `.mdl`).
+Items (`pickups.rs`, `item_give_to` and `1vs1/cfg/pickup.in`): you pick up
+an item by touching its box. Health (5, 25, 50, 100) and armour (5, 25, 50,
+100) add up to 999, then go back down towards 100; ammunition (shells 15,
+rockets 25, cells 50); a weapon comes with its ammunition; a powerup adds
+30 s (`g_powerup_addition 1`). The item disappears, then comes back after
+`g_pickup_respawntime_*` (15 to 30 s, 120 s ± 10 for powerups). You start
+with the laser, the shotgun and 40 shells. The title shows health, armour,
+ammunition, number of weapons and powerups; each item picked up is printed
+in the terminal. Not ported: keys, the mushroom, team-linked items, the
+effect of powerups (they only count down) and `item_bullets` (`.mdl`
+model).
 
-Tir (`weapons.rs`, d’après `server/weapon/laser.qc` et `shotgun.qc`) : clic
-gauche pour tirer, clic droit pour le tir secondaire (rafale de 3 au fusil
-à pompe, retour à l’arme précédente au laser), touches 1 à 9 (rangée du
-haut) et molette pour changer d’arme. Seuls le laser, le fusil à pompe et
-le lance-roquettes tirent. Comme dans `weapon_setup_shotdir`, le tir part 14 unités devant
-les yeux, décalé à droite et vers le bas par le tag `shot` de
-`models/weapons/h_<arme>.dpm`, et vise le point sous le réticule. Les
-projectiles du laser sont dessinés avec `models/laser.mdl` (un MD3 malgré
-son extension), tourné dans le sens du vol ; son cœur `deformVertexes
-autosprite` fait face à la caméra (`shots.rs`, au plus 16 projectiles
-affichés à la fois). Ajout de la visionneuse : la traînée du modèle
-s’allonge vers l’arme pour montrer la trajectoire, jusqu’à 400 unités ;
-`--laser-trace N` change cette longueur et `--laser-trace 0` garde l’aspect
-du jeu.
-Le lance-roquettes (touche 9, à ramasser sur la carte ; `weapon/rocketlauncher.qc`,
-valeurs de `weapons.in`) tire une roquette à 850 unités/s pour 5
-roquettes, une fois par appui. Tant que le clic gauche reste appuyé, la
-dernière roquette tourne vers le réticule (90°/s au plus, après 0,15 s).
-Le clic droit fait exploser en vol les roquettes âgées d’au moins 0,2 s,
-tant que la dernière tirée vole encore. Explosion : 105 de dégâts au
-centre, 40 au bord d’un rayon de 150, force 600. La roquette est dessinée
-avec `models/rocket.md3` à deux fois sa taille, et laisse la traînée
-`TR_ROCKET`. Une roquette a 40 points de vie : une explosion proche la
-pousse quatre fois plus fort qu’un joueur et peut la faire exploser à son
-tour, à l’étape suivante. Vos tirs ne touchent pas vos roquettes
-directement (`g_projectile_use_clipgroup 1`), seules les explosions le
-font.
+Firing (`weapons.rs`, after `server/weapon/laser.qc` and `shotgun.qc`): left
+click to fire, right click for the secondary fire (burst of 3 with the
+shotgun, back to the previous weapon with the laser), keys 1 to 9 (top row)
+and the mouse wheel to switch weapons. Only the laser, the shotgun and the
+rocket launcher fire. As in `weapon_setup_shotdir`, the shot leaves 14 units
+in front of the eyes, shifted right and down by the `shot` tag of
+`models/weapons/h_<weapon>.dpm`, and aims at the point under the crosshair.
+Laser projectiles are drawn with `models/laser.mdl` (an MD3 despite its
+extension), turned along their flight; its `deformVertexes autosprite` core
+faces the camera (`shots.rs`, at most 16 projectiles shown at once).
+Viewer addition: the model's trail stretches back towards the weapon to
+show the path, up to 400 units; `--laser-trace N` changes that length and
+`--laser-trace 0` keeps the game's look.
+The rocket launcher (key 9, to pick up on the map; `weapon/rocketlauncher.qc`,
+values of `weapons.in`) fires a rocket at 850 units/s for 5 rockets, once
+per press. While the left button stays down, the last rocket turns towards
+the crosshair (at most 90°/s, after 0.15 s). The right button detonates in
+flight the rockets at least 0.2 s old, as long as the last one fired is
+still flying. Explosion: 105 damage at the centre, 40 at the edge of a
+150-unit radius, force 600. The rocket is drawn with `models/rocket.md3` at
+twice its size, and leaves the `TR_ROCKET` trail. A rocket has 40 health: a
+nearby explosion pushes it four times as hard as a player and can make it
+explode in turn, at the next step. Your shots do not hit your rockets
+directly (`g_projectile_use_clipgroup 1`); only explosions do.
 
-Les effets viennent du fichier `effectinfo.txt` du jeu, lu par
-`particles.rs` avec les règles de `cl_particles.c` (compteurs par bloc,
-traînées espacées par `trailspacing`, blocs `underwater` et
-`notunderwater`) et dessinés avec `particles/particlefont.tga`. Un
-impact de laser produit `laser_impact`, une roquette `rocket_explode`.
-Chaque plomb du fusil qui touche un mur produit `shotgun_impact` :
-poussière sombre mélangée par alpha qui tourne sur elle-même, et
-étincelles qui retombent. Ses `count 0.2` et `count 0.5` s’additionnent
-d’un plomb à l’autre comme dans le moteur. Les deux effets reculent selon
-la normale du mur (`effect_impact_read`). Leurs blocs `type decal` laissent
-une marque (`decals.rs`) : placée comme `CL_SpawnDecalParticleForPoint`,
-posée à plat sur le mur, elle assombrit ce qu’elle couvre et s’efface après
-`cl_decals_time` (20 s) en `cl_decals_fadetime` (1 s). Les particules
-avec `bounce` rebondissent sur les murs et les sols
-(`cl_particles_collisions 1`), et `liquidfriction` les freine dans l’eau.
+Effects come from the game's `effectinfo.txt` file, read by `particles.rs`
+with the rules of `cl_particles.c` (counters per block, trails spaced by
+`trailspacing`, `underwater` and `notunderwater` blocks) and drawn with
+`particles/particlefont.tga`. A laser impact produces `laser_impact`, a
+rocket `rocket_explode`. Each shotgun pellet hitting a wall produces
+`shotgun_impact`: dark alpha-blended dust spinning on itself, and sparks
+falling back. Its `count 0.2` and `count 0.5` add up from one pellet to the
+next as in the engine. Both effects back off along the wall's normal
+(`effect_impact_read`). Their `type decal` blocks leave a mark
+(`decals.rs`): placed like `CL_SpawnDecalParticleForPoint`, laid flat on
+the wall, it darkens what it covers and fades after `cl_decals_time`
+(20 s) over `cl_decals_fadetime` (1 s). Particles with `bounce` bounce off
+walls and floors (`cl_particles_collisions 1`), and `liquidfriction` slows
+them down in water.
 
-Les lumières des effets éclairent la scène : un éclair qui rétrécit et
-pâlit pour les impacts et explosions (`lightradius`, `lightradiusfade`,
-`lightcolor`, comme `CL_AllocLightFlash`), une lumière qui suit la
-roquette en vol (`TR_ROCKET`, `lighttime 0`). Leur éclairage suit la
-passe de lumière de DarkPlacesRM : couleur × orientation de la surface ×
-atténuation de `R_Shadow_MakeTextures` (`r_shadow_lightattenuationlinearscale
-2`, `dividebias 1`). Au plus 32 lumières à la fois. Pas encore repris :
-les ombres de ces lumières (elles traversent les murs), le reflet
-spéculaire, les halos (`lightcorona`), le découpage des marques aux
-bords des murs, les marques sur les portes et ascenseurs et
-`surfaceparm nomarks`.
+Effect lights light the scene: a flash that shrinks and dims for impacts
+and explosions (`lightradius`, `lightradiusfade`, `lightcolor`, like
+`CL_AllocLightFlash`), and a light following the rocket in flight
+(`TR_ROCKET`, `lighttime 0`). Their lighting follows DarkPlacesRM's light
+pass: colour × surface orientation × the attenuation of
+`R_Shadow_MakeTextures` (`r_shadow_lightattenuationlinearscale 2`,
+`dividebias 1`). At most 32 lights at once. Not ported yet: these lights'
+shadows (they go through walls), specular highlights, coronas
+(`lightcorona`), clipping marks at the edges of walls, marks on doors and
+lifts, and `surfaceparm nomarks`.
 
-Touché, un joueur posé sur un point d’apparition joue `pain1` ou `pain2`
-pendant 0,5 s (`pain_finished`) ; tué, `die1` ou `die2` au hasard, et sa
-boîte descend à 5 unités de haut pour qu’on puisse marcher sur le corps.
-Il réapparaît après `g_respawn_delay` (2 s) à son point de départ. Les
-tirs le poussent comme vous (`damageforcescale 2`) : il suit alors la
-même physique que le joueur, sans commandes, jusqu’à s’arrêter. Une
-chute le blesse comme vous, et peut le tuer.
+When hit, a player standing on a spawn point plays `pain1` or `pain2` for
+0.5 s (`pain_finished`); when killed, `die1` or `die2` at random, and its
+box drops to 5 units high so that you can walk over the body. It respawns
+after `g_respawn_delay` (2 s) at its starting point. Shots push it like you
+(`damageforcescale 2`): it then follows the same physics as the player,
+without input, until it stops. A fall hurts it like you, and can kill it.
 
-À la réapparition, son corps reste au sol (`player_body_detach`) : il
-retombe en `MOVETYPE_TOSS` (immobile une fois posé, sauf poussé vers le
-haut), reste solide, et disparaît 15 s après la mort
-(`g_player_corpse_fade_time`) avec l’effet `morphed_damage_dissolve`. Un
-corps touché ignore 5 points de chaque coup (au moins 1 passe) et est
-réduit en morceaux sous -75 points de vie
-(`g_player_corpse_health_limit`) ; une chute le blesse dès 150 unités/s
-de vitesse perdue, sans plafond. Pas encore repris : les morceaux
-eux-mêmes (le corps disparaît), plus d’un corps à la fois par joueur
-(un nouveau corps remplace le précédent), votre propre corps, et le choix
-d’un autre point d’apparition.
+On respawn, its body stays on the ground (`player_body_detach`): it falls
+with `MOVETYPE_TOSS` (still once it lands, unless pushed upwards), stays
+solid, and disappears 15 s after death (`g_player_corpse_fade_time`) with
+the `morphed_damage_dissolve` effect. A body that is hit ignores 5 points of
+each hit (at least 1 gets through) and is gibbed below -75 health
+(`g_player_corpse_health_limit`); a fall hurts it from 150 units/s of lost
+speed, with no cap. Not ported yet: the gibs themselves (the body just
+disappears), more than one body at a time per player (a new body replaces
+the previous one), your own body, and picking another spawn point.
 
-Pas encore repris : les doubles sauts et sauts muraux et l’esquive
-(désactivés par défaut, `g_walljump 0`, `g_dodging 0`), le contrôle aérien
-CPMA, le feu de la lave, le bouclier d’apparition (`g_spawnshieldtime 0`),
-les boutons et portes à tirer, les clés, `func_train`, `func_water`
-(aucune carte ne l’utilise), les portes secrètes et les équipes des
-déclencheurs.
-`cargo test -p rexuiz-viewer -- --ignored` (données du jeu installées
-nécessaires) fait marcher et sauter un joueur depuis chaque point
-d’apparition de `accident`, essaie chaque téléporteur d’`accident` et chaque
-jump pad de `silvercity`, fait nager un joueur dans `slimepit`, grimpe
-aux échelles de `desertfactory`, `nr_piece-o-cake`, `ons-reborn` et
-`turret_test`, vérifie que les `trigger_hurt` tuent, ramasse chaque objet
-d’`accident`, `silvercity`, `dieselpower` et `toxic`, et vérifie
-ascenseurs, portes, boutons et déclencheurs sur plusieurs cartes.
+Not ported yet: double jumps, wall jumps and dodging (off by default,
+`g_walljump 0`, `g_dodging 0`), CPMA air control, lava's fire, the spawn
+shield (`g_spawnshieldtime 0`), buttons and doors opened by shooting, keys,
+`func_train`, `func_water` (no map uses it), secret doors and trigger
+teams.
+`cargo test -p rexuiz-viewer -- --ignored` (needs the game data installed)
+makes a player walk and jump from each spawn point of `accident`, tries
+each teleporter of `accident` and each jump pad of `silvercity`, makes a
+player swim in `slimepit`, climbs the ladders of `desertfactory`,
+`nr_piece-o-cake`, `ons-reborn` and `turret_test`, checks that
+`trigger_hurt` kills, picks up each item of `accident`, `silvercity`,
+`dieselpower` and `toxic`, and checks lifts, doors, buttons and triggers on
+several maps.
 
-Limites : les modèles MD3 restent sur leur première image, les armes des
-joueurs ne s’animent pas (pas de tir), et il n’y a ni
-`rgbGen` ni `deformVertexes` (sauf `autosprite` des projectiles), ni ciel en couches de nuages,
-ni ombres. Le culling combine la visibilité par
-cluster et le champ de vision, pour les surfaces comme pour les modèles.
+Limits: MD3 models stay on their first frame, the players' weapons are not
+animated (no firing), and there is no `rgbGen` or `deformVertexes` (except
+the projectiles' `autosprite`), no layered cloud sky and no shadows.
+Culling combines cluster visibility and the view frustum, for surfaces as
+for models.

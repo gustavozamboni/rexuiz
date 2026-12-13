@@ -1,52 +1,51 @@
-# Règles de partie en Rust
+# Match rules in Rust
 
-Depuis la racine, `cargo test --workspace --locked` vérifie les règles Rust
-sur Linux, macOS ou Windows. `cargo build --workspace --release --locked`
-produit la [bibliothèque native du système](../rust-engine/README.md).
-Sous Linux, `make -C rust-game check` vérifie en plus l’interface C.
+From the root, `cargo test --workspace --locked` checks the Rust rules on
+Linux, macOS or Windows. `cargo build --workspace --release --locked`
+produces the [system's native library](../rust-engine/README.md).
+On Linux, `make -C rust-game check` also checks the C interface.
 
-Pour comparer les décisions en jeu, reconstruire le serveur DarkPlacesRM
-et `progs.dat` depuis les sources modifiées. Lancer ensuite le binaire du
-serveur avec `-rust-gameplay-library <chemin-absolu>`. La bibliothèque se
-trouve dans `target/release/` après la compilation Cargo, et dans
-`rust-game/target/` après `make -C rust-game`.
+To compare decisions in game, rebuild the DarkPlacesRM server and
+`progs.dat` from the modified sources. Then start the server binary with
+`-rust-gameplay-library <absolute-path>`. The library is in
+`target/release/` after the Cargo build, and in `rust-game/target/` after
+`make -C rust-game`.
 
-Le journal indique la première concordance pour chaque résultat et le premier
-écart sur chaque carte. Pour l’horloge, `0` signifie que la partie continue,
-`1` que la limite est atteinte et `2` qu’une fin a été forcée. Pour les
-prolongations, `0` conserve l’état, `1` ajoute une période chronométrée et
-`2` lance la mort subite.
+The log shows the first match for each result and the first mismatch on
+each map. For the clock, `0` means the match goes on, `1` that the limit is
+reached and `2` that an end was forced. For overtime, `0` keeps the state,
+`1` adds a timed period and `2` starts sudden death.
 
-En mode comparaison, QuakeC fournit le résultat utilisé par le jeu. Ajouter
-`-rust-gameplay-authority` pour utiliser les décisions Rust. Les anciens noms
-`-rust-clock-library` et `-rust-clock-authority` sont toujours acceptés.
-Le serveur utilise le résultat QuakeC si la bibliothèque ou le symbole
-manque, ou si le résultat est invalide pour la règle.
+In comparison mode, QuakeC provides the result the game uses. Add
+`-rust-gameplay-authority` to use the Rust decisions. The old names
+`-rust-clock-library` and `-rust-clock-authority` are still accepted.
+The server uses the QuakeC result if the library or the symbol is missing,
+or if the result is invalid for the rule.
 
-## Personnalisation du serveur
+## Server customisation
 
-Les variables suivantes peuvent être définies dans `server.cfg` ou dans la
-console d’administration. La valeur `0` rend la décision à QuakeC pour la
-règle concernée et conserve le journal de comparaison si Rust est chargé.
-La valeur `1` permet à l’option `-rust-gameplay-authority` de sélectionner
-la décision Rust. Toutes ces variables valent `1` par défaut.
+The following variables can be set in `server.cfg` or in the admin console.
+The value `0` gives the decision back to QuakeC for that rule and keeps the
+comparison log if Rust is loaded. The value `1` lets the
+`-rust-gameplay-authority` option select the Rust decision. All these
+variables default to `1`.
 
-| Variable | Décision pilotée par Rust |
+| Variable | Decision driven by Rust |
 | --- | --- |
-| `sv_rust_clock` | Limite de temps et fin forcée |
-| `sv_rust_overtime` | Prolongation chronométrée ou passage en mort subite |
-| `sv_rust_match_flow` | Issue à la fin du temps réglementaire ou de la mort subite |
-| `sv_rust_warmup` | Fin automatique de l’échauffement |
+| `sv_rust_clock` | Time limit and forced end |
+| `sv_rust_overtime` | Timed overtime or switch to sudden death |
+| `sv_rust_match_flow` | Outcome at the end of regulation time or sudden death |
+| `sv_rust_warmup` | Automatic end of warmup |
 
-Les cvars de jeu restent la source de configuration. Les règles propres au
-mode gardent la priorité sur la logique générique. Les annonces, traductions
-et effets de transition restent dans `1vs1` et les packs de données.
+The game cvars remain the source of configuration. Mode-specific rules keep
+priority over the generic logic. Announcements, translations and transition
+effects stay in `1vs1` and the data packs.
 
-Sur un serveur de test, `g_dm_timelimit` fixe la durée en minutes pour le
-deathmatch. `g_timelimit_overtimes` fixe le nombre de périodes et
-`g_timelimit_overtime` leur durée en minutes. La commande `endmatch`
-permet d’essayer la fin forcée.
+On a test server, `g_dm_timelimit` sets the duration in minutes for
+deathmatch. `g_timelimit_overtimes` sets the number of periods and
+`g_timelimit_overtime` their duration in minutes. The `endmatch` command
+lets you try the forced end.
 
-Pour l’échauffement, `g_warmup` active le mode et `g_warmup_limit` choisit
-sa durée en secondes. Une valeur négative laisse l’échauffement sans limite.
-La valeur `0` hérite de la limite de match positive, exprimée en minutes.
+For warmup, `g_warmup` enables the mode and `g_warmup_limit` picks its
+duration in seconds. A negative value leaves warmup without a limit. The
+value `0` inherits the positive match limit, expressed in minutes.
