@@ -475,6 +475,31 @@ mod tests {
     }
 
     #[test]
+    fn another_player_blocks_the_way_and_can_be_stood_on() {
+        use crate::movers::PLAYER_MASK;
+        use rexuiz_assets::bsp::CONTENTS_SOLID;
+        use rexuiz_assets::collision::{Collision, CONTENTS_BODY};
+        // A floor, and a player standing at x = 200 as a body box.
+        let mut collision = Collision::default();
+        collision.add_box([-4096.0, -4096.0, -64.0], [4096.0, 4096.0, 0.0], CONTENTS_SOLID);
+        let other = Vec3::new(200.0, 0.0, 24.0);
+        collision.add_box((other + STAND_MINS).into(), (other + STAND_MAXS).into(), CONTENTS_BODY);
+        let trace = |s: Vec3, e: Vec3, mins: Vec3, maxs: Vec3| collision.trace(s.into(), e.into(), mins.into(), maxs.into(), PLAYER_MASK);
+        let mut player = Player::new(Vec3::new(0.0, 0.0, 24.1));
+        run(&mut player, Input { forward: 400.0, ..Default::default() }, 1.0, &trace);
+        // Stopped with the two boxes touching: 200 - 16 - 16 = 168.
+        assert!((player.origin.x - 168.0).abs() < 0.1, "{:?}", player.origin);
+        // Dropped on top, it stands on the other player's head.
+        let mut player = Player::new(other + Vec3::Z * 200.0);
+        run(&mut player, Input::default(), 1.0, &trace);
+        assert!(player.on_ground);
+        assert!((player.origin.z - (24.0 + 45.0 + 24.0)).abs() < 0.1, "{:?}", player.origin);
+        // Items fall through: they trace with CONTENTS_SOLID only.
+        let item = collision.trace((other + Vec3::Z * 200.0).into(), (other - Vec3::Z * 100.0).into(), [0.0; 3], [0.0; 3], CONTENTS_SOLID);
+        assert!(item.end[2].abs() < 0.1, "{:?}", item.end);
+    }
+
+    #[test]
     fn a_player_falls_to_the_floor_and_stands() {
         let trace = world(0.0);
         let mut player = Player::new(Vec3::new(0.0, 0.0, 100.0));

@@ -35,7 +35,11 @@ rouge, bleue, jaune ou rose ; les autres, `_cl_color` 102. Chacun tient
 le fusil à pompe (on apparaît avec le laser et le fusil) dans l’os
 `bip01 r hand`, comme `weapon_model_attach_to_player` : modèle
 `models/weapons/o_<arme>.md3` s’il existe, sinon `v_<arme>.md3`.
-`--player-weapon NOM` choisit l’arme (`laser`, `nex`, `rocketlauncher`…). Les poses sont calculées sur
+`--player-weapon NOM` choisit l’arme (`laser`, `nex`, `rocketlauncher`…).
+Ces joueurs sont solides : une boîte de joueur (`PL_MIN`/`PL_MAX`, contenu
+`CONTENTS_BODY`) arrête la marche et porte celui qui monte dessus, comme
+`SUPERCONTENTS_BODY` dans le moteur ; les objets lâchés passent au
+travers. Le point d’apparition où vous démarrez reste libre. Les poses sont calculées sur
 le processeur, au plus 60 fois par seconde et seulement pour les joueurs
 visibles.
 

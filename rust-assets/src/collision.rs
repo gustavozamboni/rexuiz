@@ -12,6 +12,9 @@ use crate::bsp::{Bsp, FaceKind, World};
 pub const CONTENTS_PLAYERCLIP: i32 = 0x10000;
 
 /// Liquids, which slow players and let them swim.
+/// A player or monster box (Q3's `CONTENTS_BODY`, DarkPlacesRM's
+/// `SUPERCONTENTS_BODY`), solid to players but not to dropped items.
+pub const CONTENTS_BODY: i32 = 0x0200_0000;
 pub const CONTENTS_LAVA: i32 = 8;
 pub const CONTENTS_SLIME: i32 = 16;
 pub const CONTENTS_WATER: i32 = 32;
@@ -137,6 +140,20 @@ impl Collision {
             }
             self.hulls.push(Hull { planes, mins, maxs, contents: contents_of(brush.shader) });
         }
+    }
+
+    /// Add the axis-aligned box `mins..maxs` (absolute), such as a
+    /// standing player with [`CONTENTS_BODY`].
+    pub fn add_box(&mut self, mins: [f32; 3], maxs: [f32; 3], contents: i32) {
+        let mut planes = Vec::with_capacity(6);
+        for axis in 0..3 {
+            let mut n = [0.0; 3];
+            n[axis] = 1.0;
+            planes.push((n, maxs[axis]));
+            n[axis] = -1.0;
+            planes.push((n, -mins[axis]));
+        }
+        self.hulls.push(Hull { planes, mins, maxs, contents });
     }
 
     /// Contents bits of every hull containing `point`, such as
@@ -267,15 +284,9 @@ mod tests {
 
     /// The solid box `mins..maxs` as a brush hull.
     fn block(mins: [f32; 3], maxs: [f32; 3], contents: i32) -> Hull {
-        let mut planes = Vec::new();
-        for axis in 0..3 {
-            let mut n = [0.0; 3];
-            n[axis] = 1.0;
-            planes.push((n, maxs[axis]));
-            n[axis] = -1.0;
-            planes.push((n, -mins[axis]));
-        }
-        Hull { planes, mins, maxs, contents }
+        let mut c = Collision::default();
+        c.add_box(mins, maxs, contents);
+        c.hulls.pop().unwrap()
     }
 
     const PLAYER: ([f32; 3], [f32; 3]) = ([-16.0, -16.0, -24.0], [16.0, 16.0, 45.0]);

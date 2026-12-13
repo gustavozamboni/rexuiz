@@ -13,7 +13,7 @@
 
 use glam::{Mat3, Vec3};
 use rexuiz_assets::bsp::CONTENTS_SOLID;
-use rexuiz_assets::collision::{Collision, Trace, CONTENTS_PLAYERCLIP};
+use rexuiz_assets::collision::{Collision, Trace, CONTENTS_BODY, CONTENTS_PLAYERCLIP};
 use rexuiz_assets::entities::Entity;
 use rexuiz_assets::Map;
 
@@ -32,7 +32,9 @@ const PLAT_LOW_TRIGGER: i32 = 1;
 const PLAT_NO_TRIGGER: i32 = 8;
 const PLAT_REVERSIBLE: i32 = 16;
 /// Contents that stop players.
-const PLAYER_MASK: i32 = CONTENTS_SOLID | CONTENTS_PLAYERCLIP;
+/// What stops a player: solid brushes, player clips and other players
+/// (`MOVE_NORMAL` against `SUPERCONTENTS_BODY` in DarkPlacesRM).
+pub const PLAYER_MASK: i32 = CONTENTS_SOLID | CONTENTS_PLAYERCLIP | CONTENTS_BODY;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum State {

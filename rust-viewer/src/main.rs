@@ -53,7 +53,7 @@ use glam::{Mat4, Vec3};
 use std::collections::HashMap;
 
 use rexuiz_assets::bsp::CONTENTS_SOLID;
-use rexuiz_assets::collision::CONTENTS_PLAYERCLIP;
+use rexuiz_assets::collision::{CONTENTS_BODY, CONTENTS_PLAYERCLIP};
 use rexuiz_assets::colormap::{team_colormap, Colormap, DEFAULT_COLORMAP, TEAM_BLUE, TEAM_PINK, TEAM_RED, TEAM_YELLOW};
 use rexuiz_assets::{attach, load_animated_model, load_model, AnimatedModel, Map, ModelPart, ShaderLibrary, Vfs};
 use winit::application::ApplicationHandler;
@@ -339,10 +339,8 @@ impl App {
             return;
         }
         let player = Player::new(self.camera.position - (Player::new(Vec3::ZERO).eye()));
-        let collision = &self.map.collision;
-        let trace = |s: Vec3, e: Vec3, mins: Vec3, maxs: Vec3| {
-            collision.trace(s.into(), e.into(), mins.into(), maxs.into(), CONTENTS_SOLID | CONTENTS_PLAYERCLIP)
-        };
+        let (collision, movers) = (&self.map.collision, &self.movers);
+        let trace = |s: Vec3, e: Vec3, mins: Vec3, maxs: Vec3| movers.trace(collision, s, e, mins, maxs);
         if player.fits(&trace) {
             println!("walking");
             self.player = Some(player);
@@ -645,7 +643,7 @@ fn main() -> Result<()> {
         None => vfs.list("maps/", ".bsp").into_iter().next().context("no map found in the game data")?,
     };
     let start = Instant::now();
-    let map = Map::load(&vfs, &shaders, &map_name)?;
+    let mut map = Map::load(&vfs, &shaders, &map_name)?;
     println!(
         "{}: {} triangles, {} materials, {} lightmaps, loaded in {} ms",
         map.name,
@@ -737,8 +735,11 @@ fn main() -> Result<()> {
             );
             if t.start_solid { start } else { Vec3::from(t.end) }
         };
+        // You start at the first spawn point on foot: leave it free.
+        let own_spawn = map.spawn_point().filter(|_| camera_start.is_none()).map(|s| s.0);
         let places: Vec<(Vec3, f32, u8)> = spawns
             .iter()
+            .filter(|s| Some(s.0) != own_spawn)
             .map(|&(o, yaw, c)| (stand(o), yaw, c))
             .chain(std::iter::once((Vec3::ZERO, 0.0, DEFAULT_COLORMAP)))
             .collect();
@@ -799,6 +800,13 @@ fn main() -> Result<()> {
             models.push(placed);
         }
         own_figure = Some(figures.len() - 1);
+        // The standing players are solid, with the player box of
+        // `PL_MIN`/`PL_MAX`, like players in the game.
+        for f in &figures[..figures.len() - 1] {
+            let mins = f.origin + Vec3::from(player::STAND_MINS);
+            let maxs = f.origin + Vec3::from(player::STAND_MAXS);
+            map.collision.add_box(mins.into(), maxs.into(), CONTENTS_BODY);
+        }
     }
     // Bounds of each copy, in the order the renderer numbers them. A
     // spinning copy covers every angle around its origin.

@@ -21,7 +21,8 @@
   contenu choisit les brosses : `CONTENTS_PLAYERCLIP` en plus pour un
   joueur. Les objets tombent ainsi aussi sur les courbes. Le même module
   donne le contenu d’un point (liquides) et teste le contact d’une boîte
-  avec les brosses d’un déclencheur ;
+  avec les brosses d’un déclencheur. `add_box` ajoute une boîte, par
+  exemple un joueur avec `CONTENTS_BODY` ;
 - modèles squelettiques des joueurs (`skeletal.rs`) : ZYM et DPM, reconnus
   par leurs premiers octets comme dans DarkPlacesRM (Rexuiz livre des DPM
   nommés `.zym`), avec `<modèle>_0.skin` et les animations de
