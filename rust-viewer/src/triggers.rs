@@ -1,7 +1,9 @@
-//! Teleporters and jump pads, ported from Rexuiz's QuakeC
-//! (`server/teleport.qc`, `server/trigger_push.qc` and
-//! `client-server/trigger_push.qc`) with the default cvars of
-//! `1vs1/cfg`. Teams, sounds, effects, telefrags and `trigger_push_velocity`
+//! Teleporters, jump pads, ladders and hurt triggers, ported from Rexuiz's
+//! QuakeC (`server/teleport.qc`, `server/trigger_push.qc`,
+//! `client-server/trigger_push.qc`, `func_ladder_touch` in
+//! `server/func.qc` and `trigger_hurt_touch` in `server/trigger.qc`) with
+//! the default cvars of `1vs1/cfg`. `func_water`, the swimmable ladder, is
+//! not handled: no map of the game uses it. Teams, sounds, effects, telefrags and `trigger_push_velocity`
 //! are not handled.
 
 use glam::Vec3;
@@ -24,6 +26,10 @@ enum Kind {
     PushTo { target: Vec3, height: f32 },
     /// A fixed velocity.
     Push(Vec3),
+    /// `func_ladder`.
+    Ladder,
+    /// `trigger_hurt`: damage per hit (`dmg`, 1000 when unset).
+    Hurt(f32),
 }
 
 #[derive(Clone, Copy)]
@@ -43,7 +49,20 @@ struct Trigger {
     maxs: Vec3,
 }
 
-/// What a touched trigger did, for the caller to update the view.
+/// Everything the touched triggers did this step.
+#[derive(Default)]
+pub struct Touch {
+    /// What a teleporter or jump pad did, if one was touched.
+    pub event: Option<Event>,
+    /// Touching a ladder.
+    pub ladder: bool,
+    /// Damage of the touched hurt triggers, to pass to
+    /// [`crate::health::Health::hurt_trigger`].
+    pub hurt: Option<f32>,
+}
+
+/// What a touched teleporter or jump pad did, for the caller to update
+/// the view.
 pub enum Event {
     /// New view angles in radians, our convention (pitch up positive).
     Teleported { yaw: f32, pitch: f32 },
@@ -134,6 +153,8 @@ impl Triggers {
                         None => continue,
                     },
                 },
+                "func_ladder" => Kind::Ladder,
+                "trigger_hurt" => Kind::Hurt(e.float("dmg").filter(|&d| d != 0.0).unwrap_or(1000.0)),
                 _ => continue,
             };
             triggers.push(Trigger {
@@ -150,15 +171,34 @@ impl Triggers {
         self.triggers.len()
     }
 
-    /// Apply the first trigger the player's box overlaps, as its `touch`
-    /// function would after a move.
-    pub fn touch(&mut self, player: &mut Player, gravity: f32) -> Option<Event> {
+    /// Apply the triggers the player's box overlaps, as their `touch`
+    /// functions would after a move: every ladder and hurt trigger, then
+    /// the first teleporter or jump pad.
+    pub fn touch(&mut self, player: &mut Player, gravity: f32) -> Touch {
         let (lo, hi) = (player.origin + STAND_MINS, player.origin + player.maxs());
-        let trigger = self.triggers.iter().find(|t| {
+        let touched = |t: &&Trigger| {
             hi.cmpge(t.mins).all()
                 && lo.cmple(t.maxs).all()
                 && t.brushes.touches(player.origin.into(), STAND_MINS.into(), player.maxs().into())
-        })?;
+        };
+        let mut result = Touch::default();
+        for t in self.triggers.iter().filter(touched) {
+            match t.kind {
+                Kind::Ladder => result.ladder = true,
+                // Several overlapping hurt triggers: one hit per interval
+                // in QuakeC, so the strongest one counts.
+                Kind::Hurt(dmg) => result.hurt = Some(result.hurt.map_or(dmg, |d: f32| d.max(dmg))),
+                _ => {}
+            }
+        }
+        let moving = |t: &&Trigger| !matches!(t.kind, Kind::Ladder | Kind::Hurt(_));
+        let Some(index) = self.triggers.iter().position(|t| moving(&t) && touched(&t)) else { return result };
+        result.event = self.apply(index, player, gravity);
+        result
+    }
+
+    fn apply(&mut self, index: usize, player: &mut Player, gravity: f32) -> Option<Event> {
+        let trigger = &self.triggers[index];
         match &trigger.kind {
             Kind::Teleport { destinations, horizontal_speed, max_speed } => {
                 self.seed = self.seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
@@ -184,6 +224,7 @@ impl Triggers {
                 player.on_ground = false;
                 Some(Event::Pushed)
             }
+            Kind::Ladder | Kind::Hurt(_) => None,
         }
     }
 }
@@ -240,6 +281,7 @@ mod real_map {
         let boxes: Vec<(Vec3, Vec3, bool)> = triggers
             .triggers
             .iter()
+            .filter(|t| !matches!(t.kind, Kind::Ladder | Kind::Hurt(_)))
             .map(|t| (t.mins, t.maxs, matches!(t.kind, Kind::Teleport { .. })))
             .collect();
         assert!(!boxes.is_empty(), "{name} has no triggers");
@@ -256,7 +298,7 @@ mod real_map {
                 peak = peak.max(player.origin.z);
                 if acted.is_none() {
                     let before = player.origin;
-                    if let Some(event) = triggers.touch(&mut player, p.gravity) {
+                    if let Some(event) = triggers.touch(&mut player, p.gravity).event {
                         acted = Some((before, matches!(event, Event::Teleported { .. })));
                     }
                 }
@@ -317,5 +359,97 @@ mod real_map {
         assert!(player.water_level >= crate::player::WATER_SWIMMING);
         // Sinking stays slow instead of reaching falling speeds.
         assert!(player.velocity.z > -100.0);
+    }
+
+    #[test]
+    #[ignore = "needs the Rexuiz game data"]
+    fn ladders_lift_and_hurt_triggers_kill() {
+        use crate::health::{self, Health};
+        // Ladders: from the foot of each `func_ladder`, looking up and
+        // walking forward climbs.
+        for name in ["desertfactory", "nr_piece-o-cake", "ons-reborn", "turret_test"] {
+            let map = load(name);
+            let mut triggers = Triggers::new(&map);
+            let trace = |s: Vec3, e: Vec3, mins: Vec3, maxs: Vec3| {
+                map.collision.trace(s.into(), e.into(), mins.into(), maxs.into(), CONTENTS_SOLID | CONTENTS_PLAYERCLIP)
+            };
+            let contents = |p: Vec3| map.collision.point_contents(p.into());
+            let env = Env { trace: &trace, contents: &contents };
+            let p = Params::default();
+            let ladders: Vec<(Vec3, Vec3)> =
+                triggers.triggers.iter().filter(|t| matches!(t.kind, Kind::Ladder)).map(|t| (t.mins, t.maxs)).collect();
+            assert!(!ladders.is_empty(), "{name} has no ladder");
+            let mut climbed = 0;
+            for (mins, maxs) in &ladders {
+                // Ladder brushes are thin and against a wall: try spots
+                // around the middle for one where a player fits and
+                // touches the ladder, from its foot.
+                let center = (*mins + *maxs) * 0.5;
+                let foot = mins.z - STAND_MINS.z + 1.0;
+                let spots = [Vec3::ZERO, Vec3::X, -Vec3::X, Vec3::Y, -Vec3::Y];
+                let heights = [0.0, 16.0, 32.0, 64.0];
+                let found = heights.iter().flat_map(|&h| (0..=10).map(move |i| (h, i as f32 * 4.0))).find_map(|(h, d)| {
+                    spots.iter().find_map(|&dir| {
+                        let at = Vec3::new(center.x, center.y, foot + h) + dir * d;
+                        let mut player = Player::new(at);
+                        (player.fits(&trace) && triggers.touch(&mut player, p.gravity).ladder).then_some(player)
+                    })
+                });
+                let Some(mut player) = found else { continue };
+                // Face the ladder and jump onto it: on the ground the
+                // player walks, as in QuakeC.
+                let to_ladder = (center - player.origin).truncate();
+                let yaw = to_ladder.y.atan2(to_ladder.x);
+                let start = player.origin.z;
+                let mut ladder = 0.0f32;
+                for step in 0..250 {
+                    let input = Input {
+                        forward: 400.0,
+                        yaw,
+                        pitch: 80f32.to_radians(),
+                        jump: step == 0,
+                        ladder: ladder > 0.0,
+                        ..Default::default()
+                    };
+                    player.frame(&input, 0.008, &p, &env);
+                    ladder -= 0.008;
+                    if triggers.touch(&mut player, p.gravity).ladder {
+                        ladder = 0.1;
+                    }
+                }
+                println!("{name}: ladder at {center:.0?} climbed {:.0} units", player.origin.z - start);
+                if player.origin.z > start + 64.0 {
+                    climbed += 1;
+                }
+            }
+            assert!(climbed > 0, "{name}: no ladder could be climbed");
+        }
+        // Hurt triggers: standing in one kills with the default 1000.
+        for name in ["aneurysm", "bluesky", "ruiner", "tutorial"] {
+            let map = load(name);
+            let mut triggers = Triggers::new(&map);
+            let hp = health::Params::default();
+            let hurts: Vec<(Vec3, f32)> = triggers
+                .triggers
+                .iter()
+                .filter_map(|t| match t.kind {
+                    Kind::Hurt(dmg) => Some(((t.mins + t.maxs) * 0.5, dmg)),
+                    _ => None,
+                })
+                .collect();
+            assert!(!hurts.is_empty(), "{name} has no hurt trigger");
+            let mut hit = 0;
+            for (center, dmg) in hurts {
+                let mut player = Player::new(center);
+                let mut health = Health::spawn(&hp);
+                if let Some(d) = triggers.touch(&mut player, 800.0).hurt {
+                    health.hurt_trigger(d, &hp);
+                    hit += 1;
+                    assert_eq!(health.is_dead(), dmg >= 150.0, "{name}: {dmg} damage at {center:.0?}");
+                }
+            }
+            println!("{name}: {hit} hurt triggers hit");
+            assert!(hit > 0, "{name}: no hurt trigger touched");
+        }
     }
 }

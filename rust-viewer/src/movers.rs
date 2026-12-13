@@ -7,8 +7,10 @@
 //! Movers push and carry the player as `MOVETYPE_PUSH` does in
 //! DarkPlacesRM: a player standing on a mover moves with it, a player in
 //! the way is pushed, and a mover that cannot push reacts as its
-//! `blocked` function does. Not ported: damage (crushers, shootable doors
-//! and buttons), keys, sounds, team triggers, `func_train`,
+//! `blocked` function does, crushing included: [`Movers::update`] returns
+//! the damage for [`crate::health::Health`]. A blocked mover deals its
+//! damage on every step (1/125 s) as DarkPlacesRM does on every server
+//! frame. Not ported: shootable doors and buttons, keys, sounds, team triggers, `func_train`,
 //! `func_door_secret` and the bidirectional rotating door flags.
 
 use glam::{Mat3, Vec3};
@@ -32,6 +34,9 @@ const PLAT_LOW_TRIGGER: i32 = 1;
 const PLAT_NO_TRIGGER: i32 = 8;
 const PLAT_REVERSIBLE: i32 = 16;
 /// Contents that stop players.
+/// Damage of crushers (`dmg = 10000` in QuakeC).
+const CRUSH: f32 = 10000.0;
+
 /// What stops a player: solid brushes, player clips and other players
 /// (`MOVE_NORMAL` against `SUPERCONTENTS_BODY` in DarkPlacesRM).
 pub const PLAYER_MASK: i32 = CONTENTS_SOLID | CONTENTS_PLAYERCLIP | CONTENTS_BODY;
@@ -76,10 +81,13 @@ enum Kind {
         speed: f32,
         wait: f32,
         toggle: bool,
-        crusher: bool,
+        /// Damage to a player in the way (`dmg`); 0 for a door that
+        /// reverses instead.
+        dmg: f32,
     },
-    /// `pos1` is the top, `pos2` the bottom.
-    Plat { pos1: Vec3, pos2: Vec3, speed: f32, field: Option<(Vec3, Vec3)>, field_wait: f32, delay: f32 },
+    /// `pos1` is the top, `pos2` the bottom. `dmg` as for doors; `kills`
+    /// (spawnflags 4) crushes whatever is in the way and keeps trying.
+    Plat { pos1: Vec3, pos2: Vec3, speed: f32, field: Option<(Vec3, Vec3)>, field_wait: f32, delay: f32, dmg: f32, kills: bool },
     Button { pos1: Vec3, pos2: Vec3, speed: f32, wait: f32, movedir: Vec3, target: String, touch: bool },
     /// Degrees per second around (pitch, yaw, roll).
     Rotating { avelocity: Vec3 },
@@ -233,6 +241,7 @@ impl Movers {
             let flags = e.float("spawnflags").unwrap_or(0.0) as i32;
             let speed_or = |default: f32| e.float("speed").filter(|&s| s != 0.0).unwrap_or(default);
             let wait_or = |default: f32| e.float("wait").filter(|&w| w != 0.0).unwrap_or(default);
+            let dmg_key = e.float("dmg").unwrap_or(0.0).max(0.0);
             // `func_pos_setup` with `sv_gameplayfix_doorpositionq3 0`.
             let open_position = |movedir: Vec3, lip: f32| origin + movedir * size - lip * movedir;
             let mut angles = Vec3::ZERO;
@@ -256,7 +265,9 @@ impl Movers {
                         speed: speed_or(100.0),
                         wait: wait_or(3.0),
                         toggle: flags & DOOR_TOGGLE != 0,
-                        crusher: e.float("dmg").is_some_and(|d| d != 0.0) || flags & 8 != 0 && e.float("wait").unwrap_or(0.0) >= 0.0,
+                        // FUNC_DOOR_KEY_GOLD_OR_CRUSH: a crusher unless the
+                        // door never closes (then it is a gold key door).
+                        dmg: if flags & 8 != 0 && e.float("wait").unwrap_or(0.0) >= 0.0 { CRUSH } else { dmg_key },
                     }
                 }
                 "func_door_rotating" => {
@@ -279,7 +290,7 @@ impl Movers {
                         speed: speed_or(50.0),
                         wait: wait_or(1.0),
                         toggle: flags & DOOR_TOGGLE != 0,
-                        crusher: e.float("dmg").is_some_and(|d| d != 0.0) || flags & 8 != 0,
+                        dmg: if flags & 8 != 0 { CRUSH } else { dmg_key },
                     }
                 }
                 "func_plat" => {
@@ -310,7 +321,16 @@ impl Movers {
                     } else {
                         at = pos2;
                     }
-                    Kind::Plat { pos1, pos2, speed: speed_or(150.0), field, field_wait: 0.0, delay: e.float("delay").filter(|&d| d != 0.0).unwrap_or(2.0) }
+                    Kind::Plat {
+                        pos1,
+                        pos2,
+                        speed: speed_or(150.0),
+                        field,
+                        field_wait: 0.0,
+                        delay: e.float("delay").filter(|&d| d != 0.0).unwrap_or(2.0),
+                        dmg: if flags & 4 != 0 { CRUSH } else { dmg_key },
+                        kills: flags & 4 != 0,
+                    }
                 }
                 "func_button" => {
                     let movedir = forward(entity_angles(e));
@@ -388,9 +408,10 @@ impl Movers {
     }
 
     /// Advance every mover by `dt`, pushing the player, then apply the
-    /// player's touches.
-    pub fn update(&mut self, dt: f32, player: Option<&mut Player>, world: &Collision) {
+    /// player's touches. Returns the damage blocked crushers dealt the player.
+    pub fn update(&mut self, dt: f32, player: Option<&mut Player>, world: &Collision) -> f32 {
         self.time += dt;
+        let mut damage = 0.0;
         let mut player = player;
         for i in 0..self.movers.len() {
             // Timers first, like `think` functions.
@@ -427,12 +448,13 @@ impl Movers {
                     self.run(i, step);
                 }
             } else {
-                self.blocked(i);
+                damage += self.blocked(i);
             }
         }
         if let Some(player) = player {
             self.touch(player);
         }
+        damage
     }
 
     /// Move mover `i`, carrying a player standing on it and pushing one in
@@ -635,25 +657,36 @@ impl Movers {
         }
     }
 
-    /// A mover that could not push the player (`blocked`).
-    fn blocked(&mut self, i: usize) {
+    /// A mover that could not push the player (`blocked`); returns the
+    /// damage it deals.
+    fn blocked(&mut self, i: usize) -> f32 {
         match self.movers[i].kind {
-            // `func_door_blocked`: harmless doors reverse; crushers would
-            // kill the player and keep going, so they wait instead.
-            Kind::Door { wait, toggle, crusher, .. } if !crusher && wait >= 0.0 && !toggle => {
-                if self.movers[i].state == State::Down {
-                    self.fire_door_one(i);
-                } else {
-                    self.run(i, Step::DoorClose);
+            // `func_door_blocked`: a door with `dmg` hurts and keeps
+            // pushing; a harmless one reverses unless it is a toggle or
+            // never returns.
+            Kind::Door { wait, toggle, dmg, .. } => {
+                if dmg == 0.0 && wait >= 0.0 && !toggle {
+                    if self.movers[i].state == State::Down {
+                        self.fire_door_one(i);
+                    } else {
+                        self.run(i, Step::DoorClose);
+                    }
                 }
+                dmg
             }
-            // `func_plat_crush`.
-            Kind::Plat { .. } => match self.movers[i].state {
-                State::Up => self.run(i, Step::PlatGoDown),
-                State::Down => self.run(i, Step::PlatGoUp),
-                _ => {}
-            },
-            _ => {}
+            // `func_plat_crush`: a killing plat only kills; others bite
+            // with `dmg` and reverse.
+            Kind::Plat { dmg, kills, .. } => {
+                if !kills {
+                    match self.movers[i].state {
+                        State::Up => self.run(i, Step::PlatGoDown),
+                        State::Down => self.run(i, Step::PlatGoUp),
+                        _ => {}
+                    }
+                }
+                dmg
+            }
+            _ => 0.0,
         }
     }
 

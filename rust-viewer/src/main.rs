@@ -39,6 +39,7 @@
 //! (`_cl_playermodel`); `--no-players` leaves them out. O cycles the overbright
 //! factor, L shows the lighting alone, V turns visibility culling off and on.
 
+mod health;
 mod movers;
 mod player;
 mod render;
@@ -62,6 +63,7 @@ use winit::event_loop::{ActiveEventLoop, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{CursorGrabMode, Window, WindowId};
 
+use health::Health;
 use player::Player;
 use render::{Instance, PlacedModel, Quality, Renderer, Settings};
 
@@ -181,6 +183,7 @@ const POSE_INTERVAL: f32 = 1.0 / 60.0;
 /// Body animations by framegroup number, from `player_body_animation_setup`
 /// in `1vs1/qcsrc/server/player/body.qc`.
 mod anim {
+    pub const DIE1: usize = 0;
     pub const DUCKWALK: usize = 4;
     pub const DUCKJUMP: usize = 5;
     pub const DUCKIDLE: usize = 6;
@@ -269,6 +272,10 @@ struct App {
     /// The walking player, or `None` while flying.
     player: Option<Player>,
     physics: player::Params,
+    health: Health,
+    health_params: health::Params,
+    /// Seconds left of the last ladder touch (`ladder_time - time`).
+    ladder_time: f32,
     triggers: triggers::Triggers,
     movers: movers::Movers,
     /// Last transform sent to the renderer for each mover.
@@ -358,29 +365,59 @@ impl App {
                 self.movers.update(dt / steps, None, &self.map.collision);
             }
         }
+        // `g_forced_respawn`: back at your spawn point, the one left free.
+        if self.player.is_some() && self.health.respawn_due(&self.health_params) {
+            let (origin, angle) = self.map.spawn_point().unwrap_or(([0.0; 3], 0.0));
+            self.player = Some(Player::new(Vec3::from(origin) + Vec3::Z));
+            self.camera.yaw = angle.to_radians();
+            self.camera.pitch = 0.0;
+            self.health = Health::spawn(&self.health_params);
+            self.ladder_time = 0.0;
+            println!("respawned");
+        }
         if let Some(player) = &mut self.player {
             let collision = &self.map.collision;
             let contents = |p: Vec3| collision.point_contents(p.into());
+            let dead = self.health.is_dead();
             for _ in 0..steps as u32 {
                 let movers = &self.movers;
                 let trace = |s: Vec3, e: Vec3, mins: Vec3, maxs: Vec3| movers.trace(collision, s, e, mins, maxs);
                 let env = player::Env { trace: &trace, contents: &contents };
-                let input = player::Input {
-                    forward: if k.forward { FORWARD_SPEED } else { 0.0 } - if k.back { BACK_SPEED } else { 0.0 },
-                    side: SIDE_SPEED * axis(k.right, k.left),
-                    yaw: self.camera.yaw,
-                    pitch: self.camera.pitch,
-                    jump: k.up,
-                    crouch: k.down,
+                // A dead player only falls.
+                let input = if dead {
+                    player::Input { yaw: self.camera.yaw, ..Default::default() }
+                } else {
+                    player::Input {
+                        forward: if k.forward { FORWARD_SPEED } else { 0.0 } - if k.back { BACK_SPEED } else { 0.0 },
+                        side: SIDE_SPEED * axis(k.right, k.left),
+                        yaw: self.camera.yaw,
+                        pitch: self.camera.pitch,
+                        jump: k.up,
+                        crouch: k.down,
+                        ladder: self.ladder_time > 0.0,
+                    }
                 };
-                player.frame(&input, dt / steps, &self.physics, &env);
-                self.movers.update(dt / steps, Some(player), collision);
-                if let Some(triggers::Event::Teleported { yaw, pitch }) = self.triggers.touch(player, self.physics.gravity) {
+                let step = dt / steps;
+                player.frame(&input, step, &self.physics, &env);
+                self.ladder_time -= step;
+                let crushed = self.movers.update(step, Some(player), collision);
+                self.health.damage(crushed, health::Cause::Crushed, &self.health_params);
+                let touch = self.triggers.touch(player, self.physics.gravity);
+                if touch.ladder {
+                    // `ladder_time = time + 0.1`.
+                    self.ladder_time = 0.1;
+                }
+                if let Some(dmg) = touch.hurt {
+                    self.health.hurt_trigger(dmg, &self.health_params);
+                }
+                if let Some(triggers::Event::Teleported { yaw, pitch }) = touch.event {
                     self.camera.yaw = yaw;
                     self.camera.pitch = pitch;
                 }
+                self.health.frame(step, player, &self.health_params);
             }
-            self.camera.position = player.eye();
+            // A dead player's view drops to the floor.
+            self.camera.position = if self.health.is_dead() { player.origin } else { player.eye() };
             if self.third_person {
                 // Behind the player, stopped by walls like a small box.
                 let eye = player.eye();
@@ -391,7 +428,11 @@ impl App {
             }
             // The body animation follows the keys and the ground.
             if let Some(f) = self.own_figure.and_then(|i| self.figures.get_mut(i)) {
-                let scene = body_animation(player.on_ground, player.crouched, axis(k.forward, k.back), axis(k.right, k.left));
+                let scene = if self.health.is_dead() {
+                    anim::DIE1
+                } else {
+                    body_animation(player.on_ground, player.crouched, axis(k.forward, k.back), axis(k.right, k.left))
+                };
                 f.origin = player.origin;
                 f.yaw = self.camera.yaw.to_degrees();
                 if scene != f.scene {
@@ -550,8 +591,17 @@ impl ApplicationHandler for App {
                 if elapsed.as_secs_f32() >= 1.0 {
                     let fps = *frames as f32 / elapsed.as_secs_f32();
                     let (triangles, draws) = self.renderer.as_ref().map_or((0, 0), |r| (r.visible_triangles, r.draw_calls()));
-                    let speed = self.player.map_or(" - flying (F to walk)".to_string(), |p| {
-                        format!(" - walking, speed {:.0}", p.velocity.truncate().length())
+                    let (h, hp) = (&self.health, &self.health_params);
+                    let speed = self.player.map_or(" - flying (F to walk)".to_string(), |p| match h.death {
+                        Some((_, cause)) => {
+                            format!(" - dead ({cause:?}), respawn in {:.0} s", h.respawn_in(hp).unwrap_or(0.0).ceil())
+                        }
+                        None => format!(
+                            " - health {:.0}, armor {:.0} - walking, speed {:.0}",
+                            h.health,
+                            h.armor,
+                            p.velocity.truncate().length()
+                        ),
                     });
                     if let Some(window) = &self.window {
                         window.set_title(&format!(
@@ -874,6 +924,9 @@ fn main() -> Result<()> {
         camera,
         player,
         physics: player::Params::default(),
+        health: Health::spawn(&health::Params::default()),
+        health_params: health::Params::default(),
+        ladder_time: 0.0,
         triggers,
         mover_placed: vec![None; movers.movers.len()],
         movers,

@@ -83,6 +83,8 @@ pub struct Input {
     pub pitch: f32,
     pub jump: bool,
     pub crouch: bool,
+    /// Touching a `func_ladder` (its `ladder_time` not yet over).
+    pub ladder: bool,
 }
 
 pub type TraceFn<'a> = dyn Fn(Vec3, Vec3, Vec3, Vec3) -> Trace + 'a;
@@ -110,6 +112,8 @@ pub struct Player {
     pub crouched: bool,
     /// One of the `WATER_*` levels.
     pub water_level: u8,
+    /// Liquid contents bits at the feet (`watertype`), 0 out of liquids.
+    pub water_type: i32,
     /// Seconds left without control after a teleport or during a jump out
     /// of water (`physics_teleport_time`); negative when unused.
     pub teleport_time: f32,
@@ -125,6 +129,7 @@ impl Player {
             on_ground: false,
             crouched: false,
             water_level: WATER_NONE,
+            water_type: 0,
             teleport_time: 0.0,
             water_jump: None,
         }
@@ -225,6 +230,23 @@ impl Player {
             let wishspeed = wishvel.length().min(p.max_water_speed);
             self.velocity *= (1.0 - dt * p.water_friction).max(0.0);
             self.accelerate(wishvel.normalize_or_zero(), wishspeed, wishspeed, p.water_accelerate, 1.0, 0.0, dt);
+        } else if input.ladder {
+            // On a ladder (after the ground and water cases, as in
+            // QuakeC): no gravity, ground friction, and the view pitch
+            // climbs; the jump key adds the jump speed upwards.
+            self.on_ground = false;
+            gravity = 0.0;
+            let (sp, cp) = input.pitch.sin_cos();
+            let look = Vec3::new(input.yaw.cos() * cp, input.yaw.sin() * cp, sp);
+            let mut wishvel = look * input.forward + right * input.side;
+            if input.jump {
+                wishvel.z += p.jump_velocity;
+            }
+            self.velocity *= (1.0 - dt * p.friction).max(0.0);
+            let wishspeed = wishvel.length().min(p.max_speed);
+            if self.teleport_time <= 0.0 {
+                self.accelerate(wishvel.normalize_or_zero(), wishspeed, wishspeed, p.accelerate, 1.0, 0.0, dt);
+            }
         } else {
             let wishspeed0 = wishvel.length().min(p.max_speed);
             let mut wishspeed = wishvel.length().min(p.max_air_speed);
@@ -241,7 +263,9 @@ impl Player {
 
     /// The liquid part of `physics_update_status`: feet, waist and eyes.
     fn update_water(&mut self, env: &Env) {
-        let wet = |z: f32| (env.contents)(Vec3::new(self.origin.x, self.origin.y, self.origin.z + z)) & CONTENTS_LIQUID != 0;
+        let liquid = |z: f32| (env.contents)(Vec3::new(self.origin.x, self.origin.y, self.origin.z + z)) & CONTENTS_LIQUID;
+        let wet = |z: f32| liquid(z) != 0;
+        self.water_type = liquid(STAND_MINS.z + 1.0);
         let maxs = self.maxs();
         self.water_level = if !wet(STAND_MINS.z + 1.0) {
             WATER_NONE
@@ -497,6 +521,26 @@ mod tests {
         // Items fall through: they trace with CONTENTS_SOLID only.
         let item = collision.trace((other + Vec3::Z * 200.0).into(), (other - Vec3::Z * 100.0).into(), [0.0; 3], [0.0; 3], CONTENTS_SOLID);
         assert!(item.end[2].abs() < 0.1, "{:?}", item.end);
+    }
+
+    #[test]
+    fn a_ladder_holds_the_player_and_looking_up_climbs() {
+        let trace = world(0.0);
+        let mut player = Player::new(Vec3::new(0.0, 0.0, 300.0));
+        // Hanging on with no key: friction stops the fall.
+        run(&mut player, Input { ladder: true, ..Default::default() }, 1.0, &trace);
+        assert!(player.velocity.length() < 1.0, "{:?}", player.velocity);
+        assert!(player.origin.z > 290.0, "{:?}", player.origin);
+        // Forward while looking up climbs at up to sv_maxspeed.
+        let climb = Input { ladder: true, forward: 400.0, pitch: 89f32.to_radians(), ..Default::default() };
+        let z = player.origin.z;
+        run(&mut player, climb, 1.0, &trace);
+        assert!(player.origin.z > z + 300.0, "{:?}", player.origin);
+        assert!(player.velocity.length() <= 400.0 + 1.0, "{:?}", player.velocity);
+        // Let go: gravity is back, from 400 up to about 400 down in a
+        // second.
+        run(&mut player, Input::default(), 1.0, &trace);
+        assert!(player.velocity.z < -300.0, "{:?}", player.velocity);
     }
 
     #[test]

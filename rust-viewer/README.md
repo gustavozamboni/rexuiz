@@ -67,15 +67,39 @@ se touchent), ascenseurs (`func_plat`), boutons (`func_button`),
 `func_rotating`, `func_bobbing`, et `trigger_multiple`/`trigger_once` qui
 activent leurs cibles. Ils portent et poussent le joueur ; une porte
 bloquée repart en sens inverse. Le titre de la fenêtre indique le mode
-(« walking » ou « flying »). Pas encore repris : les échelles, les doubles
-sauts et sauts muraux, l’esquive, le contrôle aérien CPMA, les dégâts (lave,
-slime, portes écrasantes), les boutons et portes à tirer, les clés,
-`func_train`, les portes secrètes et les équipes des déclencheurs.
+(« walking » ou « flying »).
+
+Échelles (`func_ladder`, `func_ladder_touch`) : en l’air, sur une échelle,
+la gravité disparaît, le frottement du sol s’applique et la direction du
+regard fait monter ou descendre ; Espace ajoute la vitesse de saut. Au sol
+on marche normalement, comme en QuakeC : on monte en sautant sur l’échelle.
+
+Santé (`health.rs`, valeurs de `1vs1/cfg/player.in`) : 150 points au
+départ, 0 d’armure ; la santé redescend vers 100 (10 % de l’écart par
+seconde, après 10 s) et remonte vers 100 après une blessure (après 5 s).
+L’armure absorbe 60 % des dégâts. Dégâts repris : `trigger_hurt` (1000 par
+défaut, une fois par seconde au plus), lave (4 par dixième de seconde et
+par niveau d’immersion), slime (2), noyade (5 toutes les demi-secondes
+après 12 s sous l’eau), chute (5 % de la vitesse perdue au-delà de 1000,
+50 au plus) et portes ou ascenseurs écrasants (`dmg`, 10000 pour les
+indicateurs d’écrasement) à chaque pas bloqué. Mort, la vue tombe au sol,
+votre modèle joue l’animation de mort et vous réapparaissez 2 s plus tard
+(`g_forced_respawn`, `g_respawn_delay`) à votre point d’apparition. Le
+titre de la fenêtre affiche la santé et l’armure. En vol, rien ne blesse.
+
+Pas encore repris : les doubles sauts et sauts muraux et l’esquive
+(désactivés par défaut, `g_walljump 0`, `g_dodging 0`), le contrôle aérien
+CPMA, le feu de la lave, le bouclier d’apparition (`g_spawnshieldtime 0`),
+les boutons et portes à tirer, les clés, `func_train`, `func_water`
+(aucune carte ne l’utilise), les portes secrètes et les équipes des
+déclencheurs.
 `cargo test -p rexuiz-viewer -- --ignored` (données du jeu installées
 nécessaires) fait marcher et sauter un joueur depuis chaque point
 d’apparition de `accident`, essaie chaque téléporteur d’`accident` et chaque
-jump pad de `silvercity`, fait nager un joueur dans `slimepit`, et vérifie ascenseurs, portes,
-boutons et déclencheurs sur plusieurs cartes.
+jump pad de `silvercity`, fait nager un joueur dans `slimepit`, grimpe
+aux échelles de `desertfactory`, `nr_piece-o-cake`, `ons-reborn` et
+`turret_test`, vérifie que les `trigger_hurt` tuent, et vérifie
+ascenseurs, portes, boutons et déclencheurs sur plusieurs cartes.
 
 Limites : les modèles MD3 restent sur leur première image, les armes des
 joueurs ne s’animent pas (pas de tir), et il n’y a ni
