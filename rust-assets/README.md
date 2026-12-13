@@ -19,7 +19,9 @@
   (`collision.rs`), traversés par une boîte comme dans
   `CM_TraceThroughBrush` de Quake 3 (écart de 1/32 unité). Le masque de
   contenu choisit les brosses : `CONTENTS_PLAYERCLIP` en plus pour un
-  joueur. Les objets tombent ainsi aussi sur les courbes ;
+  joueur. Les objets tombent ainsi aussi sur les courbes. Le même module
+  donne le contenu d’un point (liquides) et teste le contact d’une boîte
+  avec les brosses d’un déclencheur ;
 - scripts de shaders Q3 : image de base, ciel, transparence, test alpha ;
 - images TGA, PNG et JPG, essayées dans l’ordre de DarkPlacesRM, avec le
   canal alpha d’un fichier `<nom>_alpha.jpg` ; lightmaps internes ou

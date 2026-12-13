@@ -3,13 +3,14 @@
 //!
 //! Only the default rules are kept: ground friction and acceleration,
 //! QuakeWorld-style air acceleration, jumping (with `g_pogostick 1`, the
-//! jump key can stay down), crouching, stepping up stairs and sliding along
-//! walls. Not ported yet: water, ladders, double/wall jumps, dodging,
-//! skimming, CPMA air control and moving platforms. Everything here takes
-//! a trace function so it can be tested without a map.
+//! jump key can stay down), crouching, stepping up stairs, sliding along
+//! walls, swimming and jumping out of water. Not ported yet: ladders,
+//! double/wall jumps, dodging, skimming, CPMA air control and moving
+//! platforms. Everything here takes an [`Env`] so it can be tested without
+//! a map.
 
 use glam::Vec3;
-use rexuiz_assets::collision::Trace;
+use rexuiz_assets::collision::{Trace, CONTENTS_LIQUID};
 
 /// Movement settings, defaults from `1vs1/cfg/physics.in` (the `g_*` cvars
 /// copied into `sv_*`).
@@ -30,6 +31,11 @@ pub struct Params {
     pub step_height: f32,
     /// Speed lost per step climbed in the air, as a share.
     pub step_air_slowdown: f32,
+    pub max_water_speed: f32,
+    pub water_friction: f32,
+    pub water_accelerate: f32,
+    /// Upward speed of a jump out of water onto a ledge.
+    pub water_jump_velocity: f32,
 }
 
 impl Default for Params {
@@ -47,6 +53,10 @@ impl Default for Params {
             jump_velocity: 300.0,
             step_height: 34.0,
             step_air_slowdown: 0.05,
+            max_water_speed: 280.0,
+            water_friction: 7.0,
+            water_accelerate: 8.0,
+            water_jump_velocity: 225.0,
         }
     }
 }
@@ -69,11 +79,28 @@ pub struct Input {
     pub side: f32,
     /// View yaw in radians, 0 along +X.
     pub yaw: f32,
+    /// View pitch in radians, up positive; only swimming uses it.
+    pub pitch: f32,
     pub jump: bool,
     pub crouch: bool,
 }
 
 pub type TraceFn<'a> = dyn Fn(Vec3, Vec3, Vec3, Vec3) -> Trace + 'a;
+
+/// What the player moves through.
+pub struct Env<'a> {
+    /// Box trace against everything that blocks players:
+    /// `(start, end, mins, maxs)`.
+    pub trace: &'a TraceFn<'a>,
+    /// Contents bits at a point, for liquids.
+    pub contents: &'a dyn Fn(Vec3) -> i32,
+}
+
+/// How deep the player is in a liquid (`VM_WATERLEVEL_*`).
+pub const WATER_NONE: u8 = 0;
+pub const WATER_FEET: u8 = 1;
+pub const WATER_SWIMMING: u8 = 2;
+pub const WATER_SUBMERGED: u8 = 3;
 
 #[derive(Debug, Clone, Copy)]
 pub struct Player {
@@ -81,11 +108,26 @@ pub struct Player {
     pub velocity: Vec3,
     pub on_ground: bool,
     pub crouched: bool,
+    /// One of the `WATER_*` levels.
+    pub water_level: u8,
+    /// Seconds left without control after a teleport or during a jump out
+    /// of water (`physics_teleport_time`); negative when unused.
+    pub teleport_time: f32,
+    /// Horizontal push of a jump out of water, or `None`.
+    water_jump: Option<Vec3>,
 }
 
 impl Player {
     pub fn new(origin: Vec3) -> Self {
-        Self { origin, velocity: Vec3::ZERO, on_ground: false, crouched: false }
+        Self {
+            origin,
+            velocity: Vec3::ZERO,
+            on_ground: false,
+            crouched: false,
+            water_level: WATER_NONE,
+            teleport_time: 0.0,
+            water_jump: None,
+        }
     }
 
     pub fn maxs(&self) -> Vec3 {
@@ -94,7 +136,11 @@ impl Player {
 
     /// Eye position.
     pub fn eye(&self) -> Vec3 {
-        self.origin + Vec3::Z * if self.crouched { CROUCH_VIEW_HEIGHT } else { STAND_VIEW_HEIGHT }
+        self.origin + Vec3::Z * self.view_height()
+    }
+
+    fn view_height(&self) -> f32 {
+        if self.crouched { CROUCH_VIEW_HEIGHT } else { STAND_VIEW_HEIGHT }
     }
 
     fn trace(&self, trace: &TraceFn, from: Vec3, to: Vec3) -> Trace {
@@ -107,7 +153,10 @@ impl Player {
     }
 
     /// Advance by `dt` seconds (`physics_player_frame`).
-    pub fn frame(&mut self, input: &Input, dt: f32, p: &Params, trace: &TraceFn) {
+    pub fn frame(&mut self, input: &Input, dt: f32, p: &Params, env: &Env) {
+        let trace = env.trace;
+        self.teleport_time -= dt;
+        self.update_water(env);
         self.update_ground(trace);
         if input.crouch {
             self.crouched = true;
@@ -120,16 +169,27 @@ impl Player {
             }
         }
         // `physics_player_jump` with `g_pogostick 1` and no double jump.
-        if input.jump && self.on_ground {
+        if input.jump && self.on_ground && self.water_level < WATER_SWIMMING {
             self.velocity.z += p.jump_velocity;
             self.on_ground = false;
+        }
+        if self.water_level == WATER_SWIMMING {
+            self.check_water_jump(input.yaw, p, trace);
         }
 
         let forward = Vec3::new(input.yaw.cos(), input.yaw.sin(), 0.0);
         let right = Vec3::new(input.yaw.sin(), -input.yaw.cos(), 0.0);
         let wishvel = forward * input.forward + right * input.side;
         let wishdir = wishvel.normalize_or_zero();
-        if self.on_ground {
+        let mut gravity = p.gravity;
+        if let Some(push) = self.water_jump {
+            self.velocity.x = push.x;
+            self.velocity.y = push.y;
+            if self.teleport_time < 0.0 || self.water_level == WATER_NONE || self.velocity.z < 0.0 {
+                self.water_jump = None;
+                self.teleport_time = 0.0;
+            }
+        } else if self.on_ground {
             let speed = self.velocity.truncate().length();
             if speed > 0.0 {
                 let f = if speed < p.stop_speed {
@@ -148,17 +208,76 @@ impl Player {
             if self.crouched {
                 wishspeed *= 0.5;
             }
-            self.accelerate(wishdir, wishspeed, wishspeed, p.accelerate, 1.0, 0.0, dt);
+            if self.teleport_time <= 0.0 {
+                self.accelerate(wishdir, wishspeed, wishspeed, p.accelerate, 1.0, 0.0, dt);
+            }
+        } else if self.water_level >= WATER_SWIMMING {
+            // Swimming follows the view pitch; the jump key swims up and
+            // with no key the player sinks slowly.
+            gravity = 0.0;
+            let (sp, cp) = input.pitch.sin_cos();
+            let look = Vec3::new(input.yaw.cos() * cp, input.yaw.sin() * cp, sp);
+            let up = if input.jump { p.max_speed } else { 0.0 };
+            let mut wishvel = look * input.forward + right * input.side + Vec3::Z * up;
+            if wishvel == Vec3::ZERO {
+                wishvel.z = -p.gravity * 0.075;
+            }
+            let wishspeed = wishvel.length().min(p.max_water_speed);
+            self.velocity *= (1.0 - dt * p.water_friction).max(0.0);
+            self.accelerate(wishvel.normalize_or_zero(), wishspeed, wishspeed, p.water_accelerate, 1.0, 0.0, dt);
         } else {
             let wishspeed0 = wishvel.length().min(p.max_speed);
             let mut wishspeed = wishvel.length().min(p.max_air_speed);
             if self.crouched {
                 wishspeed *= 0.5;
             }
-            let sideways = p.air_accel_sideways_friction / p.max_air_speed;
-            self.accelerate(wishdir, wishspeed, wishspeed0, p.air_accelerate, p.air_accel_qw, sideways, dt);
+            if self.teleport_time <= 0.0 {
+                let sideways = p.air_accel_sideways_friction / p.max_air_speed;
+                self.accelerate(wishdir, wishspeed, wishspeed0, p.air_accelerate, p.air_accel_qw, sideways, dt);
+            }
         }
-        self.slide_move(dt, p, trace);
+        self.slide_move(dt, gravity, p, trace);
+    }
+
+    /// The liquid part of `physics_update_status`: feet, waist and eyes.
+    fn update_water(&mut self, env: &Env) {
+        let wet = |z: f32| (env.contents)(Vec3::new(self.origin.x, self.origin.y, self.origin.z + z)) & CONTENTS_LIQUID != 0;
+        let maxs = self.maxs();
+        self.water_level = if !wet(STAND_MINS.z + 1.0) {
+            WATER_NONE
+        } else if !wet((STAND_MINS.z + maxs.z) * 0.5) {
+            WATER_FEET
+        } else if !wet(self.view_height()) {
+            WATER_SWIMMING
+        } else {
+            WATER_SUBMERGED
+        };
+    }
+
+    /// `physics_check_water_jump`: a wall at the waist with open space at
+    /// head height lifts the player out of the water for up to 2 seconds.
+    fn check_water_jump(&mut self, yaw: f32, p: &Params, trace: &TraceFn) {
+        let forward = Vec3::new(yaw.cos(), yaw.sin(), 0.0);
+        let mut start = self.origin + Vec3::Z * ((STAND_MINS.z + self.maxs().z) * 0.5);
+        let t = trace(start, start + forward * 24.0, Vec3::splat(-1.0), Vec3::splat(1.0));
+        if t.fraction < 1.0 {
+            start.z = self.origin.z + self.maxs().z;
+            let push = Vec3::from(t.normal) * -50.0;
+            if trace(start, start + forward * 24.0, Vec3::ZERO, Vec3::ZERO).fraction == 1.0 {
+                self.water_jump = Some(push);
+                self.velocity.z = p.water_jump_velocity;
+                self.teleport_time = 2.0;
+            }
+        }
+    }
+
+    /// Place the player after a teleport: no ground, movement locked for
+    /// `lock` seconds (`g_teleport_time`).
+    pub fn teleport(&mut self, origin: Vec3, velocity: Vec3, lock: f32) {
+        self.origin = origin;
+        self.velocity = velocity;
+        self.on_ground = false;
+        self.teleport_time = lock;
     }
 
     /// The ground part of `physics_update_status`: standing needs a floor
@@ -172,7 +291,8 @@ impl Player {
         }
         let normal = Vec3::from(t.normal);
         let into_ground = self.velocity.dot(normal);
-        self.on_ground = t.fraction <= 0.01 && normal.z > 0.7 && into_ground <= 0.0;
+        self.on_ground =
+            self.water_level < WATER_SWIMMING && t.fraction <= 0.01 && normal.z > 0.7 && into_ground <= 0.0;
         if self.on_ground && into_ground < 0.0 {
             self.velocity -= into_ground * normal;
         }
@@ -225,8 +345,8 @@ impl Player {
 
     /// `physics_move`: gravity in two halves around up to 8 slides, with a
     /// step up over vertical walls lower than `step_height`.
-    fn slide_move(&mut self, dt: f32, p: &Params, trace: &TraceFn) {
-        let half_gravity = p.gravity * dt * 0.5;
+    fn slide_move(&mut self, dt: f32, gravity: f32, p: &Params, trace: &TraceFn) {
+        let half_gravity = gravity * dt * 0.5;
         self.velocity.z -= half_gravity;
         let mut time = dt;
         let mut blocked = 0;
@@ -339,10 +459,18 @@ mod tests {
         }
     }
 
+    fn dry(_: Vec3) -> i32 {
+        0
+    }
+
     fn run(player: &mut Player, input: Input, seconds: f32, trace: &TraceFn) {
+        run_in(player, input, seconds, &Env { trace, contents: &dry });
+    }
+
+    fn run_in(player: &mut Player, input: Input, seconds: f32, env: &Env) {
         let dt = 1.0 / 125.0;
         for _ in 0..(seconds / dt) as usize {
-            player.frame(&input, dt, &Params::default(), trace);
+            player.frame(&input, dt, &Params::default(), env);
         }
     }
 
@@ -370,11 +498,12 @@ mod tests {
         let trace = world(0.0);
         let mut player = Player::new(Vec3::new(0.0, 0.0, 24.1));
         run(&mut player, Input::default(), 0.1, &trace);
-        player.frame(&Input { jump: true, ..Default::default() }, 0.008, &Params::default(), &trace);
+        let env = Env { trace: &trace, contents: &dry };
+        player.frame(&Input { jump: true, ..Default::default() }, 0.008, &Params::default(), &env);
         let mut peak: f32 = 0.0;
         let mut air_time: f32 = 0.0;
         while !player.on_ground || air_time < 0.1 {
-            player.frame(&Input::default(), 0.008, &Params::default(), &trace);
+            player.frame(&Input::default(), 0.008, &Params::default(), &env);
             peak = peak.max(player.origin.z - 24.0);
             air_time += 0.008;
             assert!(air_time < 2.0);
@@ -395,6 +524,32 @@ mod tests {
         let mut player = Player::new(Vec3::new(0.0, 0.0, 24.1));
         run(&mut player, walk, 1.0, &wall);
         assert!(player.origin.x < 100.0 - 16.0 + 0.5, "{:?}", player.origin);
+    }
+
+    #[test]
+    fn players_sink_slowly_in_water_and_swim_up() {
+        // Water from the floor up to z = 200.
+        let trace = world(0.0);
+        let water = |p: Vec3| if p.z < 200.0 { rexuiz_assets::collision::CONTENTS_WATER } else { 0 };
+        let env = Env { trace: &trace, contents: &water };
+        let mut player = Player::new(Vec3::new(0.0, 0.0, 150.0));
+        run_in(&mut player, Input::default(), 0.5, &env);
+        assert_eq!(player.water_level, WATER_SUBMERGED);
+        // Sinking tends to 60 units/s instead of falling at 800.
+        assert!(player.velocity.z < 0.0 && player.velocity.z > -61.0, "{:?}", player.velocity);
+        run_in(&mut player, Input { jump: true, ..Default::default() }, 1.0, &env);
+        assert!(player.origin.z > 170.0 && player.water_level <= WATER_SWIMMING, "{:?}", player.origin);
+    }
+
+    #[test]
+    fn a_teleport_locks_movement_briefly() {
+        let trace = world(0.0);
+        let mut player = Player::new(Vec3::new(-2000.0, 0.0, 24.1));
+        player.teleport(Vec3::new(-2000.0, 0.0, 24.1), Vec3::ZERO, 0.1);
+        run(&mut player, Input { forward: 400.0, ..Default::default() }, 0.08, &trace);
+        assert_eq!(player.velocity.truncate().length(), 0.0);
+        run(&mut player, Input { forward: 400.0, ..Default::default() }, 0.1, &trace);
+        assert!(player.velocity.x > 0.0);
     }
 
     #[test]
@@ -427,6 +582,8 @@ mod real_map {
         let trace = |s: Vec3, e: Vec3, mins: Vec3, maxs: Vec3| {
             map.collision.trace(s.into(), e.into(), mins.into(), maxs.into(), CONTENTS_SOLID | CONTENTS_PLAYERCLIP)
         };
+        let contents = |p: Vec3| map.collision.point_contents(p.into());
+        let env = Env { trace: &trace, contents: &contents };
         let lowest = map.bsp.models[0].mins[2];
         let spawns: Vec<_> = map
             .entities
@@ -441,7 +598,7 @@ mod real_map {
             let mut player = Player::new(Vec3::from(origin) + Vec3::Z);
             let mut landed = false;
             for _ in 0..250 {
-                player.frame(&Input::default(), dt, &p, &trace);
+                player.frame(&Input::default(), dt, &p, &env);
                 landed |= player.on_ground;
             }
             assert!(landed, "never landed from {origin:?}: {:?}", player.origin);
@@ -449,19 +606,18 @@ mod real_map {
             // (The vertical speed keeps the -3.2 left by the second half of
             // gravity, as in the QuakeC.)
             for _ in 0..250 {
-                player.frame(&Input::default(), dt, &p, &trace);
+                player.frame(&Input::default(), dt, &p, &env);
             }
             assert!(player.velocity.truncate().length() < 1.0, "drifts from {origin:?}: {:?}", player.velocity);
             // Run and jump in a slowly turning circle for 6 seconds.
             for i in 0..750 {
                 let input = Input {
                     forward: 400.0,
-                    side: 0.0,
                     yaw: angle.to_radians() + i as f32 * 0.004,
                     jump: i % 100 < 5,
-                    crouch: false,
+                    ..Default::default()
                 };
-                player.frame(&input, dt, &p, &trace);
+                player.frame(&input, dt, &p, &env);
                 assert!(player.origin.z > lowest, "fell out of the map from {origin:?}");
                 assert!(player.fits(&trace), "stuck in a wall from {origin:?} at {:?}", player.origin);
             }

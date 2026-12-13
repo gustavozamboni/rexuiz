@@ -132,7 +132,13 @@ impl Map {
             .collect();
         let lightmaps = image::load_lightmaps(vfs, &name, &bsp);
         let sky_box = Self::find_sky_box(vfs, &materials, &entities);
-        let collision = Collision::new(&bsp, &world);
+        let mut collision = Collision::new(&bsp, &world);
+        // Brush entities that never move block like the world.
+        for entity in entities.iter().filter(|e| matches!(e.classname(), "func_wall" | "func_clientwall")) {
+            if let Some(index) = entity.get("model").and_then(|m| m.strip_prefix('*')).and_then(|m| m.parse().ok()) {
+                collision.add_model(&bsp, index);
+            }
+        }
         Ok(Self { name, bsp, world, entities, materials, lightmaps, sky_box, collision })
     }
 

@@ -36,11 +36,18 @@ La marche reprend `physics_player_frame` et `physics_move` de
 `1vs1/cfg/physics.in` (vitesse 400, en l’air 220, gravité 800, saut 300,
 marche de 34 unités, frottement 7, boîte de joueur ±16 × −24..45, yeux à
 35 unités, 15 accroupi). Le pas de physique ne dépasse pas 1/125 s. Ne sont
-pas encore repris : l’eau, les échelles, les doubles sauts et sauts muraux,
-l’esquive, le contrôle aérien CPMA, les plateformes mobiles, les
-téléporteurs et les jump pads. `cargo test -p rexuiz-viewer -- --ignored`
-fait marcher et sauter un joueur depuis chaque point d’apparition de
-`accident` (données du jeu installées nécessaires).
+repris : la nage (eau, lave et slime ralentissent, Espace remonte, la vue
+oriente la nage, sortie de l’eau sur un rebord), les téléporteurs
+(`trigger_teleport`, vitesse conservée, 0,1 s sans contrôle) et les jump
+pads (`trigger_push`, formule de `trigger_push_calculate_velocity` gardée
+telle quelle). Les `func_wall` bloquent comme le monde. Pas encore repris :
+les échelles, les doubles sauts et sauts muraux, l’esquive, le contrôle
+aérien CPMA, les portes et plateformes mobiles (traversables pour l’instant),
+les dégâts de la lave et du slime, les équipes des déclencheurs.
+`cargo test -p rexuiz-viewer -- --ignored` (données du jeu installées
+nécessaires) fait marcher et sauter un joueur depuis chaque point
+d’apparition de `accident`, essaie chaque téléporteur d’`accident` et chaque
+jump pad de `silvercity`, et fait nager un joueur dans `slimepit`.
 
 Limites : les modèles restent sur leur première image, et il n’y
 a ni ZYM/DPM, ni `rgbGen`/`deformVertexes`, ni ciel en couches de nuages,

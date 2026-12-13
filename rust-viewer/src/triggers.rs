@@ -1,0 +1,321 @@
+//! Teleporters and jump pads, ported from Rexuiz's QuakeC
+//! (`server/teleport.qc`, `server/trigger_push.qc` and
+//! `client-server/trigger_push.qc`) with the default cvars of
+//! `1vs1/cfg`. Teams, sounds, effects, telefrags and `trigger_push_velocity`
+//! are not handled.
+
+use glam::Vec3;
+use rexuiz_assets::collision::Collision;
+use rexuiz_assets::entities::Entity;
+use rexuiz_assets::Map;
+
+use crate::player::{Player, STAND_MINS};
+
+/// `g_teleport_time`: seconds without control after a teleport.
+const TELEPORT_TIME: f32 = 0.1;
+/// `g_trigger_push_speed_factor`, applied to pads without a target.
+const PUSH_SPEED_FACTOR: f32 = 10.0;
+
+enum Kind {
+    /// Destinations, chosen at random when there are several.
+    Teleport { destinations: Vec<Destination>, horizontal_speed: bool, max_speed: Option<f32> },
+    /// Aims at a target point, with the apex `height` units above the
+    /// higher end of the jump.
+    PushTo { target: Vec3, height: f32 },
+    /// A fixed velocity.
+    Push(Vec3),
+}
+
+#[derive(Clone, Copy)]
+struct Destination {
+    origin: Vec3,
+    /// Pitch and yaw in degrees, Quake order (pitch down positive).
+    pitch: f32,
+    yaw: f32,
+    /// A `speed` key on the destination caps the kept speed.
+    max_speed: Option<f32>,
+}
+
+struct Trigger {
+    kind: Kind,
+    brushes: Collision,
+    mins: Vec3,
+    maxs: Vec3,
+}
+
+/// What a touched trigger did, for the caller to update the view.
+pub enum Event {
+    /// New view angles in radians, our convention (pitch up positive).
+    Teleported { yaw: f32, pitch: f32 },
+    Pushed,
+}
+
+pub struct Triggers {
+    triggers: Vec<Trigger>,
+    /// Seed of the small random generator for teleport destinations.
+    seed: u32,
+}
+
+/// `makevectors(angles)` forward vector; Quake pitch is positive down.
+fn forward(pitch_deg: f32, yaw_deg: f32) -> Vec3 {
+    let (sp, cp) = pitch_deg.to_radians().sin_cos();
+    let (sy, cy) = yaw_deg.to_radians().sin_cos();
+    Vec3::new(cp * cy, cp * sy, -sp)
+}
+
+/// Pitch and yaw of an entity from `angles` ("pitch yaw roll") or `angle`.
+fn angles(e: &Entity) -> (f32, f32) {
+    match e.vec3("angles") {
+        Some([pitch, yaw, _]) => (pitch, yaw),
+        None => (0.0, e.float("angle").unwrap_or(0.0)),
+    }
+}
+
+/// `trigger_push_calculate_velocity`: the launch velocity of a jump from
+/// `from` to `to` whose apex is about `height` units above the higher end
+/// (at least gravity * 0.05 units above the start). Kept exactly as in
+/// Rexuiz, which subtracts the whole rise, apex included, from the aim
+/// direction: the jump falls a little short of an ideal ballistic one.
+pub fn push_velocity(from: Vec3, to: Vec3, height: f32, gravity: f32) -> Vec3 {
+    let height = height.max(from.z - to.z + gravity * 0.05);
+    let zdist = to.z - from.z + height;
+    let sdist = (to - from - Vec3::Z * zdist.abs()).length();
+    let sdir = (to - from - Vec3::Z * zdist).normalize_or_zero();
+    let t1 = (zdist / (0.5 * gravity)).sqrt();
+    let t2 = (height / (0.5 * gravity)).sqrt();
+    let vz = if to.z > from.z { t1 * gravity } else { t2 * gravity };
+    sdir * (sdist / (t1 + t2)) + Vec3::Z * vz
+}
+
+impl Triggers {
+    pub fn new(map: &Map) -> Self {
+        let named = |name: &str| -> Vec<&Entity> {
+            map.entities.iter().filter(|e| e.get("targetname") == Some(name)).collect()
+        };
+        let mut triggers = Vec::new();
+        for e in &map.entities {
+            let Some(index) = e.get("model").and_then(|m| m.strip_prefix('*')).and_then(|m| m.parse::<usize>().ok())
+            else {
+                continue;
+            };
+            let Some(model) = map.bsp.models.get(index) else { continue };
+            let target = e.get("target").unwrap_or("");
+            let kind = match e.classname() {
+                "trigger_teleport" => {
+                    let destinations: Vec<Destination> = named(target)
+                        .into_iter()
+                        .filter_map(|d| {
+                            let (pitch, yaw) = angles(d);
+                            Some(Destination {
+                                // Feet 1 unit above the destination, which
+                                // marks where a 24 unit tall box bottom is.
+                                origin: Vec3::from(d.vec3("origin")?) + Vec3::Z * (1.0 - STAND_MINS.z - 24.0),
+                                pitch,
+                                yaw,
+                                max_speed: d.float("speed"),
+                            })
+                        })
+                        .collect();
+                    if destinations.is_empty() {
+                        continue;
+                    }
+                    let spawnflags = e.float("spawnflags").unwrap_or(0.0) as i32;
+                    Kind::Teleport { destinations, horizontal_speed: spawnflags & 2 != 0, max_speed: e.float("speed") }
+                }
+                "trigger_push" => match named(target).into_iter().find_map(|t| t.vec3("origin")) {
+                    Some(origin) if !target.is_empty() => {
+                        Kind::PushTo { target: Vec3::from(origin), height: e.float("height").unwrap_or(0.0) }
+                    }
+                    _ => match e.float("speed").filter(|&s| s != 0.0) {
+                        Some(speed) => {
+                            let (pitch, yaw) = angles(e);
+                            Kind::Push(forward(pitch, yaw) * speed * PUSH_SPEED_FACTOR)
+                        }
+                        None => continue,
+                    },
+                },
+                _ => continue,
+            };
+            triggers.push(Trigger {
+                kind,
+                brushes: Collision::model(&map.bsp, index),
+                mins: Vec3::from(model.mins),
+                maxs: Vec3::from(model.maxs),
+            });
+        }
+        Self { triggers, seed: 0x9e37_79b9 }
+    }
+
+    pub fn len(&self) -> usize {
+        self.triggers.len()
+    }
+
+    /// Apply the first trigger the player's box overlaps, as its `touch`
+    /// function would after a move.
+    pub fn touch(&mut self, player: &mut Player, gravity: f32) -> Option<Event> {
+        let (lo, hi) = (player.origin + STAND_MINS, player.origin + player.maxs());
+        let trigger = self.triggers.iter().find(|t| {
+            hi.cmpge(t.mins).all()
+                && lo.cmple(t.maxs).all()
+                && t.brushes.touches(player.origin.into(), STAND_MINS.into(), player.maxs().into())
+        })?;
+        match &trigger.kind {
+            Kind::Teleport { destinations, horizontal_speed, max_speed } => {
+                self.seed = self.seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                let d = destinations[(self.seed >> 8) as usize % destinations.len()];
+                // g_teleport_keep_velocity -1: keep all the speed.
+                let mut speed = player.velocity.length();
+                if let Some(cap) = d.max_speed.or(*max_speed) {
+                    speed = speed.min(cap.max(0.0));
+                }
+                if *horizontal_speed {
+                    speed = speed.min(player.velocity.truncate().length());
+                }
+                player.teleport(d.origin, forward(d.pitch, d.yaw) * speed, TELEPORT_TIME);
+                Some(Event::Teleported { yaw: d.yaw.to_radians(), pitch: -d.pitch.to_radians() })
+            }
+            Kind::PushTo { target, height } => {
+                player.velocity = push_velocity(player.origin, *target, *height, gravity);
+                player.on_ground = false;
+                Some(Event::Pushed)
+            }
+            Kind::Push(velocity) => {
+                player.velocity = *velocity;
+                player.on_ground = false;
+                Some(Event::Pushed)
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn push_velocity_matches_the_quakec_formula() {
+        // Worked by hand from `trigger_push_calculate_velocity`: zdist =
+        // 300 + 64 = 364, sdist = |(600, 200, -64)| = 635.68, t1 = 0.95394,
+        // t2 = 0.4, vs = 469.51, vz = t1 * 800 - 0.10068 * vs. Rexuiz's
+        // version keeps -64 in the "horizontal" direction, so it aims a bit
+        // lower than Xonotic's.
+        let v = push_velocity(Vec3::ZERO, Vec3::new(600.0, 200.0, 300.0), 64.0, 800.0);
+        assert!(v.distance(Vec3::new(443.15, 147.72, 715.88)) < 0.1, "{v:?}");
+        // A lower target without a height: the apex is raised to 100 + 40
+        // units above the target, zdist = 40, and t2 sets the climb.
+        let down = push_velocity(Vec3::ZERO, Vec3::new(300.0, 0.0, -100.0), 0.0, 800.0);
+        assert!(down.distance(Vec3::new(330.48, 0.0, 319.08)) < 0.1, "{down:?}");
+    }
+}
+
+/// Real-map check, run with `cargo test -p rexuiz-viewer -- --ignored`:
+/// needs the installed game data.
+#[cfg(test)]
+mod real_map {
+    use super::*;
+    use crate::player::{Env, Input, Params};
+    use rexuiz_assets::bsp::CONTENTS_SOLID;
+    use rexuiz_assets::collision::{CONTENTS_LIQUID, CONTENTS_PLAYERCLIP};
+    use rexuiz_assets::{ShaderLibrary, Vfs};
+
+    fn load(name: &str) -> Map {
+        let mut vfs = Vfs::new();
+        for dir in rexuiz_assets::default_game_dirs() {
+            vfs.mount_game_dir(&dir).unwrap();
+        }
+        Map::load(&vfs, &ShaderLibrary::load(&vfs), name).unwrap()
+    }
+
+    /// Drop a player in the middle of every trigger and let it act.
+    fn every_trigger_acts(name: &str) {
+        let map = load(name);
+        let mut triggers = Triggers::new(&map);
+        let trace = |s: Vec3, e: Vec3, mins: Vec3, maxs: Vec3| {
+            map.collision.trace(s.into(), e.into(), mins.into(), maxs.into(), CONTENTS_SOLID | CONTENTS_PLAYERCLIP)
+        };
+        let contents = |p: Vec3| map.collision.point_contents(p.into());
+        let env = Env { trace: &trace, contents: &contents };
+        let p = Params::default();
+        let lowest = map.bsp.models[0].mins[2];
+        let boxes: Vec<(Vec3, Vec3, bool)> = triggers
+            .triggers
+            .iter()
+            .map(|t| (t.mins, t.maxs, matches!(t.kind, Kind::Teleport { .. })))
+            .collect();
+        assert!(!boxes.is_empty(), "{name} has no triggers");
+        for (mins, maxs, teleport) in boxes {
+            let center = (mins + maxs) * 0.5;
+            let mut player = Player::new(Vec3::new(center.x, center.y, mins.z - STAND_MINS.z + 1.0));
+            if !player.fits(&trace) {
+                player.origin = center;
+            }
+            let mut acted = None;
+            let mut peak = player.origin.z;
+            for _ in 0..500 {
+                player.frame(&Input::default(), 0.008, &p, &env);
+                peak = peak.max(player.origin.z);
+                if acted.is_none() {
+                    let before = player.origin;
+                    if let Some(event) = triggers.touch(&mut player, p.gravity) {
+                        acted = Some((before, matches!(event, Event::Teleported { .. })));
+                    }
+                }
+                assert!(player.origin.z > lowest, "{name}: fell out from {center:?}");
+            }
+            let (from, teleported) = acted.unwrap_or_else(|| panic!("{name}: trigger at {center:?} never acted"));
+            assert_eq!(teleported, teleport);
+            println!(
+                "{name}: {} at {:.0?} -> rose {:.0}, now at {:.0?}{}",
+                if teleport { "teleport" } else { "jump pad" },
+                from,
+                peak - from.z,
+                player.origin,
+                if player.on_ground { " on ground" } else { "" }
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "needs the Rexuiz game data"]
+    fn accident_teleporters_and_silvercity_jump_pads_work() {
+        every_trigger_acts("accident");
+        every_trigger_acts("silvercity");
+    }
+
+    #[test]
+    #[ignore = "needs the Rexuiz game data"]
+    fn slimepit_has_liquid_a_player_can_swim_in() {
+        let map = load("slimepit");
+        // Find a point in a liquid brush by sampling the map's bounds.
+        let (lo, hi) = (Vec3::from(map.bsp.models[0].mins), Vec3::from(map.bsp.models[0].maxs));
+        let mut found = None;
+        'search: for i in 0..64 {
+            for j in 0..64 {
+                for k in 0..64 {
+                    let f = Vec3::new(i as f32, j as f32, k as f32) / 63.0;
+                    let point = lo + (hi - lo) * f;
+                    // Deep enough for the whole box, from feet to eyes.
+                    let wet = |dz: f32| map.collision.point_contents((point + Vec3::Z * dz).into()) & CONTENTS_LIQUID != 0;
+                    if wet(-23.0) && wet(0.0) && wet(36.0) {
+                        found = Some(point);
+                        break 'search;
+                    }
+                }
+            }
+        }
+        let point = found.expect("no liquid found");
+        let trace = |s: Vec3, e: Vec3, mins: Vec3, maxs: Vec3| {
+            map.collision.trace(s.into(), e.into(), mins.into(), maxs.into(), CONTENTS_SOLID | CONTENTS_PLAYERCLIP)
+        };
+        let contents = |p: Vec3| map.collision.point_contents(p.into());
+        let env = Env { trace: &trace, contents: &contents };
+        let mut player = Player::new(point);
+        for _ in 0..125 {
+            player.frame(&Input::default(), 0.008, &Params::default(), &env);
+        }
+        println!("liquid at {point:.0?}: level {}, velocity {:.1?}", player.water_level, player.velocity);
+        assert!(player.water_level >= crate::player::WATER_SWIMMING);
+        // Sinking stays slow instead of reaching falling speeds.
+        assert!(player.velocity.z > -100.0);
+    }
+}

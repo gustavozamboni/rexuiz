@@ -11,6 +11,12 @@ use crate::bsp::{Bsp, FaceKind, World};
 /// `CONTENTS_PLAYERCLIP`: invisible walls that stop players only.
 pub const CONTENTS_PLAYERCLIP: i32 = 0x10000;
 
+/// Liquids, which slow players and let them swim.
+pub const CONTENTS_LAVA: i32 = 8;
+pub const CONTENTS_SLIME: i32 = 16;
+pub const CONTENTS_WATER: i32 = 32;
+pub const CONTENTS_LIQUID: i32 = CONTENTS_LAVA | CONTENTS_SLIME | CONTENTS_WATER;
+
 /// Distance kept between a stopped box and the surface it hit, in units.
 const EPSILON: f32 = 0.03125;
 
@@ -65,40 +71,14 @@ fn normalize(v: [f32; 3]) -> Option<[f32; 3]> {
 
 impl Collision {
     /// Hulls of the world model's brushes and of its curved surfaces.
-    /// Brush models (doors, platforms) are left out: they move.
+    /// Brush models (doors, platforms, triggers) are left out; add the
+    /// static ones with [`Collision::add_model`].
     pub fn new(bsp: &Bsp, world: &World) -> Self {
-        let mut hulls = Vec::new();
+        let mut collision = Self::model(bsp, 0);
         let contents_of = |shader: i32| {
             usize::try_from(shader).ok().and_then(|s| bsp.shaders.get(s)).map_or(0, |s| s.contents)
         };
-        if let Some(model) = bsp.models.first() {
-            let (first, count) = (model.first_brush.max(0) as usize, model.brush_count.max(0) as usize);
-            for brush in bsp.brushes.get(first..first + count).unwrap_or(&[]) {
-                let (side0, sides) = (brush.first_side.max(0) as usize, brush.side_count.max(0) as usize);
-                let Some(sides) = bsp.brush_sides.get(side0..side0 + sides).filter(|s| !s.is_empty()) else {
-                    continue;
-                };
-                let planes: Option<Vec<_>> = sides
-                    .iter()
-                    .map(|&p| usize::try_from(p).ok().and_then(|p| bsp.planes.get(p)).map(|p| (p.normal, p.dist)))
-                    .collect();
-                let Some(planes) = planes else { continue };
-                // Quake 3 compilers start every brush with its six axial
-                // sides; a missing one leaves that bound open.
-                let (mut mins, mut maxs) = ([f32::NEG_INFINITY; 3], [f32::INFINITY; 3]);
-                for &(n, d) in &planes {
-                    for axis in 0..3 {
-                        let other = (n[(axis + 1) % 3], n[(axis + 2) % 3]);
-                        if other == (0.0, 0.0) && n[axis] == 1.0 {
-                            maxs[axis] = d;
-                        } else if other == (0.0, 0.0) && n[axis] == -1.0 {
-                            mins[axis] = -d;
-                        }
-                    }
-                }
-                hulls.push(Hull { planes, mins, maxs, contents: contents_of(brush.shader) });
-            }
-        }
+        let hulls = &mut collision.hulls;
         for (face, range) in bsp.faces.iter().zip(&world.face_ranges) {
             if face.kind != FaceKind::Patch {
                 continue;
@@ -113,7 +93,66 @@ impl Collision {
                 }
             }
         }
-        Self { hulls }
+        collision
+    }
+
+    /// Hulls of one brush model (0 is the world), with each brush's contents.
+    /// Trigger brushes usually have no solid bit: test them with
+    /// [`Collision::touches`].
+    pub fn model(bsp: &Bsp, index: usize) -> Self {
+        let mut collision = Self::default();
+        collision.add_model(bsp, index);
+        collision
+    }
+
+    /// Add the brushes of brush model `index`, such as a `func_wall`.
+    pub fn add_model(&mut self, bsp: &Bsp, index: usize) {
+        let contents_of = |shader: i32| {
+            usize::try_from(shader).ok().and_then(|s| bsp.shaders.get(s)).map_or(0, |s| s.contents)
+        };
+        let Some(model) = bsp.models.get(index) else { return };
+        let (first, count) = (model.first_brush.max(0) as usize, model.brush_count.max(0) as usize);
+        for brush in bsp.brushes.get(first..first + count).unwrap_or(&[]) {
+            let (side0, sides) = (brush.first_side.max(0) as usize, brush.side_count.max(0) as usize);
+            let Some(sides) = bsp.brush_sides.get(side0..side0 + sides).filter(|s| !s.is_empty()) else {
+                continue;
+            };
+            let planes: Option<Vec<_>> = sides
+                .iter()
+                .map(|&p| usize::try_from(p).ok().and_then(|p| bsp.planes.get(p)).map(|p| (p.normal, p.dist)))
+                .collect();
+            let Some(planes) = planes else { continue };
+            // Quake 3 compilers start every brush with its six axial
+            // sides; a missing one leaves that bound open.
+            let (mut mins, mut maxs) = ([f32::NEG_INFINITY; 3], [f32::INFINITY; 3]);
+            for &(n, d) in &planes {
+                for axis in 0..3 {
+                    let other = (n[(axis + 1) % 3], n[(axis + 2) % 3]);
+                    if other == (0.0, 0.0) && n[axis] == 1.0 {
+                        maxs[axis] = d;
+                    } else if other == (0.0, 0.0) && n[axis] == -1.0 {
+                        mins[axis] = -d;
+                    }
+                }
+            }
+            self.hulls.push(Hull { planes, mins, maxs, contents: contents_of(brush.shader) });
+        }
+    }
+
+    /// Contents bits of every hull containing `point`, such as
+    /// [`CONTENTS_WATER`].
+    pub fn point_contents(&self, point: [f32; 3]) -> i32 {
+        self.hulls
+            .iter()
+            .filter(|h| (0..3).all(|i| point[i] >= h.mins[i] && point[i] <= h.maxs[i]))
+            .filter(|h| h.planes.iter().all(|&(n, d)| dot(point, n) <= d))
+            .fold(0, |c, h| c | h.contents)
+    }
+
+    /// Whether the box `mins..maxs` at `origin` overlaps any hull, whatever
+    /// its contents: QuakeC's `trigger_exact_hit` for a trigger's brushes.
+    pub fn touches(&self, origin: [f32; 3], mins: [f32; 3], maxs: [f32; 3]) -> bool {
+        self.trace_masked(origin, origin, mins, maxs, |_| true).start_solid
     }
 
     /// Number of convex hulls, for statistics.
@@ -125,12 +164,23 @@ impl Collision {
     /// `end` through every hull whose contents share a bit with `mask`, such
     /// as `CONTENTS_SOLID | CONTENTS_PLAYERCLIP` for a player.
     pub fn trace(&self, start: [f32; 3], end: [f32; 3], mins: [f32; 3], maxs: [f32; 3], mask: i32) -> Trace {
+        self.trace_masked(start, end, mins, maxs, |contents| contents & mask != 0)
+    }
+
+    fn trace_masked(
+        &self,
+        start: [f32; 3],
+        end: [f32; 3],
+        mins: [f32; 3],
+        maxs: [f32; 3],
+        keep: impl Fn(i32) -> bool,
+    ) -> Trace {
         let mut result = Trace { fraction: 1.0, end, normal: [0.0; 3], start_solid: false, all_solid: false };
         // Space swept by the box, to skip hulls quickly.
         let lo: [f32; 3] = std::array::from_fn(|i| start[i].min(end[i]) + mins[i] - 1.0);
         let hi: [f32; 3] = std::array::from_fn(|i| start[i].max(end[i]) + maxs[i] + 1.0);
         for hull in &self.hulls {
-            if hull.contents & mask == 0 || (0..3).any(|i| hull.maxs[i] < lo[i] || hull.mins[i] > hi[i]) {
+            if !keep(hull.contents) || (0..3).any(|i| hull.maxs[i] < lo[i] || hull.mins[i] > hi[i]) {
                 continue;
             }
             let (mut enter, mut leave) = (-1.0f32, 1.0f32);
@@ -249,6 +299,23 @@ mod tests {
         assert!(stuck.start_solid && stuck.all_solid && stuck.fraction == 0.0);
         let out = world.trace([0.0; 3], [200.0, 0.0, 0.0], [-1.0; 3], [1.0; 3], CONTENTS_SOLID);
         assert!(out.start_solid && !out.all_solid && out.fraction == 1.0);
+    }
+
+    #[test]
+    fn point_contents_and_touches_see_non_solid_brushes() {
+        let world = Collision {
+            hulls: vec![
+                block([0.0; 3], [100.0; 3], CONTENTS_WATER),
+                block([50.0, 0.0, 0.0], [60.0, 100.0, 100.0], CONTENTS_SOLID),
+            ],
+        };
+        assert_eq!(world.point_contents([10.0; 3]), CONTENTS_WATER);
+        assert_eq!(world.point_contents([55.0, 10.0, 10.0]), CONTENTS_WATER | CONTENTS_SOLID);
+        assert_eq!(world.point_contents([-10.0; 3]), 0);
+        assert!(world.touches([-10.0, 50.0, 50.0], [-16.0; 3], [16.0; 3]));
+        assert!(!world.touches([-20.0, 50.0, 50.0], [-16.0; 3], [16.0; 3]));
+        // Water does not stop a trace for solid things.
+        assert_eq!(world.trace([10.0; 3], [40.0, 10.0, 10.0], [-1.0; 3], [1.0; 3], CONTENTS_SOLID).fraction, 1.0);
     }
 
     #[test]

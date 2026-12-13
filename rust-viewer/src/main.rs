@@ -26,13 +26,15 @@
 //! click to capture the mouse, Esc to release it. Movement uses the keys in
 //! the WASD positions (ZQSD on AZERTY). The viewer starts walking from a
 //! spawn point with the game's physics (see `player.rs`): Space jumps, C
-//! (or Ctrl) crouches. F switches to flying through walls and back; while
+//! (or Ctrl) crouches; in water, the view aims the swim and Space swims up.
+//! Teleporters and jump pads work as in the game. F switches to flying through walls and back; while
 //! flying, Space and C go up and down and Shift goes faster. With
 //! `--camera` or `--benchmark` it starts flying. O cycles the overbright
 //! factor, L shows the lighting alone, V turns visibility culling off and on.
 
 mod player;
 mod render;
+mod triggers;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -186,6 +188,7 @@ struct App {
     /// The walking player, or `None` while flying.
     player: Option<Player>,
     physics: player::Params,
+    triggers: triggers::Triggers,
     keys: Keys,
     settings: Settings,
     captured: bool,
@@ -264,20 +267,27 @@ impl App {
         let k = &self.keys;
         let axis = |pos: bool, neg: bool| f32::from(u8::from(pos)) - f32::from(u8::from(neg));
         if let Some(player) = &mut self.player {
-            let input = player::Input {
-                forward: if k.forward { FORWARD_SPEED } else { 0.0 } - if k.back { BACK_SPEED } else { 0.0 },
-                side: SIDE_SPEED * axis(k.right, k.left),
-                yaw: self.camera.yaw,
-                jump: k.up,
-                crouch: k.down,
-            };
             let collision = &self.map.collision;
             let trace = |s: Vec3, e: Vec3, mins: Vec3, maxs: Vec3| {
                 collision.trace(s.into(), e.into(), mins.into(), maxs.into(), CONTENTS_SOLID | CONTENTS_PLAYERCLIP)
             };
+            let contents = |p: Vec3| collision.point_contents(p.into());
+            let env = player::Env { trace: &trace, contents: &contents };
             let steps = (dt / MAX_STEP).ceil().max(1.0);
             for _ in 0..steps as u32 {
-                player.frame(&input, dt / steps, &self.physics, &trace);
+                let input = player::Input {
+                    forward: if k.forward { FORWARD_SPEED } else { 0.0 } - if k.back { BACK_SPEED } else { 0.0 },
+                    side: SIDE_SPEED * axis(k.right, k.left),
+                    yaw: self.camera.yaw,
+                    pitch: self.camera.pitch,
+                    jump: k.up,
+                    crouch: k.down,
+                };
+                player.frame(&input, dt / steps, &self.physics, &env);
+                if let Some(triggers::Event::Teleported { yaw, pitch }) = self.triggers.touch(player, self.physics.gravity) {
+                    self.camera.yaw = yaw;
+                    self.camera.pitch = pitch;
+                }
             }
             self.camera.position = player.eye();
             return;
@@ -554,7 +564,8 @@ fn main() -> Result<()> {
             (camera, player)
         }
     };
-    println!("collision: {} hulls", map.collision.hull_count());
+    let triggers = triggers::Triggers::new(&map);
+    println!("collision: {} hulls, {} teleporters and jump pads", map.collision.hull_count(), triggers.len());
     let mut app = App {
         map,
         quality,
@@ -569,6 +580,7 @@ fn main() -> Result<()> {
         camera,
         player,
         physics: player::Params::default(),
+        triggers,
         keys: Keys::default(),
         settings: Settings { overbright: 2.0, lighting_only: false },
         captured: false,
