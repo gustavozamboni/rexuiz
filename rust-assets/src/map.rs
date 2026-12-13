@@ -95,8 +95,13 @@ pub struct ModelPart {
 
 /// Load the first frame of an MD3 model with its textures. A skin file
 /// `<model>_0.skin` overrides the surface shaders, as in DarkPlacesRM.
+/// A Quake 1 model (`IDPO`, whatever its extension) gives one part: see
+/// [`load_mdl`].
 pub fn load_model(vfs: &Vfs, shaders: &ShaderLibrary, path: &str) -> Result<Vec<ModelPart>> {
     let data = vfs.read(path).with_context(|| format!("{path} not found"))?;
+    if crate::mdl::is_mdl(&data) {
+        return load_mdl(vfs, shaders, path, &data);
+    }
     let model = Md3::parse(&data).with_context(|| format!("cannot parse {path}"))?;
     let skin_path = format!("{}_0.skin", path.trim_end_matches(".md3"));
     let skin = vfs.read(&skin_path).map(|d| md3::parse_skin(&String::from_utf8_lossy(&d))).unwrap_or_default();
@@ -120,6 +125,30 @@ pub fn load_model(vfs: &Vfs, shaders: &ShaderLibrary, path: &str) -> Result<Vec<
         parts.push(ModelPart { material, vertices, indices });
     }
     Ok(parts)
+}
+
+/// A Quake 1 model's first pose as one part. Its texture is named
+/// `<model>_0`, as in `Mod_IDP0_Load`: a shader or an image of that name
+/// wins (`Mod_LoadTextureFromQ3Shader`), else the skin inside the file,
+/// through the game's palette.
+fn load_mdl(vfs: &Vfs, shaders: &ShaderLibrary, path: &str, data: &[u8]) -> Result<Vec<ModelPart>> {
+    let model = crate::mdl::Mdl::parse(data).with_context(|| format!("cannot parse {path}"))?;
+    let name = format!("{path}_0");
+    let mut material = Material::load(vfs, shaders, &name, &name);
+    if material.image.is_none() {
+        let palette = crate::mdl::palette(vfs.read("gfx/palette.lmp").as_deref());
+        material.image = model
+            .skin
+            .as_ref()
+            .map(|skin| Image { width: skin.width, height: skin.height, rgba: skin.to_rgba(&palette) });
+    }
+    let vertices = model
+        .vertices
+        .iter()
+        .map(|v| Vertex { position: v.position, texcoord: v.texcoord, normal: v.normal, color: [255; 4], ..Default::default() })
+        .collect();
+    let indices = model.triangles.iter().flatten().copied().collect();
+    Ok(vec![ModelPart { material, vertices, indices }])
 }
 
 /// A skeletal (ZYM or DPM) model ready to pose, with one part per surface.

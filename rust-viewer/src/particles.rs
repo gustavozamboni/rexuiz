@@ -1013,7 +1013,16 @@ lightcolor 6 3 1
         let text = String::from_utf8_lossy(&vfs.read(EFFECT_INFO).unwrap()).into_owned();
         let info = EffectInfo::parse(&text);
         use crate::weapons::ImpactKind;
-        for kind in [ImpactKind::Laser, ImpactKind::Pellet, ImpactKind::Bullet, ImpactKind::Rocket, ImpactKind::Grenade] {
+        for kind in [
+            ImpactKind::Laser,
+            ImpactKind::Pellet,
+            ImpactKind::Bullet,
+            ImpactKind::Rocket,
+            ImpactKind::Grenade,
+            ImpactKind::Plasma,
+            ImpactKind::PlasmaBall,
+            ImpactKind::PlasmaCombo,
+        ] {
             for name in std::iter::once(kind.effect().0).chain(kind.trail()) {
                 assert!(info.has(name), "{name}");
             }

@@ -105,7 +105,7 @@ Firing (`weapons.rs`, after `server/weapon/laser.qc` and `shotgun.qc`): left
 click to fire, right click for the secondary fire (burst of 3 with the
 shotgun, back to the previous weapon with the laser), keys 1 to 9 (top row)
 and the mouse wheel to switch weapons. Only the laser, the shotgun, the
-uzi, the rocket launcher and the grenade launcher fire. As in `weapon_setup_shotdir`, the shot leaves 14 units
+uzi, the grenade launcher, the electro and the rocket launcher fire. As in `weapon_setup_shotdir`, the shot leaves 14 units
 in front of the eyes, shifted right and down by the `shot` tag of
 `models/weapons/h_<weapon>.dpm`, and aims at the point under the crosshair.
 Laser projectiles are drawn with `models/laser.mdl` (an MD3 despite its
@@ -146,6 +146,18 @@ button fires every 0.1 s: a first bullet (35 damage, force 50, spread
 button fires single first bullets every 0.2 s. After any shot, a new press
 waits 0.2 s. A bullet hitting a wall produces `machinegun_impact`. Not
 ported: muzzle flashes, bullet tracers and casings, as for the shotgun.
+The electro (key 5, to pick up on the map; `weapon/electro.qc`) uses cells.
+Left click (refire 0.6 s, 3 cells): a beam at 2000 units/s, drawn with
+`models/elaser.mdl` (a Quake 1 model), that explodes on any contact: 65
+damage, none at the edge of 150 units, force 200. Right click (refire
+0.25 s, 2 cells): a plasma ball, `models/ebomb.mdl`, thrown along the view
+at 900 units/s plus 200 upwards with a little spread; it bounces like the
+grenade's, explodes on a player or after 5 s (50 damage, 150 units, force
+200), has 5 health and is pushed 4 times as hard. A ball killed by a
+beam's explosion becomes a combo: 80 damage over 250 units, which can set
+off the next balls in turn. Killed by anything else, a ball explodes as a
+ball. Both leave the `TR_NEXUIZPLASMA` trail and explode with
+`electro_impact`, `electro_ballexplode` or `electro_combo`.
 
 Effects come from the game's `effectinfo.txt` file, read by `particles.rs`
 with the rules of `cl_particles.c` (counters per block, trails spaced by

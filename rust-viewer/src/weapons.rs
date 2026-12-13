@@ -62,6 +62,22 @@
 //!   is no faster than holding. The secondary fires single "first"
 //!   bullets every 0.2 s (`g_balance_uzi_first 1`).
 //!
+//! - `weapon_electro` (`server/weapon/electro.qc`): the primary (refire
+//!   0.6 s, 3 cells) fires a beam at 2000 units/s that flies straight and
+//!   explodes on any contact or after 30 s: 65 damage, none at the edge of
+//!   150 units, force 200. The secondary (refire 0.25 s, 2 cells) throws a
+//!   plasma ball at 900 units/s plus 200 along the view's up axis, along
+//!   the view with a 0.05 spread (no aiming at the crosshair); it bounces
+//!   like a bouncing grenade, explodes on a player or after 5 s (50
+//!   damage, none at the edge of 150 units, force 200), has 5 health and
+//!   is pushed 4 times as hard. A ball killed by a beam's or a combo's
+//!   explosion becomes a combo (`weapon_electro_damage`,
+//!   `weapon_electro_combo_prepare` with no delay): it explodes at its
+//!   next step with 80 damage, none at the edge of 250 units, force 200,
+//!   so combos chain from ball to ball. Killed by anything else, it
+//!   explodes as a ball. `comboradius 0` for the beam and the combo: no
+//!   other search for balls around an explosion.
+//!
 //! Bullets never go through walls or players with the default cvars:
 //! `bullet_leave_solid` lets one through only when it could go deeper than
 //! `g_ballistics_mindistance` (16 units), and the uzi's bullets reach 13.1
@@ -111,6 +127,26 @@ pub struct Params {
     /// `g_balance_uzi_sustained_*`: the next bullets of a held primary,
     /// `refire` apart.
     pub uzi_sustained: Pellets,
+    /// The `shot` tag of `models/weapons/h_electro.dpm`.
+    pub electro_shot_tag: Vec3,
+    /// `g_balance_electro_primary_*`: the beam.
+    pub electro_beam: Beam,
+    /// `g_balance_electro_secondary_*`: the plasma balls.
+    pub electro_balls: Grenades,
+    /// `g_balance_electro_combo_*`.
+    pub electro_combo: Splash,
+}
+
+/// A projectile flying straight and exploding on any contact, such as the
+/// electro's beam.
+#[derive(Debug, Clone, Copy)]
+pub struct Beam {
+    pub splash: Splash,
+    pub speed: f32,
+    pub lifetime: f32,
+    pub refire: f32,
+    pub animtime: f32,
+    pub ammo: f32,
 }
 
 /// `g_balance_grenadelauncher_primary_*` or `_secondary_*`.
@@ -129,6 +165,9 @@ pub struct Grenades {
     /// Health (0: cannot be damaged) and `damageforcescale`.
     pub health: f32,
     pub damage_force_scale: f32,
+    /// `randomvec() * spread` added to the view direction (the electro's
+    /// balls; 0 for grenades).
+    pub spread: f32,
 }
 
 /// `g_balance_rocketlauncher_*`.
@@ -238,6 +277,7 @@ impl Default for Params {
                 bounce: false,
                 health: 0.0,
                 damage_force_scale: 0.0,
+                spread: 0.0,
             },
             grenade_secondary: Grenades {
                 splash: Splash { damage: 70.0, edge_damage: 38.0, radius: 140.0, force: 400.0 },
@@ -250,6 +290,7 @@ impl Default for Params {
                 bounce: true,
                 health: 10.0,
                 damage_force_scale: 4.0,
+                spread: 0.0,
             },
             uzi_shot_tag: Vec3::ZERO,
             uzi_first: Pellets {
@@ -274,6 +315,29 @@ impl Default for Params {
                 ammo: 1.0,
                 gravity_factor: 1.0,
             },
+            electro_shot_tag: Vec3::ZERO,
+            electro_beam: Beam {
+                splash: Splash { damage: 65.0, edge_damage: 0.0, radius: 150.0, force: 200.0 },
+                speed: 2000.0,
+                lifetime: 30.0,
+                refire: 0.6,
+                animtime: 0.3,
+                ammo: 3.0,
+            },
+            electro_balls: Grenades {
+                splash: Splash { damage: 50.0, edge_damage: 0.0, radius: 150.0, force: 200.0 },
+                speed: 900.0,
+                speed_up: 200.0,
+                lifetime: 5.0,
+                refire: 0.25,
+                animtime: 0.25,
+                ammo: 2.0,
+                bounce: true,
+                health: 5.0,
+                damage_force_scale: 4.0,
+                spread: 0.05,
+            },
+            electro_combo: Splash { damage: 80.0, edge_damage: 0.0, radius: 250.0, force: 200.0 },
         }
     }
 }
@@ -331,6 +395,13 @@ pub enum ImpactKind {
     Bullet,
     Rocket,
     Grenade,
+    /// The electro's beam (`EFFECT_IMPACT_PLASMA`).
+    Plasma,
+    /// The electro's ball (`EFFECT_IMPACT_PLASMA_BALL`).
+    PlasmaBall,
+    /// A ball set off by a beam or another combo
+    /// (`EFFECT_IMPACT_PLASMA_COMBO`).
+    PlasmaCombo,
 }
 
 impl ImpactKind {
@@ -343,6 +414,9 @@ impl ImpactKind {
             ImpactKind::Bullet => ("machinegun_impact", 2.0, true),
             ImpactKind::Rocket => ("rocket_explode", 12.0, false),
             ImpactKind::Grenade => ("grenade_explode", 12.0, false),
+            ImpactKind::Plasma => ("electro_impact", 6.0, false),
+            ImpactKind::PlasmaBall => ("electro_ballexplode", 6.0, false),
+            ImpactKind::PlasmaCombo => ("electro_combo", 6.0, false),
         }
     }
 
@@ -351,6 +425,7 @@ impl ImpactKind {
         match self {
             ImpactKind::Rocket => Some("TR_ROCKET"),
             ImpactKind::Grenade => Some("TR_KNIGHTSPIKE"),
+            ImpactKind::Plasma | ImpactKind::PlasmaBall | ImpactKind::PlasmaCombo => Some("TR_NEXUIZPLASMA"),
             ImpactKind::Laser | ImpactKind::Pellet | ImpactKind::Bullet => None,
         }
     }
@@ -376,7 +451,7 @@ pub struct Aim {
 
 /// Weapons this module can fire.
 fn fires(name: &str) -> bool {
-    matches!(name, "laser" | "shotgun" | "uzi" | "rocketlauncher" | "grenadelauncher")
+    matches!(name, "laser" | "shotgun" | "uzi" | "grenadelauncher" | "electro" | "rocketlauncher")
 }
 
 /// Weapon slot keys (`i` in `WEAPON_REGISTER`): `1` laser, `2` shotgun,
@@ -519,11 +594,13 @@ pub struct Arsenal {
     rl_release: bool,
 }
 
-/// The ammunition a weapon fires and how much a primary shot takes:
-/// indices into the ammunition array are [`crate::pickups::Ammo`].
-fn ammo_per_shot(name: &str, p: &Params) -> Option<(usize, f32)> {
+/// The ammunition a weapon fires and how much a primary (or secondary)
+/// shot takes: indices into the ammunition array are
+/// [`crate::pickups::Ammo`].
+fn ammo_per_shot(name: &str, p: &Params, secondary: bool) -> Option<(usize, f32)> {
     use crate::pickups::Ammo;
     match name {
+        "electro" => Some((Ammo::Cells as usize, if secondary { p.electro_balls.ammo } else { p.electro_beam.ammo })),
         "shotgun" => Some((Ammo::Shells as usize, p.shotgun_primary.ammo)),
         "uzi" => Some((Ammo::Nails as usize, p.uzi_first.ammo)),
         "rocketlauncher" => Some((Ammo::Rockets as usize, p.rocket.ammo)),
@@ -535,6 +612,7 @@ fn ammo_per_shot(name: &str, p: &Params) -> Option<(usize, f32)> {
 const SHELLS: usize = crate::pickups::Ammo::Shells as usize;
 const NAILS: usize = crate::pickups::Ammo::Nails as usize;
 const ROCKETS: usize = crate::pickups::Ammo::Rockets as usize;
+const CELLS: usize = crate::pickups::Ammo::Cells as usize;
 
 impl Arsenal {
     pub fn new(weapon: &str, p: &Params) -> Self {
@@ -568,14 +646,16 @@ impl Arsenal {
         std::mem::take(&mut self.trails)
     }
 
-    /// Projectiles in flight, for drawing.
+    /// Projectiles in flight, for drawing. A ball about to go off as a
+    /// combo is still drawn as a ball.
     pub fn projectiles(&self) -> impl Iterator<Item = Flying> + '_ {
         self.projectiles.iter().map(|p| Flying {
-            kind: p.kind,
+            kind: if p.kind == ImpactKind::PlasmaCombo { ImpactKind::PlasmaBall } else { p.kind },
             origin: p.origin,
             velocity: p.velocity,
             heading: p.heading,
-            spin: if p.bounce { GRENADE_SPIN * (self.time - p.born) } else { 0.0 },
+            // Only bouncing grenades spin (`projectile_draw`).
+            spin: if p.bounce && p.kind == ImpactKind::Grenade { GRENADE_SPIN * (self.time - p.born) } else { 0.0 },
             start: p.start,
         })
     }
@@ -743,8 +823,8 @@ impl Arsenal {
         }
         // Out of ammunition: `weapon_prepareattack` switches to the best
         // weapon left, the laser.
-        let uses_ammo = primary || (secondary && matches!(self.current.as_str(), "shotgun" | "uzi" | "grenadelauncher"));
-        if let Some((kind, needed)) = ammo_per_shot(&self.current, p)
+        let uses_ammo = primary || (secondary && matches!(self.current.as_str(), "shotgun" | "uzi" | "grenadelauncher" | "electro"));
+        if let Some((kind, needed)) = ammo_per_shot(&self.current, p, !primary)
             && uses_ammo
             && ammo[kind] < needed
         {
@@ -836,6 +916,35 @@ impl Arsenal {
                         bounce: g.bounce,
                         born: self.time,
                         ..Projectile::new(ImpactKind::Grenade, origin, velocity, self.time + g.lifetime, g.splash)
+                    });
+                }
+            }
+            "electro" => {
+                let (beam, balls) = (&p.electro_beam, &p.electro_balls);
+                if primary && self.prepare_attack(beam.refire) {
+                    // `weapon_electro_attack`: aimed at the crosshair.
+                    self.ready_at = self.time + beam.animtime;
+                    ammo[CELLS] -= beam.ammo;
+                    let (origin, dir) = shot_setup(aim, p.electro_shot_tag, p, world);
+                    let velocity = newton_velocity(aim.velocity, dir * beam.speed);
+                    self.projectiles.push(Projectile::new(ImpactKind::Plasma, origin, velocity, self.time + beam.lifetime, beam.splash));
+                } else if secondary && self.prepare_attack(balls.refire) {
+                    // `weapon_electro_attack2`: "no TrueAim for grenades",
+                    // along the view with some spread.
+                    self.ready_at = self.time + balls.animtime;
+                    ammo[CELLS] -= balls.ammo;
+                    let (origin, _) = shot_setup(aim, p.electro_shot_tag, p, world);
+                    let right = aim.forward.cross(Vec3::Z).try_normalize().unwrap_or(Vec3::NEG_Y);
+                    let up = right.cross(aim.forward);
+                    let dir = aim.forward + self.random_vec() * balls.spread;
+                    let velocity = newton_velocity(aim.velocity, dir * balls.speed + up * balls.speed_up);
+                    self.projectiles.push(Projectile {
+                        health: balls.health,
+                        force_scale: balls.damage_force_scale,
+                        gravity: true,
+                        bounce: balls.bounce,
+                        born: self.time,
+                        ..Projectile::new(ImpactKind::PlasmaBall, origin, velocity, self.time + balls.lifetime, balls.splash)
                     });
                 }
             }
@@ -1006,6 +1115,13 @@ impl Arsenal {
                         other.health -= hit.damage;
                         if other.health <= 0.0 {
                             other.shot_down_at = Some(time);
+                            // `weapon_electro_damage`: a ball killed by a
+                            // beam (`plasma_prim`) or a combo
+                            // (`plasma_chain`) becomes a combo.
+                            if other.kind == ImpactKind::PlasmaBall && matches!(kind, ImpactKind::Plasma | ImpactKind::PlasmaCombo) {
+                                other.kind = ImpactKind::PlasmaCombo;
+                                other.splash = p.electro_combo;
+                            }
                         }
                     }
                 }
@@ -1611,6 +1727,119 @@ mod tests {
         let mut ammo = nails(3.0);
         run_with(&mut a, 1.0, true, false, &mut ammo, aim_x(), &open, &[]);
         assert_eq!(ammo[NAILS], 0.0);
+        assert_eq!(a.current, "laser");
+    }
+
+    fn cells(n: f32) -> [f32; 5] {
+        let mut ammo = [0.0; 5];
+        ammo[CELLS] = n;
+        ammo
+    }
+
+    /// The floor at z = 0 and a wall at x = 120.
+    fn floor_and_wall(s: Vec3, e: Vec3) -> (f32, Vec3, Vec3) {
+        let a = floor(s, e);
+        let b = wall_at(120.0)(s, e);
+        if b.0 < a.0 { b } else { a }
+    }
+
+    #[test]
+    fn the_electro_beam_flies_straight_and_explodes_on_the_wall() {
+        let mut a = Arsenal::new("electro", &Params::default());
+        let mut ammo = cells(100.0);
+        run_with(&mut a, 1.0, true, false, &mut ammo, aim_x(), &wall_at(500.0), &[]);
+        // Shots at 0 and 0.6 s, 3 cells each, both on the wall by 1 s.
+        assert_eq!(ammo[CELLS], 94.0);
+        let impacts = a.take_impacts();
+        assert_eq!(impacts.len(), 2);
+        assert!(impacts.iter().all(|i| i.kind == ImpactKind::Plasma && (i.at.x - 500.0).abs() < 0.1 && (i.at.z - 35.0).abs() < 0.1), "{impacts:?}");
+        // A beam on a player: 65 damage.
+        let target = body(Target::Figure(0), Vec3::new(300.0, 0.0, 24.0));
+        let mut a = Arsenal::new("electro", &Params::default());
+        let hits = run_with(&mut a, 0.2, true, false, &mut cells(100.0), aim_x(), &open, &[target]);
+        assert!(hits.iter().any(|h| h.target == Target::Figure(0) && (h.damage - 65.0).abs() < 1e-3), "{hits:?}");
+    }
+
+    #[test]
+    fn an_electro_ball_bounces_explodes_after_five_seconds_or_on_a_player() {
+        let p = Params::default();
+        let mut a = Arsenal::new("electro", &p);
+        let mut ammo = cells(100.0);
+        run_with(&mut a, 0.008, false, true, &mut ammo, aim_x(), &floor, &[]);
+        assert_eq!(ammo[CELLS], 98.0);
+        run_with(&mut a, 4.9, false, false, &mut ammo, aim_x(), &floor, &[]);
+        // Still there, resting on the floor, and not spinning.
+        let ball = a.projectiles().next().unwrap();
+        assert_eq!(ball.kind, ImpactKind::PlasmaBall);
+        assert!(ball.origin.z.abs() < 0.1 && ball.spin == 0.0, "{ball:?}");
+        run_with(&mut a, 0.2, false, false, &mut ammo, aim_x(), &floor, &[]);
+        let impacts = a.take_impacts();
+        assert_eq!(impacts.len(), 1);
+        assert_eq!(impacts[0].kind, ImpactKind::PlasmaBall);
+        // Thrown at a player: 50 damage.
+        let target = body(Target::Figure(0), Vec3::new(150.0, 0.0, 24.0));
+        let mut a = Arsenal::new("electro", &p);
+        let hits = run_with(&mut a, 0.5, false, true, &mut cells(100.0), aim_x(), &open, &[target]);
+        assert!(hits.iter().any(|h| h.target == Target::Figure(0) && (h.damage - 50.0).abs() < 1e-3), "{hits:?}");
+    }
+
+    /// An electro with resting balls at `places`, ready to fire.
+    fn electro_with_balls(places: &[Vec3]) -> (Arsenal, [f32; 5]) {
+        let mut a = Arsenal::new("electro", &Params::default());
+        let mut ammo = cells(100.0);
+        run_with(&mut a, 0.008, false, true, &mut ammo, aim_x(), &floor_and_wall, &[]);
+        let ball = a.projectiles[0].clone();
+        a.projectiles.clear();
+        for &at in places {
+            a.projectiles.push(Projectile { origin: at, velocity: Vec3::ZERO, on_ground: true, ..ball.clone() });
+        }
+        // Let the weapon get ready again.
+        run_with(&mut a, 0.3, false, false, &mut ammo, aim_x(), &floor_and_wall, &[]);
+        (a, ammo)
+    }
+
+    #[test]
+    fn a_beam_sets_off_balls_as_combos_that_chain() {
+        // The beam explodes on the wall at x = 120, 40 units from the first
+        // ball; the second one is out of the beam's reach (150) but within
+        // the combo's (250).
+        let (mut a, mut ammo) = electro_with_balls(&[Vec3::new(100.0, 0.0, 0.0), Vec3::new(-100.0, 0.0, 0.0)]);
+        let target = body(Target::Figure(0), Vec3::new(-100.0, 100.0, 24.0));
+        let mut kinds = Vec::new();
+        let mut hits = Vec::new();
+        for i in 0..20 {
+            hits.extend(run_with(&mut a, 0.008, i == 0, false, &mut ammo, aim_x(), &floor_and_wall, &[target]));
+            kinds.extend(a.take_impacts().iter().map(|i| i.kind));
+        }
+        assert_eq!(kinds, [ImpactKind::Plasma, ImpactKind::PlasmaCombo, ImpactKind::PlasmaCombo]);
+        assert_eq!(a.projectiles().count(), 0);
+        // The second combo, 84 units from the player's box: about
+        // 80 * (1 - 84 / 250), the ball having been pushed a little.
+        assert!(hits.iter().any(|h| (h.damage - 53.0).abs() < 1.0), "{hits:?}");
+    }
+
+    #[test]
+    fn a_ball_killed_by_another_ball_explodes_as_a_ball() {
+        let (mut a, mut ammo) = electro_with_balls(&[Vec3::new(0.0, 0.0, 0.0), Vec3::new(60.0, 0.0, 0.0)]);
+        a.projectiles[0].die_at = 0.0;
+        let mut kinds = Vec::new();
+        for _ in 0..3 {
+            run_with(&mut a, 0.008, false, false, &mut ammo, aim_x(), &floor, &[]);
+            kinds.extend(a.take_impacts().iter().map(|i| i.kind));
+        }
+        assert_eq!(kinds, [ImpactKind::PlasmaBall, ImpactKind::PlasmaBall]);
+    }
+
+    #[test]
+    fn the_electro_needs_three_cells_for_a_beam_and_two_for_a_ball() {
+        let mut a = Arsenal::new("electro", &Params::default());
+        let mut ammo = cells(2.0);
+        run_with(&mut a, 0.008, false, true, &mut ammo, aim_x(), &open, &[]);
+        assert_eq!(ammo[CELLS], 0.0);
+        let mut a = Arsenal::new("electro", &Params::default());
+        let mut ammo = cells(2.0);
+        run_with(&mut a, 0.5, true, false, &mut ammo, aim_x(), &open, &[]);
+        assert_eq!(ammo[CELLS], 2.0);
         assert_eq!(a.current, "laser");
     }
 

@@ -10,6 +10,7 @@ pub mod image;
 pub mod items;
 pub mod map;
 pub mod md3;
+pub mod mdl;
 pub mod shader;
 pub mod skeletal;
 pub mod vfs;

@@ -1320,7 +1320,7 @@ fn main() -> Result<()> {
             f.solid = Some(map.collision.add_box(mins.into(), maxs.into(), CONTENTS_BODY));
         }
     }
-    // A pool of laser shots, last so that the copies above keep their
+    // A pool for each kind of projectile, last so that the copies above keep their
     // numbers; hidden until shots fly.
     let mut shots = Vec::new();
     for (kind, model, trace, scale) in
@@ -1328,6 +1328,8 @@ fn main() -> Result<()> {
             (weapons::ImpactKind::Laser, shots::MODEL, laser_trace, 1.0),
             (weapons::ImpactKind::Rocket, shots::ROCKET_MODEL, 0.0, 2.0),
             (weapons::ImpactKind::Grenade, shots::GRENADE_MODEL, 0.0, 1.0),
+            (weapons::ImpactKind::Plasma, shots::ELECTRO_BEAM_MODEL, 0.0, 1.0),
+            (weapons::ImpactKind::PlasmaBall, shots::ELECTRO_BALL_MODEL, 0.0, 1.0),
         ]
     {
         match load_model(&vfs, &shaders, model) {
@@ -1447,6 +1449,7 @@ fn main() -> Result<()> {
         rocket_shot_tag: shot_tag(&vfs, "rocketlauncher"),
         grenade_shot_tag: shot_tag(&vfs, "grenadelauncher"),
         uzi_shot_tag: shot_tag(&vfs, "uzi"),
+        electro_shot_tag: shot_tag(&vfs, "electro"),
         ..weapons::Params::default()
     };
     let mut app = App {
@@ -1632,7 +1635,7 @@ mod tests {
         for dir in rexuiz_assets::default_game_dirs() {
             vfs.mount_game_dir(&dir).unwrap();
         }
-        for weapon in ["laser", "shotgun", "uzi", "grenadelauncher", "rocketlauncher"] {
+        for weapon in ["laser", "shotgun", "uzi", "grenadelauncher", "electro", "rocketlauncher"] {
             let tag = shot_tag(&vfs, weapon);
             // Forward of the eyes, as `weapon_setup_shotdir` needs.
             assert!(tag.x > 0.0, "{weapon}: {tag}");
@@ -1642,6 +1645,17 @@ mod tests {
         let path = rexuiz_assets::items::model_for("item_bullets").unwrap();
         let parts = rexuiz_assets::map::load_model(&vfs, &shaders, &path).unwrap();
         assert!(!parts.is_empty());
+        // Quake 1 models: the electro beam and the hagar missile, with the
+        // skin inside the file.
+        for path in ["models/elaser.mdl", "models/hagarmissile.mdl"] {
+            let parts = rexuiz_assets::map::load_model(&vfs, &shaders, path).unwrap();
+            assert_eq!(parts.len(), 1, "{path}");
+            let part = &parts[0];
+            assert!(part.indices.len() >= 3 && part.indices.iter().all(|&i| (i as usize) < part.vertices.len()), "{path}");
+            let image = part.material.image.as_ref().expect(path);
+            assert_eq!(image.rgba.len(), (image.width * image.height * 4) as usize, "{path}");
+            println!("{path}: {} vertices, {} triangles, skin {}x{}", part.vertices.len(), part.indices.len() / 3, image.width, image.height);
+        }
     }
 
     #[test]

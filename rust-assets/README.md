@@ -13,6 +13,13 @@
 - MD3 models (first frame), with the `<model>_0.skin` file if it exists.
   Entity items and weapons use the default models of `1vs1/qcsrc`
   (`items.rs`); the `sv_model_*` cvars are not read;
+- Quake 1 models (`mdl.rs`, `IDPO`), recognised by their first bytes
+  since several `.mdl` files of the game are MD3s: first pose and first
+  skin, as in DarkPlacesRM's `Mod_IDP0_Load` (seam vertices, the 162
+  `m_bytenormals`). The texture is a shader or image named
+  `<model>_0` if one exists, else the skin inside the file through
+  `gfx/palette.lmp` or the built-in Quake palette. Rexuiz has no
+  `gfx/colormap.lmp`, so no colour is fullbright;
 - sky: six `<base>_rt … _dn` images from a shader's `skyparms`, else from
   the worldspawn's `sky` key under `env/`;
 - collisions: solid world brushes and curved patch triangles

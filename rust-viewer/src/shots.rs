@@ -25,6 +25,11 @@ pub const MODEL: &str = "models/laser.mdl";
 pub const ROCKET_MODEL: &str = "models/rocket.md3";
 /// Model of a grenade (`PROJECTILE_GRENADE`, `_BOUNCING`).
 pub const GRENADE_MODEL: &str = "models/grenademodel.md3";
+/// Model of the electro's beam (`PROJECTILE_ELECTRO_BEAM`), a Quake 1 model.
+pub const ELECTRO_BEAM_MODEL: &str = "models/elaser.mdl";
+/// Model of the electro's ball (`PROJECTILE_ELECTRO`), an MD3 despite its
+/// extension.
+pub const ELECTRO_BALL_MODEL: &str = "models/ebomb.mdl";
 /// Shots drawn at once. The laser refires every 0.7 s and its shots fly at
 /// 9000 units/s, so a few are in the air at a time; more are not drawn.
 pub const POOL: usize = 16;
