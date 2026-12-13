@@ -5,6 +5,7 @@ use anyhow::{Context, Result};
 use crate::bsp::{Bsp, Vertex, World, CONTENTS_SOLID, DEFAULT_GRID_SIZE};
 use crate::collision::Collision;
 use crate::md3::{self, Md3};
+use crate::colormap::{self, Colormap};
 use crate::skeletal::{self, Scene, SkeletalModel};
 use std::collections::HashMap;
 use crate::entities::{self, Entity};
@@ -134,6 +135,9 @@ pub struct AnimatedPart {
     pub vertex_ids: Vec<u32>,
     /// Triangles, indexing this part's vertices.
     pub indices: Vec<u32>,
+    /// Team colour masks of the skin, `<image>_shirt` and `<image>_pants`.
+    pub shirt: Option<Image>,
+    pub pants: Option<Image>,
 }
 
 /// Load a ZYM or DPM model, its skin (`<model>_0.skin`) and framegroups.
@@ -156,6 +160,7 @@ pub fn load_animated_model(vfs: &Vfs, shaders: &ShaderLibrary, path: &str) -> Re
                 .map_or(surface.shader.clone(), |(_, image)| image.clone());
             let shader_name = image.rsplit_once('.').filter(|(_, ext)| !ext.contains('/')).map_or(image.as_str(), |(b, _)| b);
             let material = Material::load(vfs, shaders, shader_name, &image);
+            let (shirt, pants) = colormap::load_masks(vfs, &image);
             // Renumber the vertices this surface uses.
             let mut local: HashMap<u32, u32> = HashMap::new();
             let mut vertex_ids = Vec::new();
@@ -170,7 +175,7 @@ pub fn load_animated_model(vfs: &Vfs, shaders: &ShaderLibrary, path: &str) -> Re
                     })
                 })
                 .collect();
-            AnimatedPart { material, vertex_ids, indices }
+            AnimatedPart { material, vertex_ids, indices, shirt, pants }
         })
         .collect();
     Ok(AnimatedModel { skeleton, scenes, parts })
@@ -180,11 +185,18 @@ impl AnimatedModel {
     /// Each part's vertices, in model space, for `scene` played for
     /// `seconds`. Normals are rebuilt from the posed triangles.
     pub fn pose(&self, scene: usize, seconds: f32) -> Vec<Vec<Vertex>> {
+        self.pose_with_bones(scene, seconds).0
+    }
+
+    /// [`Self::pose`], with each bone's matrix in model space, to attach
+    /// a model to a bone with [`attach`].
+    pub fn pose_with_bones(&self, scene: usize, seconds: f32) -> (Vec<Vec<Vertex>>, Vec<[f32; 12]>) {
         let (a, b, lerp) = match self.scenes.get(scene) {
             Some(s) => skeletal::scene_frame(s, seconds),
             None => (0, 0, 0.0),
         };
-        let positions = self.skeleton.pose_vertices(a, b, lerp);
+        let bones = self.skeleton.bone_matrices(a, b, lerp);
+        let positions = self.skeleton.skin(&bones);
         let mut normals = vec![[0.0f32; 3]; positions.len()];
         for triangle in self.skeleton.surfaces.iter().flat_map(|s| &s.triangles) {
             let [p0, p1, p2] = triangle.map(|i| positions[i as usize]);
@@ -202,7 +214,8 @@ impl AnimatedModel {
                 *n = n.map(|x| x / length);
             }
         }
-        self.parts
+        let parts = self
+            .parts
             .iter()
             .map(|part| {
                 part.vertex_ids
@@ -216,8 +229,52 @@ impl AnimatedModel {
                     })
                     .collect()
             })
+            .collect();
+        (parts, bones)
+    }
+
+    /// The parts' materials with the shirt and pants of `colormap_number`
+    /// baked in (see [`colormap::apply`]). Parts without masks keep theirs.
+    pub fn colored_materials(&self, colors: &Colormap, colormap_number: u8) -> Vec<Material> {
+        let (shirt, pants) = colors.colors(colormap_number);
+        self.parts
+            .iter()
+            .map(|part| {
+                let mut material = part.material.clone();
+                if let Some(base) = &part.material.image {
+                    if part.shirt.is_some() || part.pants.is_some() {
+                        material.image = Some(colormap::apply(base, part.shirt.as_ref(), part.pants.as_ref(), shirt, pants));
+                    }
+                }
+                material
+            })
             .collect()
     }
+}
+
+/// `parts` moved by a bone matrix from [`AnimatedModel::pose_with_bones`],
+/// as DarkPlacesRM's `setattachment` places a weapon in a hand bone with
+/// no offset. The bone's rows are normalized for the normals.
+pub fn attach(parts: &[ModelPart], bone: &[f32; 12]) -> Vec<Vec<Vertex>> {
+    let row = |r: usize| [bone[r * 4], bone[r * 4 + 1], bone[r * 4 + 2]];
+    let unit = |v: [f32; 3]| {
+        let l = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+        if l > 0.0 { v.map(|x| x / l) } else { v }
+    };
+    let dot = |a: [f32; 3], b: [f32; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    parts
+        .iter()
+        .map(|part| {
+            part.vertices
+                .iter()
+                .map(|v| Vertex {
+                    position: std::array::from_fn(|r| dot(row(r), v.position) + bone[r * 4 + 3]),
+                    normal: unit(std::array::from_fn(|r| dot(row(r), v.normal))),
+                    ..*v
+                })
+                .collect()
+        })
+        .collect()
 }
 
 fn sub(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
@@ -366,5 +423,23 @@ impl Map {
             .iter()
             .find(|e| e.classname().starts_with("info_player_"))
             .and_then(|e| Some((e.vec3("origin")?, e.float("angle").unwrap_or(0.0))))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn attach_moves_a_part_into_the_bone() {
+        let material = Material { name: "w".into(), info: None, image: None, frames: Vec::new() };
+        let vertex = Vertex { position: [1.0, 0.0, 0.0], normal: [1.0, 0.0, 0.0], ..Default::default() };
+        let part = ModelPart { material, vertices: vec![vertex], indices: vec![0, 0, 0] };
+        // A bone turned 90° about z, at (10, 20, 30), twice as long: the
+        // position scales with it, the normal stays a unit vector.
+        let bone = [0.0, -2.0, 0.0, 10.0, 2.0, 0.0, 0.0, 20.0, 0.0, 0.0, 2.0, 30.0];
+        let moved = &attach(&[part], &bone)[0][0];
+        assert_eq!(moved.position, [10.0, 22.0, 30.0]);
+        assert_eq!(moved.normal, [0.0, 1.0, 0.0]);
     }
 }

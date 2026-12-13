@@ -4,6 +4,7 @@
 
 pub mod bsp;
 pub mod collision;
+pub mod colormap;
 pub mod entities;
 pub mod image;
 pub mod items;
@@ -13,7 +14,7 @@ pub mod shader;
 pub mod skeletal;
 pub mod vfs;
 
-pub use map::{load_animated_model, load_model, AnimatedModel, AnimatedPart, EntityModel, Map, Material, ModelPart};
+pub use map::{attach, load_animated_model, load_model, AnimatedModel, AnimatedPart, EntityModel, Map, Material, ModelPart};
 pub use shader::ShaderLibrary;
 pub use vfs::Vfs;
 

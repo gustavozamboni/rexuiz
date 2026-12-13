@@ -27,7 +27,15 @@
   nommés `.zym`), avec `<modèle>_0.skin` et les animations de
   `<modèle>.framegroups` (« première nombre fps boucle »). Les poses sont
   interpolées entre deux images ; les normales sont recalculées à chaque
-  pose ;
+  pose. `attach` place un modèle dans un os, comme `setattachment` ;
+- couleurs des joueurs (`colormap.rs`) : couches `<image>_shirt` et
+  `<image>_pants` ajoutées à la texture avec les couleurs de
+  `gfx/colormap_palette.lmp`, comme `CL_SetEntityColormapColors`. Le
+  numéro porte la chemise dans les 4 bits hauts et le pantalon dans les
+  4 bits bas (`_cl_color` 102 par défaut, `17 × (équipe − 1)` en équipe).
+  Les couleurs sont cuites dans la texture avant l’éclairage, alors que le
+  moteur les ajoute après : seuls les texels plus clairs que le blanc
+  diffèrent ;
 - scripts de shaders Q3 : image de base, ciel, transparence, test alpha ;
 - images TGA, PNG et JPG, essayées dans l’ordre de DarkPlacesRM, avec le
   canal alpha d’un fichier `<nom>_alpha.jpg`. Un nom sans répertoire (skins

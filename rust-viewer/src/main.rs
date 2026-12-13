@@ -3,7 +3,7 @@
 //! Usage: `rexuiz-viewer [MAP] [--data DIR]... [--no-vsync] [--no-culling]
 //! [--camera X Y Z YAW PITCH] [--benchmark] [--picmip N] [--picmip-world N]
 //! [--no-lightmaps] [--no-sky] [--low] [--anisotropy N] [--no-players]
-//! [--player-model PATH]`
+//! [--player-model PATH] [--player-weapon NAME]`
 //!
 //! MAP is a name such as `accident` (default: the first map found). Each
 //! `--data` mounts a game directory; without one, the install's `data` and
@@ -54,7 +54,8 @@ use std::collections::HashMap;
 
 use rexuiz_assets::bsp::CONTENTS_SOLID;
 use rexuiz_assets::collision::CONTENTS_PLAYERCLIP;
-use rexuiz_assets::{load_animated_model, load_model, AnimatedModel, Map, ModelPart, ShaderLibrary, Vfs};
+use rexuiz_assets::colormap::{team_colormap, Colormap, DEFAULT_COLORMAP, TEAM_BLUE, TEAM_PINK, TEAM_RED, TEAM_YELLOW};
+use rexuiz_assets::{attach, load_animated_model, load_model, AnimatedModel, Map, ModelPart, ShaderLibrary, Vfs};
 use winit::application::ApplicationHandler;
 use winit::event::{DeviceEvent, ElementState, KeyEvent, MouseButton, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, EventLoop};
@@ -151,6 +152,7 @@ fn ivec(v: [i32; 3]) -> Vec3 {
 }
 
 /// Where a model copy is, for culling: its visibility cluster and bounds.
+#[derive(Clone, Copy)]
 struct InstanceBounds {
     cluster: i32,
     mins: Vec3,
@@ -170,6 +172,9 @@ struct Keys {
 
 /// `_cl_playermodel` default in `1vs1/cfg/engine.in`.
 const PLAYER_MODEL: &str = "models/player/marine.zym";
+/// The weapon players hold: they spawn with the laser and the shotgun
+/// (`g_start_weapon_*` in `1vs1/cfg`) and hold the shotgun.
+const PLAYER_WEAPON: &str = "shotgun";
 /// Longest gap between two poses of one animated copy, in seconds.
 const POSE_INTERVAL: f32 = 1.0 / 60.0;
 
@@ -217,6 +222,8 @@ fn body_animation(on_ground: bool, crouched: bool, forward: f32, side: f32) -> u
 struct Figure {
     /// Index in the renderer's instance order.
     instance: usize,
+    /// The weapon in its hand, in the same order.
+    weapon_instance: Option<usize>,
     origin: Vec3,
     /// Degrees.
     yaw: f32,
@@ -239,8 +246,9 @@ const BENCHMARK_FRAMES: u32 = 128;
 
 struct App {
     map: Map,
-    /// The player model, if it loaded.
+    /// The player model, if it loaded, and the weapon it holds.
     player_model: Option<AnimatedModel>,
+    player_weapon: Option<(Vec<ModelPart>, usize)>,
     figures: Vec<Figure>,
     /// Your own figure in `figures`, shown in third person.
     own_figure: Option<usize>,
@@ -486,11 +494,14 @@ impl ApplicationHandler for App {
                     let own_shown = self.third_person && self.player.is_some();
                     if let Some(own) = self.own_figure.and_then(|i| self.figures.get(i)) {
                         let o = own.origin;
-                        self.instance_bounds[own.instance] = InstanceBounds {
+                        let bounds = InstanceBounds {
                             cluster: self.map.bsp.cluster_at(o.into()),
-                            mins: o + Vec3::new(-48.0, -48.0, -32.0),
-                            maxs: o + Vec3::new(48.0, 48.0, 64.0),
+                            mins: o + Vec3::new(-64.0, -64.0, -32.0),
+                            maxs: o + Vec3::new(64.0, 64.0, 64.0),
                         };
+                        for i in std::iter::once(own.instance).chain(own.weapon_instance) {
+                            self.instance_bounds[i] = bounds;
+                        }
                     }
                     let aspect = renderer.aspect();
                     let view_proj = self.camera.view_proj(aspect);
@@ -511,21 +522,25 @@ impl ApplicationHandler for App {
                             })
                             .collect();
                         if let Some(own) = self.own_figure.and_then(|i| self.figures.get(i)) {
-                            instances[own.instance] &= own_shown;
+                            for i in std::iter::once(own.instance).chain(own.weapon_instance) {
+                                instances[i] &= own_shown;
+                            }
                         }
                         renderer.set_visible(Some(&faces), Some(&instances));
-                        animate(&mut self.figures, &self.map, self.player_model.as_ref(), renderer, clock, &instances);
+                        animate(&mut self.figures, &self.map, self.player_model.as_ref(), self.player_weapon.as_ref(), renderer, clock, &instances);
                     } else {
                         // Without culling everything is drawn but your own
                         // figure in first person.
                         let mut instances = vec![true; self.instance_bounds.len()];
                         if let Some(own) = self.own_figure.and_then(|i| self.figures.get(i)) {
-                            instances[own.instance] = own_shown;
+                            for i in std::iter::once(own.instance).chain(own.weapon_instance) {
+                                instances[i] = own_shown;
+                            }
                         }
                         if self.own_figure.is_some() || self.culled_last_frame != Some(false) {
                             renderer.set_visible(None, Some(&instances));
                         }
-                        animate(&mut self.figures, &self.map, self.player_model.as_ref(), renderer, clock, &instances);
+                        animate(&mut self.figures, &self.map, self.player_model.as_ref(), self.player_weapon.as_ref(), renderer, clock, &instances);
                     }
                     self.culled_last_frame = Some(self.culling);
                     let time = self.started.elapsed().as_secs_f32();
@@ -579,6 +594,7 @@ fn main() -> Result<()> {
     let mut quality = Quality::default();
     let mut show_players = true;
     let mut player_model_path = PLAYER_MODEL.to_string();
+    let mut weapon_name = PLAYER_WEAPON.to_string();
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -587,6 +603,7 @@ fn main() -> Result<()> {
             "--no-culling" => culling = false,
             "--benchmark" => benchmark = true,
             "--no-players" => show_players = false,
+            "--player-weapon" => weapon_name = args.next().context("--player-weapon needs a name")?,
             "--player-model" => player_model_path = args.next().context("--player-model needs a path")?,
             "--picmip" => quality.picmip = args.next().and_then(|a| a.parse().ok()).context("--picmip needs a number")?,
             "--picmip-world" => {
@@ -607,7 +624,7 @@ fn main() -> Result<()> {
                 camera_start = Some(values);
             }
             "-h" | "--help" => {
-                println!("usage: rexuiz-viewer [MAP] [--data DIR]... [--no-vsync] [--no-culling] [--camera X Y Z YAW PITCH] [--benchmark] [--picmip N] [--picmip-world N] [--no-lightmaps] [--no-sky] [--low] [--anisotropy N] [--no-players] [--player-model PATH]");
+                println!("usage: rexuiz-viewer [MAP] [--data DIR]... [--no-vsync] [--no-culling] [--camera X Y Z YAW PITCH] [--benchmark] [--picmip N] [--picmip-world N] [--no-lightmaps] [--no-sky] [--low] [--anisotropy N] [--no-players] [--player-model PATH] [--player-weapon NAME]");
                 return Ok(());
             }
             _ => map_name = Some(arg),
@@ -679,21 +696,34 @@ fn main() -> Result<()> {
     } else {
         None
     };
+    let mut player_weapon = None;
+    let weapon_parts = player_model.as_ref().and_then(|model| {
+        // `weapon_model_attach_to_player`: the hand bone of a skeletal
+        // player, `tag_weapon` otherwise; `o_` model if any, else `v_`.
+        model.skeleton.bone("bip01 r hand").or_else(|| model.skeleton.bone("tag_weapon"))?;
+        let outside = format!("models/weapons/o_{weapon_name}.md3");
+        let path = if vfs.read(&outside).is_some() { outside } else { format!("models/weapons/v_{weapon_name}.md3") };
+        load_model(&vfs, &shaders, &path).map_err(|e| eprintln!("{e:#}")).ok()
+    });
     if let Some(model) = &player_model {
-        let base = model.pose(anim::IDLE, 0.0);
-        let parts: Vec<ModelPart> = model
-            .parts
-            .iter()
-            .zip(&base)
-            .map(|(p, vertices)| ModelPart { material: p.material.clone(), vertices: vertices.clone(), indices: p.indices.clone() })
-            .collect();
-        let mut placed = PlacedModel { parts, instances: Vec::new() };
-        let first = models.iter().map(|m| m.instances.len()).sum::<usize>();
-        let spawns: Vec<([f32; 3], f32)> = map
+        let (base, bones) = model.pose_with_bones(anim::IDLE, 0.0);
+        let hand = model.skeleton.bone("bip01 r hand").or_else(|| model.skeleton.bone("tag_weapon"));
+        let colors = Colormap::load(&vfs);
+        let spawns: Vec<([f32; 3], f32, u8)> = map
             .entities
             .iter()
             .filter(|e| e.classname().starts_with("info_player_"))
-            .filter_map(|e| Some((e.vec3("origin")?, e.float("angle").unwrap_or(0.0))))
+            .filter_map(|e| {
+                // Team spawn points wear their team's colours.
+                let colormap = match e.classname() {
+                    "info_player_team1" => team_colormap(TEAM_RED),
+                    "info_player_team2" => team_colormap(TEAM_BLUE),
+                    "info_player_team3" => team_colormap(TEAM_YELLOW),
+                    "info_player_team4" => team_colormap(TEAM_PINK),
+                    _ => DEFAULT_COLORMAP,
+                };
+                Some((e.vec3("origin")?, e.float("angle").unwrap_or(0.0), colormap))
+            })
             .collect();
         let stand = |origin: [f32; 3]| {
             // Fall onto the floor like a player spawning 1 unit up.
@@ -707,15 +737,16 @@ fn main() -> Result<()> {
             );
             if t.start_solid { start } else { Vec3::from(t.end) }
         };
-        let places = spawns.iter().map(|&(o, yaw)| (stand(o), yaw)).chain(std::iter::once((Vec3::ZERO, 0.0)));
-        for (n, (origin, yaw)) in places.enumerate() {
-            placed.instances.push(Instance {
-                origin: origin.into(),
-                spins: false,
-                parts: map.place_vertices(base.iter().map(Vec::as_slice), origin.into(), yaw),
-            });
+        let places: Vec<(Vec3, f32, u8)> = spawns
+            .iter()
+            .map(|&(o, yaw, c)| (stand(o), yaw, c))
+            .chain(std::iter::once((Vec3::ZERO, 0.0, DEFAULT_COLORMAP)))
+            .collect();
+        for n in 0..places.len() {
+            let (origin, yaw, _) = places[n];
             figures.push(Figure {
-                instance: first + n,
+                instance: 0,
+                weapon_instance: None,
                 origin,
                 yaw,
                 scene: anim::IDLE,
@@ -724,8 +755,50 @@ fn main() -> Result<()> {
                 posed: None,
             });
         }
+        // One copy of the model per colour, as the colours are baked
+        // into its textures.
+        let mut numbers: Vec<u8> = places.iter().map(|p| p.2).collect();
+        numbers.sort_unstable();
+        numbers.dedup();
+        for number in numbers {
+            let materials = match &colors {
+                Some(colors) => model.colored_materials(colors, number),
+                None => model.parts.iter().map(|p| p.material.clone()).collect(),
+            };
+            let parts = materials
+                .into_iter()
+                .zip(&model.parts)
+                .zip(&base)
+                .map(|((material, p), vertices)| ModelPart { material, vertices: vertices.clone(), indices: p.indices.clone() })
+                .collect();
+            let mut placed = PlacedModel { parts, instances: Vec::new() };
+            let first = models.iter().map(|m| m.instances.len()).sum::<usize>();
+            for (n, &(origin, yaw, _)) in places.iter().enumerate().filter(|(_, p)| p.2 == number) {
+                figures[n].instance = first + placed.instances.len();
+                placed.instances.push(Instance {
+                    origin: origin.into(),
+                    spins: false,
+                    parts: map.place_vertices(base.iter().map(Vec::as_slice), origin.into(), yaw),
+                });
+            }
+            models.push(placed);
+        }
+        if let (Some(parts), Some(hand)) = (weapon_parts, hand) {
+            let held = attach(&parts, &bones[hand]);
+            player_weapon = Some((parts.clone(), hand));
+            let mut placed = PlacedModel { parts, instances: Vec::new() };
+            let first = models.iter().map(|m| m.instances.len()).sum::<usize>();
+            for (n, f) in figures.iter_mut().enumerate() {
+                f.weapon_instance = Some(first + n);
+                placed.instances.push(Instance {
+                    origin: f.origin.into(),
+                    spins: false,
+                    parts: map.place_vertices(held.iter().map(Vec::as_slice), f.origin.into(), f.yaw),
+                });
+            }
+            models.push(placed);
+        }
         own_figure = Some(figures.len() - 1);
-        models.push(placed);
     }
     // Bounds of each copy, in the order the renderer numbers them. A
     // spinning copy covers every angle around its origin.
@@ -777,6 +850,7 @@ fn main() -> Result<()> {
     let mut app = App {
         map,
         player_model,
+        player_weapon,
         figures,
         own_figure,
         third_person: false,
@@ -807,23 +881,32 @@ fn main() -> Result<()> {
 }
 
 /// Pose the visible figures whose last pose is older than
-/// [`POSE_INTERVAL`], lit by the light grid where they stand.
+/// [`POSE_INTERVAL`], lit by the light grid where they stand, and move
+/// the weapon in each hand along.
 fn animate(
     figures: &mut [Figure],
     map: &Map,
     model: Option<&AnimatedModel>,
+    weapon: Option<&(Vec<ModelPart>, usize)>,
     renderer: &mut Renderer,
     clock: f32,
     visible: &[bool],
 ) {
     let Some(model) = model else { return };
+    let shown = |i: usize| visible.get(i).copied().unwrap_or(false);
     for f in figures.iter_mut() {
-        if !visible.get(f.instance).copied().unwrap_or(false) || f.posed.is_some_and(|t| clock - t < POSE_INTERVAL) {
+        let weapon_shown = f.weapon_instance.is_some_and(shown);
+        if !(shown(f.instance) || weapon_shown) || f.posed.is_some_and(|t| clock - t < POSE_INTERVAL) {
             continue;
         }
-        let posed = model.pose(f.scene, clock - f.started);
+        let (posed, bones) = model.pose_with_bones(f.scene, clock - f.started);
         let placed = map.place_vertices(posed.iter().map(Vec::as_slice), f.origin.into(), f.yaw);
         renderer.update_instance(f.instance, &placed);
+        if let (Some((parts, hand)), Some(instance)) = (weapon, f.weapon_instance) {
+            let held = attach(parts, &bones[*hand]);
+            let placed = map.place_vertices(held.iter().map(Vec::as_slice), f.origin.into(), f.yaw);
+            renderer.update_instance(instance, &placed);
+        }
         f.posed = Some(clock);
     }
 }

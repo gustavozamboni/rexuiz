@@ -44,6 +44,9 @@ pub struct SkeletalModel {
     /// Parent of each bone, or a negative value for a root. Parents come
     /// before their children.
     pub parents: Vec<i32>,
+    /// Name of each bone, such as `bip01 r hand` where the game attaches
+    /// the weapon.
+    pub bone_names: Vec<String>,
     /// `pose_count * bone_count` row-major 3x4 matrices, relative to the
     /// parent bone.
     pub poses: Vec<[f32; 12]>,
@@ -125,10 +128,13 @@ impl SkeletalModel {
 
         let (bones_at, _) = r.lump(BONES)?;
         let mut parents = Vec::with_capacity(bone_count);
+        let mut bone_names = Vec::with_capacity(bone_count);
         for i in 0..bone_count {
+            // name[32], flags, parent.
             let parent = r.int(bones_at + i * 40 + 36)?;
             ensure!(parent < i as i32, "bone {i} has parent {parent}");
             parents.push(parent);
+            bone_names.push(r.name(bones_at + i * 40)?);
         }
 
         let (poses_at, poses_len) = r.lump(POSES)?;
@@ -198,7 +204,7 @@ impl SkeletalModel {
             surfaces.push(Surface { shader: r.name(shaders_at + s * 32)?, triangles });
         }
         ensure!(at == render_at + render_len, "render list has the wrong size");
-        Ok(Self { parents, poses, pose_count, vertices, texcoords, surfaces, scenes })
+        Ok(Self { parents, bone_names, poses, pose_count, vertices, texcoords, surfaces, scenes })
     }
 
     /// DPM: header, then bones, meshes and frames at the offsets it gives.
@@ -216,10 +222,13 @@ impl SkeletalModel {
         ensure!(bone_count >= 1 && mesh_count >= 1 && frame_count >= 1, "empty DPM model");
 
         let mut parents = Vec::with_capacity(bone_count);
+        let mut bone_names = Vec::with_capacity(bone_count);
         for i in 0..bone_count {
+            // name[32], parent, flags.
             let parent = r.int(bones_at + i * 40 + 32)?;
             ensure!(parent < i as i32, "bone {i} has parent {parent}");
             parents.push(parent);
+            bone_names.push(r.name(bones_at + i * 40)?);
         }
         // Each frame is one pose, played on its own at 10 fps by default.
         let mut poses = Vec::with_capacity(frame_count * bone_count);
@@ -277,15 +286,33 @@ impl SkeletalModel {
             }
             surfaces.push(Surface { shader: r.name(at)?, triangles });
         }
-        Ok(Self { parents, poses, pose_count: frame_count, vertices, texcoords, surfaces, scenes })
+        // DarkPlacesRM rescales child bones by the length of the root's
+        // first row, for old exporters. Every Rexuiz player has 1; refuse
+        // the others rather than draw them wrong.
+        let root = poses[0];
+        let scale = (root[0] * root[0] + root[1] * root[1] + root[2] * root[2]).sqrt();
+        ensure!((scale - 1.0).abs() < 1e-3, "DPM model scale {scale} is not supported");
+        Ok(Self { parents, bone_names, poses, pose_count: frame_count, vertices, texcoords, surfaces, scenes })
     }
 
     fn bone_count(&self) -> usize {
         self.parents.len()
     }
 
+    /// Index of the bone named `name`, ignoring case.
+    pub fn bone(&self, name: &str) -> Option<usize> {
+        self.bone_names.iter().position(|b| b.eq_ignore_ascii_case(name))
+    }
+
     /// Vertex positions for a blend of poses `a` and `b` (`lerp` 0 is `a`).
     pub fn pose_vertices(&self, a: usize, b: usize, lerp: f32) -> Vec<[f32; 3]> {
+        self.skin(&self.bone_matrices(a, b, lerp))
+    }
+
+    /// Each bone's matrix in model space for a blend of poses `a` and `b`.
+    /// The blended rows are not renormalized: a bone shrinks slightly
+    /// between two distant poses, as with any linear blend.
+    pub fn bone_matrices(&self, a: usize, b: usize, lerp: f32) -> Vec<[f32; 12]> {
         let n = self.bone_count();
         let (a, b) = (a.min(self.pose_count - 1), b.min(self.pose_count - 1));
         let mut world: Vec<[f32; 12]> = Vec::with_capacity(n);
@@ -298,6 +325,11 @@ impl SkeletalModel {
             };
             world.push(m);
         }
+        world
+    }
+
+    /// Vertex positions for bone matrices from [`Self::bone_matrices`].
+    pub fn skin(&self, world: &[[f32; 12]]) -> Vec<[f32; 3]> {
         self.vertices
             .iter()
             .map(|weights| {
