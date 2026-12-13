@@ -68,6 +68,8 @@ struct CameraUniform {
 enum Pass {
     Opaque,
     AlphaTest,
+    /// Decals, on the opaque world and before other blended surfaces.
+    Decal,
     Blend,
     Additive,
     Filter,
@@ -456,6 +458,7 @@ impl Renderer {
                 Blend::Alpha => Pass::Blend,
                 Blend::Additive => Pass::Additive,
                 Blend::Multiply => Pass::Filter,
+                Blend::InverseModulate => Pass::Decal,
             })
         };
 
@@ -558,7 +561,11 @@ impl Renderer {
             immediate_size: 0,
         });
         let vertex_attributes = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x2, 2 => Float32x2, 3 => Unorm8x4, 4 => Float32x4];
-        let pipeline = |entry: &str, blend: Option<wgpu::BlendState>, depth_write: bool, compare: wgpu::CompareFunction| {
+        let pipeline_biased = |entry: &str,
+                               blend: Option<wgpu::BlendState>,
+                               depth_write: bool,
+                               compare: wgpu::CompareFunction,
+                               bias: wgpu::DepthBiasState| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(entry),
                 layout: Some(&layout),
@@ -579,7 +586,7 @@ impl Renderer {
                     depth_write_enabled: Some(depth_write),
                     depth_compare: Some(compare),
                     stencil: Default::default(),
-                    bias: Default::default(),
+                    bias,
                 }),
                 multisample: Default::default(),
                 fragment: Some(wgpu::FragmentState {
@@ -596,6 +603,9 @@ impl Renderer {
                 cache: None,
             })
         };
+        let pipeline = |entry: &str, blend: Option<wgpu::BlendState>, depth_write: bool, compare: wgpu::CompareFunction| {
+            pipeline_biased(entry, blend, depth_write, compare, Default::default())
+        };
         let component = |src, dst| wgpu::BlendComponent { src_factor: src, dst_factor: dst, operation: wgpu::BlendOperation::Add };
         use wgpu::BlendFactor as F;
         let additive = wgpu::BlendState { color: component(F::One, F::One), alpha: component(F::One, F::One) };
@@ -607,6 +617,18 @@ impl Renderer {
             (Pass::Blend, pipeline("fs_blend", Some(wgpu::BlendState::ALPHA_BLENDING), false, LessEqual)),
             (Pass::Additive, pipeline("fs_blend", Some(additive), false, LessEqual)),
             (Pass::Filter, pipeline("fs_filter", Some(filter), false, LessEqual)),
+            // `r_polygonoffset_decals_*`: pulled towards the camera so that
+            // a decal flat on a wall wins the depth test.
+            (
+                Pass::Decal,
+                pipeline_biased(
+                    "fs_decal",
+                    Some(wgpu::BlendState { color: component(F::Zero, F::OneMinusSrc), alpha: component(F::Zero, F::One) }),
+                    false,
+                    LessEqual,
+                    wgpu::DepthBiasState { constant: -2, slope_scale: -2.0, clamp: 0.0 },
+                ),
+            ),
         ];
 
         // The sky box surrounds the camera, behind everything: drawn first,

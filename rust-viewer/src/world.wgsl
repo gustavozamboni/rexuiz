@@ -90,3 +90,10 @@ fn fs_blend(v: VertexOut) -> @location(0) vec4<f32> {
 fn fs_filter(v: VertexOut) -> @location(0) vec4<f32> {
     return textureSample(diffuse, diffuse_sampler, v.texcoord);
 }
+
+// Decals darken what is behind them by the texture times the vertex
+// colour (`GL_ZERO, GL_ONE_MINUS_SRC_COLOR`), without lighting.
+@fragment
+fn fs_decal(v: VertexOut) -> @location(0) vec4<f32> {
+    return vec4<f32>(textureSample(diffuse, diffuse_sampler, v.texcoord).rgb * v.color.rgb, 1.0);
+}

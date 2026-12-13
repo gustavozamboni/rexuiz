@@ -19,6 +19,10 @@ pub enum Blend {
     Alpha,
     /// `blendfunc filter`: the image multiplies what is behind it.
     Multiply,
+    /// DarkPlacesRM's decal blend (`GL_ZERO, GL_ONE_MINUS_SRC_COLOR`): the
+    /// image times the vertex colour darkens what is behind it. Never read
+    /// from shader scripts.
+    InverseModulate,
 }
 
 /// Texture coordinate change of a stage (`tcMod`). Speeds are per second.

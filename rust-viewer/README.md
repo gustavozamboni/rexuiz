@@ -119,8 +119,24 @@ du jeu.
 À l’impact, `particles.rs` reprend l’effet `laser_impact` de
 `effectinfo.txt` avec les règles de `cl_particles.c` : éclat rouge, 128
 étincelles et 4 fumées, en mode additif avec `particles/particlefont.tga`.
-Pas encore repris : la marque sur le mur, la lumière rouge et l’orientation
-selon la normale du mur (l’effet recule à l’opposé du vol).
+Chaque plomb du fusil qui touche un mur produit `shotgun_impact` :
+poussière sombre mélangée par alpha qui tourne sur elle-même, et
+étincelles qui retombent. Ses `count 0.2` et `count 0.5` s’additionnent
+d’un plomb à l’autre comme dans le moteur. Les deux effets reculent selon
+la normale du mur (`effect_impact_read`). Leurs blocs `type decal` laissent
+une marque (`decals.rs`) : placée comme `CL_SpawnDecalParticleForPoint`,
+posée à plat sur le mur, elle assombrit ce qu’elle couvre et s’efface après
+`cl_decals_time` (20 s) en `cl_decals_fadetime` (1 s). Pas encore repris :
+la lumière de l’impact, le rebond des particules (`bounce`), le découpage
+des marques aux bords des murs, les marques sur les portes et ascenseurs
+et `surfaceparm nomarks`.
+
+Touché, un joueur posé sur un point d’apparition joue `pain1` ou `pain2`
+pendant 0,5 s (`pain_finished`) ; tué, `die1` ou `die2` au hasard, et sa
+boîte descend à 5 unités de haut pour qu’on puisse marcher sur le corps.
+Il réapparaît après `g_respawn_delay` (2 s). Pas encore repris : le recul
+sous les coups (les joueurs restent immobiles) et le corps qui reste au
+sol après la réapparition.
 
 Pas encore repris : les doubles sauts et sauts muraux et l’esquive
 (désactivés par défaut, `g_walljump 0`, `g_dodging 0`), le contrôle aérien

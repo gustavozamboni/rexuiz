@@ -55,6 +55,19 @@ pub struct Collision {
     hulls: Vec<Hull>,
 }
 
+/// The six outward planes of an axis-aligned box.
+fn box_planes(mins: [f32; 3], maxs: [f32; 3]) -> Vec<([f32; 3], f32)> {
+    let mut planes = Vec::with_capacity(6);
+    for axis in 0..3 {
+        let mut n = [0.0; 3];
+        n[axis] = 1.0;
+        planes.push((n, maxs[axis]));
+        n[axis] = -1.0;
+        planes.push((n, -mins[axis]));
+    }
+    planes
+}
+
 fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
@@ -143,17 +156,19 @@ impl Collision {
     }
 
     /// Add the axis-aligned box `mins..maxs` (absolute), such as a
-    /// standing player with [`CONTENTS_BODY`].
-    pub fn add_box(&mut self, mins: [f32; 3], maxs: [f32; 3], contents: i32) {
-        let mut planes = Vec::with_capacity(6);
-        for axis in 0..3 {
-            let mut n = [0.0; 3];
-            n[axis] = 1.0;
-            planes.push((n, maxs[axis]));
-            n[axis] = -1.0;
-            planes.push((n, -mins[axis]));
+    /// standing player with [`CONTENTS_BODY`]. Returns its number for
+    /// [`Collision::set_box`].
+    pub fn add_box(&mut self, mins: [f32; 3], maxs: [f32; 3], contents: i32) -> usize {
+        self.hulls.push(Hull { planes: box_planes(mins, maxs), mins, maxs, contents });
+        self.hulls.len() - 1
+    }
+
+    /// Move or resize box `index` from [`Collision::add_box`], such as a
+    /// player's box shrinking to a corpse's. Other hulls are left alone.
+    pub fn set_box(&mut self, index: usize, mins: [f32; 3], maxs: [f32; 3]) {
+        if let Some(hull) = self.hulls.get_mut(index) {
+            *hull = Hull { planes: box_planes(mins, maxs), mins, maxs, contents: hull.contents };
         }
-        self.hulls.push(Hull { planes, mins, maxs, contents });
     }
 
     /// Contents bits of every hull containing `point`, such as
@@ -290,6 +305,17 @@ mod tests {
     }
 
     const PLAYER: ([f32; 3], [f32; 3]) = ([-16.0, -16.0, -24.0], [16.0, 16.0, 45.0]);
+
+    #[test]
+    fn a_box_can_shrink_to_a_corpse() {
+        let mut c = Collision::default();
+        let i = c.add_box([-16.0, -16.0, -24.0], [16.0, 16.0, 45.0], CONTENTS_SOLID);
+        let over = |c: &Collision| c.trace([-64.0, 0.0, 20.0], [64.0, 0.0, 20.0], [0.0; 3], [0.0; 3], CONTENTS_SOLID).fraction;
+        assert!(over(&c) < 1.0);
+        c.set_box(i, [-16.0, -16.0, -24.0], [16.0, 16.0, 5.0]);
+        assert_eq!(over(&c), 1.0);
+        assert_eq!(c.point_contents([0.0, 0.0, 0.0]), CONTENTS_SOLID);
+    }
 
     #[test]
     fn a_falling_box_stops_just_above_the_floor_and_reports_its_normal() {

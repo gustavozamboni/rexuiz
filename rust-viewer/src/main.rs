@@ -40,6 +40,7 @@
 //! (`_cl_playermodel`); `--no-players` leaves them out. O cycles the overbright
 //! factor, L shows the lighting alone, V turns visibility culling off and on.
 
+mod decals;
 mod health;
 mod movers;
 mod particles;
@@ -189,11 +190,14 @@ const POSE_INTERVAL: f32 = 1.0 / 60.0;
 /// in `1vs1/qcsrc/server/player/body.qc`.
 mod anim {
     pub const DIE1: usize = 0;
+    pub const DIE2: usize = 1;
     pub const DUCKWALK: usize = 4;
     pub const DUCKJUMP: usize = 5;
     pub const DUCKIDLE: usize = 6;
     pub const IDLE: usize = 7;
     pub const JUMP: usize = 8;
+    pub const PAIN1: usize = 9;
+    pub const PAIN2: usize = 10;
     pub const RUN: usize = 13;
     pub const RUN_BACKWARDS: usize = 14;
     pub const STRAFE_LEFT: usize = 15;
@@ -240,6 +244,12 @@ struct Figure {
     started: f32,
     /// Clock of the last pose sent, if any.
     posed: Option<f32>,
+    /// Its solid box in `map.collision`, if it has one.
+    solid: Option<usize>,
+    /// Clock until which a pain animation plays (`pain_finished`).
+    pain_until: f32,
+    /// Its box must follow its life: a corpse's or a standing player's.
+    box_changed: bool,
 }
 
 /// Progress of a `--benchmark` run.
@@ -268,9 +278,11 @@ struct App {
     models: Vec<PlacedModel>,
     /// Copies of the laser shot model, if it loaded.
     shots: Option<shots::Shots>,
-    /// Impact particles and the model copy that draws them, if the
-    /// particle font loaded.
-    particles: Option<(particles::Particles, usize)>,
+    /// Impact particles and the model copies that draw them (additive,
+    /// then alpha blended), if the particle font loaded.
+    particles: Option<(particles::Particles, [usize; 2])>,
+    /// Scorch marks and the model copy that draws them.
+    decals: Option<(decals::Decals, usize)>,
     culling: bool,
     /// Whether the last uploaded face set was culled; skips re-uploading
     /// everything each frame while culling is off.
@@ -288,6 +300,8 @@ struct App {
     weapon_params: weapons::Params,
     /// Primary and secondary fire held.
     fire: (bool, bool),
+    /// State of [`coin`].
+    rng: u32,
     /// Health of each standing player, in `figures` order.
     figure_health: Vec<Health>,
     items: pickups::Items,
@@ -406,9 +420,20 @@ impl App {
                 continue;
             }
             let h = &mut self.figure_health[i];
+            // `player_damage` lowers a corpse's box top to 5 units; a
+            // respawn restores the standing box.
+            if let (true, Some(solid)) = (std::mem::take(&mut f.box_changed), f.solid) {
+                let (mins, maxs) = figure_box(f.origin, h.is_dead());
+                self.map.collision.set_box(solid, mins.into(), maxs.into());
+            }
             h.frame(dt, &Player::new(f.origin), &self.health_params);
             if h.respawn_due(&self.health_params) {
                 *h = Health::spawn(&self.health_params);
+                f.scene = anim::IDLE;
+                f.started = clock;
+                f.posed = None;
+                f.box_changed = true;
+            } else if !h.is_dead() && matches!(f.scene, anim::PAIN1 | anim::PAIN2) && clock > f.pain_until {
                 f.scene = anim::IDLE;
                 f.started = clock;
                 f.posed = None;
@@ -524,11 +549,34 @@ impl App {
                     &world,
                     &bodies,
                 );
-                if let Some((particles, _)) = &mut self.particles {
-                    for (at, backoff) in self.arsenal.take_impacts() {
-                        particles.laser_impact(at, backoff);
+                // Impact effects back off from the wall's normal; marks
+                // only go on the static world.
+                let surface = |s: Vec3, e: Vec3| {
+                    let t = movers.trace_mask(collision, s, e, Vec3::ZERO, Vec3::ZERO, CONTENTS_SOLID);
+                    (t.fraction, Vec3::from(t.end), Vec3::from(t.normal))
+                };
+                let static_surface = |s: Vec3, e: Vec3| {
+                    let t = collision.trace(s.into(), e.into(), [0.0; 3], [0.0; 3], CONTENTS_SOLID);
+                    (t.fraction, Vec3::from(t.end), Vec3::from(t.normal))
+                };
+                for impact in self.arsenal.take_impacts() {
+                    let backoff = decals::backoff(impact.at, impact.backoff, &surface);
+                    if let Some((particles, _)) = &mut self.particles {
+                        particles.impact(impact.kind, impact.at, backoff);
                     }
+                    if let Some((decals, _)) = &mut self.decals {
+                        let offset = match impact.kind {
+                            weapons::ImpactKind::Laser => 6.0,
+                            weapons::ImpactKind::Pellet => 2.0,
+                        };
+                        decals.impact(impact.kind, impact.at + backoff * offset, &static_surface);
+                    }
+                }
+                if let Some((particles, _)) = &mut self.particles {
                     particles.update(step);
+                }
+                if let Some((decals, _)) = &mut self.decals {
+                    decals.update(step);
                 }
                 let clock = self.started.elapsed().as_secs_f32();
                 for hit in hits {
@@ -543,12 +591,25 @@ impl App {
                         }
                         weapons::Target::Figure(i) => {
                             let h = &mut self.figure_health[i];
+                            let was_dead = h.is_dead();
                             h.damage(hit.damage, health::Cause::Shot, &self.health_params);
-                            if h.is_dead() && self.figures[i].scene != anim::DIE1 {
+                            let coin = coin(&mut self.rng);
+                            let f = &mut self.figures[i];
+                            if h.is_dead() && !was_dead {
+                                // `player_damage`: die1 or die2 at random,
+                                // and the corpse's box drops to 5 units.
                                 println!("player at spawn point {i} killed");
-                                self.figures[i].scene = anim::DIE1;
-                                self.figures[i].started = clock;
-                                self.figures[i].posed = None;
+                                f.scene = if coin { anim::DIE1 } else { anim::DIE2 };
+                                f.started = clock;
+                                f.posed = None;
+                                f.box_changed = true;
+                            } else if !h.is_dead() && clock > f.pain_until {
+                                // pain1 or pain2 for half a second, not
+                                // restarted before it ends.
+                                f.pain_until = clock + 0.5;
+                                f.scene = if coin { anim::PAIN1 } else { anim::PAIN2 };
+                                f.started = clock;
+                                f.posed = None;
                             }
                         }
                     }
@@ -729,6 +790,7 @@ impl ApplicationHandler for App {
                         }
                         place_shots(self.shots.as_ref(), &self.arsenal, shots::View::looking(self.camera.forward()), renderer, &mut instances);
                         place_particles(self.particles.as_ref(), shots::View::looking(self.camera.forward()), self.settings.overbright, renderer, &mut instances);
+                        place_decals(self.decals.as_mut(), renderer, &mut instances);
                         renderer.set_visible(Some(&faces), Some(&instances));
                         animate(&mut self.figures, &self.map, self.player_model.as_ref(), self.player_weapon.as_ref(), renderer, clock, &instances);
                     } else {
@@ -745,6 +807,7 @@ impl ApplicationHandler for App {
                         }
                         place_shots(self.shots.as_ref(), &self.arsenal, shots::View::looking(self.camera.forward()), renderer, &mut instances);
                         place_particles(self.particles.as_ref(), shots::View::looking(self.camera.forward()), self.settings.overbright, renderer, &mut instances);
+                        place_decals(self.decals.as_mut(), renderer, &mut instances);
                         renderer.set_visible(None, Some(&instances));
                         animate(&mut self.figures, &self.map, self.player_model.as_ref(), self.player_weapon.as_ref(), renderer, clock, &instances);
                     }
@@ -1010,6 +1073,9 @@ fn main() -> Result<()> {
                 // Spread the idle animations so they do not move together.
                 started: -(n as f32) * 0.37,
                 posed: None,
+                solid: None,
+                pain_until: 0.0,
+                box_changed: false,
             });
         }
         // One copy of the model per colour, as the colours are baked
@@ -1058,10 +1124,11 @@ fn main() -> Result<()> {
         own_figure = Some(figures.len() - 1);
         // The standing players are solid, with the player box of
         // `PL_MIN`/`PL_MAX`, like players in the game.
-        for f in &figures[..figures.len() - 1] {
+        let own = figures.len() - 1;
+        for f in &mut figures[..own] {
             let mins = f.origin + Vec3::from(player::STAND_MINS);
             let maxs = f.origin + Vec3::from(player::STAND_MAXS);
-            map.collision.add_box(mins.into(), maxs.into(), CONTENTS_BODY);
+            f.solid = Some(map.collision.add_box(mins.into(), maxs.into(), CONTENTS_BODY));
         }
     }
     // A pool of laser shots, last so that the copies above keep their
@@ -1085,26 +1152,44 @@ fn main() -> Result<()> {
         Some(mut image) => {
             particles::premultiply(&mut image.rgba);
             let layout = vfs.read(&format!("{}.txt", particles::FONT)).map(|d| String::from_utf8_lossy(&d).into_owned());
-            let info = rexuiz_assets::shader::ShaderInfo {
-                name: particles::FONT.into(),
-                blend: rexuiz_assets::shader::Blend::Additive,
-                two_sided: true,
-                ..Default::default()
-            };
-            let material = rexuiz_assets::Material { name: particles::FONT.into(), info: Some(info), image: Some(image), frames: Vec::new() };
-            let vertices = vec![rexuiz_assets::bsp::Vertex::default(); particles::CAPACITY * 4];
-            let instance = models.iter().map(|m| m.instances.len()).sum::<usize>();
-            models.push(PlacedModel {
-                parts: vec![ModelPart { material, vertices: vertices.clone(), indices: particles::quad_indices() }],
-                instances: vec![Instance { origin: [0.0; 3], spins: false, parts: vec![vertices] }],
-            });
-            Some((particles::Particles::new(particles::font_tiles(layout.as_deref())), instance))
+            let first = models.iter().map(|m| m.instances.len()).sum::<usize>();
+            for blend in [rexuiz_assets::shader::Blend::Additive, rexuiz_assets::shader::Blend::Alpha] {
+                let info = rexuiz_assets::shader::ShaderInfo { name: particles::FONT.into(), blend, two_sided: true, ..Default::default() };
+                let material =
+                    rexuiz_assets::Material { name: particles::FONT.into(), info: Some(info), image: Some(image.clone()), frames: Vec::new() };
+                let vertices = vec![rexuiz_assets::bsp::Vertex::default(); particles::CAPACITY * 4];
+                models.push(PlacedModel {
+                    parts: vec![ModelPart { material, vertices: vertices.clone(), indices: particles::quad_indices() }],
+                    instances: vec![Instance { origin: [0.0; 3], spins: false, parts: vec![vertices] }],
+                });
+            }
+            let tiles = particles::font_tiles(layout.as_deref());
+            Some((particles::Particles::new(tiles), [first, first + 1], image, tiles))
         }
         None => {
             eprintln!("impact effects will not be drawn: {} not found", particles::FONT);
             None
         }
     };
+    // One copy holding every scorch mark, with the same font.
+    let decals = particles.as_ref().map(|(_, _, image, tiles)| {
+        let info = rexuiz_assets::shader::ShaderInfo {
+            name: particles::FONT.into(),
+            blend: rexuiz_assets::shader::Blend::InverseModulate,
+            two_sided: true,
+            ..Default::default()
+        };
+        let material = rexuiz_assets::Material { name: particles::FONT.into(), info: Some(info), image: Some(image.clone()), frames: Vec::new() };
+        let vertices = vec![rexuiz_assets::bsp::Vertex::default(); decals::CAPACITY * 4];
+        let instance = models.iter().map(|m| m.instances.len()).sum::<usize>();
+        let indices = particles::quad_indices_for(decals::CAPACITY);
+        models.push(PlacedModel {
+            parts: vec![ModelPart { material, vertices: vertices.clone(), indices }],
+            instances: vec![Instance { origin: [0.0; 3], spins: false, parts: vec![vertices] }],
+        });
+        (decals::Decals::new(*tiles), instance)
+    });
+    let particles = particles.map(|(p, instances, _, _)| (p, instances));
     // Bounds of each copy, in the order the renderer numbers them. A
     // spinning copy covers every angle around its origin.
     let instance_bounds: Vec<InstanceBounds> = models
@@ -1170,6 +1255,7 @@ fn main() -> Result<()> {
         instance_bounds,
         shots,
         particles,
+        decals,
         benchmark: benchmark.then(|| Benchmark { frame: 0, round_start: Instant::now(), rounds_left: 3 }),
         models,
         culling,
@@ -1184,6 +1270,7 @@ fn main() -> Result<()> {
         arsenal: weapons::Arsenal::new(PLAYER_WEAPON, &weapon_params),
         weapon_params,
         fire: (false, false),
+        rng: 0x1234_5679,
         figure_health: vec![Health::spawn(&health::Params::default()); figure_count],
         items,
         inventory: pickups::Inventory::start(),
@@ -1216,21 +1303,48 @@ fn shot_tag(vfs: &Vfs, weapon: &str) -> Vec3 {
     Vec3::new(m[3], m[7], m[11])
 }
 
+/// The solid box of a standing player at `origin`, or of its corpse.
+fn figure_box(origin: Vec3, dead: bool) -> (Vec3, Vec3) {
+    let maxs = if dead { Vec3::new(player::STAND_MAXS.x, player::STAND_MAXS.y, 5.0) } else { player::STAND_MAXS };
+    (origin + player::STAND_MINS, origin + maxs)
+}
+
+/// A fair coin for the game's `random() < 0.5` choices.
+fn coin(seed: &mut u32) -> bool {
+    *seed ^= *seed << 13;
+    *seed ^= *seed >> 17;
+    *seed ^= *seed << 5;
+    *seed & 0x8000 != 0
+}
+
+/// Upload the marks when they changed; shown while there are some.
+fn place_decals(decals: Option<&mut (decals::Decals, usize)>, renderer: &mut Renderer, visible: &mut [bool]) {
+    let Some((decals, instance)) = decals else { return };
+    if let Some(vertices) = decals.take_vertices() {
+        renderer.update_instance(*instance, &[vertices]);
+    }
+    if let Some(v) = visible.get_mut(*instance) {
+        *v = decals.len() > 0;
+    }
+}
+
 /// Rewrite the particle quads, shown only while some are alive.
 fn place_particles(
-    particles: Option<&(particles::Particles, usize)>,
+    particles: Option<&(particles::Particles, [usize; 2])>,
     view: shots::View,
     overbright: f32,
     renderer: &mut Renderer,
     visible: &mut [bool],
 ) {
-    let Some((particles, instance)) = particles else { return };
-    let alive = particles.len() > 0;
-    if alive {
-        renderer.update_instance(*instance, &[particles.vertices(view, overbright)]);
-    }
-    if let Some(v) = visible.get_mut(*instance) {
-        *v = alive;
+    let Some((particles, instances)) = particles else { return };
+    for (blend, &instance) in [particles::Blend::Add, particles::Blend::Alpha].into_iter().zip(instances) {
+        let alive = particles.any(blend);
+        if alive {
+            renderer.update_instance(instance, &[particles.vertices(blend, view, overbright)]);
+        }
+        if let Some(v) = visible.get_mut(instance) {
+            *v = alive;
+        }
     }
 }
 
@@ -1293,6 +1407,20 @@ fn animate(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_corpse_box_is_5_units_high() {
+        let origin = Vec3::new(100.0, 0.0, 24.0);
+        assert_eq!(figure_box(origin, false), (Vec3::new(84.0, -16.0, 0.0), Vec3::new(116.0, 16.0, 69.0)));
+        assert_eq!(figure_box(origin, true), (Vec3::new(84.0, -16.0, 0.0), Vec3::new(116.0, 16.0, 29.0)));
+    }
+
+    #[test]
+    fn the_coin_is_fair_enough() {
+        let mut seed = 0x1234_5679;
+        let heads = (0..1000).filter(|_| coin(&mut seed)).count();
+        assert!((400..600).contains(&heads), "{heads}");
+    }
 
     #[test]
     fn body_animation_follows_body_qc() {

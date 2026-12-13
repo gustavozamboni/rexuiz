@@ -157,6 +157,23 @@ pub struct Hit {
 /// `(start, end) -> (fraction, end)`.
 pub type WorldTrace<'a> = dyn Fn(Vec3, Vec3) -> (f32, Vec3) + 'a;
 
+/// What hit a wall or player, for the impact effect (`EFFECT_IMPACT_*`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ImpactKind {
+    Laser,
+    Pellet,
+}
+
+/// Where a shot ended: the point, the direction back from what it hit,
+/// opposite the flight (the game takes the wall's normal when it finds
+/// one), and the kind of shot.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Impact {
+    pub at: Vec3,
+    pub backoff: Vec3,
+    pub kind: ImpactKind,
+}
+
 /// Where the shooter is and looks.
 #[derive(Debug, Clone, Copy)]
 pub struct Aim {
@@ -217,7 +234,7 @@ pub struct Arsenal {
     projectiles: Vec<Projectile>,
     seed: u32,
     /// Explosions not yet taken by [`Arsenal::take_impacts`].
-    impacts: Vec<(Vec3, Vec3)>,
+    impacts: Vec<Impact>,
 }
 
 /// The ammunition a weapon fires, if any: `(shells per shot)`.
@@ -243,10 +260,9 @@ impl Arsenal {
         }
     }
 
-    /// Where projectiles exploded since the last call, for the impact
-    /// effects: the point and the direction back from the wall, opposite
-    /// the flight (the game takes the wall's normal when it finds one).
-    pub fn take_impacts(&mut self) -> Vec<(Vec3, Vec3)> {
+    /// Where laser shots exploded and pellets hit walls since the last
+    /// call, for the impact effects.
+    pub fn take_impacts(&mut self) -> Vec<Impact> {
         std::mem::take(&mut self.impacts)
     }
 
@@ -442,6 +458,10 @@ impl Arsenal {
                     break;
                 }
                 if fraction < 1.0 {
+                    // `bullet` sends `EFFECT_IMPACT_PELLET` where it
+                    // stops in a wall.
+                    let backoff = -velocity.normalize_or_zero();
+                    self.impacts.push(Impact { at: wall, backoff, kind: ImpactKind::Pellet });
                     break;
                 }
                 origin = end;
@@ -470,7 +490,7 @@ impl Arsenal {
                 let splash = pr.splash;
                 let backoff = -pr.velocity.normalize_or_zero();
                 self.projectiles.swap_remove(i);
-                self.impacts.push((at, backoff));
+                self.impacts.push(Impact { at, backoff, kind: ImpactKind::Laser });
                 hits.extend(radius_damage(at, &splash, bodies, direct.map(|(_, b)| b.target)));
                 continue;
             }
@@ -662,7 +682,8 @@ mod tests {
         assert_eq!(a.projectiles().count(), 0);
         let impacts = a.take_impacts();
         assert_eq!(impacts.len(), 1);
-        assert!((impacts[0].1 - -Vec3::X).length() < 1e-5);
+        assert!((impacts[0].backoff - -Vec3::X).length() < 1e-5);
+        assert_eq!(impacts[0].kind, ImpactKind::Laser);
         assert!(a.take_impacts().is_empty());
     }
 
