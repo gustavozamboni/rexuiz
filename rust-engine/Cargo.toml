@@ -1,0 +1,13 @@
+[package]
+name = "rexuiz-engine"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.75"
+publish = false
+
+[lib]
+path = "lib.rs"
+crate-type = ["cdylib"]
+
+[dependencies]
+miniz_oxide = { version = "0.8.9", default-features = false }

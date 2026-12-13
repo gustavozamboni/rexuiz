@@ -1,0 +1,26 @@
+//! Read Rexuiz game data: PK3 archives, Quake 3 maps, shader scripts and
+//! images. Nothing here depends on a renderer, so it can feed a viewer, a
+//! dedicated server, or tests.
+
+pub mod bsp;
+pub mod collision;
+pub mod entities;
+pub mod image;
+pub mod items;
+pub mod map;
+pub mod md3;
+pub mod shader;
+pub mod vfs;
+
+pub use map::{load_model, EntityModel, Map, Material, ModelPart};
+pub use shader::ShaderLibrary;
+pub use vfs::Vfs;
+
+use std::path::PathBuf;
+
+/// Game directories to mount when none is given: the install's `data`
+/// directory, then the user's `~/.rexuiz/data`, which overrides it.
+pub fn default_game_dirs() -> Vec<PathBuf> {
+    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+    [home.join("Rexuiz/data"), home.join(".rexuiz/data")].into_iter().filter(|d| d.is_dir()).collect()
+}

@@ -1,0 +1,102 @@
+//! Models shown for item and weapon entities.
+//!
+//! The game code chooses these, not the map: the table mirrors the default
+//! models in `1vs1/qcsrc/server/item.qc` (`spawnfunc_item_*`) and the rule in
+//! `weapon_register` (`models/weapons/g_<model>.md3`). Servers can replace
+//! item models with the `sv_model_*` cvars; the viewer shows the defaults.
+
+const ITEMS: [(&str, &str); 17] = [
+    ("item_rockets", "models/items/a_rockets.md3"),
+    ("item_cells", "models/items/a_cells.md3"),
+    ("item_shells", "models/items/a_shells.md3"),
+    ("item_armor_small", "models/items/g_a1.md3"),
+    ("item_armor_medium", "models/items/g_armormedium.md3"),
+    ("item_armor_big", "models/items/g_a50.md3"),
+    ("item_armor_large", "models/items/g_a25.md3"),
+    ("item_health_small", "models/items/g_h1.md3"),
+    ("item_health_medium", "models/items/g_h25.md3"),
+    ("item_health_large", "models/items/g_h50.md3"),
+    ("item_health_mega", "models/items/g_h100.md3"),
+    ("item_strength", "models/items/g_strength.md3"),
+    ("item_akimbo", "models/items/g_akimbo.md3"),
+    ("item_invincible", "models/items/g_invincible.md3"),
+    ("item_invisibility", "models/items/g_invisibility.md3"),
+    ("item_speed", "models/items/g_speed.md3"),
+    ("item_jetpack", "models/items/g_jetpack.md3"),
+];
+
+/// Weapons registered by the game (`WEAPON_REGISTER` in
+/// `1vs1/qcsrc/menu-server/weapon.qc`): entity name, then model name.
+/// Other `weapon_*` classes, such as Quake 3's `weapon_railgun`, have no
+/// spawn function in Rexuiz and are removed by the game, so they get none.
+const WEAPONS: [(&str, &str); 21] = [
+    ("campingrifle", "campingrifle"),
+    ("chainsaw", "chainsaw"),
+    ("crylink", "crylink"),
+    ("electro", "electro"),
+    ("fireball", "fireball"),
+    ("grenadelauncher", "gl"),
+    ("hagar", "hagar"),
+    ("hlac", "hlac"),
+    ("hook", "hookgun"),
+    ("laser", "laser"),
+    ("minstanex", "minstanex"),
+    ("nex", "nex"),
+    ("porto", "porto"),
+    ("pryaxe", "pryaxe2"),
+    ("rocketlauncher", "rl"),
+    ("flak", "rtzflak"),
+    ("shotgun", "shotgun"),
+    ("supershotgun", "supershotgun"),
+    ("tuba", "tuba"),
+    ("uzi", "uzi"),
+    ("zapper", "zapper"),
+];
+
+/// Model path for an entity class, or `None` if it has no fixed model.
+/// A `model` key on the entity (`misc_gamemodel`, `func_static` ...) is
+/// handled by the caller and takes priority.
+pub fn model_for(classname: &str) -> Option<String> {
+    if let Some((_, model)) = ITEMS.iter().find(|(c, _)| *c == classname) {
+        return Some((*model).to_string());
+    }
+    let weapon = classname.strip_prefix("weapon_")?;
+    let (_, model) = WEAPONS.iter().find(|(w, _)| *w == weapon)?;
+    Some(format!("models/weapons/g_{model}.md3"))
+}
+
+/// Whether the game spins this entity's model (`MF_ROTATE` in `item.qc`):
+/// weapons and the akimbo, invisibility and speed powerups. The engine
+/// then sets the yaw to 100 degrees per second of game time.
+pub fn spins(classname: &str) -> bool {
+    matches!(classname, "item_akimbo" | "item_invisibility" | "item_speed")
+        || (classname.starts_with("weapon_") && model_for(classname).is_some())
+}
+
+/// Collision box height used by `item_start`: 48 units for powerups,
+/// health and armor, 32 for ammo and weapons.
+pub fn box_height(classname: &str) -> f32 {
+    let tall = ["item_health", "item_armor", "item_strength", "item_akimbo", "item_invincible",
+        "item_invisibility", "item_speed", "item_jetpack"];
+    if tall.iter().any(|p| classname.starts_with(p)) { 48.0 } else { 32.0 }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{model_for, spins};
+
+    #[test]
+    fn spinning_items() {
+        assert!(spins("weapon_nex") && spins("item_speed"));
+        assert!(!spins("item_health_mega") && !spins("weapon_railgun"));
+    }
+
+    #[test]
+    fn maps_items_and_weapons() {
+        assert_eq!(model_for("item_health_mega").as_deref(), Some("models/items/g_h100.md3"));
+        assert_eq!(model_for("weapon_rocketlauncher").as_deref(), Some("models/weapons/g_rl.md3"));
+        assert_eq!(model_for("weapon_nex").as_deref(), Some("models/weapons/g_nex.md3"));
+        assert_eq!(model_for("info_player_deathmatch"), None);
+        assert_eq!(model_for("weapon_railgun"), None);
+    }
+}

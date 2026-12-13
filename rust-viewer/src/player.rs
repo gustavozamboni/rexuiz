@@ -1,0 +1,471 @@
+//! Walking player, ported from Rexuiz's QuakeC `physics_player_frame` and
+//! `physics_move` (`1vs1/qcsrc/client-server/physics.qc`).
+//!
+//! Only the default rules are kept: ground friction and acceleration,
+//! QuakeWorld-style air acceleration, jumping (with `g_pogostick 1`, the
+//! jump key can stay down), crouching, stepping up stairs and sliding along
+//! walls. Not ported yet: water, ladders, double/wall jumps, dodging,
+//! skimming, CPMA air control and moving platforms. Everything here takes
+//! a trace function so it can be tested without a map.
+
+use glam::Vec3;
+use rexuiz_assets::collision::Trace;
+
+/// Movement settings, defaults from `1vs1/cfg/physics.in` (the `g_*` cvars
+/// copied into `sv_*`).
+#[derive(Debug, Clone, Copy)]
+pub struct Params {
+    pub max_speed: f32,
+    pub max_air_speed: f32,
+    pub accelerate: f32,
+    pub air_accelerate: f32,
+    /// Share of QuakeWorld-style air acceleration, 0 to 1.
+    pub air_accel_qw: f32,
+    pub air_accel_sideways_friction: f32,
+    pub friction: f32,
+    /// Below this ground speed, friction acts as if the speed were this.
+    pub stop_speed: f32,
+    pub gravity: f32,
+    pub jump_velocity: f32,
+    pub step_height: f32,
+    /// Speed lost per step climbed in the air, as a share.
+    pub step_air_slowdown: f32,
+}
+
+impl Default for Params {
+    fn default() -> Self {
+        Self {
+            max_speed: 400.0,
+            max_air_speed: 220.0,
+            accelerate: 8.0,
+            air_accelerate: 5.5,
+            air_accel_qw: 0.95,
+            air_accel_sideways_friction: 0.35,
+            friction: 7.0,
+            stop_speed: 100.0,
+            gravity: 800.0,
+            jump_velocity: 300.0,
+            step_height: 34.0,
+            step_air_slowdown: 0.05,
+        }
+    }
+}
+
+/// Player box and eye heights from the `g_player_*` cvars.
+pub const STAND_MINS: Vec3 = Vec3::new(-16.0, -16.0, -24.0);
+pub const STAND_MAXS: Vec3 = Vec3::new(16.0, 16.0, 45.0);
+pub const CROUCH_MAXS: Vec3 = Vec3::new(16.0, 16.0, 25.0);
+const STAND_VIEW_HEIGHT: f32 = 35.0;
+const CROUCH_VIEW_HEIGHT: f32 = 15.0;
+
+/// What the player asks for this frame, in DarkPlacesRM's units: movement
+/// speeds come from `cl_forwardspeed 400`, `cl_backspeed 400` and
+/// `cl_sidespeed 350`.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Input {
+    /// Forward speed, negative to go back.
+    pub forward: f32,
+    /// Speed to the right, negative to go left.
+    pub side: f32,
+    /// View yaw in radians, 0 along +X.
+    pub yaw: f32,
+    pub jump: bool,
+    pub crouch: bool,
+}
+
+pub type TraceFn<'a> = dyn Fn(Vec3, Vec3, Vec3, Vec3) -> Trace + 'a;
+
+#[derive(Debug, Clone, Copy)]
+pub struct Player {
+    pub origin: Vec3,
+    pub velocity: Vec3,
+    pub on_ground: bool,
+    pub crouched: bool,
+}
+
+impl Player {
+    pub fn new(origin: Vec3) -> Self {
+        Self { origin, velocity: Vec3::ZERO, on_ground: false, crouched: false }
+    }
+
+    pub fn maxs(&self) -> Vec3 {
+        if self.crouched { CROUCH_MAXS } else { STAND_MAXS }
+    }
+
+    /// Eye position.
+    pub fn eye(&self) -> Vec3 {
+        self.origin + Vec3::Z * if self.crouched { CROUCH_VIEW_HEIGHT } else { STAND_VIEW_HEIGHT }
+    }
+
+    fn trace(&self, trace: &TraceFn, from: Vec3, to: Vec3) -> Trace {
+        trace(from, to, STAND_MINS, self.maxs())
+    }
+
+    /// Whether the player's box fits where it is.
+    pub fn fits(&self, trace: &TraceFn) -> bool {
+        !self.trace(trace, self.origin, self.origin).start_solid
+    }
+
+    /// Advance by `dt` seconds (`physics_player_frame`).
+    pub fn frame(&mut self, input: &Input, dt: f32, p: &Params, trace: &TraceFn) {
+        self.update_ground(trace);
+        if input.crouch {
+            self.crouched = true;
+        } else if self.crouched {
+            // Stand up only if the standing box fits.
+            let up = Vec3::Z * (STAND_MAXS.z - STAND_MINS.z);
+            let t = trace(self.origin, self.origin + up, STAND_MINS, STAND_MAXS - up);
+            if !t.start_solid && t.fraction == 1.0 {
+                self.crouched = false;
+            }
+        }
+        // `physics_player_jump` with `g_pogostick 1` and no double jump.
+        if input.jump && self.on_ground {
+            self.velocity.z += p.jump_velocity;
+            self.on_ground = false;
+        }
+
+        let forward = Vec3::new(input.yaw.cos(), input.yaw.sin(), 0.0);
+        let right = Vec3::new(input.yaw.sin(), -input.yaw.cos(), 0.0);
+        let wishvel = forward * input.forward + right * input.side;
+        let wishdir = wishvel.normalize_or_zero();
+        if self.on_ground {
+            let speed = self.velocity.truncate().length();
+            if speed > 0.0 {
+                let f = if speed < p.stop_speed {
+                    1.0 - dt * (p.stop_speed / speed) * p.friction
+                } else {
+                    1.0 - dt * p.friction
+                };
+                if f > 0.0 {
+                    self.velocity *= f;
+                } else {
+                    self.velocity.x = 0.0;
+                    self.velocity.y = 0.0;
+                }
+            }
+            let mut wishspeed = wishvel.length().min(p.max_speed);
+            if self.crouched {
+                wishspeed *= 0.5;
+            }
+            self.accelerate(wishdir, wishspeed, wishspeed, p.accelerate, 1.0, 0.0, dt);
+        } else {
+            let wishspeed0 = wishvel.length().min(p.max_speed);
+            let mut wishspeed = wishvel.length().min(p.max_air_speed);
+            if self.crouched {
+                wishspeed *= 0.5;
+            }
+            let sideways = p.air_accel_sideways_friction / p.max_air_speed;
+            self.accelerate(wishdir, wishspeed, wishspeed0, p.air_accelerate, p.air_accel_qw, sideways, dt);
+        }
+        self.slide_move(dt, p, trace);
+    }
+
+    /// The ground part of `physics_update_status`: standing needs a floor
+    /// within 1/8 unit, steep at most about 45 degrees, not moving away.
+    fn update_ground(&mut self, trace: &TraceFn) {
+        let down = Vec3::new(0.0, 0.0, 0.125);
+        let mut t = self.trace(trace, self.origin, self.origin - down);
+        if t.start_solid {
+            self.unstuck(trace);
+            t = self.trace(trace, self.origin, self.origin - down);
+        }
+        let normal = Vec3::from(t.normal);
+        let into_ground = self.velocity.dot(normal);
+        self.on_ground = t.fraction <= 0.01 && normal.z > 0.7 && into_ground <= 0.0;
+        if self.on_ground && into_ground < 0.0 {
+            self.velocity -= into_ground * normal;
+        }
+    }
+
+    /// `physics_unstuck`: try a box height up or down, then a box width
+    /// along each horizontal axis, then crouching.
+    fn unstuck(&mut self, trace: &TraceFn) {
+        let size = self.maxs() - STAND_MINS;
+        for offset in [Vec3::Z * size.z, -Vec3::Z * size.z, Vec3::Y * size.y, -Vec3::Y * size.y, Vec3::X * size.x, -Vec3::X * size.x]
+        {
+            let t = self.trace(trace, self.origin + offset, self.origin);
+            let end = Vec3::from(t.end);
+            if !self.trace(trace, end, end).start_solid {
+                self.origin = end;
+                return;
+            }
+        }
+        if !self.crouched && !trace(self.origin, self.origin, STAND_MINS, CROUCH_MAXS).start_solid {
+            self.crouched = true;
+        }
+    }
+
+    /// `physics_accelerate`: `accel_qw` 1 is QuakeWorld acceleration toward
+    /// `wishspeed`, lower values blend in a constant push; `side_friction`
+    /// slows the speed across `wishdir`.
+    #[allow(clippy::too_many_arguments)]
+    fn accelerate(&mut self, wishdir: Vec3, wishspeed: f32, wishspeed0: f32, accel: f32, accel_qw: f32, side_friction: f32, dt: f32) {
+        let save_speed = self.velocity.length_squared();
+        let mut straight = self.velocity.dot(wishdir);
+        let vz = self.velocity.z;
+        let mut perpendicular = self.velocity - straight * wishdir - vz * Vec3::Z;
+        let add = wishspeed - straight;
+        if add > 0.0 {
+            straight += add.min(accel * dt * wishspeed0) * accel_qw;
+        }
+        if wishspeed > 0.0 {
+            straight += wishspeed.min(accel * dt * wishspeed0) * (1.0 - accel_qw);
+        }
+        let side = perpendicular.length_squared();
+        if side_friction < 0.0 && side > 0.0 {
+            let f = 1.0 + dt * wishspeed * side_friction;
+            let fmin = (save_speed - straight * straight) / side;
+            perpendicular *= if fmin <= 0.0 { f } else { fmin.max(f).min(1.0) };
+        } else {
+            perpendicular *= 1.0 - dt * wishspeed * side_friction;
+        }
+        self.velocity = straight * wishdir + vz * Vec3::Z + perpendicular;
+    }
+
+    /// `physics_move`: gravity in two halves around up to 8 slides, with a
+    /// step up over vertical walls lower than `step_height`.
+    fn slide_move(&mut self, dt: f32, p: &Params, trace: &TraceFn) {
+        let half_gravity = p.gravity * dt * 0.5;
+        self.velocity.z -= half_gravity;
+        let mut time = dt;
+        let mut blocked = 0;
+        let mut previous_normal = Vec3::ZERO;
+        let mins = STAND_MINS;
+        for _ in 0..8 {
+            if self.velocity == Vec3::ZERO {
+                break;
+            }
+            let target = self.origin + time * self.velocity;
+            let t = self.trace(trace, self.origin, target);
+            let (mut end, mut fraction, mut normal) = (Vec3::from(t.end), t.fraction, Vec3::from(t.normal));
+            if fraction < 1.0 {
+                // On stairs, a slightly higher box tells a step's vertical
+                // side from the slope of its edge.
+                if normal.z > 0.0 && normal.z < 1.0 && self.on_ground {
+                    let t2 = trace(self.origin, target, mins + Vec3::Z * 0.03125, self.maxs());
+                    if t2.normal[2] == 0.0 && end.distance(Vec3::from(t2.end)) < 0.03125 {
+                        (end, fraction, normal) = (Vec3::from(t2.end), t2.fraction, Vec3::from(t2.normal));
+                    }
+                }
+                if normal.z.abs() < 0.01 {
+                    // A wall: try the rest of the move one step higher, then
+                    // come back down.
+                    time -= time * fraction;
+                    fraction = 0.0;
+                    let raised = end + Vec3::Z * p.step_height;
+                    let mut ahead = end + time * self.velocity;
+                    ahead.z = raised.z;
+                    let up = self.trace(trace, raised, ahead);
+                    if !up.start_solid && up.fraction > 0.0 {
+                        let top = Vec3::from(up.end);
+                        let down = self.trace(trace, top, Vec3::new(top.x, top.y, end.z));
+                        let floor = Vec3::from(down.normal);
+                        if floor.z > 0.7 || floor == Vec3::ZERO || self.on_ground {
+                            (fraction, normal, end) = (up.fraction, Vec3::from(up.normal), Vec3::from(down.end));
+                            if !self.on_ground {
+                                self.velocity *= 1.0 - down.fraction * p.step_air_slowdown;
+                            }
+                        }
+                    }
+                }
+            }
+            if end == self.origin {
+                // Stuck in a corner: slide along the crease of two planes,
+                // or push off the same plane a little.
+                if blocked > 0 {
+                    if previous_normal.dot(normal) < 0.0 {
+                        let crease = previous_normal.cross(normal).normalize_or_zero();
+                        self.velocity = crease * self.velocity.dot(crease);
+                        normal = Vec3::ZERO;
+                    } else if previous_normal == normal && self.velocity.dot(normal).abs() < 0.001 {
+                        self.velocity += normal * (0.0001 * self.velocity.length());
+                        normal = Vec3::ZERO;
+                    }
+                }
+                blocked += 1;
+                previous_normal = normal;
+            } else {
+                self.origin = end;
+                blocked = 0;
+            }
+            if fraction == 1.0 {
+                break;
+            }
+            time -= time * fraction;
+            self.velocity -= self.velocity.dot(normal) * normal;
+        }
+        self.velocity.z -= half_gravity;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A flat floor at z = 0 and, optionally, a solid block in front: x
+    /// from 100 to 200, from the floor up to `wall_height`.
+    fn world(wall_height: f32) -> impl Fn(Vec3, Vec3, Vec3, Vec3) -> Trace {
+        move |start: Vec3, end: Vec3, mins: Vec3, maxs: Vec3| {
+            let mut best = Trace { fraction: 1.0, end: end.into(), normal: [0.0; 3], start_solid: false, all_solid: false };
+            let mut solid = |lo: Vec3, hi: Vec3| {
+                let (lo, hi) = (lo - maxs, hi - mins);
+                let inside = |p: Vec3| p.cmpgt(lo).all() && p.cmplt(hi).all();
+                if inside(start) {
+                    best.start_solid = true;
+                    return;
+                }
+                // Sample the move finely: enough for these tests.
+                let steps = 4000;
+                for i in 1..=steps {
+                    let f = i as f32 / steps as f32;
+                    if f >= best.fraction {
+                        break;
+                    }
+                    if inside(start + (end - start) * f) {
+                        let f = (i - 1) as f32 / steps as f32;
+                        let p = start + (end - start) * f;
+                        let n = if p.z >= hi.z { Vec3::Z } else if p.x <= lo.x { -Vec3::X } else { Vec3::X };
+                        best = Trace { fraction: f, end: p.into(), normal: n.into(), ..best };
+                        break;
+                    }
+                }
+            };
+            solid(Vec3::new(-4096.0, -4096.0, -64.0), Vec3::new(4096.0, 4096.0, 0.0));
+            if wall_height > 0.0 {
+                solid(Vec3::new(100.0, -4096.0, 0.0), Vec3::new(200.0, 4096.0, wall_height));
+            }
+            best
+        }
+    }
+
+    fn run(player: &mut Player, input: Input, seconds: f32, trace: &TraceFn) {
+        let dt = 1.0 / 125.0;
+        for _ in 0..(seconds / dt) as usize {
+            player.frame(&input, dt, &Params::default(), trace);
+        }
+    }
+
+    #[test]
+    fn a_player_falls_to_the_floor_and_stands() {
+        let trace = world(0.0);
+        let mut player = Player::new(Vec3::new(0.0, 0.0, 100.0));
+        run(&mut player, Input::default(), 1.0, &trace);
+        assert!(player.on_ground);
+        assert!((player.origin.z - 24.0).abs() < 0.5, "{:?}", player.origin);
+    }
+
+    #[test]
+    fn walking_reaches_max_speed_and_friction_stops() {
+        let trace = world(0.0);
+        let mut player = Player::new(Vec3::new(-2000.0, 0.0, 24.1));
+        run(&mut player, Input { forward: 400.0, ..Default::default() }, 1.0, &trace);
+        assert!((player.velocity.x - 400.0).abs() < 1.0, "{:?}", player.velocity);
+        run(&mut player, Input::default(), 1.0, &trace);
+        assert_eq!(player.velocity.x, 0.0);
+    }
+
+    #[test]
+    fn a_jump_lasts_as_long_as_its_velocity_allows() {
+        let trace = world(0.0);
+        let mut player = Player::new(Vec3::new(0.0, 0.0, 24.1));
+        run(&mut player, Input::default(), 0.1, &trace);
+        player.frame(&Input { jump: true, ..Default::default() }, 0.008, &Params::default(), &trace);
+        let mut peak: f32 = 0.0;
+        let mut air_time: f32 = 0.0;
+        while !player.on_ground || air_time < 0.1 {
+            player.frame(&Input::default(), 0.008, &Params::default(), &trace);
+            peak = peak.max(player.origin.z - 24.0);
+            air_time += 0.008;
+            assert!(air_time < 2.0);
+        }
+        // v^2 / 2g = 56.25 units, v / g * 2 = 0.75 s.
+        assert!((peak - 56.25).abs() < 2.0, "peak {peak}");
+        assert!((air_time - 0.75).abs() < 0.05, "air time {air_time}");
+    }
+
+    #[test]
+    fn a_low_step_is_climbed_but_a_high_wall_stops() {
+        let walk = Input { forward: 400.0, ..Default::default() };
+        let step = world(20.0);
+        let mut player = Player::new(Vec3::new(0.0, 0.0, 24.1));
+        run(&mut player, walk, 1.0, &step);
+        assert!(player.origin.x > 200.0 && player.on_ground, "{:?}", player.origin);
+        let wall = world(64.0);
+        let mut player = Player::new(Vec3::new(0.0, 0.0, 24.1));
+        run(&mut player, walk, 1.0, &wall);
+        assert!(player.origin.x < 100.0 - 16.0 + 0.5, "{:?}", player.origin);
+    }
+
+    #[test]
+    fn crouching_lowers_the_eye_and_halves_the_speed() {
+        let trace = world(0.0);
+        let mut player = Player::new(Vec3::new(-2000.0, 0.0, 24.1));
+        run(&mut player, Input { forward: 400.0, crouch: true, ..Default::default() }, 1.0, &trace);
+        assert!((player.velocity.x - 200.0).abs() < 1.0);
+        assert!((player.eye().z - player.origin.z - 15.0).abs() < 1e-3);
+    }
+}
+
+/// Real-map check, run with `cargo test -p rexuiz-viewer -- --ignored`:
+/// needs the installed game data.
+#[cfg(test)]
+mod real_map {
+    use super::*;
+    use rexuiz_assets::bsp::CONTENTS_SOLID;
+    use rexuiz_assets::collision::CONTENTS_PLAYERCLIP;
+    use rexuiz_assets::{Map, ShaderLibrary, Vfs};
+
+    #[test]
+    #[ignore = "needs the Rexuiz game data"]
+    fn players_land_and_walk_from_every_spawn_point_of_accident() {
+        let mut vfs = Vfs::new();
+        for dir in rexuiz_assets::default_game_dirs() {
+            vfs.mount_game_dir(&dir).unwrap();
+        }
+        let map = Map::load(&vfs, &ShaderLibrary::load(&vfs), "accident").unwrap();
+        let trace = |s: Vec3, e: Vec3, mins: Vec3, maxs: Vec3| {
+            map.collision.trace(s.into(), e.into(), mins.into(), maxs.into(), CONTENTS_SOLID | CONTENTS_PLAYERCLIP)
+        };
+        let lowest = map.bsp.models[0].mins[2];
+        let spawns: Vec<_> = map
+            .entities
+            .iter()
+            .filter(|e| e.classname().starts_with("info_player_"))
+            .filter_map(|e| Some((e.vec3("origin")?, e.float("angle").unwrap_or(0.0))))
+            .collect();
+        assert!(!spawns.is_empty());
+        let p = Params::default();
+        let dt = 1.0 / 125.0;
+        for (origin, angle) in spawns {
+            let mut player = Player::new(Vec3::from(origin) + Vec3::Z);
+            let mut landed = false;
+            for _ in 0..250 {
+                player.frame(&Input::default(), dt, &p, &trace);
+                landed |= player.on_ground;
+            }
+            assert!(landed, "never landed from {origin:?}: {:?}", player.origin);
+            // Standing still must stay still.
+            // (The vertical speed keeps the -3.2 left by the second half of
+            // gravity, as in the QuakeC.)
+            for _ in 0..250 {
+                player.frame(&Input::default(), dt, &p, &trace);
+            }
+            assert!(player.velocity.truncate().length() < 1.0, "drifts from {origin:?}: {:?}", player.velocity);
+            // Run and jump in a slowly turning circle for 6 seconds.
+            for i in 0..750 {
+                let input = Input {
+                    forward: 400.0,
+                    side: 0.0,
+                    yaw: angle.to_radians() + i as f32 * 0.004,
+                    jump: i % 100 < 5,
+                    crouch: false,
+                };
+                player.frame(&input, dt, &p, &trace);
+                assert!(player.origin.z > lowest, "fell out of the map from {origin:?}");
+                assert!(player.fits(&trace), "stuck in a wall from {origin:?} at {:?}", player.origin);
+            }
+            println!("{origin:?} -> {:?}, speed {:.0}", player.origin, player.velocity.truncate().length());
+        }
+    }
+}

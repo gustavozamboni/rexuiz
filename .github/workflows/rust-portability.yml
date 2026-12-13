@@ -1,0 +1,37 @@
+name: Rust portability
+
+on:
+  push:
+    paths:
+      - Cargo.toml
+      - Cargo.lock
+      - rust-engine/**
+      - rust-game/**
+      - .github/workflows/rust-portability.yml
+  pull_request:
+    paths:
+      - Cargo.toml
+      - Cargo.lock
+      - rust-engine/**
+      - rust-game/**
+      - .github/workflows/rust-portability.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  rust-modules:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, windows-2025, macos-15, macos-15-intel]
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: cargo test --workspace --locked
+      - run: cargo build --workspace --release --locked
+      - if: runner.os == 'Linux'
+        run: make -C rust-game check

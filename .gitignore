@@ -5,3 +5,7 @@
 *.po
 *.apk
 .*
+!/.github/
+/rust-game/target/
+/rust-engine/target/
+/target/

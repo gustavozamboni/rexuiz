@@ -1,0 +1,7 @@
+[workspace]
+members = ["rust-assets","rust-engine", "rust-game", "rust-viewer"]
+resolver = "2"
+
+# Native modules must never unwind through their C callers.
+[profile.release]
+panic = "abort"
