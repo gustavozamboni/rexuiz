@@ -103,8 +103,8 @@ model).
 Firing (`weapons.rs`, after `server/weapon/laser.qc` and `shotgun.qc`): left
 click to fire, right click for the secondary fire (burst of 3 with the
 shotgun, back to the previous weapon with the laser), keys 1 to 9 (top row)
-and the mouse wheel to switch weapons. Only the laser, the shotgun and the
-rocket launcher fire. As in `weapon_setup_shotdir`, the shot leaves 14 units
+and the mouse wheel to switch weapons. Only the laser, the shotgun, the
+rocket launcher and the grenade launcher fire. As in `weapon_setup_shotdir`, the shot leaves 14 units
 in front of the eyes, shifted right and down by the `shot` tag of
 `models/weapons/h_<weapon>.dpm`, and aims at the point under the crosshair.
 Laser projectiles are drawn with `models/laser.mdl` (an MD3 despite its
@@ -124,6 +124,20 @@ twice its size, and leaves the `TR_ROCKET` trail. A rocket has 40 health: a
 nearby explosion pushes it four times as hard as a player and can make it
 explode in turn, at the next step. Your shots do not hit your rockets
 directly (`g_projectile_use_clipgroup 1`); only explosions do.
+The grenade launcher (key 4, to pick up on the map;
+`weapon/grenadelauncher.qc`) throws a grenade for 4 rockets, straight along
+the view rather than at the crosshair, with 200 units/s added along the
+view's up axis. Left click (refire 0.8 s): 2000 units/s, falls and explodes
+on the first wall or player, or after 30 s. Right click (refire 0.7 s): 1400
+units/s, bounces (`MOVETYPE_BOUNCE`, half its speed into the wall kept,
+resting on a floor below 60 units/s), explodes on a player or after 2.5 s;
+it has 10 health and explosions push it 4 times as hard, so they can set it
+off. Both do 70 damage, 38 at the edge of 140 units, force 400. Grenades
+are drawn with `models/grenademodel.md3`, facing their flight, the bouncing
+ones spinning at 1000°/s while in the air, and leave the `TR_KNIGHTSPIKE`
+trail; they explode with `grenade_explode`. Not ported: the grenade's box
+offset (`'0 -3 -3'` for bouncing ones, a point here) and the trail's offset
+behind the model.
 
 Effects come from the game's `effectinfo.txt` file, read by `particles.rs`
 with the rules of `cl_particles.c` (counters per block, trails spaced by
@@ -164,7 +178,8 @@ solid, and disappears 15 s after death (`g_player_corpse_fade_time`) with
 the `morphed_damage_dissolve` effect. A body that is hit ignores 5 points of
 each hit (at least 1 gets through) and is gibbed below -75 health
 (`g_player_corpse_health_limit`); a fall hurts it from 150 units/s of lost
-speed, with no cap. Not ported yet: the gibs themselves (the body just
+speed, with no cap. It slides along walls (`sv_gameplayfix_slidemoveprojectiles
+1`) and stops dead on a floor. Not ported yet: the gibs themselves (the body just
 disappears), more than one body at a time per player (a new body replaces
 the previous one), your own body, and picking another spawn point.
 

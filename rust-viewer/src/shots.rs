@@ -23,6 +23,8 @@ use rexuiz_assets::bsp::Vertex;
 pub const MODEL: &str = "models/laser.mdl";
 /// Model of a rocket (`PROJECTILE_ROCKET`), drawn twice its size.
 pub const ROCKET_MODEL: &str = "models/rocket.md3";
+/// Model of a grenade (`PROJECTILE_GRENADE`, `_BOUNCING`).
+pub const GRENADE_MODEL: &str = "models/grenademodel.md3";
 /// Shots drawn at once. The laser refires every 0.7 s and its shots fly at
 /// 9000 units/s, so a few are in the air at a time; more are not drawn.
 pub const POOL: usize = 16;
@@ -58,10 +60,12 @@ impl View {
 }
 
 impl Shots {
-    /// Vertices of each part for a shot at `origin` flying along `velocity`,
-    /// fired from `start`.
-    pub fn place(&self, origin: Vec3, velocity: Vec3, start: Vec3, view: View) -> Vec<Vec<Vertex>> {
-        let turn = facing(velocity);
+    /// Vertices of each part for a shot at `origin` heading along
+    /// `heading`, turned `spin` degrees about its own up axis
+    /// (`anglestransform_multiply` of the spin onto `vectoangles`), fired
+    /// from `start`.
+    pub fn place(&self, origin: Vec3, heading: Vec3, spin: f32, start: Vec3, view: View) -> Vec<Vec<Vertex>> {
+        let turn = facing(heading) * Mat3::from_rotation_z(spin.to_radians());
         let travelled = (origin - start).length().min(self.trace);
         self.base
             .iter()
@@ -134,6 +138,15 @@ pub fn facing(velocity: Vec3) -> Mat3 {
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_spinning_shot_turns_about_its_own_up_axis() {
+        let v = Vertex { position: [10.0, 0.0, 0.0], ..Default::default() };
+        let shots = Shots { base: vec![vec![v]], autosprite: vec![false], first: 0, trace: 0.0, scale: 1.0 };
+        // Flying along +Y, turned -90°: its nose points to +X.
+        let placed = shots.place(Vec3::ZERO, Vec3::Y, -90.0, Vec3::ZERO, View::looking(Vec3::X));
+        assert!(close(Vec3::from(placed[0][0].position), Vec3::X * 10.0), "{:?}", placed[0][0].position);
+    }
+
     fn close(a: Vec3, b: Vec3) -> bool {
         (a - b).length() < 1e-4
     }
@@ -152,7 +165,7 @@ mod tests {
     fn placed_vertices_are_moved_and_full_bright() {
         let v = Vertex { position: [10.0, 0.0, 0.0], texcoord: [0.5, 0.5], lightmap_coord: [0.0; 2], normal: [1.0, 0.0, 0.0], color: [0; 4] };
         let shots = Shots { base: vec![vec![v]], autosprite: vec![false], first: 0, trace: TRACE, scale: 1.0 };
-        let placed = shots.place(Vec3::new(100.0, 0.0, 50.0), Vec3::Y * 9000.0, Vec3::new(100.0, 0.0, 50.0), View::looking(Vec3::X));
+        let placed = shots.place(Vec3::new(100.0, 0.0, 50.0), Vec3::Y * 9000.0, 0.0, Vec3::new(100.0, 0.0, 50.0), View::looking(Vec3::X));
         let p = placed[0][0];
         assert!(close(Vec3::from(p.position), Vec3::new(100.0, 10.0, 50.0)));
         assert!(close(Vec3::from(p.normal), Vec3::Y));
@@ -169,7 +182,7 @@ mod tests {
         let view = View::looking(Vec3::new(0.0, 1.0, 0.0));
         let origin = Vec3::new(10.0, 20.0, 30.0);
         for velocity in [Vec3::Y, Vec3::X, Vec3::new(1.0, 2.0, 3.0)] {
-            let placed = &shots.place(origin, velocity * 9000.0, origin, view)[0];
+            let placed = &shots.place(origin, velocity * 9000.0, 0.0, origin, view)[0];
             // Centred on the shot, in the plane facing the camera (+Y),
             // with the corners at half-width 8.7 * sqrt(2) * 0.707.
             for v in placed {
@@ -181,7 +194,7 @@ mod tests {
             assert_eq!(placed[0].texcoord, [0.0, 0.0]);
             assert_eq!(placed[2].texcoord, [1.0, 1.0]);
         }
-        let first = Vec3::from(shots.place(origin, Vec3::Y, origin, view)[0][0].position) - origin;
+        let first = Vec3::from(shots.place(origin, Vec3::Y, 0.0, origin, view)[0][0].position) - origin;
         assert!(first.dot(view.right) < 0.0 && first.dot(view.up) > 0.0);
     }
 
@@ -200,7 +213,7 @@ mod tests {
         let at = |x: f32| Vertex { position: [x, 0.0, 3.0], ..Default::default() };
         let mut shots = Shots { base: vec![vec![at(2.5), at(-30.0)]], autosprite: vec![false], first: 0, trace: TRACE, scale: 1.0 };
         let tail_x = |shots: &Shots, travelled: f32| {
-            let placed = shots.place(Vec3::new(travelled, 0.0, 0.0), Vec3::X * 9000.0, Vec3::ZERO, View::looking(Vec3::Y));
+            let placed = shots.place(Vec3::new(travelled, 0.0, 0.0), Vec3::X * 9000.0, 0.0, Vec3::ZERO, View::looking(Vec3::Y));
             (placed[0][0].position[0], placed[0][1].position[0])
         };
         // Just fired: the model as is.

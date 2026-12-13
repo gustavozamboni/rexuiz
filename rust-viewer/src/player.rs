@@ -138,9 +138,10 @@ impl Player {
     /// `SV_Physics_Toss` for `MOVETYPE_TOSS`, the movement of a detached
     /// corpse with the box `mins`, `maxs`: on the ground it stays put
     /// unless pushed up by at least 1/32 unit/s; otherwise gravity pulls
-    /// and it moves once, sliding along what it hits (`ClipVelocity` with
-    /// overbounce 1) and stopping dead on a floor (normal Z above 0.7).
-    /// The rest of a blocked move is lost, as in the engine.
+    /// and it moves, sliding along walls (`ClipVelocity` with overbounce 1,
+    /// the rest of the move going on as with
+    /// `sv_gameplayfix_slidemoveprojectiles 1`, up to 5 times) and stopping
+    /// dead on a floor (normal Z above 0.7).
     pub fn toss(&mut self, dt: f32, gravity: f32, mins: Vec3, maxs: Vec3, env: &Env) {
         if self.on_ground {
             if self.velocity.z < 1.0 / 32.0 {
@@ -149,14 +150,23 @@ impl Player {
             self.on_ground = false;
         }
         self.velocity.z -= gravity * dt;
-        let t = (env.trace)(self.origin, self.origin + self.velocity * dt, mins, maxs);
-        self.origin = Vec3::from(t.end);
-        if t.fraction < 1.0 {
+        let mut left = dt;
+        for _ in 0..5 {
+            if left <= 0.0 {
+                break;
+            }
+            let t = (env.trace)(self.origin, self.origin + self.velocity * left, mins, maxs);
+            self.origin = Vec3::from(t.end);
+            if t.fraction >= 1.0 {
+                break;
+            }
+            left *= 1.0 - t.fraction.min(1.0);
             let normal = Vec3::from(t.normal);
             self.velocity -= normal * self.velocity.dot(normal);
             if normal.z > 0.7 {
                 self.on_ground = true;
                 self.velocity = Vec3::ZERO;
+                break;
             }
         }
     }

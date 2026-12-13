@@ -42,6 +42,16 @@
 //!   rockets directly (`g_projectile_use_clipgroup 1`), only their
 //!   explosions do.
 //!
+//! - `weapon_grenadelauncher` (`server/weapon/grenadelauncher.qc`): 4
+//!   rockets a grenade. The primary (refire 0.8 s) throws one at 2000
+//!   units/s plus 200 up along the view's up axis, straight along the view
+//!   (no aiming at the crosshair); it falls (`MOVETYPE_TOSS`) and explodes
+//!   on the first wall or player, or after 30 s. The secondary (refire
+//!   0.7 s) throws one at 1400 plus 200 that bounces (`MOVETYPE_BOUNCE`,
+//!   bounce factor 0.5, resting below 60 units/s on a floor), explodes on a
+//!   player or after 2.5 s, has 10 health and is pushed 4 times as hard.
+//!   Both: 70 damage, 38 at the edge of 140 units, force 400.
+//!
 //! Not ported: the other weapons (they can be carried and selected but
 //! do not fire), `g_shootfromeye` and `g_shootfromcenter` (modes only),
 //! recoil, pellets going through thin walls (`bullet_leave_solid`) and
@@ -74,6 +84,27 @@ pub struct Params {
     pub shotgun_shot_tag: Vec3,
     pub rocket_shot_tag: Vec3,
     pub rocket: Rockets,
+    pub grenade_shot_tag: Vec3,
+    pub grenade_primary: Grenades,
+    pub grenade_secondary: Grenades,
+}
+
+/// `g_balance_grenadelauncher_primary_*` or `_secondary_*`.
+#[derive(Debug, Clone, Copy)]
+pub struct Grenades {
+    pub splash: Splash,
+    /// Units per second along the view, and along the view's up axis.
+    pub speed: f32,
+    pub speed_up: f32,
+    pub lifetime: f32,
+    pub refire: f32,
+    pub animtime: f32,
+    pub ammo: f32,
+    /// `MOVETYPE_BOUNCE` rather than exploding on the first wall.
+    pub bounce: bool,
+    /// Health (0: cannot be damaged) and `damageforcescale`.
+    pub health: f32,
+    pub damage_force_scale: f32,
 }
 
 /// `g_balance_rocketlauncher_*`.
@@ -171,6 +202,31 @@ impl Default for Params {
                 health: 40.0,
                 damage_force_scale: 4.0,
             },
+            grenade_shot_tag: Vec3::ZERO,
+            grenade_primary: Grenades {
+                splash: Splash { damage: 70.0, edge_damage: 38.0, radius: 140.0, force: 400.0 },
+                speed: 2000.0,
+                speed_up: 200.0,
+                lifetime: 30.0,
+                refire: 0.8,
+                animtime: 0.3,
+                ammo: 4.0,
+                bounce: false,
+                health: 0.0,
+                damage_force_scale: 0.0,
+            },
+            grenade_secondary: Grenades {
+                splash: Splash { damage: 70.0, edge_damage: 38.0, radius: 140.0, force: 400.0 },
+                speed: 1400.0,
+                speed_up: 200.0,
+                lifetime: 2.5,
+                refire: 0.7,
+                animtime: 0.3,
+                ammo: 4.0,
+                bounce: true,
+                health: 10.0,
+                damage_force_scale: 4.0,
+            },
         }
     }
 }
@@ -216,8 +272,8 @@ pub struct Hit {
 }
 
 /// Line of sight through the world only (brushes and movers):
-/// `(start, end) -> (fraction, end)`.
-pub type WorldTrace<'a> = dyn Fn(Vec3, Vec3) -> (f32, Vec3) + 'a;
+/// `(start, end) -> (fraction, end, normal of the wall hit)`.
+pub type WorldTrace<'a> = dyn Fn(Vec3, Vec3) -> (f32, Vec3, Vec3) + 'a;
 
 /// What hit a wall or player, for the impact effect (`EFFECT_IMPACT_*`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -225,6 +281,7 @@ pub enum ImpactKind {
     Laser,
     Pellet,
     Rocket,
+    Grenade,
 }
 
 impl ImpactKind {
@@ -235,6 +292,16 @@ impl ImpactKind {
             ImpactKind::Laser => ("laser_impact", 6.0, true),
             ImpactKind::Pellet => ("shotgun_impact", 2.0, true),
             ImpactKind::Rocket => ("rocket_explode", 12.0, false),
+            ImpactKind::Grenade => ("grenade_explode", 12.0, false),
+        }
+    }
+
+    /// The trail a projectile leaves (`client/projectile.qc`), if any.
+    pub fn trail(self) -> Option<&'static str> {
+        match self {
+            ImpactKind::Rocket => Some("TR_ROCKET"),
+            ImpactKind::Grenade => Some("TR_KNIGHTSPIKE"),
+            ImpactKind::Laser | ImpactKind::Pellet => None,
         }
     }
 }
@@ -259,7 +326,7 @@ pub struct Aim {
 
 /// Weapons this module can fire.
 fn fires(name: &str) -> bool {
-    matches!(name, "laser" | "shotgun" | "rocketlauncher")
+    matches!(name, "laser" | "shotgun" | "rocketlauncher" | "grenadelauncher")
 }
 
 /// Weapon slot keys (`i` in `WEAPON_REGISTER`): `1` laser, `2` shotgun,
@@ -279,6 +346,7 @@ pub fn slot(name: &str) -> u8 {
     }
 }
 
+#[derive(Debug, Clone)]
 struct Projectile {
     kind: ImpactKind,
     /// Where it was fired from, for drawing its trace.
@@ -296,29 +364,79 @@ struct Projectile {
     detonate_from: f32,
     /// Rockets: asked to detonate (`rl_detonate_later`).
     detonate: bool,
-    /// Rockets: health left, and when it ran out (it explodes at a later
-    /// step).
+    /// Health left (0 for projectiles that cannot be damaged), when it
+    /// ran out (it explodes at a later step), and `damageforcescale`.
     health: f32,
     shot_down_at: Option<f32>,
+    force_scale: f32,
+    /// Grenades: falls with gravity; bounces (`MOVETYPE_BOUNCE`) rather
+    /// than exploding on walls; resting on a floor.
+    gravity: bool,
+    bounce: bool,
+    on_ground: bool,
+    /// The direction it last moved in and when it was fired, for drawing.
+    heading: Vec3,
+    born: f32,
 }
 
-/// A rocket or laser shot in flight, for drawing.
+impl Projectile {
+    /// A projectile without the rocket's guiding, detonation and health.
+    fn new(kind: ImpactKind, origin: Vec3, velocity: Vec3, die_at: f32, splash: Splash) -> Self {
+        Self {
+            kind,
+            start: origin,
+            origin,
+            velocity,
+            die_at,
+            splash,
+            last: false,
+            guide_from: 0.0,
+            detonate_from: 0.0,
+            detonate: false,
+            health: 0.0,
+            shot_down_at: None,
+            force_scale: 0.0,
+            gravity: false,
+            bounce: false,
+            on_ground: false,
+            heading: velocity,
+            born: 0.0,
+        }
+    }
+}
+
+/// A projectile in flight, for drawing.
 #[derive(Debug, Clone, Copy)]
 pub struct Flying {
     pub kind: ImpactKind,
     pub origin: Vec3,
+    /// Units per second; drawing uses `heading`, the tests read it.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub velocity: Vec3,
+    /// The direction the model faces: its last direction of flight
+    /// (`vectoangles(velocity)`, kept while it rests).
+    pub heading: Vec3,
+    /// Degrees it has turned about its own up axis: a bouncing grenade
+    /// spins at -1000°/s while in the air (`client/projectile.qc`).
+    pub spin: f32,
     /// Where it was fired from.
     pub start: Vec3,
 }
 
-/// A rocket's path during one step, for its smoke trail.
+/// A projectile's path during one step, for its trail.
 #[derive(Debug, Clone, Copy)]
 pub struct TrailStep {
+    pub effect: &'static str,
     pub from: Vec3,
     pub to: Vec3,
     pub velocity: Vec3,
 }
+
+/// `MOVETYPE_BOUNCE`'s `bouncefactor` and `bouncestop` defaults.
+const BOUNCE_FACTOR: f32 = 0.5;
+const BOUNCE_STOP: f32 = 60.0 / 800.0;
+/// Spin of a bouncing grenade, degrees per second.
+const GRENADE_SPIN: f32 = -1000.0;
 
 /// The shooter's weapon state and the projectiles in flight.
 pub struct Arsenal {
@@ -355,6 +473,7 @@ fn ammo_per_shot(name: &str, p: &Params) -> Option<(usize, f32)> {
     match name {
         "shotgun" => Some((Ammo::Shells as usize, p.shotgun_primary.ammo)),
         "rocketlauncher" => Some((Ammo::Rockets as usize, p.rocket.ammo)),
+        "grenadelauncher" => Some((Ammo::Rockets as usize, p.grenade_primary.ammo)),
         _ => None,
     }
 }
@@ -395,7 +514,14 @@ impl Arsenal {
 
     /// Projectiles in flight, for drawing.
     pub fn projectiles(&self) -> impl Iterator<Item = Flying> + '_ {
-        self.projectiles.iter().map(|p| Flying { kind: p.kind, origin: p.origin, velocity: p.velocity, start: p.start })
+        self.projectiles.iter().map(|p| Flying {
+            kind: p.kind,
+            origin: p.origin,
+            velocity: p.velocity,
+            heading: p.heading,
+            spin: if p.bounce { GRENADE_SPIN * (self.time - p.born) } else { 0.0 },
+            start: p.start,
+        })
     }
 
     /// Start switching to `name` (`weapon_switch`), unless already there.
@@ -481,7 +607,7 @@ impl Arsenal {
         } else {
             self.burst = None;
         }
-        self.move_projectiles(dt, aim, p, world, bodies, &mut hits);
+        self.move_projectiles(dt, aim, p, gravity, world, bodies, &mut hits);
         hits
     }
 
@@ -527,7 +653,7 @@ impl Arsenal {
         }
         // Out of ammunition: `weapon_prepareattack` switches to the best
         // weapon left, the laser.
-        let uses_ammo = primary || (secondary && self.current == "shotgun");
+        let uses_ammo = primary || (secondary && matches!(self.current.as_str(), "shotgun" | "grenadelauncher"));
         if let Some((kind, needed)) = ammo_per_shot(&self.current, p)
             && uses_ammo
             && ammo[kind] < needed
@@ -543,20 +669,7 @@ impl Arsenal {
                     self.ready_at = self.time + p.laser_animtime;
                     let (origin, dir) = shot_setup(aim, p.laser_shot_tag, p, world);
                     let velocity = newton_velocity(aim.velocity, dir * p.laser_speed);
-                    self.projectiles.push(Projectile {
-                        kind: ImpactKind::Laser,
-                        start: origin,
-                        origin,
-                        velocity,
-                        die_at: self.time + p.laser_lifetime,
-                        splash: p.laser,
-                        last: false,
-                        guide_from: 0.0,
-                        detonate_from: 0.0,
-                        detonate: false,
-                        health: 0.0,
-                        shot_down_at: None,
-                    });
+                    self.projectiles.push(Projectile::new(ImpactKind::Laser, origin, velocity, self.time + p.laser_lifetime, p.laser));
                 } else if secondary && self.switching.is_none() && self.time >= self.ready_at {
                     let previous = self.previous.clone();
                     self.switch_to(&previous);
@@ -589,18 +702,33 @@ impl Arsenal {
                         other.last = false;
                     }
                     self.projectiles.push(Projectile {
-                        kind: ImpactKind::Rocket,
-                        start: origin,
-                        origin,
-                        velocity,
-                        die_at: self.time + r.lifetime,
-                        splash: r.splash,
                         last: true,
                         guide_from: self.time + r.guide_delay,
                         detonate_from: self.time + r.detonate_delay,
-                        detonate: false,
                         health: r.health,
-                        shot_down_at: None,
+                        force_scale: r.damage_force_scale,
+                        ..Projectile::new(ImpactKind::Rocket, origin, velocity, self.time + r.lifetime, r.splash)
+                    });
+                }
+            }
+            "grenadelauncher" => {
+                let g = if primary { &p.grenade_primary } else { &p.grenade_secondary };
+                if (primary || secondary) && self.prepare_attack(g.refire) {
+                    self.ready_at = self.time + g.animtime;
+                    ammo[ROCKETS] -= g.ammo;
+                    // `weapon_grenadelauncher_attack`: "no TrueAim for
+                    // grenades", the throw follows the view.
+                    let (origin, _) = shot_setup(aim, p.grenade_shot_tag, p, world);
+                    let right = aim.forward.cross(Vec3::Z).try_normalize().unwrap_or(Vec3::NEG_Y);
+                    let up = right.cross(aim.forward);
+                    let velocity = newton_velocity(aim.velocity, aim.forward * g.speed + up * g.speed_up);
+                    self.projectiles.push(Projectile {
+                        health: g.health,
+                        force_scale: g.damage_force_scale,
+                        gravity: true,
+                        bounce: g.bounce,
+                        born: self.time,
+                        ..Projectile::new(ImpactKind::Grenade, origin, velocity, self.time + g.lifetime, g.splash)
                     });
                 }
             }
@@ -628,7 +756,7 @@ impl Arsenal {
             for _ in 0..PELLET_SEGMENTS {
                 let next_velocity = velocity - Vec3::Z * gravity * s.gravity_factor * step;
                 let end = origin + (velocity + next_velocity) * 0.5 * step;
-                let (fraction, wall) = world(origin, end);
+                let (fraction, wall, _) = world(origin, end);
                 if let Some((_, body)) = first_body(origin, wall, &others) {
                     // `bullet_hit`: damage scaled by the share of the
                     // launch speed left, squared.
@@ -652,7 +780,17 @@ impl Arsenal {
     /// Fly the projectiles: steer and detonate rockets
     /// (`weapon_rocketlauncher_think`), then explode on the first wall or
     /// other player, or at the end of a rocket's life.
-    fn move_projectiles(&mut self, dt: f32, aim: Option<Aim>, p: &Params, world: &WorldTrace, bodies: &[Body], hits: &mut Vec<Hit>) {
+    #[allow(clippy::too_many_arguments)]
+    fn move_projectiles(
+        &mut self,
+        dt: f32,
+        aim: Option<Aim>,
+        p: &Params,
+        gravity: f32,
+        world: &WorldTrace,
+        bodies: &[Body],
+        hits: &mut Vec<Hit>,
+    ) {
         let time = self.time;
         let r = p.rocket;
         let holding_launcher = self.current == "rocketlauncher";
@@ -666,7 +804,8 @@ impl Arsenal {
             let pr = &mut self.projectiles[i];
             let mut explode_at = None;
             if time >= pr.die_at {
-                if pr.kind != ImpactKind::Rocket {
+                // Laser shots vanish; rockets and grenades explode.
+                if pr.kind == ImpactKind::Laser {
                     self.projectiles.swap_remove(i);
                     continue;
                 }
@@ -699,34 +838,52 @@ impl Arsenal {
                     }
                 }
             }
-            if explode_at.is_none() {
+            if explode_at.is_none() && pr.gravity {
+                let (moved, hit) = toss(pr, dt, gravity, world, &others);
+                if let Some(trail) = pr.kind.trail()
+                    && moved.0 != moved.1
+                {
+                    self.trails.push(TrailStep { effect: trail, from: moved.0, to: moved.1, velocity: pr.velocity });
+                }
+                explode_at = hit;
+            } else if explode_at.is_none() {
                 let end = pr.origin + pr.velocity * dt;
-                let (fraction, wall) = world(pr.origin, end);
+                let (fraction, wall, _) = world(pr.origin, end);
                 let direct = first_body(pr.origin, wall, &others);
                 if direct.is_some() || fraction < 1.0 {
                     let at = direct.map_or(wall, |(t, _)| pr.origin + (wall - pr.origin) * t);
                     explode_at = Some((at, direct.map(|(_, b)| b.target)));
                 } else {
-                    if pr.kind == ImpactKind::Rocket {
-                        self.trails.push(TrailStep { from: pr.origin, to: end, velocity: pr.velocity });
+                    if let Some(trail) = pr.kind.trail() {
+                        self.trails.push(TrailStep { effect: trail, from: pr.origin, to: end, velocity: pr.velocity });
                     }
                     pr.origin = end;
                 }
             }
             if let Some((at, direct)) = explode_at {
                 let (splash, kind) = (pr.splash, pr.kind);
-                let backoff = -pr.velocity.normalize_or_zero();
-                if pr.kind == ImpactKind::Rocket {
-                    self.trails.push(TrailStep { from: pr.origin, to: at, velocity: pr.velocity });
+                // `damage_radius`: the blast faces along the velocity, or
+                // down for a projectile at rest.
+                let backoff = -pr.velocity.try_normalize().unwrap_or(Vec3::NEG_Z);
+                if let Some(trail) = pr.kind.trail()
+                    && at != pr.origin
+                {
+                    self.trails.push(TrailStep { effect: trail, from: pr.origin, to: at, velocity: pr.velocity });
                 }
                 self.projectiles.swap_remove(i);
                 self.impacts.push(Impact { at, backoff, kind });
                 hits.extend(radius_damage(at, &splash, bodies, direct));
-                // The other rockets around take the blast too.
-                for other in self.projectiles.iter_mut().filter(|o| o.kind == ImpactKind::Rocket && o.shot_down_at.is_none()) {
-                    let rocket = Body { target: Target::Player, mins: other.origin - ROCKET_SIZE, maxs: other.origin + ROCKET_SIZE, center: other.origin };
-                    for hit in radius_damage(at, &splash, &[rocket], None) {
-                        other.velocity += hit.force * r.damage_force_scale;
+                // The other projectiles with health around (rockets,
+                // bouncing grenades) take the blast too, and leave the
+                // ground if pushed.
+                for other in self.projectiles.iter_mut().filter(|o| o.health > 0.0 && o.shot_down_at.is_none()) {
+                    let size = if other.kind == ImpactKind::Rocket { ROCKET_SIZE } else { Vec3::ZERO };
+                    let body = Body { target: Target::Player, mins: other.origin - size, maxs: other.origin + size, center: other.origin };
+                    for hit in radius_damage(at, &splash, &[body], None) {
+                        other.velocity += hit.force * other.force_scale;
+                        if hit.force != Vec3::ZERO && other.force_scale != 0.0 {
+                            other.on_ground = false;
+                        }
                         other.health -= hit.damage;
                         if other.health <= 0.0 {
                             other.shot_down_at = Some(time);
@@ -738,6 +895,56 @@ impl Arsenal {
             i += 1;
         }
     }
+}
+
+/// `SV_Physics_Toss` for a grenade (`MOVETYPE_TOSS`, or `MOVETYPE_BOUNCE`
+/// when it bounces), with `sv_gameplayfix_slidemoveprojectiles 1` (the move
+/// goes on after a bounce, up to 5 times) and
+/// `sv_gameplayfix_grenadebouncedownslopes 1`. On the ground it stays put
+/// unless moving up by at least 1/32 unit/s. A grenade that does not
+/// bounce explodes on the first wall; any grenade explodes on a player.
+/// Returns where it went this step and where it exploded, if it did.
+#[allow(clippy::type_complexity)]
+fn toss(pr: &mut Projectile, dt: f32, gravity: f32, world: &WorldTrace, others: &[Body]) -> ((Vec3, Vec3), Option<(Vec3, Option<Target>)>) {
+    let from = pr.origin;
+    if pr.on_ground {
+        if pr.velocity.z < 1.0 / 32.0 {
+            return ((from, from), None);
+        }
+        pr.on_ground = false;
+    }
+    pr.velocity.z -= gravity * dt;
+    let mut left = dt;
+    for _ in 0..5 {
+        if left <= 0.0 {
+            break;
+        }
+        if let Some(dir) = pr.velocity.try_normalize() {
+            pr.heading = dir;
+        }
+        let end = pr.origin + pr.velocity * left;
+        let (fraction, wall, normal) = world(pr.origin, end);
+        if let Some((t, body)) = first_body(pr.origin, wall, others) {
+            let at = pr.origin + (wall - pr.origin) * t;
+            return ((from, at), Some((at, Some(body.target))));
+        }
+        pr.origin = wall;
+        if fraction >= 1.0 {
+            break;
+        }
+        if !pr.bounce {
+            return ((from, wall), Some((wall, None)));
+        }
+        left *= 1.0 - fraction.min(1.0);
+        // `ClipVelocity` with overbounce 1 + `bouncefactor`.
+        pr.velocity -= normal * (pr.velocity.dot(normal) * (1.0 + BOUNCE_FACTOR));
+        if normal.z > 0.7 && pr.velocity.dot(normal).abs() < gravity * BOUNCE_STOP {
+            pr.on_ground = true;
+            pr.velocity = Vec3::ZERO;
+            break;
+        }
+    }
+    ((from, pr.origin), None)
 }
 
 /// Half the size of a rocket's box (`sv_projectile_rocket_size "3 -3 3"`).
@@ -773,12 +980,12 @@ fn shot_setup(aim: Aim, tag: Vec3, p: &Params, world: &WorldTrace) -> (Vec3, Vec
     let tag = if tag.x > 0.0 { tag } else { Vec3::ZERO };
     // The tag's Y points left, `v_right` right.
     let wanted = aim.eye + aim.forward * p.shoot_forward + right * -tag.y + up * tag.z;
-    let (fraction, end) = world(aim.eye, wanted);
+    let (fraction, end, _) = world(aim.eye, wanted);
     let origin = if fraction < 1.0 { end + (aim.eye - end).normalize_or_zero() } else { wanted };
     if tag == Vec3::ZERO {
         return (origin, aim.forward);
     }
-    let (_, point) = world(aim.eye, aim.eye + aim.forward * MAX_SHOT_DISTANCE);
+    let (_, point, _) = world(aim.eye, aim.eye + aim.forward * MAX_SHOT_DISTANCE);
     (origin, (point - origin).try_normalize().unwrap_or(aim.forward))
 }
 
@@ -853,9 +1060,31 @@ pub fn radius_damage(blast: Vec3, s: &Splash, bodies: &[Body], direct: Option<Ta
 mod tests {
     use super::*;
 
-    fn open(start: Vec3, end: Vec3) -> (f32, Vec3) {
+    fn open(start: Vec3, end: Vec3) -> (f32, Vec3, Vec3) {
         let _ = start;
-        (1.0, end)
+        (1.0, end, Vec3::ZERO)
+    }
+
+    /// A wall at `x` facing back along -X.
+    fn wall_at(x: f32) -> impl Fn(Vec3, Vec3) -> (f32, Vec3, Vec3) {
+        move |s: Vec3, e: Vec3| {
+            if e.x <= x {
+                (1.0, e, Vec3::ZERO)
+            } else {
+                let f = (x - s.x) / (e.x - s.x);
+                (f, s + (e - s) * f, Vec3::NEG_X)
+            }
+        }
+    }
+
+    /// A floor at z = 0.
+    fn floor(s: Vec3, e: Vec3) -> (f32, Vec3, Vec3) {
+        if e.z >= 0.0 {
+            (1.0, e, Vec3::ZERO)
+        } else {
+            let f = s.z / (s.z - e.z);
+            (f, s + (e - s) * f, Vec3::Z)
+        }
     }
 
     fn body(target: Target, origin: Vec3) -> Body {
@@ -965,9 +1194,7 @@ mod tests {
 
     #[test]
     fn a_rocket_hits_the_wall_and_without_rockets_the_laser_comes_out() {
-        let wall = |s: Vec3, e: Vec3| {
-            if e.x <= 300.0 { (1.0, e) } else { let f = (300.0 - s.x) / (e.x - s.x); (f, s + (e - s) * f) }
-        };
+        let wall = wall_at(300.0);
         let mut a = Arsenal::new("rocketlauncher", &Params::default());
         let mut ammo = rockets(5.0);
         run_with(&mut a, 0.5, true, false, &mut ammo, aim_x(), &wall, &[]);
@@ -1008,6 +1235,169 @@ mod tests {
         step(&mut a, &mut ammo);
         assert_eq!(a.take_impacts().len(), 1);
         assert_eq!(a.projectiles().count(), 0);
+    }
+
+    fn grenades(n: f32) -> [f32; 5] {
+        rockets(n)
+    }
+
+    #[test]
+    fn a_primary_grenade_arcs_and_explodes_on_the_first_wall() {
+        let mut a = Arsenal::new("grenadelauncher", &Params::default());
+        let mut ammo = grenades(20.0);
+        let wall = wall_at(1000.0);
+        run_with(&mut a, 0.008, true, false, &mut ammo, aim_x(), &wall, &[]);
+        assert_eq!(ammo[ROCKETS], 16.0);
+        // Along the view, not at the crosshair, with 200 up.
+        let g = a.projectiles().next().unwrap();
+        assert!((g.velocity.x - 2000.0).abs() < 1.0, "{:?}", g.velocity);
+        assert!(g.velocity.z > 190.0 && g.velocity.z < 200.0, "{:?}", g.velocity);
+        assert_eq!(g.spin, 0.0);
+        // Refire 0.8 s: held on for 0.5 s more, still one grenade.
+        run_with(&mut a, 0.5, true, false, &mut ammo, aim_x(), &wall, &[]);
+        let impacts = a.take_impacts();
+        assert_eq!(impacts.len(), 1);
+        assert_eq!(impacts[0].kind, ImpactKind::Grenade);
+        assert!((impacts[0].at.x - 1000.0).abs() < 1e-3);
+        // Up by 200, then back down by gravity: half a second later it is
+        // back at eye height (35 + 100 - 100).
+        assert!((impacts[0].at.z - 35.0).abs() < 1.0, "{:?}", impacts[0].at);
+        assert_eq!(ammo[ROCKETS], 16.0);
+        assert!(a.take_trails().iter().all(|t| t.effect == "TR_KNIGHTSPIKE"));
+    }
+
+    #[test]
+    fn a_secondary_grenade_bounces_rests_and_explodes_after_two_and_a_half_seconds() {
+        let mut a = Arsenal::new("grenadelauncher", &Params::default());
+        let mut ammo = grenades(4.0);
+        // Thrown from 35 units up over a floor: it bounces, then rests.
+        let hits = run_with(&mut a, 2.4, false, true, &mut ammo, aim_x(), &floor, &[]);
+        assert!(hits.is_empty());
+        assert_eq!(ammo[ROCKETS], 0.0);
+        let g = a.projectiles().next().unwrap();
+        assert_eq!(g.velocity, Vec3::ZERO, "resting: {g:?}");
+        assert!(g.origin.z.abs() < 0.1 && g.origin.x > 500.0, "{g:?}");
+        assert!(g.spin < -1000.0);
+        assert!(a.take_impacts().is_empty());
+        run_with(&mut a, 0.2, false, false, &mut ammo, aim_x(), &floor, &[]);
+        let impacts = a.take_impacts();
+        assert_eq!(impacts.len(), 1);
+        // At rest, the blast faces up.
+        assert_eq!(impacts[0].backoff, Vec3::Z);
+    }
+
+    #[test]
+    fn a_bouncing_grenade_explodes_on_a_player_and_is_set_off_by_explosions() {
+        let target = body(Target::Figure(0), Vec3::new(300.0, 0.0, 24.0));
+        let mut a = Arsenal::new("grenadelauncher", &Params::default());
+        let mut ammo = grenades(8.0);
+        let hits = run_with(&mut a, 0.5, false, true, &mut ammo, aim_x(), &open, &[target]);
+        assert!(hits.iter().any(|h| h.target == Target::Figure(0) && (h.damage - 70.0).abs() < 1e-3), "{hits:?}");
+        // Two resting grenades side by side: one explodes, the other
+        // takes the blast (10 health) and follows at the next step.
+        let mut a = Arsenal::new("grenadelauncher", &Params::default());
+        run_with(&mut a, 0.008, false, true, &mut ammo, aim_x(), &floor, &[]);
+        a.projectiles[0].origin = Vec3::ZERO;
+        a.projectiles.push(a.projectiles[0].clone());
+        // A little above the blast: pushed straight sideways, a resting
+        // grenade would stop at once against the floor, as in the engine.
+        a.projectiles[1].origin = Vec3::new(60.0, 0.0, 10.0);
+        for g in &mut a.projectiles {
+            g.velocity = Vec3::ZERO;
+            g.on_ground = true;
+        }
+        a.projectiles[0].die_at = 0.0;
+        let step = |a: &mut Arsenal, ammo: &mut [f32; 5]| run_with(a, 0.008, false, false, ammo, aim_x(), &floor, &[]);
+        step(&mut a, &mut ammo);
+        assert_eq!(a.take_impacts().len(), 1);
+        // Pushed off the ground, away from the blast.
+        let pushed = a.projectiles().next().unwrap();
+        assert!(pushed.velocity.x > 0.0 && pushed.velocity.z > 0.0, "{pushed:?}");
+        step(&mut a, &mut ammo);
+        assert_eq!(a.take_impacts().len(), 1);
+        assert_eq!(a.projectiles().count(), 0);
+    }
+
+    #[test]
+    #[ignore = "needs the Rexuiz game data"]
+    fn grenades_explode_on_a_real_map_and_their_explosion_shows() {
+        use rexuiz_assets::bsp::CONTENTS_SOLID;
+        use rexuiz_assets::{Map, ShaderLibrary, Vfs};
+        let mut vfs = Vfs::new();
+        for dir in rexuiz_assets::default_game_dirs() {
+            vfs.mount_game_dir(&dir).unwrap();
+        }
+        // `accident` by default. `GRENADE_MAP=revdm1` tries another map,
+        // also from the download cache: revdm1's floors are curved
+        // surfaces, which a point trace once went through.
+        let map_name = std::env::var("GRENADE_MAP").unwrap_or_else(|_| "accident".into());
+        if vfs.read(&format!("maps/{map_name}.bsp")).is_none() {
+            vfs.mount_cached_map(&rexuiz_assets::default_game_dirs(), &map_name);
+        }
+        let map = Map::load(&vfs, &ShaderLibrary::load(&vfs), &map_name).unwrap();
+        // The viewer's trace: brushes, curved surfaces and movers.
+        let movers = crate::movers::Movers::new(&map);
+        let world = |s: Vec3, e: Vec3| {
+            let t = movers.trace_mask(&map.collision, s, e, Vec3::ZERO, Vec3::ZERO, CONTENTS_SOLID);
+            (t.fraction, Vec3::from(t.end), Vec3::from(t.normal))
+        };
+        let ptrace = |s: Vec3, e: Vec3| {
+            let t = movers.trace_mask(&map.collision, s, e, Vec3::ZERO, Vec3::ZERO, CONTENTS_SOLID);
+            (t.fraction, Vec3::from(t.end), Vec3::from(t.normal), t.start_solid)
+        };
+        let params = Params { grenade_shot_tag: crate::shot_tag(&vfs, "grenadelauncher"), ..Params::default() };
+        let text = String::from_utf8_lossy(&vfs.read(crate::particles::EFFECT_INFO).unwrap()).into_owned();
+        let effects = crate::particles::EffectInfo::parse(&text);
+        let spawns: Vec<Vec3> = map
+            .entities
+            .iter()
+            .filter(|e| e.classname().starts_with("info_player_"))
+            .filter_map(|e| e.vec3("origin"))
+            .map(Vec3::from)
+            .collect();
+        assert!(!spawns.is_empty());
+        for spawn in spawns {
+            // A spawn stands on a floor: shots and particles are points,
+            // and stop on it too.
+            let down = world(spawn, spawn - Vec3::Z * 4096.0);
+            assert!(down.0 < 1.0 && spawn.z - down.1.z < 512.0, "{map_name}: under {spawn}, {down:?}");
+            let eye = spawn + Vec3::Z * 35.0;
+            // Thrown from the gun in 8 directions, level and 30° down.
+            for (primary, pitch) in [(true, -30f32), (true, 0.0), (false, -30.0), (false, 0.0)] {
+                for yaw in (0..360).step_by(45) {
+                    let (yaw, pitch) = ((yaw as f32).to_radians(), pitch.to_radians());
+                    let forward = Vec3::new(yaw.cos() * pitch.cos(), yaw.sin() * pitch.cos(), pitch.sin());
+                    let aim = Aim { eye, forward, velocity: Vec3::ZERO };
+                    let mut a = Arsenal::new("grenadelauncher", &params);
+                    let mut ammo = grenades(100.0);
+                    let mut hits = Vec::new();
+                    for i in 0..400 {
+                        // One click, then 3.2 s.
+                        hits.extend(a.think(0.008, primary && i == 0, !primary && i == 0, Some(aim), &mut ammo, &params, 800.0, &world, &[]));
+                    }
+                    // Within 3.2 s, the left click explodes on the first
+                    // wall or floor and the right click after 2.5 s.
+                    let impacts = a.take_impacts();
+                    let at = format!("{map_name} from {spawn} primary {primary} yaw {:.0} pitch {:.0}", yaw.to_degrees(), pitch.to_degrees());
+                    assert_eq!(impacts.len(), 1, "{at}");
+                    assert!(hits.is_empty(), "{at}");
+                    // Inside the map, not under its floor.
+                    let bounds = &map.bsp.models[0];
+                    assert!((0..3).all(|i| impacts[0].at[i] > bounds.mins[i] && impacts[0].at[i] < bounds.maxs[i]), "{at}: {:?}", impacts[0].at);
+                    // The explosion's particles survive their first step.
+                    let mut particles = crate::particles::Particles::new(effects.clone(), crate::particles::font_tiles(None));
+                    let surface = |s: Vec3, e: Vec3| {
+                        let (f, end, n, _) = ptrace(s, e);
+                        (f, end, n)
+                    };
+                    let backoff = crate::decals::backoff(impacts[0].at, impacts[0].backoff, &surface);
+                    particles.effect("grenade_explode", impacts[0].at + backoff * 12.0, Vec3::ZERO, false);
+                    let spawned = particles.len();
+                    particles.update(0.008, &ptrace, &|_| false);
+                    assert!(spawned > 50 && particles.len() > spawned / 2, "{at}: {spawned} -> {}", particles.len());
+                }
+            }
+        }
     }
 
     #[test]
@@ -1089,14 +1479,7 @@ mod tests {
     #[test]
     fn with_a_shot_tag_the_laser_leaves_from_the_gun_towards_the_crosshair() {
         // A wall 1000 units ahead along +X.
-        let wall = |start: Vec3, end: Vec3| {
-            if end.x <= 1000.0 {
-                (1.0, end)
-            } else {
-                let f = (1000.0 - start.x) / (end.x - start.x);
-                (f, start + (end - start) * f)
-            }
-        };
+        let wall = wall_at(1000.0);
         let p = Params { laser_shot_tag: Vec3::new(34.6, -8.3, -12.7), ..Params::default() };
         let mut a = Arsenal::new("laser", &p);
         let shells = 0.0;

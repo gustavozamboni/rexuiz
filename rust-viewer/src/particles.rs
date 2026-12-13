@@ -170,7 +170,7 @@ fn particle_type(name: &str) -> Kind {
 }
 
 /// The effects of an `effectinfo.txt`.
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct EffectInfo {
     blocks: Vec<Block>,
     by_name: HashMap<String, Vec<usize>>,

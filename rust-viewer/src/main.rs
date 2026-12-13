@@ -581,14 +581,16 @@ impl App {
         }
     }
 
-    /// The light flashes, then the lights of the rockets in flight
+    /// The light flashes, then the lights of the projectiles' trails
     /// (`TR_ROCKET`'s light, set again each frame).
     fn dynamic_lights(&self) -> Vec<render::DynamicLight> {
         let mut lights: Vec<particles::Light> = self.flashes.iter().map(particles::Flash::current).collect();
         if let Some((particles, _)) = &self.particles {
             let underwater = |p: Vec3| self.map.collision.point_contents(p.into()) & (CONTENTS_WATER | CONTENTS_SLIME) != 0;
-            for f in self.arsenal.projectiles().filter(|f| f.kind == weapons::ImpactKind::Rocket) {
-                lights.extend(particles.glows("TR_ROCKET", f.origin, underwater(f.origin)));
+            for f in self.arsenal.projectiles() {
+                if let Some(trail) = f.kind.trail() {
+                    lights.extend(particles.glows(trail, f.origin, underwater(f.origin)));
+                }
             }
         }
         lights.into_iter().map(|l| render::DynamicLight { origin: l.origin, radius: l.radius, color: l.color }).collect()
@@ -667,7 +669,7 @@ impl App {
                 let movers = &self.movers;
                 let world = |s: Vec3, e: Vec3| {
                     let t = movers.trace_mask(collision, s, e, Vec3::ZERO, Vec3::ZERO, CONTENTS_SOLID);
-                    (t.fraction, Vec3::from(t.end))
+                    (t.fraction, Vec3::from(t.end), Vec3::from(t.normal))
                 };
                 let mut bodies: Vec<weapons::Body> = self
                     .figures
@@ -728,9 +730,10 @@ impl App {
                     }
                 }
                 if let Some((particles, _)) = &mut self.particles {
-                    // `PROJECTILE_ROCKET` draws `TR_ROCKET` behind it.
+                    // Rockets draw `TR_ROCKET` behind them, grenades
+                    // `TR_KNIGHTSPIKE`.
                     for t in self.arsenal.take_trails() {
-                        particles.trail("TR_ROCKET", t.from, t.to, t.velocity, underwater(t.to));
+                        particles.trail(t.effect, t.from, t.to, t.velocity, underwater(t.to));
                     }
                     // Bouncing particles stop at brushes and movers, not
                     // at players (`MOVE_NOMONSTERS`).
@@ -1321,7 +1324,11 @@ fn main() -> Result<()> {
     // numbers; hidden until shots fly.
     let mut shots = Vec::new();
     for (kind, model, trace, scale) in
-        [(weapons::ImpactKind::Laser, shots::MODEL, laser_trace, 1.0), (weapons::ImpactKind::Rocket, shots::ROCKET_MODEL, 0.0, 2.0)]
+        [
+            (weapons::ImpactKind::Laser, shots::MODEL, laser_trace, 1.0),
+            (weapons::ImpactKind::Rocket, shots::ROCKET_MODEL, 0.0, 2.0),
+            (weapons::ImpactKind::Grenade, shots::GRENADE_MODEL, 0.0, 1.0),
+        ]
     {
         match load_model(&vfs, &shaders, model) {
             Ok(parts) => {
@@ -1438,6 +1445,7 @@ fn main() -> Result<()> {
         laser_shot_tag: shot_tag(&vfs, "laser"),
         shotgun_shot_tag: shot_tag(&vfs, "shotgun"),
         rocket_shot_tag: shot_tag(&vfs, "rocketlauncher"),
+        grenade_shot_tag: shot_tag(&vfs, "grenadelauncher"),
         ..weapons::Params::default()
     };
     let mut app = App {
@@ -1569,7 +1577,7 @@ fn place_shots(
         for i in shots.first..shots.first + shots::POOL {
             let shown = match flying.next() {
                 Some(f) => {
-                    renderer.update_instance(i, &shots.place(f.origin, f.velocity, f.start, view));
+                    renderer.update_instance(i, &shots.place(f.origin, f.heading, f.spin, f.start, view));
                     true
                 }
                 None => false,
