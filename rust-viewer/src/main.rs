@@ -2,7 +2,8 @@
 //!
 //! Usage: `rexuiz-viewer [MAP] [--data DIR]... [--no-vsync] [--no-culling]
 //! [--camera X Y Z YAW PITCH] [--benchmark] [--picmip N] [--picmip-world N]
-//! [--no-lightmaps] [--no-sky] [--low] [--anisotropy N]`
+//! [--no-lightmaps] [--no-sky] [--low] [--anisotropy N] [--no-players]
+//! [--player-model PATH]`
 //!
 //! MAP is a name such as `accident` (default: the first map found). Each
 //! `--data` mounts a game directory; without one, the install's `data` and
@@ -29,7 +30,13 @@
 //! (or Ctrl) crouches; in water, the view aims the swim and Space swims up.
 //! Teleporters and jump pads work as in the game. F switches to flying through walls and back; while
 //! flying, Space and C go up and down and Shift goes faster. With
-//! `--camera` or `--benchmark` it starts flying. O cycles the overbright
+//! `--camera` or `--benchmark` it starts flying. T shows your own player
+//! from behind (third person) with the game's body animations.
+//!
+//! Players stand at every spawn point and play their idle animation (not
+//! with `--benchmark`, to compare with an empty game). `--player-model
+//! PATH` picks the model, default `models/player/marine.zym`
+//! (`_cl_playermodel`); `--no-players` leaves them out. O cycles the overbright
 //! factor, L shows the lighting alone, V turns visibility culling off and on.
 
 mod movers;
@@ -47,7 +54,7 @@ use std::collections::HashMap;
 
 use rexuiz_assets::bsp::CONTENTS_SOLID;
 use rexuiz_assets::collision::CONTENTS_PLAYERCLIP;
-use rexuiz_assets::{load_model, Map, ShaderLibrary, Vfs};
+use rexuiz_assets::{load_animated_model, load_model, AnimatedModel, Map, ModelPart, ShaderLibrary, Vfs};
 use winit::application::ApplicationHandler;
 use winit::event::{DeviceEvent, ElementState, KeyEvent, MouseButton, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, EventLoop};
@@ -161,6 +168,65 @@ struct Keys {
     fast: bool,
 }
 
+/// `_cl_playermodel` default in `1vs1/cfg/engine.in`.
+const PLAYER_MODEL: &str = "models/player/marine.zym";
+/// Longest gap between two poses of one animated copy, in seconds.
+const POSE_INTERVAL: f32 = 1.0 / 60.0;
+
+/// Body animations by framegroup number, from `player_body_animation_setup`
+/// in `1vs1/qcsrc/server/player/body.qc`.
+mod anim {
+    pub const DUCKWALK: usize = 4;
+    pub const DUCKJUMP: usize = 5;
+    pub const DUCKIDLE: usize = 6;
+    pub const IDLE: usize = 7;
+    pub const JUMP: usize = 8;
+    pub const RUN: usize = 13;
+    pub const RUN_BACKWARDS: usize = 14;
+    pub const STRAFE_LEFT: usize = 15;
+    pub const STRAFE_RIGHT: usize = 16;
+    pub const FORWARD_RIGHT: usize = 19;
+    pub const FORWARD_LEFT: usize = 20;
+    pub const BACK_RIGHT: usize = 21;
+    pub const BACK_LEFT: usize = 22;
+}
+
+/// The animation `player_body_animation_update` picks: `forward` and
+/// `side` are the movement keys (+1 forward or right, -1 back or left).
+fn body_animation(on_ground: bool, crouched: bool, forward: f32, side: f32) -> usize {
+    let moving = forward != 0.0 || side != 0.0;
+    match () {
+        _ if !on_ground => if crouched { anim::DUCKJUMP } else { anim::JUMP },
+        _ if crouched => if moving { anim::DUCKWALK } else { anim::DUCKIDLE },
+        _ if !moving => anim::IDLE,
+        _ => match (forward.partial_cmp(&0.0), side.partial_cmp(&0.0)) {
+            (Some(std::cmp::Ordering::Greater), Some(std::cmp::Ordering::Equal)) => anim::RUN,
+            (Some(std::cmp::Ordering::Less), Some(std::cmp::Ordering::Equal)) => anim::RUN_BACKWARDS,
+            (Some(std::cmp::Ordering::Equal), Some(std::cmp::Ordering::Greater)) => anim::STRAFE_RIGHT,
+            (Some(std::cmp::Ordering::Equal), Some(std::cmp::Ordering::Less)) => anim::STRAFE_LEFT,
+            (Some(std::cmp::Ordering::Greater), Some(std::cmp::Ordering::Greater)) => anim::FORWARD_RIGHT,
+            (Some(std::cmp::Ordering::Greater), Some(std::cmp::Ordering::Less)) => anim::FORWARD_LEFT,
+            (Some(std::cmp::Ordering::Less), Some(std::cmp::Ordering::Greater)) => anim::BACK_RIGHT,
+            (Some(std::cmp::Ordering::Less), Some(std::cmp::Ordering::Less)) => anim::BACK_LEFT,
+            _ => anim::RUN,
+        },
+    }
+}
+
+/// One animated player model on screen.
+struct Figure {
+    /// Index in the renderer's instance order.
+    instance: usize,
+    origin: Vec3,
+    /// Degrees.
+    yaw: f32,
+    scene: usize,
+    /// Animation clock when `scene` started, in seconds.
+    started: f32,
+    /// Clock of the last pose sent, if any.
+    posed: Option<f32>,
+}
+
 /// Progress of a `--benchmark` run.
 struct Benchmark {
     frame: u32,
@@ -173,6 +239,12 @@ const BENCHMARK_FRAMES: u32 = 128;
 
 struct App {
     map: Map,
+    /// The player model, if it loaded.
+    player_model: Option<AnimatedModel>,
+    figures: Vec<Figure>,
+    /// Your own figure in `figures`, shown in third person.
+    own_figure: Option<usize>,
+    third_person: bool,
     quality: Quality,
     /// Bounds of every model copy, in the renderer's instance order.
     instance_bounds: Vec<InstanceBounds>,
@@ -241,6 +313,10 @@ impl App {
             }
             KeyCode::KeyL if pressed && !event.repeat => self.settings.lighting_only = !self.settings.lighting_only,
             KeyCode::KeyF if pressed && !event.repeat => self.toggle_walk(),
+            KeyCode::KeyT if pressed && !event.repeat => {
+                self.third_person = !self.third_person;
+                println!("{} person view", if self.third_person { "third" } else { "first" });
+            }
             KeyCode::KeyV if pressed && !event.repeat => {
                 self.culling = !self.culling;
                 println!("visibility culling {}", if self.culling { "on" } else { "off" });
@@ -299,6 +375,24 @@ impl App {
                 }
             }
             self.camera.position = player.eye();
+            if self.third_person {
+                // Behind the player, stopped by walls like a small box.
+                let eye = player.eye();
+                let back = eye - self.camera.forward() * 120.0 + Vec3::Z * 10.0;
+                let small = Vec3::splat(4.0);
+                let t = self.movers.trace(collision, eye, back, -small, small);
+                self.camera.position = Vec3::from(t.end);
+            }
+            // The body animation follows the keys and the ground.
+            if let Some(f) = self.own_figure.and_then(|i| self.figures.get_mut(i)) {
+                let scene = body_animation(player.on_ground, player.crouched, axis(k.forward, k.back), axis(k.right, k.left));
+                f.origin = player.origin;
+                f.yaw = self.camera.yaw.to_degrees();
+                if scene != f.scene {
+                    f.scene = scene;
+                    f.started = self.started.elapsed().as_secs_f32();
+                }
+            }
             return;
         }
         let forward = self.camera.forward();
@@ -388,6 +482,16 @@ impl ApplicationHandler for App {
                             self.mover_placed[i] = placed;
                         }
                     }
+                    let clock = self.started.elapsed().as_secs_f32();
+                    let own_shown = self.third_person && self.player.is_some();
+                    if let Some(own) = self.own_figure.and_then(|i| self.figures.get(i)) {
+                        let o = own.origin;
+                        self.instance_bounds[own.instance] = InstanceBounds {
+                            cluster: self.map.bsp.cluster_at(o.into()),
+                            mins: o + Vec3::new(-48.0, -48.0, -32.0),
+                            maxs: o + Vec3::new(48.0, 48.0, 64.0),
+                        };
+                    }
                     let aspect = renderer.aspect();
                     let view_proj = self.camera.view_proj(aspect);
                     // Cluster visibility and the view frustum change with every
@@ -398,7 +502,7 @@ impl ApplicationHandler for App {
                         let bsp = &self.map.bsp;
                         let faces = bsp.visible_faces(cluster, |leaf| box_in_frustum(&planes, ivec(leaf.mins), ivec(leaf.maxs)));
                         let any_cluster = cluster < 0 || bsp.visibility.bits.is_empty();
-                        let instances: Vec<bool> = self
+                        let mut instances: Vec<bool> = self
                             .instance_bounds
                             .iter()
                             .map(|b| {
@@ -406,9 +510,22 @@ impl ApplicationHandler for App {
                                     && box_in_frustum(&planes, b.mins, b.maxs)
                             })
                             .collect();
+                        if let Some(own) = self.own_figure.and_then(|i| self.figures.get(i)) {
+                            instances[own.instance] &= own_shown;
+                        }
                         renderer.set_visible(Some(&faces), Some(&instances));
-                    } else if self.culled_last_frame != Some(false) {
-                        renderer.set_visible(None, None);
+                        animate(&mut self.figures, &self.map, self.player_model.as_ref(), renderer, clock, &instances);
+                    } else {
+                        // Without culling everything is drawn but your own
+                        // figure in first person.
+                        let mut instances = vec![true; self.instance_bounds.len()];
+                        if let Some(own) = self.own_figure.and_then(|i| self.figures.get(i)) {
+                            instances[own.instance] = own_shown;
+                        }
+                        if self.own_figure.is_some() || self.culled_last_frame != Some(false) {
+                            renderer.set_visible(None, Some(&instances));
+                        }
+                        animate(&mut self.figures, &self.map, self.player_model.as_ref(), renderer, clock, &instances);
                     }
                     self.culled_last_frame = Some(self.culling);
                     let time = self.started.elapsed().as_secs_f32();
@@ -460,6 +577,8 @@ fn main() -> Result<()> {
     let mut camera_start: Option<[f32; 5]> = None;
     let mut benchmark = false;
     let mut quality = Quality::default();
+    let mut show_players = true;
+    let mut player_model_path = PLAYER_MODEL.to_string();
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -467,6 +586,8 @@ fn main() -> Result<()> {
             "--no-vsync" => vsync = false,
             "--no-culling" => culling = false,
             "--benchmark" => benchmark = true,
+            "--no-players" => show_players = false,
+            "--player-model" => player_model_path = args.next().context("--player-model needs a path")?,
             "--picmip" => quality.picmip = args.next().and_then(|a| a.parse().ok()).context("--picmip needs a number")?,
             "--picmip-world" => {
                 quality.picmip_world = args.next().and_then(|a| a.parse().ok()).context("--picmip-world needs a number")?
@@ -486,7 +607,7 @@ fn main() -> Result<()> {
                 camera_start = Some(values);
             }
             "-h" | "--help" => {
-                println!("usage: rexuiz-viewer [MAP] [--data DIR]... [--no-vsync] [--no-culling] [--camera X Y Z YAW PITCH] [--benchmark] [--picmip N] [--picmip-world N] [--no-lightmaps] [--no-sky] [--low] [--anisotropy N]");
+                println!("usage: rexuiz-viewer [MAP] [--data DIR]... [--no-vsync] [--no-culling] [--camera X Y Z YAW PITCH] [--benchmark] [--picmip N] [--picmip-world N] [--no-lightmaps] [--no-sky] [--low] [--anisotropy N] [--no-players] [--player-model PATH]");
                 return Ok(());
             }
             _ => map_name = Some(arg),
@@ -543,6 +664,69 @@ fn main() -> Result<()> {
             model.instances.push(Instance { origin: entity.origin, spins: entity.spins, parts });
         }
     }
+    // Players: one copy at each spawn point, standing on the floor, and
+    // one for yourself, shown in third person.
+    let mut figures = Vec::new();
+    let mut own_figure = None;
+    let player_model = if show_players && !benchmark {
+        match load_animated_model(&vfs, &shaders, &player_model_path) {
+            Ok(m) => Some(m),
+            Err(e) => {
+                eprintln!("{e:#}");
+                None
+            }
+        }
+    } else {
+        None
+    };
+    if let Some(model) = &player_model {
+        let base = model.pose(anim::IDLE, 0.0);
+        let parts: Vec<ModelPart> = model
+            .parts
+            .iter()
+            .zip(&base)
+            .map(|(p, vertices)| ModelPart { material: p.material.clone(), vertices: vertices.clone(), indices: p.indices.clone() })
+            .collect();
+        let mut placed = PlacedModel { parts, instances: Vec::new() };
+        let first = models.iter().map(|m| m.instances.len()).sum::<usize>();
+        let spawns: Vec<([f32; 3], f32)> = map
+            .entities
+            .iter()
+            .filter(|e| e.classname().starts_with("info_player_"))
+            .filter_map(|e| Some((e.vec3("origin")?, e.float("angle").unwrap_or(0.0))))
+            .collect();
+        let stand = |origin: [f32; 3]| {
+            // Fall onto the floor like a player spawning 1 unit up.
+            let start = Vec3::from(origin) + Vec3::Z;
+            let t = map.collision.trace(
+                start.into(),
+                (start - Vec3::Z * 4096.0).into(),
+                player::STAND_MINS.into(),
+                player::STAND_MAXS.into(),
+                CONTENTS_SOLID | CONTENTS_PLAYERCLIP,
+            );
+            if t.start_solid { start } else { Vec3::from(t.end) }
+        };
+        let places = spawns.iter().map(|&(o, yaw)| (stand(o), yaw)).chain(std::iter::once((Vec3::ZERO, 0.0)));
+        for (n, (origin, yaw)) in places.enumerate() {
+            placed.instances.push(Instance {
+                origin: origin.into(),
+                spins: false,
+                parts: map.place_vertices(base.iter().map(Vec::as_slice), origin.into(), yaw),
+            });
+            figures.push(Figure {
+                instance: first + n,
+                origin,
+                yaw,
+                scene: anim::IDLE,
+                // Spread the idle animations so they do not move together.
+                started: -(n as f32) * 0.37,
+                posed: None,
+            });
+        }
+        own_figure = Some(figures.len() - 1);
+        models.push(placed);
+    }
     // Bounds of each copy, in the order the renderer numbers them. A
     // spinning copy covers every angle around its origin.
     let instance_bounds: Vec<InstanceBounds> = models
@@ -589,8 +773,13 @@ fn main() -> Result<()> {
         triggers.len(),
         movers.movers.len()
     );
+    println!("{} players at spawn points", figures.len().saturating_sub(1));
     let mut app = App {
         map,
+        player_model,
+        figures,
+        own_figure,
+        third_person: false,
         quality,
         instance_bounds,
         benchmark: benchmark.then(|| Benchmark { frame: 0, round_start: Instant::now(), rounds_left: 3 }),
@@ -615,4 +804,46 @@ fn main() -> Result<()> {
     };
     EventLoop::new()?.run_app(&mut app)?;
     Ok(())
+}
+
+/// Pose the visible figures whose last pose is older than
+/// [`POSE_INTERVAL`], lit by the light grid where they stand.
+fn animate(
+    figures: &mut [Figure],
+    map: &Map,
+    model: Option<&AnimatedModel>,
+    renderer: &mut Renderer,
+    clock: f32,
+    visible: &[bool],
+) {
+    let Some(model) = model else { return };
+    for f in figures.iter_mut() {
+        if !visible.get(f.instance).copied().unwrap_or(false) || f.posed.is_some_and(|t| clock - t < POSE_INTERVAL) {
+            continue;
+        }
+        let posed = model.pose(f.scene, clock - f.started);
+        let placed = map.place_vertices(posed.iter().map(Vec::as_slice), f.origin.into(), f.yaw);
+        renderer.update_instance(f.instance, &placed);
+        f.posed = Some(clock);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn body_animation_follows_body_qc() {
+        assert_eq!(body_animation(true, false, 0.0, 0.0), anim::IDLE);
+        assert_eq!(body_animation(true, false, 1.0, 0.0), anim::RUN);
+        assert_eq!(body_animation(true, false, -1.0, 0.0), anim::RUN_BACKWARDS);
+        assert_eq!(body_animation(true, false, 0.0, 1.0), anim::STRAFE_RIGHT);
+        assert_eq!(body_animation(true, false, 1.0, -1.0), anim::FORWARD_LEFT);
+        assert_eq!(body_animation(true, false, -1.0, -1.0), anim::BACK_LEFT);
+        assert_eq!(body_animation(true, true, 1.0, 0.0), anim::DUCKWALK);
+        assert_eq!(body_animation(true, true, 0.0, 0.0), anim::DUCKIDLE);
+        // In the air, jumping wins over movement.
+        assert_eq!(body_animation(false, false, 1.0, 0.0), anim::JUMP);
+        assert_eq!(body_animation(false, true, 0.0, 0.0), anim::DUCKJUMP);
+    }
 }

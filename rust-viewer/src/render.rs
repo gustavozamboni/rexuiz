@@ -168,6 +168,9 @@ pub struct Renderer {
     /// Vertices of each moving brush model: first vertex and the model's
     /// vertices as stored in the map, to transform when it moves.
     movers: Vec<(u32, Vec<GpuVertex>)>,
+    /// First vertex of each part of each model copy, in instance order,
+    /// to replace the vertices of animated copies.
+    instance_parts: Vec<Vec<u32>>,
     index_buffer: wgpu::Buffer,
     materials: Vec<GpuMaterial>,
     lightmaps: Vec<wgpu::BindGroup>,
@@ -492,6 +495,8 @@ impl Renderer {
 
         // Each model part becomes one batch holding all its copies.
         let mut first_instance = 0u32;
+        let instance_count: usize = models.iter().map(|m| m.instances.len()).sum();
+        let mut instance_parts: Vec<Vec<u32>> = vec![Vec::new(); instance_count];
         for model in models {
             for (p, part) in model.parts.iter().enumerate() {
                 let Some(pass) = pass_for(&part.material) else { continue };
@@ -506,6 +511,7 @@ impl Renderer {
                     let start = all_indices.len() as u32;
                     all_indices.extend(part.indices.iter().map(|i| base + i));
                     parts.push((start..all_indices.len() as u32, Cull::Instance(first_instance + n as u32)));
+                    instance_parts[first_instance as usize + n].push(base);
                 }
                 batches.push(DrawBatch { pass, material, lightmap: white_lightmap, parts, runs: Vec::new(), first_indirect: 0 });
             }
@@ -683,6 +689,7 @@ impl Renderer {
             pipelines,
             vertex_buffer,
             movers,
+            instance_parts,
             index_buffer,
             materials,
             lightmaps,
@@ -768,6 +775,26 @@ impl Renderer {
 
     /// Place moving brush model `index` (in `mover_models` order) at
     /// `origin + rotation * stored position`.
+    /// Replace the vertices of model copy `instance` (in instance order)
+    /// with placed vertices of the same layout, such as a new pose.
+    pub fn update_instance(&mut self, instance: usize, parts: &[Vec<Vertex>]) {
+        let Some(firsts) = self.instance_parts.get(instance) else { return };
+        for (&first, vertices) in firsts.iter().zip(parts) {
+            let gpu: Vec<GpuVertex> = vertices
+                .iter()
+                .map(|v| GpuVertex {
+                    position: v.position,
+                    texcoord: v.texcoord,
+                    lightmap_coord: v.lightmap_coord,
+                    color: v.color,
+                    pivot: [0.0; 4],
+                })
+                .collect();
+            let offset = u64::from(first) * std::mem::size_of::<GpuVertex>() as u64;
+            self.queue.write_buffer(&self.vertex_buffer, offset, bytemuck::cast_slice(&gpu));
+        }
+    }
+
     pub fn move_model(&mut self, index: usize, origin: glam::Vec3, rotation: glam::Mat3) {
         let Some((first, base)) = self.movers.get(index) else { return };
         if base.is_empty() {

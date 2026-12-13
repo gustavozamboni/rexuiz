@@ -21,7 +21,17 @@ sauter, C (ou Ctrl) pour s’accroupir. F passe en vol à travers les murs et
 revient à pied ; en vol, Espace et C montent et descendent, Maj accélère.
 Avec `--camera` ou `--benchmark`, elle démarre en vol. O change le facteur de surbrillance
 (×2 par défaut, puis ×4 et ×1), L affiche l’éclairage seul, V active ou
-désactive le culling par visibilité.
+désactive le culling par visibilité, T passe à la troisième personne.
+
+Un joueur se tient à chaque point d’apparition (`info_player_*`) et joue
+son animation de repos. En troisième personne, votre propre modèle suit les
+règles de `player_body_animation_update` (`body.qc`) : course, pas de côté,
+marche arrière, saut, accroupi. Le modèle par défaut est celui de
+`_cl_playermodel`, `models/player/marine.zym` ; `--player-model CHEMIN` en
+choisit un autre et `--no-players` les retire. `--benchmark` n’en place
+pas, pour rester comparable à une partie vide. Les poses sont calculées sur
+le processeur, au plus 60 fois par seconde et seulement pour les joueurs
+visibles.
 
 Le rendu utilise wgpu (Vulkan, Metal ou DirectX 12). Il dessine le ciel,
 les objets et armes des entités (éclairés par la grille de lumière) et ne
@@ -57,7 +67,8 @@ d’apparition de `accident`, essaie chaque téléporteur d’`accident` et chaq
 jump pad de `silvercity`, fait nager un joueur dans `slimepit`, et vérifie ascenseurs, portes,
 boutons et déclencheurs sur plusieurs cartes.
 
-Limites : les modèles restent sur leur première image, et il n’y
-a ni ZYM/DPM, ni `rgbGen`/`deformVertexes`, ni ciel en couches de nuages,
+Limites : les modèles MD3 restent sur leur première image, les joueurs
+n’ont ni arme ni couleurs d’équipe (`_shirt`, `_pants`), et il n’y a ni
+`rgbGen`/`deformVertexes`, ni ciel en couches de nuages,
 ni ombres ou lumières dynamiques. Le culling combine la visibilité par
 cluster et le champ de vision, pour les surfaces comme pour les modèles.

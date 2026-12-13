@@ -9,7 +9,7 @@ use std::time::Instant;
 
 use std::collections::HashMap;
 
-use rexuiz_assets::{load_model, Map, ShaderLibrary, Vfs};
+use rexuiz_assets::{load_animated_model, load_model, Map, ShaderLibrary, Vfs};
 
 fn main() -> anyhow::Result<()> {
     let mut dirs: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
@@ -80,5 +80,33 @@ fn main() -> anyhow::Result<()> {
         }
     }
     println!("{} maps, {failures} failed", maps.len());
+
+    // Player models: every ZYM file, with its skin and animations.
+    let players = vfs.list("models/player/", ".zym");
+    let mut player_failures = 0;
+    for name in &players {
+        let path = name.clone();
+        match load_animated_model(&vfs, &shaders, &path) {
+            Ok(model) => {
+                let missing = model.parts.iter().filter(|p| p.material.image.is_none()).count();
+                let triangles: usize = model.parts.iter().map(|p| p.indices.len() / 3).sum();
+                if std::env::var_os("REXUIZ_CHECK_VERBOSE").is_some() || missing > 0 {
+                    println!(
+                        "{path}: {triangles} triangles, {} poses, {} animations, {missing} missing textures",
+                        model.skeleton.pose_count,
+                        model.scenes.len()
+                    );
+                }
+                if missing > 0 {
+                    player_failures += 1;
+                }
+            }
+            Err(e) => {
+                player_failures += 1;
+                println!("{path}: ERROR {e:#}");
+            }
+        }
+    }
+    println!("{} player models, {player_failures} with problems", players.len());
     std::process::exit(i32::from(failures > 0));
 }

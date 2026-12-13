@@ -22,12 +22,22 @@
   joueur. Les objets tombent ainsi aussi sur les courbes. Le même module
   donne le contenu d’un point (liquides) et teste le contact d’une boîte
   avec les brosses d’un déclencheur ;
+- modèles squelettiques des joueurs (`skeletal.rs`) : ZYM et DPM, reconnus
+  par leurs premiers octets comme dans DarkPlacesRM (Rexuiz livre des DPM
+  nommés `.zym`), avec `<modèle>_0.skin` et les animations de
+  `<modèle>.framegroups` (« première nombre fps boucle »). Les poses sont
+  interpolées entre deux images ; les normales sont recalculées à chaque
+  pose ;
 - scripts de shaders Q3 : image de base, ciel, transparence, test alpha ;
 - images TGA, PNG et JPG, essayées dans l’ordre de DarkPlacesRM, avec le
-  canal alpha d’un fichier `<nom>_alpha.jpg` ; lightmaps internes ou
+  canal alpha d’un fichier `<nom>_alpha.jpg`. Un nom sans répertoire (skins
+  des joueurs) est cherché dans `override/`, puis `textures/`, puis tel
+  quel, comme `imageformats_nopath`. Lightmaps internes ou
   externes (`maps/<carte>/lm_NNNN`).
 
 `cargo run --release -p rexuiz-assets --bin rexuiz-check [RÉPERTOIRE...]`
 charge toutes les cartes et indique les textures manquantes, les surfaces
 invalides, la présence d’un ciel et les modèles d’entités chargés. Sans argument, il monte `~/Rexuiz/data` puis `~/.rexuiz/data`.
+Il charge aussi chaque modèle `models/player/*.zym` et ses textures
+(détail de chacun avec `REXUIZ_CHECK_VERBOSE=1`).
 Le code de sortie vaut 1 si une carte ne se charge pas.

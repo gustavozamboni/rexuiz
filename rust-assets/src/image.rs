@@ -35,8 +35,20 @@ pub fn decode(data: &[u8], extension: &str) -> Option<Image> {
 /// As in the engine, a file that exists but fails to decode is skipped and
 /// the next extension is tried. A JPEG takes its alpha channel from the
 /// blue channel of `<name>_alpha.jpg` when that file has the same size.
+///
+/// A name without a directory, such as a skin's `marine`, is looked up as
+/// DarkPlacesRM's `imageformats_nopath` does: `override/`, then
+/// `textures/`, then as given.
 pub fn load(vfs: &Vfs, name: &str) -> Option<Image> {
     let base = strip_extension(name);
+    if !base.contains('/') {
+        return ["override/", "textures/", ""].iter().find_map(|dir| load_exact(vfs, &format!("{dir}{base}")));
+    }
+    load_exact(vfs, base)
+}
+
+/// Try each extension for exactly `base`.
+fn load_exact(vfs: &Vfs, base: &str) -> Option<Image> {
     EXTENSIONS.iter().find_map(|ext| {
         let mut image = decode(&vfs.read(&format!("{base}.{ext}"))?, ext)?;
         if *ext == "jpg" {

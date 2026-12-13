@@ -10,9 +10,10 @@ pub mod items;
 pub mod map;
 pub mod md3;
 pub mod shader;
+pub mod skeletal;
 pub mod vfs;
 
-pub use map::{load_model, EntityModel, Map, Material, ModelPart};
+pub use map::{load_animated_model, load_model, AnimatedModel, AnimatedPart, EntityModel, Map, Material, ModelPart};
 pub use shader::ShaderLibrary;
 pub use vfs::Vfs;
 

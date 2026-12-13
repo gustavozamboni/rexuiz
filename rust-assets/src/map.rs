@@ -5,6 +5,8 @@ use anyhow::{Context, Result};
 use crate::bsp::{Bsp, Vertex, World, CONTENTS_SOLID, DEFAULT_GRID_SIZE};
 use crate::collision::Collision;
 use crate::md3::{self, Md3};
+use crate::skeletal::{self, Scene, SkeletalModel};
+use std::collections::HashMap;
 use crate::entities::{self, Entity};
 use crate::image::{self, Image};
 use crate::shader::{ShaderInfo, ShaderLibrary};
@@ -117,6 +119,111 @@ pub fn load_model(vfs: &Vfs, shaders: &ShaderLibrary, path: &str) -> Result<Vec<
     Ok(parts)
 }
 
+/// A skeletal (ZYM or DPM) model ready to pose, with one part per surface.
+pub struct AnimatedModel {
+    pub skeleton: SkeletalModel,
+    /// Animations: the `<model>.framegroups` file when present, else the
+    /// model's own scenes, as in DarkPlacesRM.
+    pub scenes: Vec<Scene>,
+    pub parts: Vec<AnimatedPart>,
+}
+
+pub struct AnimatedPart {
+    pub material: Material,
+    /// The model vertex behind each vertex of this part.
+    pub vertex_ids: Vec<u32>,
+    /// Triangles, indexing this part's vertices.
+    pub indices: Vec<u32>,
+}
+
+/// Load a ZYM or DPM model, its skin (`<model>_0.skin`) and framegroups.
+pub fn load_animated_model(vfs: &Vfs, shaders: &ShaderLibrary, path: &str) -> Result<AnimatedModel> {
+    let data = vfs.read(path).with_context(|| format!("{path} not found"))?;
+    let skeleton = SkeletalModel::parse(&data).with_context(|| format!("cannot parse {path}"))?;
+    let skin = vfs.read(&format!("{path}_0.skin")).map(|d| md3::parse_skin(&String::from_utf8_lossy(&d))).unwrap_or_default();
+    let scenes = vfs
+        .read(&format!("{path}.framegroups"))
+        .map(|d| skeletal::parse_framegroups(&String::from_utf8_lossy(&d)))
+        .filter(|groups| !groups.is_empty() && groups.iter().all(|g| g.first + g.count <= skeleton.pose_count))
+        .unwrap_or_else(|| skeleton.scenes.clone());
+    let parts = skeleton
+        .surfaces
+        .iter()
+        .map(|surface| {
+            let image = skin
+                .iter()
+                .find(|(s, _)| s.eq_ignore_ascii_case(&surface.shader))
+                .map_or(surface.shader.clone(), |(_, image)| image.clone());
+            let shader_name = image.rsplit_once('.').filter(|(_, ext)| !ext.contains('/')).map_or(image.as_str(), |(b, _)| b);
+            let material = Material::load(vfs, shaders, shader_name, &image);
+            // Renumber the vertices this surface uses.
+            let mut local: HashMap<u32, u32> = HashMap::new();
+            let mut vertex_ids = Vec::new();
+            let indices = surface
+                .triangles
+                .iter()
+                .flatten()
+                .map(|&v| {
+                    *local.entry(v).or_insert_with(|| {
+                        vertex_ids.push(v);
+                        vertex_ids.len() as u32 - 1
+                    })
+                })
+                .collect();
+            AnimatedPart { material, vertex_ids, indices }
+        })
+        .collect();
+    Ok(AnimatedModel { skeleton, scenes, parts })
+}
+
+impl AnimatedModel {
+    /// Each part's vertices, in model space, for `scene` played for
+    /// `seconds`. Normals are rebuilt from the posed triangles.
+    pub fn pose(&self, scene: usize, seconds: f32) -> Vec<Vec<Vertex>> {
+        let (a, b, lerp) = match self.scenes.get(scene) {
+            Some(s) => skeletal::scene_frame(s, seconds),
+            None => (0, 0, 0.0),
+        };
+        let positions = self.skeleton.pose_vertices(a, b, lerp);
+        let mut normals = vec![[0.0f32; 3]; positions.len()];
+        for triangle in self.skeleton.surfaces.iter().flat_map(|s| &s.triangles) {
+            let [p0, p1, p2] = triangle.map(|i| positions[i as usize]);
+            let (e1, e2) = (sub(p1, p0), sub(p2, p0));
+            let n = [e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]];
+            for &i in triangle {
+                for k in 0..3 {
+                    normals[i as usize][k] += n[k];
+                }
+            }
+        }
+        for n in &mut normals {
+            let length = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+            if length > 0.0 {
+                *n = n.map(|x| x / length);
+            }
+        }
+        self.parts
+            .iter()
+            .map(|part| {
+                part.vertex_ids
+                    .iter()
+                    .map(|&v| Vertex {
+                        position: positions[v as usize],
+                        normal: normals[v as usize],
+                        texcoord: self.skeleton.texcoords[v as usize],
+                        color: [255; 4],
+                        ..Default::default()
+                    })
+                    .collect()
+            })
+            .collect()
+    }
+}
+
+fn sub(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+    std::array::from_fn(|i| a[i] - b[i])
+}
+
 impl Map {
     pub fn load(vfs: &Vfs, shaders: &ShaderLibrary, name: &str) -> Result<Self> {
         let name = name.trim_start_matches("maps/").trim_end_matches(".bsp").to_string();
@@ -212,14 +319,24 @@ impl Map {
     /// shows at full brightness after the usual x2 overbright. Parts keep
     /// their order and indices, so materials can be shared between copies.
     pub fn place_model(&self, parts: &[ModelPart], origin: [f32; 3], yaw_degrees: f32) -> Vec<Vec<Vertex>> {
+        self.place_vertices(parts.iter().map(|p| p.vertices.as_slice()), origin, yaw_degrees)
+    }
+
+    /// [`Map::place_model`] for bare vertex lists, such as posed frames of
+    /// an [`AnimatedModel`].
+    pub fn place_vertices<'a>(
+        &self,
+        parts: impl IntoIterator<Item = &'a [Vertex]>,
+        origin: [f32; 3],
+        yaw_degrees: f32,
+    ) -> Vec<Vec<Vertex>> {
         let (sin, cos) = yaw_degrees.to_radians().sin_cos();
         let rotate = |v: [f32; 3]| [v[0] * cos - v[1] * sin, v[0] * sin + v[1] * cos, v[2]];
         let light = self.bsp.light_at(origin, self.grid_size());
         parts
-            .iter()
+            .into_iter()
             .map(|part| {
-                part.vertices
-                    .iter()
+                part.iter()
                     .map(|v| {
                         let normal = rotate(v.normal);
                         let color: [f32; 3] = match light {
