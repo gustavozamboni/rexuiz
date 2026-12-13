@@ -74,6 +74,8 @@ pub struct Map {
 /// A model to show for an entity, after placement.
 #[derive(Debug, Clone, PartialEq)]
 pub struct EntityModel {
+    /// Index of the entity in [`Map::entities`].
+    pub entity: usize,
     pub path: String,
     /// Position in Quake units.
     pub origin: [f32; 3],
@@ -331,8 +333,9 @@ impl Map {
     pub fn entity_models(&self) -> Vec<EntityModel> {
         self.entities
             .iter()
-            .filter(|e| e.classname() != "misc_model")
-            .filter_map(|e| {
+            .enumerate()
+            .filter(|(_, e)| e.classname() != "misc_model")
+            .filter_map(|(entity, e)| {
                 let class = e.classname();
                 let keyed = e.get("model").filter(|m| m.to_ascii_lowercase().ends_with(".md3")).map(str::to_string);
                 let is_item = keyed.is_none();
@@ -350,6 +353,7 @@ impl Map {
                     }
                 }
                 Some(EntityModel {
+                    entity,
                     path,
                     origin,
                     yaw: e.float("angle").unwrap_or(0.0),

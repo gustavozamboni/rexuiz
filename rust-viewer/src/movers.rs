@@ -394,11 +394,17 @@ impl Movers {
         Self { movers, triggers, door_fields, time: 0.0 }
     }
 
-    /// Trace through the world and every mover.
+    /// Trace through the world and every mover, as a player.
     pub fn trace(&self, world: &Collision, start: Vec3, end: Vec3, mins: Vec3, maxs: Vec3) -> Trace {
-        let mut best = world.trace(start.into(), end.into(), mins.into(), maxs.into(), PLAYER_MASK);
+        self.trace_mask(world, start, end, mins, maxs, PLAYER_MASK)
+    }
+
+    /// [`Movers::trace`] with another contents mask, such as
+    /// `CONTENTS_SOLID` alone for shots.
+    pub fn trace_mask(&self, world: &Collision, start: Vec3, end: Vec3, mins: Vec3, maxs: Vec3, mask: i32) -> Trace {
+        let mut best = world.trace(start.into(), end.into(), mins.into(), maxs.into(), mask);
         for mover in &self.movers {
-            let t = mover.trace(start, end, mins, maxs, PLAYER_MASK);
+            let t = mover.trace(start, end, mins, maxs, mask);
             best.start_solid |= t.start_solid;
             if t.fraction < best.fraction {
                 best = Trace { start_solid: best.start_solid, ..t };

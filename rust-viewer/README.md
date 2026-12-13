@@ -87,6 +87,18 @@ votre modèle joue l’animation de mort et vous réapparaissez 2 s plus tard
 (`g_forced_respawn`, `g_respawn_delay`) à votre point d’apparition. Le
 titre de la fenêtre affiche la santé et l’armure. En vol, rien ne blesse.
 
+Objets (`pickups.rs`, `item_give_to` et `1vs1/cfg/pickup.in`) : on
+ramasse un objet en touchant sa boîte. Santé (5, 25, 50, 100) et armure
+(5, 25, 50, 100) s’ajoutent jusqu’à 999 puis redescendent vers 100 ;
+munitions (cartouches 15, roquettes 25, cellules 50) ; une arme s’ajoute
+avec ses munitions ; un bonus ajoute 30 s (`g_powerup_addition 1`). L’objet
+disparaît puis revient après `g_pickup_respawntime_*` (15 à 30 s, 120 s
+± 10 pour les bonus). On démarre avec le laser, le fusil à pompe et 40
+cartouches. Le titre affiche santé, armure, munitions, nombre d’armes et
+bonus ; chaque objet ramassé s’affiche dans le terminal. Pas repris : les
+clés, le champignon, les objets liés en équipe, l’effet des bonus (ils se
+décomptent seulement) et `item_bullets` (modèle `.mdl`).
+
 Pas encore repris : les doubles sauts et sauts muraux et l’esquive
 (désactivés par défaut, `g_walljump 0`, `g_dodging 0`), le contrôle aérien
 CPMA, le feu de la lave, le bouclier d’apparition (`g_spawnshieldtime 0`),
@@ -98,7 +110,8 @@ nécessaires) fait marcher et sauter un joueur depuis chaque point
 d’apparition de `accident`, essaie chaque téléporteur d’`accident` et chaque
 jump pad de `silvercity`, fait nager un joueur dans `slimepit`, grimpe
 aux échelles de `desertfactory`, `nr_piece-o-cake`, `ons-reborn` et
-`turret_test`, vérifie que les `trigger_hurt` tuent, et vérifie
+`turret_test`, vérifie que les `trigger_hurt` tuent, ramasse chaque objet
+d’`accident`, `silvercity`, `dieselpower` et `toxic`, et vérifie
 ascenseurs, portes, boutons et déclencheurs sur plusieurs cartes.
 
 Limites : les modèles MD3 restent sur leur première image, les armes des

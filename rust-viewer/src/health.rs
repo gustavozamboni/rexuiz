@@ -56,6 +56,10 @@ pub struct Params {
     pub fall_min_speed: f32,
     pub fall_factor: f32,
     pub fall_max_damage: f32,
+    /// `g_balance_pause_health_rot`, `g_balance_pause_armor_rot`: seconds
+    /// without rot after picking up health or armour.
+    pub pause_health_rot: f32,
+    pub pause_armor_rot: f32,
     /// `g_trigger_hurt_interval`.
     pub hurt_interval: f32,
     /// `g_respawn_delay`.
@@ -85,6 +89,8 @@ impl Default for Params {
             fall_min_speed: 1000.0,
             fall_factor: 0.05,
             fall_max_damage: 50.0,
+            pause_health_rot: 5.0,
+            pause_armor_rot: 5.0,
             hurt_interval: 1.0,
             respawn_delay: 2.0,
         }
@@ -109,6 +115,10 @@ pub enum Cause {
     Drowned,
     Fall,
     Rot,
+    /// Hit by someone else's shot.
+    Shot,
+    /// Your own splash damage.
+    OwnShot,
 }
 
 #[derive(Debug, Clone)]
@@ -180,6 +190,26 @@ impl Health {
         if self.health < 1.0 {
             self.death = Some((self.time, cause));
         }
+    }
+
+    /// The health and armour part of `item_give_to`: add `amount` up to
+    /// `max` when below it, and pause the rot. Returns whether anything was
+    /// taken.
+    pub fn heal(&mut self, amount: f32, max: f32, armor: bool, p: &Params) -> bool {
+        if self.is_dead() || amount <= 0.0 {
+            return false;
+        }
+        let (value, pause, until) = if armor {
+            (&mut self.armor, p.pause_armor_rot, &mut self.pause_rot_armor_until)
+        } else {
+            (&mut self.health, p.pause_health_rot, &mut self.pause_rot_health_until)
+        };
+        if *value >= max {
+            return false;
+        }
+        *value = (*value + amount).min(max);
+        *until = until.max(self.time + pause);
+        true
     }
 
     /// `trigger_hurt_touch`: `dmg` unless another hurt trigger hit less

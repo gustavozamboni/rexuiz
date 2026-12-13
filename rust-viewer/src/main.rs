@@ -41,9 +41,11 @@
 
 mod health;
 mod movers;
+mod pickups;
 mod player;
 mod render;
 mod triggers;
+mod weapons;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -274,6 +276,14 @@ struct App {
     physics: player::Params,
     health: Health,
     health_params: health::Params,
+    arsenal: weapons::Arsenal,
+    weapon_params: weapons::Params,
+    /// Primary and secondary fire held.
+    fire: (bool, bool),
+    /// Health of each standing player, in `figures` order.
+    figure_health: Vec<Health>,
+    items: pickups::Items,
+    inventory: pickups::Inventory,
     /// Seconds left of the last ladder touch (`ladder_time - time`).
     ladder_time: f32,
     triggers: triggers::Triggers,
@@ -317,7 +327,30 @@ impl App {
             KeyCode::Space => self.keys.up = pressed,
             KeyCode::KeyC | KeyCode::ControlLeft => self.keys.down = pressed,
             KeyCode::ShiftLeft | KeyCode::ShiftRight => self.keys.fast = pressed,
-            KeyCode::Escape if pressed => self.set_capture(false),
+            KeyCode::Escape if pressed => {
+                self.set_capture(false);
+                self.fire = (false, false);
+            }
+            // Weapon slots by physical key: the digit row, also on AZERTY.
+            KeyCode::Digit1 | KeyCode::Digit2 | KeyCode::Digit3 | KeyCode::Digit4 | KeyCode::Digit5 | KeyCode::Digit6
+            | KeyCode::Digit7 | KeyCode::Digit8 | KeyCode::Digit9
+                if pressed && !event.repeat =>
+            {
+                let wanted = match code {
+                    KeyCode::Digit1 => 1,
+                    KeyCode::Digit2 => 2,
+                    KeyCode::Digit3 => 3,
+                    KeyCode::Digit4 => 4,
+                    KeyCode::Digit5 => 5,
+                    KeyCode::Digit6 => 6,
+                    KeyCode::Digit7 => 7,
+                    KeyCode::Digit8 => 8,
+                    _ => 9,
+                };
+                if let Some(name) = self.inventory.weapons.iter().find(|w| weapons::slot(w) == wanted).cloned() {
+                    self.arsenal.switch_to(&name);
+                }
+            }
             KeyCode::KeyO if pressed && !event.repeat => {
                 self.settings.overbright = match self.settings.overbright {
                     x if x < 1.5 => 2.0,
@@ -356,13 +389,35 @@ impl App {
         }
     }
 
+    /// Regeneration of the standing players, and their respawn
+    /// `g_respawn_delay` after a death, back to their idle animation.
+    fn update_figures(&mut self, dt: f32) {
+        let clock = self.started.elapsed().as_secs_f32();
+        for (i, f) in self.figures.iter_mut().enumerate() {
+            if Some(i) == self.own_figure {
+                continue;
+            }
+            let h = &mut self.figure_health[i];
+            h.frame(dt, &Player::new(f.origin), &self.health_params);
+            if h.respawn_due(&self.health_params) {
+                *h = Health::spawn(&self.health_params);
+                f.scene = anim::IDLE;
+                f.started = clock;
+                f.posed = None;
+            }
+        }
+    }
+
     fn update(&mut self, dt: f32) {
+        // The standing players regenerate, die and come back.
+        self.update_figures(dt);
         let k = &self.keys;
         let axis = |pos: bool, neg: bool| f32::from(u8::from(pos)) - f32::from(u8::from(neg));
         let steps = (dt / MAX_STEP).ceil().max(1.0);
         if self.player.is_none() {
             for _ in 0..steps as u32 {
                 self.movers.update(dt / steps, None, &self.map.collision);
+                self.items.update(dt / steps, None, &mut self.inventory, &mut self.health, &self.health_params);
             }
         }
         // `g_forced_respawn`: back at your spawn point, the one left free.
@@ -372,6 +427,8 @@ impl App {
             self.camera.yaw = angle.to_radians();
             self.camera.pitch = 0.0;
             self.health = Health::spawn(&self.health_params);
+            self.inventory = pickups::Inventory::start();
+            self.arsenal = weapons::Arsenal::new(PLAYER_WEAPON, &self.weapon_params);
             self.ladder_time = 0.0;
             println!("respawned");
         }
@@ -415,6 +472,73 @@ impl App {
                     self.camera.pitch = pitch;
                 }
                 self.health.frame(step, player, &self.health_params);
+                self.inventory.tick(step);
+                for taken in self.items.update(step, Some(player), &mut self.inventory, &mut self.health, &self.health_params) {
+                    println!("picked up {}", taken.classname);
+                }
+                // Shots: through brushes and movers, at the standing
+                // players still alive and at yourself (for splash).
+                let movers = &self.movers;
+                let world = |s: Vec3, e: Vec3| {
+                    let t = movers.trace_mask(collision, s, e, Vec3::ZERO, Vec3::ZERO, CONTENTS_SOLID);
+                    (t.fraction, Vec3::from(t.end))
+                };
+                let mut bodies: Vec<weapons::Body> = self
+                    .figures
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, _)| Some(*i) != self.own_figure && !self.figure_health[*i].is_dead())
+                    .map(|(i, f)| weapons::Body {
+                        target: weapons::Target::Figure(i),
+                        mins: f.origin + player::STAND_MINS,
+                        maxs: f.origin + player::STAND_MAXS,
+                        center: f.origin + (player::STAND_MINS + player::STAND_MAXS) * 0.5,
+                    })
+                    .collect();
+                if !dead {
+                    bodies.push(weapons::Body {
+                        target: weapons::Target::Player,
+                        mins: player.origin + player::STAND_MINS,
+                        maxs: player.origin + player.maxs(),
+                        center: player.eye(),
+                    });
+                }
+                let aim = (!dead).then(|| weapons::Aim { eye: player.eye(), forward: self.camera.forward(), velocity: player.velocity });
+                let shells = &mut self.inventory.ammo[pickups::Ammo::Shells as usize];
+                let hits = self.arsenal.think(
+                    step,
+                    self.fire.0,
+                    self.fire.1,
+                    aim,
+                    shells,
+                    &self.weapon_params,
+                    self.physics.gravity,
+                    &world,
+                    &bodies,
+                );
+                let clock = self.started.elapsed().as_secs_f32();
+                for hit in hits {
+                    match hit.target {
+                        weapons::Target::Player => {
+                            let wp = &self.weapon_params;
+                            self.health.damage(hit.damage * wp.self_damage, health::Cause::OwnShot, &self.health_params);
+                            player.velocity += hit.force * wp.force_scale;
+                            if hit.force.z > 0.0 {
+                                player.on_ground = false;
+                            }
+                        }
+                        weapons::Target::Figure(i) => {
+                            let h = &mut self.figure_health[i];
+                            h.damage(hit.damage, health::Cause::Shot, &self.health_params);
+                            if h.is_dead() && self.figures[i].scene != anim::DIE1 {
+                                println!("player at spawn point {i} killed");
+                                self.figures[i].scene = anim::DIE1;
+                                self.figures[i].started = clock;
+                                self.figures[i].posed = None;
+                            }
+                        }
+                    }
+                }
             }
             // A dead player's view drops to the floor.
             self.camera.position = if self.health.is_dead() { player.origin } else { player.eye() };
@@ -492,12 +616,33 @@ impl ApplicationHandler for App {
                 }
             }
             WindowEvent::KeyboardInput { event, .. } => self.key(&event),
-            WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Left, .. } => {
-                self.set_capture(true)
+            // The first click captures the mouse; then the buttons fire.
+            WindowEvent::MouseInput { state, button, .. } => {
+                let pressed = state == ElementState::Pressed;
+                if !self.captured {
+                    if pressed && button == MouseButton::Left {
+                        self.set_capture(true);
+                    }
+                } else if button == MouseButton::Left {
+                    self.fire.0 = pressed;
+                } else if button == MouseButton::Right {
+                    self.fire.1 = pressed;
+                }
+            }
+            WindowEvent::MouseWheel { delta, .. } if self.captured => {
+                let y = match delta {
+                    winit::event::MouseScrollDelta::LineDelta(_, y) => y,
+                    winit::event::MouseScrollDelta::PixelDelta(p) => p.y as f32,
+                };
+                if y != 0.0 && !self.health.is_dead() {
+                    // Wheel up: next weapon (`weapnext`).
+                    self.arsenal.cycle(&self.inventory.weapons, if y > 0.0 { 1 } else { -1 });
+                }
             }
             WindowEvent::Focused(false) => {
                 self.set_capture(false);
                 self.keys = Keys::default();
+                self.fire = (false, false);
             }
             WindowEvent::RedrawRequested => {
                 let now = Instant::now();
@@ -565,6 +710,9 @@ impl ApplicationHandler for App {
                                 instances[i] &= own_shown;
                             }
                         }
+                        for i in self.items.hidden() {
+                            instances[i] = false;
+                        }
                         renderer.set_visible(Some(&faces), Some(&instances));
                         animate(&mut self.figures, &self.map, self.player_model.as_ref(), self.player_weapon.as_ref(), renderer, clock, &instances);
                     } else {
@@ -576,9 +724,10 @@ impl ApplicationHandler for App {
                                 instances[i] = own_shown;
                             }
                         }
-                        if self.own_figure.is_some() || self.culled_last_frame != Some(false) {
-                            renderer.set_visible(None, Some(&instances));
+                        for i in self.items.hidden() {
+                            instances[i] = false;
                         }
+                        renderer.set_visible(None, Some(&instances));
                         animate(&mut self.figures, &self.map, self.player_model.as_ref(), self.player_weapon.as_ref(), renderer, clock, &instances);
                     }
                     self.culled_last_frame = Some(self.culling);
@@ -596,12 +745,25 @@ impl ApplicationHandler for App {
                         Some((_, cause)) => {
                             format!(" - dead ({cause:?}), respawn in {:.0} s", h.respawn_in(hp).unwrap_or(0.0).ceil())
                         }
-                        None => format!(
-                            " - health {:.0}, armor {:.0} - walking, speed {:.0}",
-                            h.health,
-                            h.armor,
-                            p.velocity.truncate().length()
-                        ),
+                        None => {
+                            let inv = &self.inventory;
+                            let ammo = pickups::Ammo::ALL
+                                .iter()
+                                .filter(|&&a| inv.ammo(a) > 0.0)
+                                .map(|&a| format!("{a:?} {:.0}", inv.ammo(a)).to_lowercase())
+                                .collect::<Vec<_>>()
+                                .join(", ");
+                            let powerups: String =
+                                inv.powerups.iter().map(|(n, left)| format!(", {n} {:.0} s", left.ceil())).collect();
+                            format!(
+                                " - health {:.0}, armor {:.0}, {}, {ammo}, {} weapons{powerups} - speed {:.0}",
+                                h.health,
+                                h.armor,
+                                self.arsenal.current,
+                                inv.weapons.len(),
+                                p.velocity.truncate().length()
+                            )
+                        }
                     });
                     if let Some(window) = &self.window {
                         window.set_title(&format!(
@@ -706,6 +868,8 @@ fn main() -> Result<()> {
     // Load each model once, then place a lit copy for every entity.
     let mut by_path: HashMap<String, usize> = HashMap::new();
     let mut models: Vec<PlacedModel> = Vec::new();
+    // (entity, origin, model, copy of that model) for the pickups.
+    let mut placed_entities: Vec<(usize, [f32; 3], usize, usize)> = Vec::new();
     for entity in map.entity_models() {
         let path = entity.path;
         let index = match by_path.get(&path) {
@@ -726,9 +890,22 @@ fn main() -> Result<()> {
         if let Some(model) = models.get_mut(index) {
             let yaw = if entity.spins { 0.0 } else { entity.yaw };
             let parts = map.place_model(&model.parts, entity.origin, yaw);
+            placed_entities.push((entity.entity, entity.origin, index, model.instances.len()));
             model.instances.push(Instance { origin: entity.origin, spins: entity.spins, parts });
         }
     }
+    // The renderer numbers copies model by model.
+    let first_copy: Vec<usize> = models
+        .iter()
+        .scan(0, |n, m| {
+            let first = *n;
+            *n += m.instances.len();
+            Some(first)
+        })
+        .collect();
+    let placed: Vec<(usize, [f32; 3], usize)> =
+        placed_entities.iter().map(|&(e, o, m, k)| (e, o, first_copy[m] + k)).collect();
+    let items = pickups::Items::new(&map, &placed);
     // Players: one copy at each spawn point, standing on the floor, and
     // one for yourself, shown in third person.
     let mut figures = Vec::new();
@@ -899,12 +1076,14 @@ fn main() -> Result<()> {
     let triggers = triggers::Triggers::new(&map);
     let movers = movers::Movers::new(&map);
     println!(
-        "collision: {} hulls, {} teleporters and jump pads, {} moving brush entities",
+        "collision: {} hulls, {} teleporters and jump pads, {} moving brush entities, {} items to pick up",
         map.collision.hull_count(),
         triggers.len(),
-        movers.movers.len()
+        movers.movers.len(),
+        items.len()
     );
     println!("{} players at spawn points", figures.len().saturating_sub(1));
+    let figure_count = figures.len();
     let mut app = App {
         map,
         player_model,
@@ -925,6 +1104,12 @@ fn main() -> Result<()> {
         player,
         physics: player::Params::default(),
         health: Health::spawn(&health::Params::default()),
+        arsenal: weapons::Arsenal::new(PLAYER_WEAPON, &weapons::Params::default()),
+        weapon_params: weapons::Params::default(),
+        fire: (false, false),
+        figure_health: vec![Health::spawn(&health::Params::default()); figure_count],
+        items,
+        inventory: pickups::Inventory::start(),
         health_params: health::Params::default(),
         ladder_time: 0.0,
         triggers,
