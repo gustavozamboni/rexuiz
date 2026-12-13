@@ -135,6 +135,32 @@ impl Player {
         }
     }
 
+    /// `SV_Physics_Toss` for `MOVETYPE_TOSS`, the movement of a detached
+    /// corpse with the box `mins`, `maxs`: on the ground it stays put
+    /// unless pushed up by at least 1/32 unit/s; otherwise gravity pulls
+    /// and it moves once, sliding along what it hits (`ClipVelocity` with
+    /// overbounce 1) and stopping dead on a floor (normal Z above 0.7).
+    /// The rest of a blocked move is lost, as in the engine.
+    pub fn toss(&mut self, dt: f32, gravity: f32, mins: Vec3, maxs: Vec3, env: &Env) {
+        if self.on_ground {
+            if self.velocity.z < 1.0 / 32.0 {
+                return;
+            }
+            self.on_ground = false;
+        }
+        self.velocity.z -= gravity * dt;
+        let t = (env.trace)(self.origin, self.origin + self.velocity * dt, mins, maxs);
+        self.origin = Vec3::from(t.end);
+        if t.fraction < 1.0 {
+            let normal = Vec3::from(t.normal);
+            self.velocity -= normal * self.velocity.dot(normal);
+            if normal.z > 0.7 {
+                self.on_ground = true;
+                self.velocity = Vec3::ZERO;
+            }
+        }
+    }
+
     pub fn maxs(&self) -> Vec3 {
         if self.crouched { CROUCH_MAXS } else { STAND_MAXS }
     }
@@ -537,6 +563,31 @@ mod tests {
         // Gravity keeps a small downward speed on the ground.
         assert_eq!(player.velocity.truncate(), glam::Vec2::ZERO, "{player:?}");
         assert!(player.origin.x > 100.0, "{player:?}");
+    }
+
+    #[test]
+    fn a_tossed_corpse_falls_and_stops_dead_on_the_floor() {
+        let trace = world(0.0);
+        let contents = |_: Vec3| 0;
+        let env = Env { trace: &trace, contents: &contents };
+        let (mins, maxs) = (STAND_MINS, Vec3::new(16.0, 16.0, 5.0));
+        let mut corpse = Player::new(Vec3::new(0.0, 0.0, 100.0));
+        corpse.velocity = Vec3::new(300.0, 0.0, 0.0);
+        for _ in 0..125 {
+            corpse.toss(0.008, 800.0, mins, maxs, &env);
+        }
+        // No sliding: stopped where it landed, its feet on the floor.
+        assert!(corpse.on_ground && corpse.velocity == Vec3::ZERO, "{corpse:?}");
+        assert!((corpse.origin.z - 24.0).abs() < 0.1, "{corpse:?}");
+        let x = corpse.origin.x;
+        assert!(x > 100.0 && x < 200.0, "{x}");
+        // A sideways push does not move it; an upward one does.
+        corpse.velocity = Vec3::new(500.0, 0.0, 0.0);
+        corpse.toss(0.008, 800.0, mins, maxs, &env);
+        assert_eq!(corpse.origin.x, x);
+        corpse.velocity = Vec3::new(500.0, 0.0, 200.0);
+        corpse.toss(0.008, 800.0, mins, maxs, &env);
+        assert!(!corpse.on_ground && corpse.origin.x > x);
     }
 
     #[test]

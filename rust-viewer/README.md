@@ -124,7 +124,11 @@ Le clic droit fait exploser en vol les roquettes âgées d’au moins 0,2 s,
 tant que la dernière tirée vole encore. Explosion : 105 de dégâts au
 centre, 40 au bord d’un rayon de 150, force 600. La roquette est dessinée
 avec `models/rocket.md3` à deux fois sa taille, et laisse la traînée
-`TR_ROCKET`.
+`TR_ROCKET`. Une roquette a 40 points de vie : une explosion proche la
+pousse quatre fois plus fort qu’un joueur et peut la faire exploser à son
+tour, à l’étape suivante. Vos tirs ne touchent pas vos roquettes
+directement (`g_projectile_use_clipgroup 1`), seules les explosions le
+font.
 
 Les effets viennent du fichier `effectinfo.txt` du jeu, lu par
 `particles.rs` avec les règles de `cl_particles.c` (compteurs par bloc,
@@ -138,19 +142,41 @@ d’un plomb à l’autre comme dans le moteur. Les deux effets reculent selon
 la normale du mur (`effect_impact_read`). Leurs blocs `type decal` laissent
 une marque (`decals.rs`) : placée comme `CL_SpawnDecalParticleForPoint`,
 posée à plat sur le mur, elle assombrit ce qu’elle couvre et s’efface après
-`cl_decals_time` (20 s) en `cl_decals_fadetime` (1 s). Pas encore repris :
-la lumière de l’impact, le rebond des particules (`bounce`), le découpage
-des marques aux bords des murs, les marques sur les portes et ascenseurs
-et `surfaceparm nomarks`.
+`cl_decals_time` (20 s) en `cl_decals_fadetime` (1 s). Les particules
+avec `bounce` rebondissent sur les murs et les sols
+(`cl_particles_collisions 1`), et `liquidfriction` les freine dans l’eau.
+
+Les lumières des effets éclairent la scène : un éclair qui rétrécit et
+pâlit pour les impacts et explosions (`lightradius`, `lightradiusfade`,
+`lightcolor`, comme `CL_AllocLightFlash`), une lumière qui suit la
+roquette en vol (`TR_ROCKET`, `lighttime 0`). Leur éclairage suit la
+passe de lumière de DarkPlacesRM : couleur × orientation de la surface ×
+atténuation de `R_Shadow_MakeTextures` (`r_shadow_lightattenuationlinearscale
+2`, `dividebias 1`). Au plus 32 lumières à la fois. Pas encore repris :
+les ombres de ces lumières (elles traversent les murs), le reflet
+spéculaire, les halos (`lightcorona`), le découpage des marques aux
+bords des murs, les marques sur les portes et ascenseurs et
+`surfaceparm nomarks`.
 
 Touché, un joueur posé sur un point d’apparition joue `pain1` ou `pain2`
 pendant 0,5 s (`pain_finished`) ; tué, `die1` ou `die2` au hasard, et sa
 boîte descend à 5 unités de haut pour qu’on puisse marcher sur le corps.
 Il réapparaît après `g_respawn_delay` (2 s) à son point de départ. Les
 tirs le poussent comme vous (`damageforcescale 2`) : il suit alors la
-même physique que le joueur, sans commandes, jusqu’à s’arrêter. Pas
-encore repris : le corps qui reste au sol après la réapparition, le choix
-d’un autre point d’apparition, et les dégâts de chute de ces joueurs.
+même physique que le joueur, sans commandes, jusqu’à s’arrêter. Une
+chute le blesse comme vous, et peut le tuer.
+
+À la réapparition, son corps reste au sol (`player_body_detach`) : il
+retombe en `MOVETYPE_TOSS` (immobile une fois posé, sauf poussé vers le
+haut), reste solide, et disparaît 15 s après la mort
+(`g_player_corpse_fade_time`) avec l’effet `morphed_damage_dissolve`. Un
+corps touché ignore 5 points de chaque coup (au moins 1 passe) et est
+réduit en morceaux sous -75 points de vie
+(`g_player_corpse_health_limit`) ; une chute le blesse dès 150 unités/s
+de vitesse perdue, sans plafond. Pas encore repris : les morceaux
+eux-mêmes (le corps disparaît), plus d’un corps à la fois par joueur
+(un nouveau corps remplace le précédent), votre propre corps, et le choix
+d’un autre point d’apparition.
 
 Pas encore repris : les doubles sauts et sauts muraux et l’esquive
 (désactivés par défaut, `g_walljump 0`, `g_dodging 0`), le contrôle aérien
@@ -170,5 +196,5 @@ ascenseurs, portes, boutons et déclencheurs sur plusieurs cartes.
 Limites : les modèles MD3 restent sur leur première image, les armes des
 joueurs ne s’animent pas (pas de tir), et il n’y a ni
 `rgbGen` ni `deformVertexes` (sauf `autosprite` des projectiles), ni ciel en couches de nuages,
-ni ombres ou lumières dynamiques. Le culling combine la visibilité par
+ni ombres. Le culling combine la visibilité par
 cluster et le champ de vision, pour les surfaces comme pour les modèles.

@@ -10,10 +10,15 @@
 //!   fall damage;
 //! - `trigger_hurt_touch` (`server/trigger.qc`): at most one hit per
 //!   `g_trigger_hurt_interval`;
-//! - `g_forced_respawn 1` with `g_respawn_delay 2`.
+//! - `g_forced_respawn 1` with `g_respawn_delay 2`;
+//! - `player_corpse_damage` (`server/player.qc`): a corpse ignores 5 of
+//!   each hit (at least 1 gets through) and is gibbed at
+//!   `g_player_corpse_health_limit` (-75); falling, it is hurt from
+//!   `g_balance_falldamage_deadminspeed` (150 units/s) with no maximum.
+//!   It fades `g_player_corpse_fade_time` (15 s) after death.
 //!
 //! Not ported: lava's fire damage (`fire_add_damage`), the spawn shield
-//! (`g_spawnshieldtime 0` by default), gibs, sounds, death messages and the
+//! (`g_spawnshieldtime 0` by default), the gibs themselves, sounds, death messages and the
 //! per-mode overrides (`ca_`, `lms_`…). Everything here works on its own
 //! clock, advanced by [`Health::frame`], so it can be tested without a map.
 
@@ -56,6 +61,11 @@ pub struct Params {
     pub fall_min_speed: f32,
     pub fall_factor: f32,
     pub fall_max_damage: f32,
+    /// `g_balance_falldamage_deadminspeed`.
+    pub fall_dead_min_speed: f32,
+    /// `g_player_corpse_health_limit`, `g_player_corpse_fade_time`.
+    pub corpse_health_limit: f32,
+    pub corpse_fade_time: f32,
     /// `g_balance_pause_health_rot`, `g_balance_pause_armor_rot`: seconds
     /// without rot after picking up health or armour.
     pub pause_health_rot: f32,
@@ -89,6 +99,9 @@ impl Default for Params {
             fall_min_speed: 1000.0,
             fall_factor: 0.05,
             fall_max_damage: 50.0,
+            fall_dead_min_speed: 150.0,
+            corpse_health_limit: -75.0,
+            corpse_fade_time: 15.0,
             pause_health_rot: 5.0,
             pause_armor_rot: 5.0,
             hurt_interval: 1.0,
@@ -139,6 +152,8 @@ pub struct Health {
     old_speed: f32,
     /// Time of death and its cause, once dead.
     pub death: Option<(f32, Cause)>,
+    /// The corpse was blown apart.
+    pub gibbed: bool,
 }
 
 impl Health {
@@ -158,6 +173,7 @@ impl Health {
             hurt_until: f32::NEG_INFINITY,
             old_speed: 0.0,
             death: None,
+            gibbed: false,
         }
     }
 
@@ -168,6 +184,23 @@ impl Health {
     /// Whether `g_forced_respawn` brings the player back now.
     pub fn respawn_due(&self, p: &Params) -> bool {
         self.death.is_some_and(|(at, _)| self.time >= at + p.respawn_delay)
+    }
+
+    /// Whether the corpse has faded (`g_player_corpse_fade_time` after
+    /// death).
+    pub fn fade_due(&self, p: &Params) -> bool {
+        self.death.is_some_and(|(at, _)| self.time >= at + p.corpse_fade_time)
+    }
+
+    /// `player_corpse_damage`: a hit on the corpse. Returns whether this
+    /// hit gibbed it.
+    pub fn corpse_damage(&mut self, amount: f32, p: &Params) -> bool {
+        if !self.is_dead() || self.gibbed {
+            return false;
+        }
+        self.health -= (amount - 5.0).max(1.0);
+        self.gibbed = self.health <= p.corpse_health_limit;
+        self.gibbed
     }
 
     /// Seconds until the respawn, while dead.
@@ -252,7 +285,12 @@ impl Health {
         // Falling: only a loss of speed hurts, never a gain.
         let speed = player.velocity.length();
         let lost = self.old_speed - speed;
-        if lost > 0.0 && !self.is_dead() {
+        if lost > 0.0 && self.is_dead() {
+            let dmg = (lost - p.fall_dead_min_speed) * p.fall_factor;
+            if dmg > 0.0 {
+                self.corpse_damage(dmg, p);
+            }
+        } else if lost > 0.0 {
             let dmg = ((lost - p.fall_min_speed) * p.fall_factor).min(p.fall_max_damage);
             if dmg > 0.0 {
                 self.damage(dmg, Cause::Fall, p);
@@ -422,5 +460,42 @@ mod tests {
         player.velocity = Vec3::ZERO;
         h.frame(0.008, &player, &p);
         assert!((h.health - 80.0).abs() < 1e-3, "capped at 50: {}", h.health);
+    }
+
+    #[test]
+    fn a_corpse_resists_a_little_then_is_gibbed_and_fades() {
+        let p = Params::default();
+        let mut h = Health::spawn(&p);
+        h.damage(150.0, Cause::Shot, &p);
+        assert!(h.is_dead() && h.health == 0.0);
+        // A pellet of 4: at least 1 gets through.
+        assert!(!h.corpse_damage(4.0, &p));
+        assert_eq!(h.health, -1.0);
+        // 105 - 5 = 100: below -75.
+        assert!(h.corpse_damage(105.0, &p));
+        assert!(h.gibbed);
+        assert!(!h.corpse_damage(105.0, &p), "only once");
+        // The living are not corpses.
+        let mut alive = Health::spawn(&p);
+        assert!(!alive.corpse_damage(500.0, &p));
+        assert_eq!(alive.health, 150.0);
+        run(&mut h, &standing(), 14.9);
+        assert!(!h.fade_due(&p));
+        run(&mut h, &standing(), 0.11);
+        assert!(h.fade_due(&p));
+    }
+
+    #[test]
+    fn a_falling_corpse_is_hurt_from_150_units_per_second() {
+        let p = Params::default();
+        let mut h = Health::spawn(&p);
+        h.damage(150.0, Cause::Shot, &p);
+        let mut player = standing();
+        player.velocity = Vec3::new(0.0, 0.0, -1350.0);
+        h.frame(0.008, &player, &p);
+        player.velocity = Vec3::ZERO;
+        h.frame(0.008, &player, &p);
+        // (1350 - 150) * 0.05 = 60, less the corpse's 5, with no cap.
+        assert!((h.health + 55.0).abs() < 1e-3, "{}", h.health);
     }
 }

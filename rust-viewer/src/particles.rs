@@ -8,9 +8,10 @@
 //! `orientation`, `color`, `tex`, `size`, `sizeincrease`, `alpha`, `time`,
 //! `gravity`, `airfriction`, `originoffset`, `originjitter`,
 //! `velocityoffset`, `velocityjitter`, `velocitymultiplier`, `rotate`,
-//! `stretchfactor`, `underwater`, `notunderwater`. Other keys are ignored,
-//! notably the lights (the viewer has no dynamic lights), `bounce`
-//! (particles go through walls) and `liquidfriction`.
+//! `stretchfactor`, `underwater`, `notunderwater`, `bounce`,
+//! `liquidfriction`, `lightradius`, `lightradiusfade`, `lighttime` and
+//! `lightcolor`. Other keys are ignored, notably `lightshadow` (lights do
+//! not cast shadows here), `lightcorona` and `lightcubemapnum`.
 //!
 //! Spawning follows `CL_NewParticlesFromEffectinfo`: a block adds
 //! `countabsolute + count` (plus the trail length over `trailspacing` for a
@@ -19,11 +20,21 @@
 //! the unit sphere. A `type decal` block asks for one scorch mark per call
 //! instead ([`DecalRequest`]).
 //!
+//! A block with a `lightradius` lights the scene: as a flash that shrinks
+//! and dims ([`Flash`]) when it also has a `lightradiusfade` and a
+//! `lighttime`, else as a light following the entity whose trail it is,
+//! for that frame only ([`Particles::glows`]).
+//!
 //! Each frame, as in `CL_MoveParticles`: the size grows by `sizeincrease`
 //! per second, the alpha (0 to 256, drawn clamped) drops by `alphafade` per
 //! second, and the particle dies when its alpha or size reaches 0 or its
 //! `time` is over; gravity pulls by `gravity * 800` units/s², the velocity
-//! is scaled by `1 - airfriction * dt`, then the particle moves.
+//! is scaled by `1 - liquidfriction * dt` in a liquid and by
+//! `1 - airfriction * dt` elsewhere, then the particle moves. A particle
+//! with a `bounce` stops at walls (`cl_particles_collisions 1`): it dies if
+//! it starts inside one or `bounce` is negative, else it loses `bounce`
+//! times its speed into the wall. Below 0.17 units/s it stops, and a
+//! spark dies.
 //!
 //! The particles are drawn as two model copies of [`CAPACITY`] quads, one
 //! additive and one alpha blended, whose vertices are rewritten every
@@ -102,6 +113,14 @@ struct Block {
     /// Start angle range and spin range, in degrees.
     rotate: (f32, f32, f32, f32),
     stretch: f32,
+    bounce: f32,
+    liquid_friction: f32,
+    /// `lightradius`, `lightradiusfade` (units per second), `lighttime`
+    /// and `lightcolor`.
+    light_radius: f32,
+    light_fade: f32,
+    light_time: f32,
+    light_color: Vec3,
 }
 
 impl Default for Block {
@@ -127,6 +146,12 @@ impl Default for Block {
             velocity_multiplier: 0.0,
             rotate: (0.0, 0.0, 0.0, 0.0),
             stretch: 1.0,
+            bounce: 0.0,
+            liquid_friction: 0.0,
+            light_radius: 0.0,
+            light_fade: 0.0,
+            light_time: 16_777_216.0,
+            light_color: Vec3::ZERO,
         }
     }
 }
@@ -224,6 +249,12 @@ impl EffectInfo {
                 "velocitymultiplier" => b.velocity_multiplier = num(0).unwrap_or(0.0),
                 "rotate" => b.rotate = (num(0).unwrap_or(0.0), num(1).unwrap_or(0.0), num(2).unwrap_or(0.0), num(3).unwrap_or(0.0)),
                 "stretchfactor" => b.stretch = num(0).unwrap_or(1.0),
+                "bounce" => b.bounce = num(0).unwrap_or(0.0),
+                "liquidfriction" => b.liquid_friction = num(0).unwrap_or(0.0),
+                "lightradius" => b.light_radius = num(0).unwrap_or(0.0),
+                "lightradiusfade" => b.light_fade = num(0).unwrap_or(0.0),
+                "lighttime" => b.light_time = num(0).unwrap_or(0.0),
+                "lightcolor" => b.light_color = vec3(),
                 _ => {}
             }
         }
@@ -250,6 +281,55 @@ pub struct DecalRequest {
     pub tile: usize,
 }
 
+/// A point light: `radius` units, `color` from `lightcolor` (1 is the
+/// light's full colour, more is brighter).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Light {
+    pub origin: Vec3,
+    pub radius: f32,
+    pub color: Vec3,
+}
+
+/// A light flash (`CL_AllocLightFlash`): its intensity drops from 1 by
+/// `lightradiusfade / lightradius` per second (`cl_dlights_decayradius 1`
+/// and `cl_dlights_decaybrightness 1` scale both the radius and the colour
+/// by it), and it goes out at 0 or after `lighttime`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Flash {
+    pub light: Light,
+    /// Per second.
+    pub decay: f32,
+    pub intensity: f32,
+    /// Seconds left.
+    pub life: f32,
+}
+
+impl Flash {
+    /// Advance by `dt` seconds (at most 0.1, as `CL_DecayLightFlashes`).
+    /// Returns whether it still shines.
+    pub fn update(&mut self, dt: f32) -> bool {
+        self.intensity -= dt.clamp(0.0, 0.1) * self.decay;
+        self.life -= dt;
+        self.life > 0.0 && self.intensity > 0.0
+    }
+
+    /// The light as it shines now.
+    pub fn current(&self) -> Light {
+        Light { origin: self.light.origin, radius: self.light.radius * self.intensity, color: self.light.color * self.intensity }
+    }
+}
+
+/// What an effect left besides its particles.
+#[derive(Debug, Default)]
+pub struct Spawned {
+    pub decals: Vec<DecalRequest>,
+    pub flashes: Vec<Flash>,
+}
+
+/// A wall hit by a particle's move: `fraction` of the move done, the end
+/// point, the wall's normal and whether the move started inside a wall.
+pub type ParticleTrace<'a> = dyn Fn(Vec3, Vec3) -> (f32, Vec3, Vec3, bool) + 'a;
+
 #[derive(Debug, Clone, Copy)]
 struct Particle {
     origin: Vec3,
@@ -269,6 +349,8 @@ struct Particle {
     angle: f32,
     spin: f32,
     stretch: f32,
+    bounce: f32,
+    liquid_friction: f32,
     tile: usize,
     orientation: Orientation,
     blend: Blend,
@@ -297,20 +379,33 @@ impl Particles {
     }
 
     /// `pointparticles(effect, origin, velocity, 1)`. Returns the marks its
-    /// decal blocks ask for.
-    pub fn effect(&mut self, name: &str, origin: Vec3, velocity: Vec3, underwater: bool) -> Vec<DecalRequest> {
+    /// decal blocks ask for and its light flashes.
+    pub fn effect(&mut self, name: &str, origin: Vec3, velocity: Vec3, underwater: bool) -> Spawned {
         self.spawn_effect(name, origin, origin, velocity, underwater, false)
     }
 
     /// `trailparticles(entity, effect, from, to)`, for an entity moving at
-    /// `velocity`.
+    /// `velocity`. Its lights are [`Particles::glows`], asked each frame.
     pub fn trail(&mut self, name: &str, from: Vec3, to: Vec3, velocity: Vec3, underwater: bool) {
         self.spawn_effect(name, from, to, velocity, underwater, true);
     }
 
-    fn spawn_effect(&mut self, name: &str, from: Vec3, to: Vec3, velocity: Vec3, underwater: bool, trail: bool) -> Vec<DecalRequest> {
-        let mut decals = Vec::new();
-        let Some(indices) = self.info.by_name.get(name).cloned() else { return decals };
+    /// The lights of `name` that follow an entity at `at`: those with a
+    /// `lightradius` but no fading (`lighttime 0` or no `lightradiusfade`).
+    pub fn glows(&self, name: &str, at: Vec3, underwater: bool) -> Vec<Light> {
+        let Some(indices) = self.info.by_name.get(name) else { return Vec::new() };
+        indices
+            .iter()
+            .map(|&i| &self.info.blocks[i])
+            .filter(|b| !((b.underwater && !underwater) || (b.not_underwater && underwater)))
+            .filter(|b| b.light_radius > 0.0 && !(b.light_time > 0.0 && b.light_fade > 0.0))
+            .map(|b| Light { origin: at, radius: b.light_radius, color: b.light_color })
+            .collect()
+    }
+
+    fn spawn_effect(&mut self, name: &str, from: Vec3, to: Vec3, velocity: Vec3, underwater: bool, trail: bool) -> Spawned {
+        let mut spawned = Spawned::default();
+        let Some(indices) = self.info.by_name.get(name).cloned() else { return spawned };
         let center = (from + to) * 0.5;
         let trail_len = (to - from).length();
         let trail_dir = (to - from).normalize_or_zero();
@@ -319,6 +414,16 @@ impl Particles {
             if (b.underwater && !underwater) || (b.not_underwater && underwater) {
                 continue;
             }
+            // `CL_AllocLightFlash`, at the end of a trail or the centre.
+            if b.light_radius > 0.0 && b.light_time > 0.0 && b.light_fade > 0.0 {
+                let origin = if trail { to } else { center };
+                spawned.flashes.push(Flash {
+                    light: Light { origin, radius: b.light_radius, color: b.light_color },
+                    decay: b.light_fade / b.light_radius,
+                    intensity: 1.0,
+                    life: b.light_time,
+                });
+            }
             match b.kind {
                 Kind::Unsupported => continue,
                 Kind::Decal => {
@@ -326,7 +431,7 @@ impl Particles {
                     let size = self.random_range(b.size.0, b.size.1);
                     let color = lerp_color(b.colors.0, b.colors.1, self.random());
                     let alpha = self.random_range(b.alpha.0, b.alpha.1) / 255.0;
-                    decals.push(DecalRequest { origin: center, reach: b.origin_jitter.x, size, color: color * alpha, tile });
+                    spawned.decals.push(DecalRequest { origin: center, reach: b.origin_jitter.x, size, color: color * alpha, tile });
                     continue;
                 }
                 Kind::Particles(..) => {}
@@ -352,7 +457,7 @@ impl Particles {
                 pos += trail_dir * step;
             }
         }
-        decals
+        spawned
     }
 
     fn pick_tile(&mut self, tiles: (usize, usize)) -> usize {
@@ -378,14 +483,18 @@ impl Particles {
             angle: self.random_range(b.rotate.0, b.rotate.1),
             spin: self.random_range(b.rotate.2, b.rotate.3),
             stretch: b.stretch,
+            bounce: b.bounce,
+            liquid_friction: b.liquid_friction,
             tile,
             orientation,
             blend,
         })
     }
 
-    /// Advance by `dt` seconds and remove the dead particles.
-    pub fn update(&mut self, dt: f32) {
+    /// Advance by `dt` seconds and remove the dead particles. `trace`
+    /// finds walls for bouncing particles, `in_liquid` says whether a point
+    /// is in water, slime or lava.
+    pub fn update(&mut self, dt: f32, trace: &ParticleTrace<'_>, in_liquid: &dyn Fn(Vec3) -> bool) {
         self.list.retain_mut(|p| {
             p.size += p.size_increase * dt;
             p.alpha -= p.alpha_fade * dt;
@@ -395,10 +504,32 @@ impl Particles {
             }
             p.angle += p.spin * dt;
             p.velocity.z -= p.gravity * GRAVITY * dt;
-            if p.air_friction > 0.0 {
+            if p.liquid_friction > 0.0 && in_liquid(p.origin) {
+                p.velocity *= 1.0 - (p.liquid_friction * dt).min(1.0);
+            } else if p.air_friction > 0.0 {
                 p.velocity *= 1.0 - (p.air_friction * dt).min(1.0);
             }
+            let old = p.origin;
             p.origin += p.velocity * dt;
+            if p.bounce != 0.0 && p.velocity != Vec3::ZERO {
+                let (fraction, end, normal, start_solid) = trace(old, p.origin);
+                if start_solid {
+                    return false;
+                }
+                p.origin = end;
+                if fraction < 1.0 {
+                    if p.bounce < 0.0 {
+                        return false;
+                    }
+                    p.velocity += normal * (p.velocity.dot(normal) * -p.bounce);
+                }
+            }
+            if p.velocity.length_squared() < 0.03 {
+                if p.orientation == Orientation::Spark {
+                    return false;
+                }
+                p.velocity = Vec3::ZERO;
+            }
             true
         });
     }
@@ -547,6 +678,8 @@ size 24 24
 alpha 256 256 0
 originjitter 14 14 14
 lightradius 200
+lightradiusfade 500
+lightcolor 8 0.4 0.4
 // flare effect
 effect laser_impact
 countabsolute 1
@@ -598,6 +731,9 @@ effect TR_TEST
 underwater
 type bubble
 trailspacing 16
+lightradius 150
+lighttime 0
+lightcolor 6 3 1
 ";
 
     fn particles() -> Particles {
@@ -623,10 +759,32 @@ trailspacing 16
             angle: 0.0,
             spin: 0.0,
             stretch: 1.0,
+            bounce: 0.0,
+            liquid_friction: 0.0,
             tile: 63,
             orientation,
             blend: Blend::Add,
         }
+    }
+
+    fn open(_: Vec3, e: Vec3) -> (f32, Vec3, Vec3, bool) {
+        (1.0, e, Vec3::ZERO, false)
+    }
+
+    fn dry(_: Vec3) -> bool {
+        false
+    }
+
+    /// A floor at z = 0.
+    fn floor(s: Vec3, e: Vec3) -> (f32, Vec3, Vec3, bool) {
+        if s.z < 0.0 {
+            return (0.0, s, Vec3::Z, true);
+        }
+        if e.z >= 0.0 {
+            return (1.0, e, Vec3::ZERO, false);
+        }
+        let f = s.z / (s.z - e.z);
+        (f, s + (e - s) * f, Vec3::Z, false)
     }
 
     #[test]
@@ -650,7 +808,8 @@ trailspacing 16
     #[test]
     fn a_laser_impact_spawns_the_flare_sparks_smoke_and_a_mark() {
         let mut p = particles();
-        let marks = p.effect("laser_impact", Vec3::new(94.0, 0.0, 0.0), -Vec3::X * 1000.0, false);
+        let spawned = p.effect("laser_impact", Vec3::new(94.0, 0.0, 0.0), -Vec3::X * 1000.0, false);
+        let marks = spawned.decals;
         assert_eq!(p.len(), 1 + 128 + 4);
         assert_eq!(marks.len(), 1);
         assert_eq!((marks[0].reach, marks[0].size, marks[0].tile), (14.0, 24.0, 47));
@@ -706,13 +865,13 @@ trailspacing 16
         // Flare and sparks fade at 1024 per second from 256: gone after a
         // quarter second. Smoke fades at 256 from 128 to 256: up to 1 s.
         for _ in 0..24 {
-            p.update(0.01);
+            p.update(0.01, &open, &dry);
         }
         assert_eq!(p.len(), 1 + 128 + 4);
-        p.update(0.02);
+        p.update(0.02, &open, &dry);
         assert_eq!(p.len(), 4);
         for _ in 0..80 {
-            p.update(0.01);
+            p.update(0.01, &open, &dry);
         }
         assert_eq!(p.len(), 0);
     }
@@ -724,7 +883,7 @@ trailspacing 16
         p.list.push(Particle { gravity: 1.0, spin: 50.0, ..particle(Orientation::Billboard, Vec3::ZERO) });
         p.list.push(Particle { life: 0.05, ..particle(Orientation::Billboard, Vec3::ZERO) });
         p.list.push(Particle { size_increase: -100.0, ..particle(Orientation::Billboard, Vec3::ZERO) });
-        p.update(0.1);
+        p.update(0.1, &open, &dry);
         assert_eq!(p.len(), 2);
         assert!((p.list[0].velocity.x - 40.0).abs() < 1e-3);
         assert!((p.list[0].origin.x - 4.0).abs() < 1e-3);
@@ -778,6 +937,63 @@ trailspacing 16
     }
 
     #[test]
+    fn a_laser_impact_flashes_and_fades_in_four_tenths_of_a_second() {
+        let mut p = particles();
+        let spawned = p.effect("laser_impact", Vec3::X, Vec3::ZERO, false);
+        let mut flash = spawned.flashes[0];
+        assert_eq!(flash.light, Light { origin: Vec3::X, radius: 200.0, color: Vec3::new(8.0, 0.4, 0.4) });
+        // 500 / 200: intensity 2.5 lost per second.
+        assert!(flash.update(0.1));
+        let now = flash.current();
+        assert!((now.radius - 150.0).abs() < 1e-3 && (now.color.x - 6.0).abs() < 1e-3);
+        for _ in 0..2 {
+            assert!(flash.update(0.1));
+        }
+        assert!(!flash.update(0.1));
+        // A trail light follows its entity, under water only when asked.
+        assert_eq!(p.glows("TR_TEST", Vec3::Y, true).len(), 1);
+        assert!(p.glows("TR_TEST", Vec3::Y, false).is_empty());
+        assert!(p.glows("laser_impact", Vec3::Y, false).is_empty());
+    }
+
+    #[test]
+    fn bouncing_particles_stop_at_walls() {
+        let mut p = particles();
+        let falling = Particle { gravity: 1.0, bounce: 1.5, ..particle(Orientation::Billboard, Vec3::new(10.0, 0.0, -100.0)) };
+        p.list.push(Particle { origin: Vec3::Z * 0.5, ..falling });
+        // Inside the floor already: gone.
+        p.list.push(Particle { origin: -Vec3::Z, ..falling });
+        // Bounce -1 dies on contact.
+        p.list.push(Particle { origin: Vec3::Z * 0.5, bounce: -1.0, ..falling });
+        // Without a bounce it goes through.
+        p.list.push(Particle { origin: Vec3::Z * 0.5, bounce: 0.0, ..falling });
+        p.update(0.01, &floor, &dry);
+        assert_eq!(p.len(), 2);
+        // On the floor, thrown back up at half its speed (1.5 - 1).
+        let b = p.list[0];
+        assert!(b.origin.z.abs() < 1e-4, "{:?}", b.origin);
+        assert!((b.velocity.z - 54.0).abs() < 0.1, "{:?}", b.velocity);
+        assert_eq!(b.velocity.x, 10.0);
+        assert!(p.list[1].origin.z < 0.0);
+    }
+
+    #[test]
+    fn liquid_friction_replaces_air_friction_in_water() {
+        let mut p = particles();
+        p.list.push(Particle { air_friction: 1.0, liquid_friction: 5.0, ..particle(Orientation::Billboard, Vec3::X * 100.0) });
+        p.update(0.1, &open, &|_| true);
+        assert!((p.list[0].velocity.x - 50.0).abs() < 1e-3);
+        p.update(0.1, &open, &dry);
+        assert!((p.list[0].velocity.x - 45.0).abs() < 1e-3);
+        // Almost still: stopped, and a spark dies.
+        p.list[0].velocity = Vec3::X * 0.1;
+        p.list.push(particle(Orientation::Spark, Vec3::X * 0.1));
+        p.update(0.01, &open, &dry);
+        assert_eq!(p.len(), 1);
+        assert_eq!(p.list[0].velocity, Vec3::ZERO);
+    }
+
+    #[test]
     fn the_font_layout_file_overrides_the_grid() {
         let tiles = font_tiles(Some("0 0.001953125 0.001953125 0.123046875 0.123046875\n// 60 1 1 1 1\n"));
         assert_eq!(tiles[0], [0.001953125, 0.001953125, 0.123046875, 0.123046875]);
@@ -800,8 +1016,14 @@ trailspacing 16
             assert!(info.has(name), "{name}");
         }
         let mut p = Particles::new(info, font_tiles(None));
-        let marks = p.effect("rocket_explode", Vec3::ZERO, Vec3::ZERO, false);
-        assert_eq!(marks.len(), 1);
+        let spawned = p.effect("rocket_explode", Vec3::ZERO, Vec3::ZERO, false);
+        assert_eq!(spawned.decals.len(), 1);
+        // `lightradius 400`, `lightradiusfade 750`, `lightcolor 8 4 1`.
+        assert_eq!(spawned.flashes.len(), 1);
+        assert_eq!(spawned.flashes[0].light.radius, 400.0);
+        // `TR_ROCKET`: a light of 150 units following the rocket.
+        let glows = p.glows("TR_ROCKET", Vec3::X, false);
+        assert_eq!(glows, vec![Light { origin: Vec3::X, radius: 150.0, color: Vec3::new(6.0, 3.0, 1.0) }]);
         assert!(p.len() > 32 + 14 + 32, "{}", p.len());
     }
 }

@@ -60,7 +60,7 @@ use glam::{Mat4, Vec3};
 use std::collections::HashMap;
 
 use rexuiz_assets::bsp::CONTENTS_SOLID;
-use rexuiz_assets::collision::{CONTENTS_BODY, CONTENTS_PLAYERCLIP, CONTENTS_SLIME, CONTENTS_WATER};
+use rexuiz_assets::collision::{CONTENTS_BODY, CONTENTS_LIQUID, CONTENTS_PLAYERCLIP, CONTENTS_SLIME, CONTENTS_WATER};
 use rexuiz_assets::colormap::{team_colormap, Colormap, DEFAULT_COLORMAP, TEAM_BLUE, TEAM_PINK, TEAM_RED, TEAM_YELLOW};
 use rexuiz_assets::{attach, load_animated_model, load_model, AnimatedModel, Map, ModelPart, ShaderLibrary, Vfs};
 use winit::application::ApplicationHandler;
@@ -255,7 +255,36 @@ struct Figure {
     body: Player,
     /// Where it stands at the start and comes back after dying.
     home: Vec3,
+    /// Not drawn nor hit: a corpse slot not in use, or gibbed.
+    hidden: bool,
+    /// For a standing player, the figure that plays its corpse after it
+    /// respawns (`player_body_detach`); `None` for corpses and yourself.
+    corpse: Option<usize>,
+    /// A detached corpse: falls with `MOVETYPE_TOSS`, never respawns.
+    is_corpse: bool,
 }
+
+impl Figure {
+    /// `player_damage`'s death: die1 or die2 at random, and the corpse's
+    /// box drops to 5 units.
+    fn start_dying(&mut self, clock: f32, coin: bool) {
+        self.scene = if coin { anim::DIE1 } else { anim::DIE2 };
+        self.started = clock;
+        self.posed = None;
+        self.box_changed = true;
+    }
+
+    /// Instances to hide while [`Figure::hidden`].
+    fn instances(&self) -> impl Iterator<Item = usize> {
+        std::iter::once(self.instance).chain(self.weapon_instance)
+    }
+}
+
+/// The top of a dead player's box (`player_damage` sets its `maxs_z` to 5).
+const CORPSE_MAXS: Vec3 = Vec3::new(player::STAND_MAXS.x, player::STAND_MAXS.y, 5.0);
+
+/// Where unused solid boxes go, out of every map.
+const BOX_AWAY: [f32; 3] = [1e6; 3];
 
 /// Progress of a `--benchmark` run.
 struct Benchmark {
@@ -288,6 +317,8 @@ struct App {
     particles: Option<(particles::Particles, [usize; 2])>,
     /// Scorch marks and the model copy that draws them.
     decals: Option<(decals::Decals, usize)>,
+    /// Light flashes of explosions and impacts.
+    flashes: Vec<particles::Flash>,
     culling: bool,
     /// Whether the last uploaded face set was culled; skips re-uploading
     /// everything each frame while culling is off.
@@ -420,19 +451,31 @@ impl App {
     /// `g_respawn_delay` after a death, back to their idle animation.
     fn update_figures(&mut self, dt: f32) {
         let clock = self.started.elapsed().as_secs_f32();
-        for (i, f) in self.figures.iter_mut().enumerate() {
+        for i in 0..self.figures.len() {
             if Some(i) == self.own_figure {
                 continue;
             }
+            let f = &mut self.figures[i];
             let h = &mut self.figure_health[i];
-            // Move with the player physics, its own box lifted out of the
-            // world meanwhile so that it does not block itself. A player
-            // standing still on the ground is left as it is (gravity keeps
-            // a small downward speed there, as in the engine).
-            let still = f.body.on_ground && f.body.velocity.truncate() == glam::Vec2::ZERO;
-            if !still {
+            if f.hidden {
+                // A gibbed player still comes back; a corpse slot waits.
+                if f.is_corpse || !h.respawn_due(&self.health_params) {
+                    continue;
+                }
+            }
+            // Move with the player physics (a corpse: `MOVETYPE_TOSS`), its
+            // own box lifted out of the world meanwhile so that it does not
+            // block itself. A body resting on the ground is left as it is
+            // (gravity keeps a small downward speed there, as in the
+            // engine).
+            let still = if f.is_corpse {
+                f.body.on_ground && f.body.velocity.z < 1.0 / 32.0
+            } else {
+                f.body.on_ground && f.body.velocity.truncate() == glam::Vec2::ZERO
+            };
+            if !still && !f.hidden {
                 if let Some(solid) = f.solid {
-                    self.map.collision.set_box(solid, [1e6; 3], [1e6 + 1.0; 3]);
+                    self.map.collision.set_box(solid, BOX_AWAY, [1e6 + 1.0; 3]);
                 }
                 let collision = &self.map.collision;
                 let movers = &self.movers;
@@ -442,13 +485,17 @@ impl App {
                 let input = player::Input { yaw: f.yaw.to_radians(), ..Default::default() };
                 let steps = (dt / MAX_STEP).ceil().max(1.0);
                 for _ in 0..steps as u32 {
-                    f.body.frame(&input, dt / steps, &self.physics, &env);
+                    if f.is_corpse {
+                        f.body.toss(dt / steps, self.physics.gravity, player::STAND_MINS, CORPSE_MAXS, &env);
+                    } else {
+                        f.body.frame(&input, dt / steps, &self.physics, &env);
+                    }
                 }
                 if f.body.origin != f.origin {
                     f.origin = f.body.origin;
                     f.posed = None;
                     let bounds = figure_bounds(&self.map, f.origin);
-                    for i in std::iter::once(f.instance).chain(f.weapon_instance) {
+                    for i in f.instances() {
                         if let Some(b) = self.instance_bounds.get_mut(i) {
                             *b = bounds;
                         }
@@ -456,28 +503,95 @@ impl App {
                 }
                 f.box_changed = true;
             }
+            let was_dead = h.is_dead();
+            h.frame(dt, &f.body, &self.health_params);
+            if h.is_dead() && !was_dead {
+                // Killed by a fall, lava or slime.
+                println!("player at spawn point {i} died ({:?})", h.death.map(|d| d.1));
+                f.start_dying(clock, coin(&mut self.rng));
+            }
+            // Gibbed by a shot or a fall (`player_body_remove`).
+            let mut vanish = h.gibbed && !f.hidden;
+            if f.is_corpse && h.fade_due(&self.health_params) {
+                // `player_corpse_think`: dissolves.
+                vanish = true;
+                if let Some((particles, _)) = &mut self.particles {
+                    let centre = f.origin + (player::STAND_MINS + CORPSE_MAXS) * 0.5;
+                    particles.effect("morphed_damage_dissolve", centre, Vec3::ZERO, false);
+                }
+            }
+            if vanish {
+                f.hidden = true;
+                f.box_changed = false;
+                if let Some(solid) = f.solid {
+                    self.map.collision.set_box(solid, BOX_AWAY, [1e6 + 1.0; 3]);
+                }
+                continue;
+            }
             // `player_damage` lowers a corpse's box top to 5 units; a
             // respawn restores the standing box.
             if let (true, Some(solid)) = (std::mem::take(&mut f.box_changed), f.solid) {
                 let (mins, maxs) = figure_box(f.origin, h.is_dead());
                 self.map.collision.set_box(solid, mins.into(), maxs.into());
             }
-            h.frame(dt, &f.body, &self.health_params);
-            if h.respawn_due(&self.health_params) {
-                // Back where it started, at rest.
+            if !f.is_corpse && h.respawn_due(&self.health_params) {
+                // `player_respawn`: the body stays behind as a corpse,
+                // unless it was gibbed, and the player comes back where it
+                // started, at rest.
+                if let Some(c) = f.corpse.filter(|_| !h.gibbed) {
+                    let (body, origin, yaw, scene, started) = (f.body, f.origin, f.yaw, f.scene, f.started);
+                    let health = h.clone();
+                    let corpse = &mut self.figures[c];
+                    corpse.body = body;
+                    corpse.origin = origin;
+                    corpse.yaw = yaw;
+                    corpse.scene = scene;
+                    corpse.started = started;
+                    corpse.posed = None;
+                    corpse.hidden = false;
+                    corpse.box_changed = true;
+                    let bounds = figure_bounds(&self.map, origin);
+                    for i in corpse.instances() {
+                        if let Some(b) = self.instance_bounds.get_mut(i) {
+                            *b = bounds;
+                        }
+                    }
+                    self.figure_health[c] = health;
+                }
+                let f = &mut self.figures[i];
                 f.body = Player::new(f.home);
                 f.origin = f.home;
-                *h = Health::spawn(&self.health_params);
+                self.figure_health[i] = Health::spawn(&self.health_params);
                 f.scene = anim::IDLE;
                 f.started = clock;
                 f.posed = None;
                 f.box_changed = true;
+                f.hidden = false;
+                let bounds = figure_bounds(&self.map, f.origin);
+                for i in f.instances() {
+                    if let Some(b) = self.instance_bounds.get_mut(i) {
+                        *b = bounds;
+                    }
+                }
             } else if !h.is_dead() && matches!(f.scene, anim::PAIN1 | anim::PAIN2) && clock > f.pain_until {
                 f.scene = anim::IDLE;
                 f.started = clock;
                 f.posed = None;
             }
         }
+    }
+
+    /// The light flashes, then the lights of the rockets in flight
+    /// (`TR_ROCKET`'s light, set again each frame).
+    fn dynamic_lights(&self) -> Vec<render::DynamicLight> {
+        let mut lights: Vec<particles::Light> = self.flashes.iter().map(particles::Flash::current).collect();
+        if let Some((particles, _)) = &self.particles {
+            let underwater = |p: Vec3| self.map.collision.point_contents(p.into()) & (CONTENTS_WATER | CONTENTS_SLIME) != 0;
+            for f in self.arsenal.projectiles().filter(|f| f.kind == weapons::ImpactKind::Rocket) {
+                lights.extend(particles.glows("TR_ROCKET", f.origin, underwater(f.origin)));
+            }
+        }
+        lights.into_iter().map(|l| render::DynamicLight { origin: l.origin, radius: l.radius, color: l.color }).collect()
     }
 
     fn update(&mut self, dt: f32) {
@@ -559,12 +673,11 @@ impl App {
                     .figures
                     .iter()
                     .enumerate()
-                    .filter(|(i, _)| Some(*i) != self.own_figure && !self.figure_health[*i].is_dead())
-                    .map(|(i, f)| weapons::Body {
-                        target: weapons::Target::Figure(i),
-                        mins: f.origin + player::STAND_MINS,
-                        maxs: f.origin + player::STAND_MAXS,
-                        center: f.origin + (player::STAND_MINS + player::STAND_MAXS) * 0.5,
+                    .filter(|(i, f)| Some(*i) != self.own_figure && !f.hidden)
+                    .map(|(i, f)| {
+                        // Corpses can be shot too (`player_corpse_damage`).
+                        let (mins, maxs) = figure_box(f.origin, self.figure_health[i].is_dead());
+                        weapons::Body { target: weapons::Target::Figure(i), mins, maxs, center: (mins + maxs) * 0.5 }
                     })
                     .collect();
                 if !dead {
@@ -605,12 +718,13 @@ impl App {
                     let origin = impact.at + backoff * offset;
                     let velocity = if moving { backoff * 1000.0 } else { Vec3::ZERO };
                     if let Some((particles, _)) = &mut self.particles {
-                        let marks = particles.effect(effect, origin, velocity, underwater(origin));
+                        let spawned = particles.effect(effect, origin, velocity, underwater(origin));
                         if let Some((decals, _)) = &mut self.decals {
-                            for mark in marks {
+                            for mark in spawned.decals {
                                 decals.add(mark, &static_surface);
                             }
                         }
+                        self.flashes.extend(spawned.flashes);
                     }
                 }
                 if let Some((particles, _)) = &mut self.particles {
@@ -618,13 +732,21 @@ impl App {
                     for t in self.arsenal.take_trails() {
                         particles.trail("TR_ROCKET", t.from, t.to, t.velocity, underwater(t.to));
                     }
-                    particles.update(step);
+                    // Bouncing particles stop at brushes and movers, not
+                    // at players (`MOVE_NOMONSTERS`).
+                    let particle_trace = |s: Vec3, e: Vec3| {
+                        let t = movers.trace_mask(collision, s, e, Vec3::ZERO, Vec3::ZERO, CONTENTS_SOLID);
+                        (t.fraction, Vec3::from(t.end), Vec3::from(t.normal), t.start_solid)
+                    };
+                    let in_liquid = |p: Vec3| collision.point_contents(p.into()) & CONTENTS_LIQUID != 0;
+                    particles.update(step, &particle_trace, &in_liquid);
                 } else {
                     self.arsenal.take_trails();
                 }
                 if let Some((decals, _)) = &mut self.decals {
                     decals.update(step);
                 }
+                self.flashes.retain_mut(|f| f.update(step));
                 let clock = self.started.elapsed().as_secs_f32();
                 for hit in hits {
                     match hit.target {
@@ -639,22 +761,26 @@ impl App {
                         weapons::Target::Figure(i) => {
                             let h = &mut self.figure_health[i];
                             let was_dead = h.is_dead();
-                            h.damage(hit.damage, health::Cause::Shot, &self.health_params);
+                            if was_dead {
+                                // A gibbed corpse vanishes at the next
+                                // figure update.
+                                if h.corpse_damage(hit.damage, &self.health_params) {
+                                    println!("corpse at spawn point {i} gibbed");
+                                }
+                            } else {
+                                h.damage(hit.damage, health::Cause::Shot, &self.health_params);
+                            }
                             let coin = coin(&mut self.rng);
                             let f = &mut self.figures[i];
-                            // Pushed like you (`damageforcescale 2`).
+                            // Pushed like you (`damageforcescale 2`,
+                            // copied to corpses).
                             f.body.velocity += hit.force * self.weapon_params.force_scale;
                             if hit.force.z > 0.0 {
                                 f.body.on_ground = false;
                             }
                             if h.is_dead() && !was_dead {
-                                // `player_damage`: die1 or die2 at random,
-                                // and the corpse's box drops to 5 units.
                                 println!("player at spawn point {i} killed");
-                                f.scene = if coin { anim::DIE1 } else { anim::DIE2 };
-                                f.started = clock;
-                                f.posed = None;
-                                f.box_changed = true;
+                                f.start_dying(clock, coin);
                             } else if !h.is_dead() && clock > f.pain_until {
                                 // pain1 or pain2 for half a second, not
                                 // restarted before it ends.
@@ -793,6 +919,7 @@ impl ApplicationHandler for App {
                 } else {
                     self.update(dt);
                 }
+                let lights = self.dynamic_lights();
                 if let Some(renderer) = &mut self.renderer {
                     for (i, mover) in self.movers.movers.iter().enumerate() {
                         let placed = Some(mover.transform());
@@ -832,7 +959,7 @@ impl ApplicationHandler for App {
                                 instances[i] &= own_shown;
                             }
                         }
-                        for i in self.items.hidden() {
+                        for i in self.items.hidden().chain(self.figures.iter().filter(|f| f.hidden).flat_map(Figure::instances)) {
                             instances[i] = false;
                         }
                         place_shots(&self.shots, &self.arsenal, shots::View::looking(self.camera.forward()), renderer, &mut instances);
@@ -849,7 +976,7 @@ impl ApplicationHandler for App {
                                 instances[i] = own_shown;
                             }
                         }
-                        for i in self.items.hidden() {
+                        for i in self.items.hidden().chain(self.figures.iter().filter(|f| f.hidden).flat_map(Figure::instances)) {
                             instances[i] = false;
                         }
                         place_shots(&self.shots, &self.arsenal, shots::View::looking(self.camera.forward()), renderer, &mut instances);
@@ -860,7 +987,7 @@ impl ApplicationHandler for App {
                     }
                     self.culled_last_frame = Some(self.culling);
                     let time = self.started.elapsed().as_secs_f32();
-                    renderer.render(view_proj, self.camera.sky_view_proj(aspect), time, &self.settings);
+                    renderer.render(view_proj, self.camera.sky_view_proj(aspect), time, &self.settings, &lights);
                 }
                 let (start, frames) = &mut self.fps_window;
                 *frames += 1;
@@ -1109,8 +1236,12 @@ fn main() -> Result<()> {
             .map(|&(o, yaw, c)| (stand(o), yaw, c))
             .chain(std::iter::once((Vec3::ZERO, 0.0, DEFAULT_COLORMAP)))
             .collect();
+        // Then one corpse slot per standing player, in its colours.
+        let own = places.len() - 1;
+        let places: Vec<(Vec3, f32, u8)> = places.iter().chain(&places[..own]).copied().collect();
         for n in 0..places.len() {
             let (origin, yaw, _) = places[n];
+            let is_corpse = n > own;
             figures.push(Figure {
                 instance: 0,
                 weapon_instance: None,
@@ -1125,6 +1256,9 @@ fn main() -> Result<()> {
                 box_changed: false,
                 body: Player::new(origin),
                 home: origin,
+                hidden: is_corpse,
+                corpse: (n < own).then_some(own + 1 + n),
+                is_corpse,
             });
         }
         // One copy of the model per colour, as the colours are baked
@@ -1170,13 +1304,16 @@ fn main() -> Result<()> {
             }
             models.push(placed);
         }
-        own_figure = Some(figures.len() - 1);
+        own_figure = Some(own);
         // The standing players are solid, with the player box of
-        // `PL_MIN`/`PL_MAX`, like players in the game.
-        let own = figures.len() - 1;
-        for f in &mut figures[..own] {
-            let mins = f.origin + Vec3::from(player::STAND_MINS);
-            let maxs = f.origin + Vec3::from(player::STAND_MAXS);
+        // `PL_MIN`/`PL_MAX`, like players in the game; corpse slots are
+        // solid once in use.
+        for (_, f) in figures.iter_mut().enumerate().filter(|(n, _)| *n != own) {
+            let (mins, maxs) = if f.is_corpse {
+                (Vec3::from(BOX_AWAY), Vec3::from(BOX_AWAY) + Vec3::ONE)
+            } else {
+                (f.origin + player::STAND_MINS, f.origin + player::STAND_MAXS)
+            };
             f.solid = Some(map.collision.add_box(mins.into(), maxs.into(), CONTENTS_BODY));
         }
     }
@@ -1315,6 +1452,7 @@ fn main() -> Result<()> {
         shots,
         particles,
         decals,
+        flashes: Vec::new(),
         benchmark: benchmark.then(|| Benchmark { frame: 0, round_start: Instant::now(), rounds_left: 3 }),
         models,
         culling,
@@ -1374,7 +1512,7 @@ fn figure_bounds(map: &Map, origin: Vec3) -> InstanceBounds {
 
 /// The solid box of a standing player at `origin`, or of its corpse.
 fn figure_box(origin: Vec3, dead: bool) -> (Vec3, Vec3) {
-    let maxs = if dead { Vec3::new(player::STAND_MAXS.x, player::STAND_MAXS.y, 5.0) } else { player::STAND_MAXS };
+    let maxs = if dead { CORPSE_MAXS } else { player::STAND_MAXS };
     (origin + player::STAND_MINS, origin + maxs)
 }
 

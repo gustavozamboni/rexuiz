@@ -19,6 +19,20 @@ struct GpuVertex {
     color: [u8; 4],
     /// Turning point and speed (radians per second) of spinning models.
     pivot: [f32; 4],
+    /// For dynamic lights; zero when unknown, which lights fully.
+    normal: [f32; 3],
+}
+
+/// Dynamic lights drawn at once; more are left out.
+pub const MAX_LIGHTS: usize = 32;
+
+/// A dynamic light for [`Renderer::render`]: centre, radius in units and
+/// colour (1 is full, more is brighter).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DynamicLight {
+    pub origin: glam::Vec3,
+    pub radius: f32,
+    pub color: glam::Vec3,
 }
 
 /// Speed of spinning items: the engine sets their yaw to 100 degrees per
@@ -61,7 +75,10 @@ impl GpuMaterial {
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct CameraUniform {
     view_proj: [[f32; 4]; 4],
+    /// Overbright, lighting only, time, number of lights.
     params: [f32; 4],
+    /// Per light: centre and radius, then colour.
+    lights: [[f32; 8]; MAX_LIGHTS],
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -478,6 +495,7 @@ impl Renderer {
             lightmap_coord: v.lightmap_coord,
             color: if lit { [255, 255, 255, v.color[3]] } else { v.color },
             pivot: [0.0; 4],
+            normal: v.normal,
         };
         let mut vertices: Vec<GpuVertex> =
             map.world.vertices.iter().zip(&lightmapped).map(|(v, &lit)| gpu_vertex(v, lit)).collect();
@@ -560,7 +578,7 @@ impl Renderer {
             bind_group_layouts: &[Some(&camera_layout), Some(&material_layout), Some(&texture_layout)],
             immediate_size: 0,
         });
-        let vertex_attributes = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x2, 2 => Float32x2, 3 => Unorm8x4, 4 => Float32x4];
+        let vertex_attributes = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x2, 2 => Float32x2, 3 => Unorm8x4, 4 => Float32x4, 5 => Float32x3];
         let pipeline_biased = |entry: &str,
                                blend: Option<wgpu::BlendState>,
                                depth_write: bool,
@@ -650,6 +668,7 @@ impl Renderer {
                         lightmap_coord: [0.0; 2],
                         color: [255; 4],
                         pivot: [0.0; 4],
+                        normal: [0.0; 3],
                     });
                 }
                 sky_indices.extend([base, base + 1, base + 2, base, base + 2, base + 3]);
@@ -810,6 +829,7 @@ impl Renderer {
                     lightmap_coord: v.lightmap_coord,
                     color: v.color,
                     pivot: [0.0; 4],
+                    normal: v.normal,
                 })
                 .collect();
             let offset = u64::from(first) * std::mem::size_of::<GpuVertex>() as u64;
@@ -824,7 +844,11 @@ impl Renderer {
         }
         let moved: Vec<GpuVertex> = base
             .iter()
-            .map(|v| GpuVertex { position: (origin + rotation * glam::Vec3::from(v.position)).into(), ..*v })
+            .map(|v| GpuVertex {
+                position: (origin + rotation * glam::Vec3::from(v.position)).into(),
+                normal: (rotation * glam::Vec3::from(v.normal)).into(),
+                ..*v
+            })
             .collect();
         let offset = u64::from(*first) * std::mem::size_of::<GpuVertex>() as u64;
         self.queue.write_buffer(&self.vertex_buffer, offset, bytemuck::cast_slice(&moved));
@@ -850,7 +874,8 @@ impl Renderer {
 
     /// Draw a frame. `sky_view_proj` is the same camera without translation.
     /// `time` is in seconds and drives shader and model animation.
-    pub fn render(&mut self, view_proj: glam::Mat4, sky_view_proj: glam::Mat4, time: f32, settings: &Settings) {
+    /// `lights` beyond [`MAX_LIGHTS`] are left out.
+    pub fn render(&mut self, view_proj: glam::Mat4, sky_view_proj: glam::Mat4, time: f32, settings: &Settings, lights: &[DynamicLight]) {
         let frame = match self.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(frame) | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => frame,
             wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
@@ -860,9 +885,15 @@ impl Renderer {
             }
             _ => return,
         };
+        let mut packed = [[0.0; 8]; MAX_LIGHTS];
+        let count = lights.len().min(MAX_LIGHTS);
+        for (slot, l) in packed.iter_mut().zip(lights) {
+            *slot = [l.origin.x, l.origin.y, l.origin.z, l.radius, l.color.x, l.color.y, l.color.z, 0.0];
+        }
         let uniform = CameraUniform {
             view_proj: view_proj.to_cols_array_2d(),
-            params: [settings.overbright, f32::from(u8::from(settings.lighting_only)), time, 0.0],
+            params: [settings.overbright, f32::from(u8::from(settings.lighting_only)), time, count as f32],
+            lights: packed,
         };
         self.queue.write_buffer(&self.camera_buffer, 0, bytemuck::bytes_of(&uniform));
         for material in &self.materials {
@@ -891,7 +922,11 @@ impl Renderer {
                 ..Default::default()
             });
             if let Some(sky) = &self.sky {
-                let uniform = CameraUniform { view_proj: sky_view_proj.to_cols_array_2d(), params: [1.0, 0.0, 0.0, 0.0] };
+                let uniform = CameraUniform {
+                    view_proj: sky_view_proj.to_cols_array_2d(),
+                    params: [1.0, 0.0, 0.0, 0.0],
+                    lights: [[0.0; 8]; MAX_LIGHTS],
+                };
                 self.queue.write_buffer(&sky.camera_buffer, 0, bytemuck::bytes_of(&uniform));
                 pass.set_pipeline(&sky.pipeline);
                 pass.set_bind_group(0, &sky.camera_group, &[]);

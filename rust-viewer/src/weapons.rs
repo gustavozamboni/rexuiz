@@ -35,7 +35,12 @@
 //!   crosshair at up to 90°/s after 0.15 s (`guiderate`, `guidedelay`,
 //!   `guidegoal 512`). The secondary detonates the rockets in flight once
 //!   they are 0.2 s old (`detonatedelay`), as long as the last one fired is
-//!   still flying.
+//!   still flying. Rockets have 40 health (`g_balance_rocketlauncher_health`):
+//!   explosions damage them like players, push them 4 times as hard
+//!   (`damageforcescale 4`), and one left at 0 health explodes at its next
+//!   step (`damage_prepare_explosion`). Your shots do not touch your own
+//!   rockets directly (`g_projectile_use_clipgroup 1`), only their
+//!   explosions do.
 //!
 //! Not ported: the other weapons (they can be carried and selected but
 //! do not fire), `g_shootfromeye` and `g_shootfromcenter` (modes only),
@@ -92,6 +97,9 @@ pub struct Rockets {
     pub guide_rate_delay: f32,
     pub guide_goal: f32,
     pub guide_delay: f32,
+    /// `g_balance_rocketlauncher_health` and `_damageforcescale`.
+    pub health: f32,
+    pub damage_force_scale: f32,
 }
 
 /// An explosion: damage at the centre and at the edge of `radius`.
@@ -160,6 +168,8 @@ impl Default for Params {
                 guide_rate_delay: 0.01,
                 guide_goal: 512.0,
                 guide_delay: 0.15,
+                health: 40.0,
+                damage_force_scale: 4.0,
             },
         }
     }
@@ -286,6 +296,10 @@ struct Projectile {
     detonate_from: f32,
     /// Rockets: asked to detonate (`rl_detonate_later`).
     detonate: bool,
+    /// Rockets: health left, and when it ran out (it explodes at a later
+    /// step).
+    health: f32,
+    shot_down_at: Option<f32>,
 }
 
 /// A rocket or laser shot in flight, for drawing.
@@ -540,6 +554,8 @@ impl Arsenal {
                         guide_from: 0.0,
                         detonate_from: 0.0,
                         detonate: false,
+                        health: 0.0,
+                        shot_down_at: None,
                     });
                 } else if secondary && self.switching.is_none() && self.time >= self.ready_at {
                     let previous = self.previous.clone();
@@ -583,6 +599,8 @@ impl Arsenal {
                         guide_from: self.time + r.guide_delay,
                         detonate_from: self.time + r.detonate_delay,
                         detonate: false,
+                        health: r.health,
+                        shot_down_at: None,
                     });
                 }
             }
@@ -654,6 +672,9 @@ impl Arsenal {
                 }
                 explode_at = Some((pr.origin, None));
             }
+            if pr.shot_down_at.is_some_and(|at| time > at) {
+                explode_at = Some((pr.origin, None));
+            }
             if pr.kind == ImpactKind::Rocket && explode_at.is_none() {
                 // Speed up towards the cruise speed.
                 let dir = pr.velocity.normalize_or_zero();
@@ -701,12 +722,26 @@ impl Arsenal {
                 self.projectiles.swap_remove(i);
                 self.impacts.push(Impact { at, backoff, kind });
                 hits.extend(radius_damage(at, &splash, bodies, direct));
+                // The other rockets around take the blast too.
+                for other in self.projectiles.iter_mut().filter(|o| o.kind == ImpactKind::Rocket && o.shot_down_at.is_none()) {
+                    let rocket = Body { target: Target::Player, mins: other.origin - ROCKET_SIZE, maxs: other.origin + ROCKET_SIZE, center: other.origin };
+                    for hit in radius_damage(at, &splash, &[rocket], None) {
+                        other.velocity += hit.force * r.damage_force_scale;
+                        other.health -= hit.damage;
+                        if other.health <= 0.0 {
+                            other.shot_down_at = Some(time);
+                        }
+                    }
+                }
                 continue;
             }
             i += 1;
         }
     }
 }
+
+/// Half the size of a rocket's box (`sv_projectile_rocket_size "3 -3 3"`).
+const ROCKET_SIZE: Vec3 = Vec3::splat(3.0);
 
 /// `weapon_rocketlauncher_rocket_steerto`: turn `this` towards `goal` by at
 /// most `max_degrees`, in steps of at most 45°.
@@ -946,6 +981,36 @@ mod tests {
     }
 
     #[test]
+    fn an_explosion_sets_off_the_rockets_around_it() {
+        let mut a = Arsenal::new("rocketlauncher", &Params::default());
+        let mut ammo = rockets(15.0);
+        // Two rockets, one second apart.
+        run_with(&mut a, 0.05, true, false, &mut ammo, aim_x(), &open, &[]);
+        run_with(&mut a, 1.0, false, false, &mut ammo, aim_x(), &open, &[]);
+        run_with(&mut a, 0.05, true, false, &mut ammo, aim_x(), &open, &[]);
+        assert_eq!(a.projectiles().count(), 2);
+        // Put the second one 100 units behind the first one, then detonate
+        // only the first.
+        let first = a.projectiles.iter().position(|p| !p.last).unwrap();
+        let ahead = a.projectiles[first].origin;
+        let second = 1 - first;
+        a.projectiles[second].origin = ahead - Vec3::X * 100.0;
+        a.projectiles[first].detonate = true;
+        a.projectiles[first].detonate_from = 0.0;
+        // The detonation needs the launcher held and the last rocket alive.
+        let step = |a: &mut Arsenal, ammo: &mut [f32; 5]| run_with(a, 0.008, false, false, ammo, aim_x(), &open, &[]);
+        step(&mut a, &mut ammo);
+        assert_eq!(a.take_impacts().len(), 1);
+        // 100 units away: (1 - 95/150) of 105 plus the rest of 40, more than
+        // its 40 health. Pushed back, it explodes at the next step.
+        let pushed = a.projectiles().next().unwrap();
+        assert!(pushed.velocity.x < 850.0, "{:?}", pushed.velocity);
+        step(&mut a, &mut ammo);
+        assert_eq!(a.take_impacts().len(), 1);
+        assert_eq!(a.projectiles().count(), 0);
+    }
+
+    #[test]
     fn steering_turns_by_at_most_the_given_angle() {
         let d = steer_to(Vec3::X, Vec3::Y, 30.0);
         assert!((d.angle_between(Vec3::X).to_degrees() - 30.0).abs() < 1e-3);
@@ -1034,7 +1099,7 @@ mod tests {
         };
         let p = Params { laser_shot_tag: Vec3::new(34.6, -8.3, -12.7), ..Params::default() };
         let mut a = Arsenal::new("laser", &p);
-        let mut shells = 0.0;
+        let shells = 0.0;
         let mut ammo = [shells; 5];
         a.think(0.008, true, false, Some(aim_x()), &mut ammo, &p, 800.0, &wall, &[]);
         let Flying { origin, velocity, start, .. } = a.projectiles().next().unwrap();
