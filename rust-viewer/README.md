@@ -102,6 +102,26 @@ bonus ; chaque objet ramassé s’affiche dans le terminal. Pas repris : les
 clés, le champignon, les objets liés en équipe, l’effet des bonus (ils se
 décomptent seulement) et `item_bullets` (modèle `.mdl`).
 
+Tir (`weapons.rs`, d’après `server/weapon/laser.qc` et `shotgun.qc`) : clic
+gauche pour tirer, clic droit pour le tir secondaire (rafale de 3 au fusil
+à pompe, retour à l’arme précédente au laser), touches 1 à 9 (rangée du
+haut) et molette pour changer d’arme. Seuls le laser et le fusil à pompe
+tirent. Comme dans `weapon_setup_shotdir`, le tir part 14 unités devant
+les yeux, décalé à droite et vers le bas par le tag `shot` de
+`models/weapons/h_<arme>.dpm`, et vise le point sous le réticule. Les
+projectiles du laser sont dessinés avec `models/laser.mdl` (un MD3 malgré
+son extension), tourné dans le sens du vol ; son cœur `deformVertexes
+autosprite` fait face à la caméra (`shots.rs`, au plus 16 projectiles
+affichés à la fois). Ajout de la visionneuse : la traînée du modèle
+s’allonge vers l’arme pour montrer la trajectoire, jusqu’à 400 unités ;
+`--laser-trace N` change cette longueur et `--laser-trace 0` garde l’aspect
+du jeu.
+À l’impact, `particles.rs` reprend l’effet `laser_impact` de
+`effectinfo.txt` avec les règles de `cl_particles.c` : éclat rouge, 128
+étincelles et 4 fumées, en mode additif avec `particles/particlefont.tga`.
+Pas encore repris : la marque sur le mur, la lumière rouge et l’orientation
+selon la normale du mur (l’effet recule à l’opposé du vol).
+
 Pas encore repris : les doubles sauts et sauts muraux et l’esquive
 (désactivés par défaut, `g_walljump 0`, `g_dodging 0`), le contrôle aérien
 CPMA, le feu de la lave, le bouclier d’apparition (`g_spawnshieldtime 0`),
@@ -119,6 +139,6 @@ ascenseurs, portes, boutons et déclencheurs sur plusieurs cartes.
 
 Limites : les modèles MD3 restent sur leur première image, les armes des
 joueurs ne s’animent pas (pas de tir), et il n’y a ni
-`rgbGen`/`deformVertexes`, ni ciel en couches de nuages,
+`rgbGen` ni `deformVertexes` (sauf `autosprite` des projectiles), ni ciel en couches de nuages,
 ni ombres ou lumières dynamiques. Le culling combine la visibilité par
 cluster et le champ de vision, pour les surfaces comme pour les modèles.

@@ -3,7 +3,7 @@
 //! Usage: `rexuiz-viewer [MAP] [--data DIR]... [--no-vsync] [--no-culling]
 //! [--camera X Y Z YAW PITCH] [--benchmark] [--picmip N] [--picmip-world N]
 //! [--no-lightmaps] [--no-sky] [--low] [--anisotropy N] [--no-players]
-//! [--player-model PATH] [--player-weapon NAME]`
+//! [--player-model PATH] [--player-weapon NAME] [--laser-trace UNITS]`
 //!
 //! MAP is a name such as `accident` (default: the first map found). Each
 //! `--data` mounts a game directory; without one, the install's `data` and
@@ -42,9 +42,11 @@
 
 mod health;
 mod movers;
+mod particles;
 mod pickups;
 mod player;
 mod render;
+mod shots;
 mod triggers;
 mod weapons;
 
@@ -264,6 +266,11 @@ struct App {
     instance_bounds: Vec<InstanceBounds>,
     benchmark: Option<Benchmark>,
     models: Vec<PlacedModel>,
+    /// Copies of the laser shot model, if it loaded.
+    shots: Option<shots::Shots>,
+    /// Impact particles and the model copy that draws them, if the
+    /// particle font loaded.
+    particles: Option<(particles::Particles, usize)>,
     culling: bool,
     /// Whether the last uploaded face set was culled; skips re-uploading
     /// everything each frame while culling is off.
@@ -517,6 +524,12 @@ impl App {
                     &world,
                     &bodies,
                 );
+                if let Some((particles, _)) = &mut self.particles {
+                    for (at, backoff) in self.arsenal.take_impacts() {
+                        particles.laser_impact(at, backoff);
+                    }
+                    particles.update(step);
+                }
                 let clock = self.started.elapsed().as_secs_f32();
                 for hit in hits {
                     match hit.target {
@@ -714,6 +727,8 @@ impl ApplicationHandler for App {
                         for i in self.items.hidden() {
                             instances[i] = false;
                         }
+                        place_shots(self.shots.as_ref(), &self.arsenal, shots::View::looking(self.camera.forward()), renderer, &mut instances);
+                        place_particles(self.particles.as_ref(), shots::View::looking(self.camera.forward()), self.settings.overbright, renderer, &mut instances);
                         renderer.set_visible(Some(&faces), Some(&instances));
                         animate(&mut self.figures, &self.map, self.player_model.as_ref(), self.player_weapon.as_ref(), renderer, clock, &instances);
                     } else {
@@ -728,6 +743,8 @@ impl ApplicationHandler for App {
                         for i in self.items.hidden() {
                             instances[i] = false;
                         }
+                        place_shots(self.shots.as_ref(), &self.arsenal, shots::View::looking(self.camera.forward()), renderer, &mut instances);
+                        place_particles(self.particles.as_ref(), shots::View::looking(self.camera.forward()), self.settings.overbright, renderer, &mut instances);
                         renderer.set_visible(None, Some(&instances));
                         animate(&mut self.figures, &self.map, self.player_model.as_ref(), self.player_weapon.as_ref(), renderer, clock, &instances);
                     }
@@ -804,6 +821,7 @@ fn main() -> Result<()> {
     let mut benchmark = false;
     let mut quality = Quality::default();
     let mut show_players = true;
+    let mut laser_trace = shots::TRACE;
     let mut player_model_path = PLAYER_MODEL.to_string();
     let mut weapon_name = PLAYER_WEAPON.to_string();
     let mut args = std::env::args().skip(1);
@@ -814,6 +832,9 @@ fn main() -> Result<()> {
             "--no-culling" => culling = false,
             "--benchmark" => benchmark = true,
             "--no-players" => show_players = false,
+            "--laser-trace" => {
+                laser_trace = args.next().and_then(|a| a.parse::<f32>().ok()).filter(|t| *t >= 0.0).context("--laser-trace needs a length in units")?
+            }
             "--player-weapon" => weapon_name = args.next().context("--player-weapon needs a name")?,
             "--player-model" => player_model_path = args.next().context("--player-model needs a path")?,
             "--picmip" => quality.picmip = args.next().and_then(|a| a.parse().ok()).context("--picmip needs a number")?,
@@ -1043,6 +1064,47 @@ fn main() -> Result<()> {
             map.collision.add_box(mins.into(), maxs.into(), CONTENTS_BODY);
         }
     }
+    // A pool of laser shots, last so that the copies above keep their
+    // numbers; hidden until shots fly.
+    let shots = match load_model(&vfs, &shaders, shots::MODEL) {
+        Ok(parts) => {
+            let base: Vec<Vec<rexuiz_assets::bsp::Vertex>> = parts.iter().map(|p| p.vertices.clone()).collect();
+            let autosprite = parts.iter().map(|p| p.material.info.as_ref().is_some_and(|i| i.autosprite)).collect();
+            let first = models.iter().map(|m| m.instances.len()).sum::<usize>();
+            let instances = (0..shots::POOL).map(|_| Instance { origin: [0.0; 3], spins: false, parts: base.clone() }).collect();
+            models.push(PlacedModel { parts, instances });
+            Some(shots::Shots { base, autosprite, first, trace: laser_trace })
+        }
+        Err(e) => {
+            eprintln!("laser shots will not be drawn: {e:#}");
+            None
+        }
+    };
+    // One copy holding every impact particle, drawn with the particle font.
+    let particles = match rexuiz_assets::image::load(&vfs, particles::FONT) {
+        Some(mut image) => {
+            particles::premultiply(&mut image.rgba);
+            let layout = vfs.read(&format!("{}.txt", particles::FONT)).map(|d| String::from_utf8_lossy(&d).into_owned());
+            let info = rexuiz_assets::shader::ShaderInfo {
+                name: particles::FONT.into(),
+                blend: rexuiz_assets::shader::Blend::Additive,
+                two_sided: true,
+                ..Default::default()
+            };
+            let material = rexuiz_assets::Material { name: particles::FONT.into(), info: Some(info), image: Some(image), frames: Vec::new() };
+            let vertices = vec![rexuiz_assets::bsp::Vertex::default(); particles::CAPACITY * 4];
+            let instance = models.iter().map(|m| m.instances.len()).sum::<usize>();
+            models.push(PlacedModel {
+                parts: vec![ModelPart { material, vertices: vertices.clone(), indices: particles::quad_indices() }],
+                instances: vec![Instance { origin: [0.0; 3], spins: false, parts: vec![vertices] }],
+            });
+            Some((particles::Particles::new(particles::font_tiles(layout.as_deref())), instance))
+        }
+        None => {
+            eprintln!("impact effects will not be drawn: {} not found", particles::FONT);
+            None
+        }
+    };
     // Bounds of each copy, in the order the renderer numbers them. A
     // spinning copy covers every angle around its origin.
     let instance_bounds: Vec<InstanceBounds> = models
@@ -1092,6 +1154,11 @@ fn main() -> Result<()> {
     );
     println!("{} players at spawn points", figures.len().saturating_sub(1));
     let figure_count = figures.len();
+    let weapon_params = weapons::Params {
+        laser_shot_tag: shot_tag(&vfs, "laser"),
+        shotgun_shot_tag: shot_tag(&vfs, "shotgun"),
+        ..weapons::Params::default()
+    };
     let mut app = App {
         map,
         player_model,
@@ -1101,6 +1168,8 @@ fn main() -> Result<()> {
         third_person: false,
         quality,
         instance_bounds,
+        shots,
+        particles,
         benchmark: benchmark.then(|| Benchmark { frame: 0, round_start: Instant::now(), rounds_left: 3 }),
         models,
         culling,
@@ -1112,8 +1181,8 @@ fn main() -> Result<()> {
         player,
         physics: player::Params::default(),
         health: Health::spawn(&health::Params::default()),
-        arsenal: weapons::Arsenal::new(PLAYER_WEAPON, &weapons::Params::default()),
-        weapon_params: weapons::Params::default(),
+        arsenal: weapons::Arsenal::new(PLAYER_WEAPON, &weapon_params),
+        weapon_params,
         fire: (false, false),
         figure_health: vec![Health::spawn(&health::Params::default()); figure_count],
         items,
@@ -1132,6 +1201,62 @@ fn main() -> Result<()> {
     };
     EventLoop::new()?.run_app(&mut app)?;
     Ok(())
+}
+
+/// The `shot` tag of `models/weapons/h_<weapon>.dpm` in its first pose
+/// (`weapon_gettagindex` also tries `tag_shot`), or zero when the model or
+/// tag is missing, which fires from the eyes.
+fn shot_tag(vfs: &Vfs, weapon: &str) -> Vec3 {
+    let path = format!("models/weapons/h_{weapon}.dpm");
+    let Some(model) = vfs.read(&path).and_then(|d| rexuiz_assets::skeletal::SkeletalModel::parse(&d).ok()) else {
+        return Vec3::ZERO;
+    };
+    let Some(bone) = model.bone("shot").or_else(|| model.bone("tag_shot")) else { return Vec3::ZERO };
+    let m = model.bone_matrices(0, 0, 0.0)[bone];
+    Vec3::new(m[3], m[7], m[11])
+}
+
+/// Rewrite the particle quads, shown only while some are alive.
+fn place_particles(
+    particles: Option<&(particles::Particles, usize)>,
+    view: shots::View,
+    overbright: f32,
+    renderer: &mut Renderer,
+    visible: &mut [bool],
+) {
+    let Some((particles, instance)) = particles else { return };
+    let alive = particles.len() > 0;
+    if alive {
+        renderer.update_instance(*instance, &[particles.vertices(view, overbright)]);
+    }
+    if let Some(v) = visible.get_mut(*instance) {
+        *v = alive;
+    }
+}
+
+/// Show one pooled copy per laser shot in flight, turned along its
+/// velocity, and hide the rest. Shots past the pool are not drawn.
+fn place_shots(
+    shots: Option<&shots::Shots>,
+    arsenal: &weapons::Arsenal,
+    view: shots::View,
+    renderer: &mut Renderer,
+    visible: &mut [bool],
+) {
+    let Some(shots) = shots else { return };
+    let mut flying = arsenal.projectiles();
+    for i in shots.first..shots.first + shots::POOL {
+        let shown = match flying.next() {
+            Some((origin, velocity, start)) => {
+                renderer.update_instance(i, &shots.place(origin, velocity, start, view));
+                true
+            }
+            None => false,
+        };
+        if let Some(v) = visible.get_mut(i) {
+            *v = shown;
+        }
+    }
 }
 
 /// Pose the visible figures whose last pose is older than

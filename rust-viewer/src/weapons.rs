@@ -23,9 +23,12 @@
 //!   (0.6), and force pushes players by twice its value
 //!   (`damageforcescale 2`), which makes laser jumps.
 //!
+//! - `weapon_setup_shotdir` (`server/weapon.qc`): shots leave 14 units in
+//!   front of the eyes (`g_shootforward`), moved right and down by the
+//!   `shot` tag of the weapon model, and fly towards the crosshair point.
+//!
 //! Not ported: the other weapons (they can be carried and selected but
-//! do not fire), the shot origin offset from the weapon model's `shot`
-//! tag (shots leave the eye, 14 units forward, `g_shootforward`),
+//! do not fire), `g_shootfromeye` and `g_shootfromcenter` (modes only),
 //! recoil, pellets going through thin walls (`bullet_leave_solid`) and
 //! through players without armour, headshots, the strength powerup, and
 //! all sounds and effects.
@@ -47,6 +50,12 @@ pub struct Params {
     pub laser_lifetime: f32,
     pub shotgun_primary: Pellets,
     pub shotgun_secondary: Pellets,
+    /// The `shot` tag of `models/weapons/h_laser.dpm` and `h_shotgun.dpm`
+    /// in model units (X forward, Y left, Z up). Zero means no tag: the
+    /// shot leaves from the eyes along the view, as in `weapon_setup_shotdir`
+    /// when the tag's X is not positive.
+    pub laser_shot_tag: Vec3,
+    pub shotgun_shot_tag: Vec3,
 }
 
 /// An explosion: damage at the centre and at the edge of `radius`.
@@ -98,9 +107,14 @@ impl Default for Params {
             laser_lifetime: 30.0,
             shotgun_primary: pellets,
             shotgun_secondary: Pellets { spread: 0.1, refire: 1.35, ..pellets },
+            laser_shot_tag: Vec3::ZERO,
+            shotgun_shot_tag: Vec3::ZERO,
         }
     }
 }
+
+/// `WORLD_MAX_SHOT_DISTANCE`: how far the crosshair point is looked for.
+const MAX_SHOT_DISTANCE: f32 = 32768.0;
 
 /// Seconds a shotgun pellet lives (`bullet(…, 5, …)`).
 const PELLET_LIFETIME: f32 = 5.0;
@@ -174,6 +188,8 @@ pub fn slot(name: &str) -> u8 {
 }
 
 struct Projectile {
+    /// Where it was fired from, for drawing its trace.
+    start: Vec3,
     origin: Vec3,
     velocity: Vec3,
     die_at: f32,
@@ -200,6 +216,8 @@ pub struct Arsenal {
     last_think: f32,
     projectiles: Vec<Projectile>,
     seed: u32,
+    /// Explosions not yet taken by [`Arsenal::take_impacts`].
+    impacts: Vec<(Vec3, Vec3)>,
 }
 
 /// The ammunition a weapon fires, if any: `(shells per shot)`.
@@ -220,13 +238,22 @@ impl Arsenal {
             time: 0.0,
             last_think: 0.0,
             projectiles: Vec::new(),
+            impacts: Vec::new(),
             seed: 0x6d2b_79f5,
         }
     }
 
-    /// Projectiles in flight, for drawing.
-    pub fn projectile_positions(&self) -> impl Iterator<Item = Vec3> + '_ {
-        self.projectiles.iter().map(|p| p.origin)
+    /// Where projectiles exploded since the last call, for the impact
+    /// effects: the point and the direction back from the wall, opposite
+    /// the flight (the game takes the wall's normal when it finds one).
+    pub fn take_impacts(&mut self) -> Vec<(Vec3, Vec3)> {
+        std::mem::take(&mut self.impacts)
+    }
+
+    /// Projectiles in flight, for drawing: origin, velocity and where it was
+    /// fired from, in units and units per second.
+    pub fn projectiles(&self) -> impl Iterator<Item = (Vec3, Vec3, Vec3)> + '_ {
+        self.projectiles.iter().map(|p| (p.origin, p.velocity, p.start))
     }
 
     /// Start switching to `name` (`weapon_switch`), unless already there.
@@ -356,9 +383,15 @@ impl Arsenal {
             "laser" => {
                 if primary && self.prepare_attack(p.laser_refire) {
                     self.ready_at = self.time + p.laser_animtime;
-                    let origin = self.shot_origin(aim, p, world);
-                    let velocity = newton_velocity(aim.velocity, aim.forward * p.laser_speed);
-                    self.projectiles.push(Projectile { origin, velocity, die_at: self.time + p.laser_lifetime, splash: p.laser });
+                    let (origin, dir) = shot_setup(aim, p.laser_shot_tag, p, world);
+                    let velocity = newton_velocity(aim.velocity, dir * p.laser_speed);
+                    self.projectiles.push(Projectile {
+                        start: origin,
+                        origin,
+                        velocity,
+                        die_at: self.time + p.laser_lifetime,
+                        splash: p.laser,
+                    });
                 } else if secondary && self.switching.is_none() && self.time >= self.ready_at {
                     let previous = self.previous.clone();
                     self.switch_to(&previous);
@@ -385,22 +418,15 @@ impl Arsenal {
         self.switching.is_none() && self.time >= self.ready_at && self.attack_finished <= self.time
     }
 
-    /// `weapon_setup_shotdir`: 14 units in front of the eyes, or just
-    /// before a wall that is closer.
-    fn shot_origin(&self, aim: Aim, p: &Params, world: &WorldTrace) -> Vec3 {
-        let wanted = aim.eye + aim.forward * p.shoot_forward;
-        let (fraction, end) = world(aim.eye, wanted);
-        if fraction < 1.0 { end + (aim.eye - end).normalize_or_zero() } else { wanted }
-    }
 
     /// `bullet` for each pellet: a tossed trace in 200 segments over its
     /// lifetime, stopping at the first wall or other player.
     #[allow(clippy::too_many_arguments)]
     fn shotgun(&mut self, aim: Aim, s: &Pellets, p: &Params, gravity: f32, world: &WorldTrace, bodies: &[Body], hits: &mut Vec<Hit>) {
-        let start = self.shot_origin(aim, p, world);
+        let (start, forward) = shot_setup(aim, p.shotgun_shot_tag, p, world);
         let others: Vec<Body> = bodies.iter().copied().filter(|b| b.target != Target::Player).collect();
         for _ in 0..s.count {
-            let dir = aim.forward + self.random_vec() * s.spread;
+            let dir = forward + self.random_vec() * s.spread;
             let launch = newton_velocity(aim.velocity, dir * s.speed);
             let (mut origin, mut velocity) = (start, launch);
             let step = PELLET_LIFETIME / PELLET_SEGMENTS as f32;
@@ -442,7 +468,9 @@ impl Arsenal {
             if direct.is_some() || fraction < 1.0 {
                 let at = direct.map_or(wall, |(t, _)| pr.origin + (wall - pr.origin) * t);
                 let splash = pr.splash;
+                let backoff = -pr.velocity.normalize_or_zero();
                 self.projectiles.swap_remove(i);
+                self.impacts.push((at, backoff));
                 hits.extend(radius_damage(at, &splash, bodies, direct.map(|(_, b)| b.target)));
                 continue;
             }
@@ -450,6 +478,28 @@ impl Arsenal {
             i += 1;
         }
     }
+}
+
+/// `weapon_setup_shotdir` with `g_shootfromeye 0` and `g_shootfromcenter
+/// 0`: the shot leaves `g_shootforward` units in front of the eyes, moved
+/// right and up by the weapon's `shot` tag (its forward part is not used),
+/// or just before a wall closer than that, and flies towards the point the
+/// crosshair is on. Without a tag it leaves from the eyes along the view.
+/// Returns the origin and the unit direction.
+fn shot_setup(aim: Aim, tag: Vec3, p: &Params, world: &WorldTrace) -> (Vec3, Vec3) {
+    // `makevectors` of the view angles, without roll.
+    let right = aim.forward.cross(Vec3::Z).try_normalize().unwrap_or(Vec3::NEG_Y);
+    let up = right.cross(aim.forward);
+    let tag = if tag.x > 0.0 { tag } else { Vec3::ZERO };
+    // The tag's Y points left, `v_right` right.
+    let wanted = aim.eye + aim.forward * p.shoot_forward + right * -tag.y + up * tag.z;
+    let (fraction, end) = world(aim.eye, wanted);
+    let origin = if fraction < 1.0 { end + (aim.eye - end).normalize_or_zero() } else { wanted };
+    if tag == Vec3::ZERO {
+        return (origin, aim.forward);
+    }
+    let (_, point) = world(aim.eye, aim.eye + aim.forward * MAX_SHOT_DISTANCE);
+    (origin, (point - origin).try_normalize().unwrap_or(aim.forward))
 }
 
 /// `weapon_calculate_projectile_velocity` with `g_projectiles_newton_style
@@ -609,7 +659,35 @@ mod tests {
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].target, Target::Figure(3));
         assert_eq!(hits[0].damage, 35.0);
-        assert_eq!(a.projectile_positions().count(), 0);
+        assert_eq!(a.projectiles().count(), 0);
+        let impacts = a.take_impacts();
+        assert_eq!(impacts.len(), 1);
+        assert!((impacts[0].1 - -Vec3::X).length() < 1e-5);
+        assert!(a.take_impacts().is_empty());
+    }
+
+    #[test]
+    fn with_a_shot_tag_the_laser_leaves_from_the_gun_towards_the_crosshair() {
+        // A wall 1000 units ahead along +X.
+        let wall = |start: Vec3, end: Vec3| {
+            if end.x <= 1000.0 {
+                (1.0, end)
+            } else {
+                let f = (1000.0 - start.x) / (end.x - start.x);
+                (f, start + (end - start) * f)
+            }
+        };
+        let p = Params { laser_shot_tag: Vec3::new(34.6, -8.3, -12.7), ..Params::default() };
+        let mut a = Arsenal::new("laser", &p);
+        let mut shells = 0.0;
+        a.think(0.008, true, false, Some(aim_x()), &mut shells, &p, 800.0, &wall, &[]);
+        let (origin, velocity, start) = a.projectiles().next().unwrap();
+        // Fired 14 forward, 8.3 right (-Y looking along +X) and 12.7 down.
+        assert!((start - Vec3::new(14.0, -8.3, 35.0 - 12.7)).length() < 1e-3, "{start:?}");
+        // Aimed at the crosshair point on the wall, (1000, 0, 35).
+        let at_wall = start + velocity * ((1000.0 - start.x) / velocity.x);
+        assert!((at_wall - Vec3::new(1000.0, 0.0, 35.0)).length() < 0.01, "{at_wall:?}");
+        assert!(origin.x > start.x);
     }
 
     #[test]

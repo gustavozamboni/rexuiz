@@ -81,6 +81,10 @@ pub struct ShaderInfo {
     pub blend: Blend,
     pub alpha_test: bool,
     pub two_sided: bool,
+    /// `deformVertexes autosprite`: every 4 vertices form a quad turned to
+    /// face the viewer. `autosprite2` (turning around the long axis) is not
+    /// read.
+    pub autosprite: bool,
     /// `tcMod`s of the image stage, in order.
     pub tc_mods: Vec<TcMod>,
     /// `animMap` frames of the image stage, and frames per second.
@@ -253,6 +257,11 @@ impl ShaderLibrary {
                             info.sky_box = Some(base.clone());
                         }
                     }
+                    "deformvertexes" if depth == 1 => {
+                        if args.first().is_some_and(|a| a.eq_ignore_ascii_case("autosprite")) {
+                            info.autosprite = true;
+                        }
+                    }
                     "cull" if depth == 1 => {
                         info.two_sided = matches!(
                             args.first().map(|a| a.to_ascii_lowercase()).as_deref(),
@@ -335,9 +344,14 @@ mod tests {
                 }
             }
             textures/map/glass { { map other.tga } }
+            models/core { deformVertexes autosprite { map core.tga } }
+            models/beam { deformVertexes autosprite2 { map beam.tga } }
             "#,
         );
-        assert_eq!(lib.len(), 5);
+        assert_eq!(lib.len(), 7);
+        assert!(lib.get("models/core").unwrap().autosprite);
+        assert!(!lib.get("models/beam").unwrap().autosprite);
+        assert!(!lib.get("textures/map/lava").unwrap().autosprite);
         let lava = lib.get("textures/map/lava").unwrap();
         assert_eq!(lava.image.as_deref(), Some("textures/lava/1.tga"));
         assert_eq!(lava.anim_frames.len(), 2);
