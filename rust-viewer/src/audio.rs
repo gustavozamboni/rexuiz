@@ -46,7 +46,10 @@ pub const VIEW_ENTITY: u32 = 1;
 /// channel.
 pub const CHAN_AUTO: i32 = 0;
 pub const CHAN_WEAPON: i32 = 1;
+pub const CHAN_TRIGGER: i32 = 3;
 pub const CHAN_WEAPON2: i32 = 5;
+pub const CHAN_PAIN: i32 = 6;
+pub const CHAN_PLAYER: i32 = 7;
 
 /// `VOL_BASE` and the attenuations of `sound.qh`.
 pub const VOL_BASE: f32 = 0.7;
@@ -101,6 +104,7 @@ impl Channel {
 pub struct Mixer {
     pub settings: Settings,
     /// Output samples per second (`snd_speed`, 48000).
+    #[cfg_attr(not(any(test, feature = "sound")), allow(dead_code))]
     rate: u32,
     dynamic: Vec<Channel>,
     statics: Vec<Channel>,
@@ -108,6 +112,7 @@ pub struct Mixer {
 }
 
 impl Mixer {
+    #[cfg_attr(not(any(test, feature = "sound")), allow(dead_code))]
     pub fn new(rate: u32, settings: Settings) -> Self {
         Self { settings, rate, dynamic: Vec::new(), statics: Vec::new(), listener: Listener { origin: Vec3::ZERO, right: Vec3::NEG_Y } }
     }
@@ -178,7 +183,7 @@ impl Mixer {
 
     /// `cl_gameplayfix_soundsmovewithentities 1`: sounds of entities
     /// follow them; `origins` gives each entity's place this frame.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[allow(dead_code)]
     pub fn move_entities(&mut self, origins: &HashMap<u32, Vec3>) {
         for c in &mut self.dynamic {
             if let Some(&o) = origins.get(&c.entity) {
@@ -268,6 +273,7 @@ impl Mixer {
     /// Each channel steps through its sound at its rate over the output
     /// rate, interpolating linearly; a looping one starts again at its
     /// loop start, the others end.
+    #[cfg_attr(not(any(test, feature = "sound")), allow(dead_code))]
     pub fn mix(&mut self, out: &mut [f32]) {
         let frames = out.len() / 2;
         let rate = self.rate as f64;

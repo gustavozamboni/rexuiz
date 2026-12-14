@@ -3,8 +3,9 @@
 //! `client-server/trigger_push.qc`, `func_ladder_touch` in
 //! `server/func.qc` and `trigger_hurt_touch` in `server/trigger.qc`) with
 //! the default cvars of `1vs1/cfg`. `func_water`, the swimmable ladder, is
-//! not handled: no map of the game uses it. Teams, sounds, effects, telefrags and `trigger_push_velocity`
-//! are not handled.
+//! not handled: no map of the game uses it. Teams, effects, telefrags and
+//! `trigger_push_velocity` are not handled. Teleporters and jump pads
+//! give their sounds, at most one each per 0.2 s (`pushltime`).
 
 use glam::Vec3;
 use rexuiz_assets::collision::Collision;
@@ -47,6 +48,11 @@ struct Trigger {
     brushes: Collision,
     mins: Vec3,
     maxs: Vec3,
+    /// The sound of a teleporter (`misc/teleport.wav`) or jump pad (its
+    /// `noise`, by default `misc/jumppad.wav`), and its channel.
+    sound: Option<(String, i32)>,
+    /// No new sound before then (`pushltime`).
+    quiet_until: f32,
 }
 
 /// Everything the touched triggers did this step.
@@ -59,6 +65,8 @@ pub struct Touch {
     /// Damage of the touched hurt triggers, to pass to
     /// [`crate::health::Health::hurt_trigger`].
     pub hurt: Option<f32>,
+    /// A sound to play from the player, and its channel.
+    pub sound: Option<(String, i32)>,
 }
 
 /// What a touched teleporter or jump pad did, for the caller to update
@@ -73,6 +81,8 @@ pub struct Triggers {
     triggers: Vec<Trigger>,
     /// Seed of the small random generator for teleport destinations.
     seed: u32,
+    /// Seconds since the map started, for the sounds' pauses.
+    time: f32,
 }
 
 /// `makevectors(angles)` forward vector; Quake pitch is positive down.
@@ -157,14 +167,31 @@ impl Triggers {
                 "trigger_hurt" => Kind::Hurt(e.float("dmg").filter(|&d| d != 0.0).unwrap_or(1000.0)),
                 _ => continue,
             };
+            let sound = match kind {
+                // `sound(player, CHAN_TRIGGER, ...)` in `teleport_player`.
+                Kind::Teleport { .. } => Some(("misc/teleport.wav".to_string(), crate::audio::CHAN_TRIGGER)),
+                // `trigger_push`'s `noise`, `CHAN_AUTO`; the default with
+                // `g_trigger_push_speed_nodecrease 0`.
+                Kind::PushTo { .. } | Kind::Push(_) => {
+                    Some((e.get("noise").filter(|n| !n.is_empty()).unwrap_or("misc/jumppad.wav").to_string(), crate::audio::CHAN_AUTO))
+                }
+                Kind::Ladder | Kind::Hurt(_) => None,
+            };
             triggers.push(Trigger {
                 kind,
                 brushes: Collision::model(&map.bsp, index),
                 mins: Vec3::from(model.mins),
                 maxs: Vec3::from(model.maxs),
+                sound,
+                quiet_until: f32::NEG_INFINITY,
             });
         }
-        Self { triggers, seed: 0x9e37_79b9 }
+        Self { triggers, seed: 0x9e37_79b9, time: 0.0 }
+    }
+
+    /// Advance the clock by `dt` seconds, before [`Triggers::touch`].
+    pub fn advance(&mut self, dt: f32) {
+        self.time += dt;
     }
 
     pub fn len(&self) -> usize {
@@ -194,7 +221,22 @@ impl Triggers {
         let moving = |t: &&Trigger| !matches!(t.kind, Kind::Ladder | Kind::Hurt(_));
         let Some(index) = self.triggers.iter().position(|t| moving(&t) && touched(&t)) else { return result };
         result.event = self.apply(index, player, gravity);
+        if result.event.is_some() {
+            result.sound = self.sound(index);
+        }
         result
+    }
+
+    /// The sound of trigger `index` having acted, unless it sounded less
+    /// than 0.2 s ago ("prevent snorring sound when a player hits the
+    /// jumppad more than once").
+    fn sound(&mut self, index: usize) -> Option<(String, i32)> {
+        let t = &mut self.triggers[index];
+        if t.quiet_until >= self.time {
+            return None;
+        }
+        t.quiet_until = self.time + 0.2;
+        t.sound.clone()
     }
 
     fn apply(&mut self, index: usize, player: &mut Player, gravity: f32) -> Option<Event> {
@@ -232,6 +274,31 @@ impl Triggers {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_jump_pad_sounds_at_most_every_fifth_of_a_second() {
+        let mut t = Triggers {
+            triggers: vec![Trigger {
+                kind: Kind::Push(Vec3::Z * 500.0),
+                brushes: Collision::default(),
+                mins: Vec3::splat(-100.0),
+                maxs: Vec3::splat(100.0),
+                sound: Some(("misc/jumppad.wav".into(), crate::audio::CHAN_AUTO)),
+                quiet_until: f32::NEG_INFINITY,
+            }],
+            seed: 0,
+            time: 0.0,
+        };
+        let mut sounds = 0;
+        for _ in 0..50 {
+            t.advance(0.01);
+            // The pad acting every step (its brushes are empty here).
+            assert!(t.apply(0, &mut Player::new(Vec3::ZERO), 800.0).is_some());
+            sounds += t.sound(0).map_or(0, |(name, _)| (name == "misc/jumppad.wav") as usize);
+        }
+        // 0.5 s: at 0.01, 0.22 and 0.43 s.
+        assert_eq!(sounds, 3);
+    }
 
     #[test]
     fn push_velocity_matches_the_quakec_formula() {

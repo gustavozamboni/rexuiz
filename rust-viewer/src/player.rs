@@ -144,6 +144,9 @@ pub struct Player {
     /// The speed the rope gave the player this frame along it, which it
     /// takes from a hooked player (`hook_pull_aiment`'s `dv`).
     pub rope_pull: Vec3,
+    /// This frame jumped off the ground (`physics_on_jump_hook`), for the
+    /// sounds.
+    pub jumped: bool,
 }
 
 impl Player {
@@ -159,6 +162,7 @@ impl Player {
             water_jump: None,
             rope_length: -1.0,
             rope_pull: Vec3::ZERO,
+            jumped: false,
         }
     }
 
@@ -237,7 +241,8 @@ impl Player {
             }
         }
         // `physics_player_jump` with `g_pogostick 1` and no double jump.
-        if input.jump && self.on_ground && self.water_level < WATER_SWIMMING {
+        self.jumped = input.jump && self.on_ground && self.water_level < WATER_SWIMMING;
+        if self.jumped {
             self.velocity.z += p.jump_velocity;
             self.on_ground = false;
         }

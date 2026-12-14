@@ -1,6 +1,6 @@
 # Rexuiz map viewer
 
-`cargo run --release -p rexuiz-viewer -- [MAP] [--data DIRECTORY]... [--dlc DIRECTORY] [--rm] [--no-vsync] [--no-culling] [--camera X Y Z YAW PITCH]`
+`cargo run --release -p rexuiz-viewer -- [MAP] [--data DIRECTORY]... [--dlc DIRECTORY] [--rm] [--jump-grunt] [--footsteps] [--no-vsync] [--no-culling] [--camera X Y Z YAW PITCH]`
 
 Without `--data`, the viewer mounts `~/Rexuiz/data`, then `~/.rexuiz/data`.
 A map missing from that data but downloaded from a server is looked for in
@@ -20,8 +20,16 @@ sound fades linearly with distance (a weapon's over 2400 units), is shared
 between the ears by its direction, and is halved when its origin is out
 of the view's PVS. Your own weapon sounds play at full volume. The game's
 sounds are Ogg Vorbis files asked for by their `.wav` names, as the engine
-allows. The weapons' fire and impact sounds play; the player's, the
-items', the movers' and the map's ambient sounds do not yet. On Linux the
+allows. The weapons' fire and impact sounds play, and so do the player's:
+the voice of its model (`sound/player/default.sounds`, then
+`<model>.sounds`) when hurt (by the health left, at most every 0.5 s;
+your own laser stays quiet above 43 health), dying or drowning; landing
+after more than 0.3 s in the air (metal floors sound of metal), falling
+into water, and the teleporters' and jump pads' sounds. As in Rexuiz by
+default, jumping and running are silent: `--jump-grunt` turns on the
+jump's grunt (`g_jump_grunt 1`) and `--footsteps` the footsteps
+(`g_footsteps 1`, when running faster than 240 units/s). The items', the
+movers' and the map's ambient sounds do not play yet. On Linux the
 sound needs ALSA's development files to build (`libasound2-dev`);
 `cargo build --no-default-features` builds without sound.
 `--no-vsync` draws as many frames as possible to measure the FPS, which

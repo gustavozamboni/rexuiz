@@ -56,6 +56,7 @@ mod movers;
 mod particles;
 mod pickups;
 mod player;
+mod player_sounds;
 mod portals;
 mod render;
 mod shots;
@@ -387,6 +388,10 @@ struct App {
     fps_window: (Instant, u32),
     /// The sound output and the sounds loaded.
     sounds: audio::Sounds,
+    /// The player model's voice, its movement sounds and their settings.
+    voices: player_sounds::Voices,
+    move_sounds: player_sounds::MoveSounds,
+    move_sound_settings: player_sounds::Settings,
 }
 
 impl App {
@@ -766,6 +771,26 @@ impl App {
                 };
                 let step = dt / steps;
                 player.frame(&input, step, &self.physics, &env);
+                // Landing, jumping and running sound from you, the view
+                // entity, on `CHAN_PLAYER`.
+                let floor = trace(player.origin, player.origin - Vec3::Z, player::STAND_MINS, player.maxs());
+                let frame = player_sounds::Frame {
+                    dt: step,
+                    on_ground: player.on_ground,
+                    in_water: player.water_level > 0,
+                    speed: player.velocity.length(),
+                    jumped: player.jumped,
+                    ladder: self.ladder_time > 0.0,
+                    dead,
+                    floor_flags: if floor.fraction < 1.0 { floor.surface_flags } else { 0 },
+                    max_speed: self.physics.max_speed,
+                };
+                let rng = &mut self.rng;
+                for sound in self.move_sounds.frame(&frame, &self.move_sound_settings, &mut || random(rng)) {
+                    if let Some(file) = sound.file(&self.voices, random(&mut self.rng)) {
+                        self.sounds.play(audio::VIEW_ENTITY, audio::CHAN_PLAYER, &file, player.eye(), audio::VOL_BASE, audio::ATTN_NORM);
+                    }
+                }
                 // `hook_pull_aiment`: the rope takes from a hooked player
                 // half the speed it gave (twice that on the ground).
                 if let Some(weapons::Target::Figure(i)) = self.arsenal.hooked_body()
@@ -781,7 +806,11 @@ impl App {
                 self.ladder_time -= step;
                 let crushed = self.movers.update(step, Some(player), collision);
                 self.health.damage(crushed, health::Cause::Crushed, &self.health_params);
+                self.triggers.advance(step);
                 let touch = self.triggers.touch(player, self.physics.gravity);
+                if let Some((name, channel)) = &touch.sound {
+                    self.sounds.play(audio::VIEW_ENTITY, *channel, name, player.eye(), audio::VOL_BASE, audio::ATTN_NORM);
+                }
                 if touch.ladder {
                     // `ladder_time = time + 0.1`.
                     self.ladder_time = 0.1;
@@ -948,6 +977,12 @@ impl App {
                 }
                 // Your weapon's sounds come from you, the view entity: full
                 // volume, not spatialised.
+                // Pain and death (`player_sound` on `CHAN_PAIN`).
+                for voice in self.health.take_voices() {
+                    if let Some(file) = self.voices.pick(voice.key(), random(&mut self.rng)) {
+                        self.sounds.play(audio::VIEW_ENTITY, audio::CHAN_PAIN, &file, player.eye(), audio::VOL_BASE, audio::ATTN_NORM);
+                    }
+                }
                 for s in self.arsenal.take_sounds() {
                     match s.at {
                         None => self.sounds.play(audio::VIEW_ENTITY, s.channel, s.name, player.eye(), s.volume, s.attenuation),
@@ -1017,7 +1052,10 @@ impl App {
                     match hit.target {
                         weapons::Target::Player => {
                             let wp = &self.weapon_params;
-                            self.health.damage(hit.damage * wp.self_damage, health::Cause::OwnShot, &self.health_params);
+                            // Laser jumps are quieter; the weapon in hand
+                            // stands for the one that fired.
+                            let cause = if self.arsenal.current == "laser" { health::Cause::OwnLaser } else { health::Cause::OwnShot };
+                            self.health.damage(hit.damage * wp.self_damage, cause, &self.health_params);
                             player.velocity += hit.force * wp.force_scale;
                             if hit.force.z > 0.0 {
                                 player.on_ground = false;
@@ -1410,6 +1448,7 @@ fn main() -> Result<()> {
     let mut dirs = Vec::new();
     let mut dlc_dir: Option<PathBuf> = None;
     let mut rm = false;
+    let mut move_sound_settings = player_sounds::Settings::default();
     let mut vsync = true;
     let mut culling = true;
     let mut camera_start: Option<[f32; 5]> = None;
@@ -1425,6 +1464,8 @@ fn main() -> Result<()> {
             "--data" => dirs.push(PathBuf::from(args.next().context("--data needs a directory")?)),
             "--dlc" => dlc_dir = Some(PathBuf::from(args.next().context("--dlc needs a directory")?)),
             "--rm" => rm = true,
+            "--jump-grunt" => move_sound_settings.jump_grunt = true,
+            "--footsteps" => move_sound_settings.footsteps = true,
             "--no-vsync" => vsync = false,
             "--no-culling" => culling = false,
             "--benchmark" => benchmark = true,
@@ -1946,6 +1987,9 @@ fn main() -> Result<()> {
         last_frame: Instant::now(),
         started: Instant::now(),
         fps_window: (Instant::now(), 0),
+        voices: player_sounds::Voices::load(&vfs, &player_model_path, 0),
+        move_sounds: player_sounds::MoveSounds::default(),
+        move_sound_settings,
         sounds: audio::Sounds::open(vfs, weapons::SOUNDS),
     };
     EventLoop::new()?.run_app(&mut app)?;

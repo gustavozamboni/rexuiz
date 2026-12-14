@@ -132,7 +132,42 @@ pub enum Cause {
     Shot,
     /// Your own splash damage.
     OwnShot,
+    /// Your own laser (laser jumps): no pain sound unless low on health.
+    OwnLaser,
 }
+
+/// The player's voice (`playersound_*` of `server/player/sound.qh`), for
+/// the sound system: pain by the health left, death, or drowning.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Voice {
+    Pain25,
+    Pain50,
+    Pain75,
+    Pain100,
+    Death,
+    Drown,
+}
+
+impl Voice {
+    /// The name in a `.sounds` file.
+    pub fn key(self) -> &'static str {
+        match self {
+            Voice::Pain25 => "pain25",
+            Voice::Pain50 => "pain50",
+            Voice::Pain75 => "pain75",
+            Voice::Pain100 => "pain100",
+            Voice::Death => "death",
+            Voice::Drown => "drown",
+        }
+    }
+}
+
+/// `2 * g_balance_laser_primary_damage * g_balance_selfdamagepercent +
+/// 1`: below this health your own laser hurts with a pain sound, "as long
+/// as you aren't REALLY low on health and would die of the next two".
+const LASER_JUMP_QUIET_ABOVE: f32 = 2.0 * 35.0 * 0.6 + 1.0;
+/// `pain_finished`: no new pain sound within this many seconds.
+const PAIN_SOUND_INTERVAL: f32 = 0.5;
 
 #[derive(Debug, Clone)]
 pub struct Health {
@@ -157,6 +192,10 @@ pub struct Health {
     pub death: Option<(f32, Cause)>,
     /// The corpse was blown apart.
     pub gibbed: bool,
+    /// No pain sound before then (`pain_finished`).
+    pain_until: f32,
+    /// Voice sounds since [`Health::take_voices`].
+    voices: Vec<Voice>,
 }
 
 impl Health {
@@ -178,6 +217,9 @@ impl Health {
             hooked: false,
             death: None,
             gibbed: false,
+            // The game clock is past 0 at the first hit.
+            pain_until: f32::NEG_INFINITY,
+            voices: Vec::new(),
         }
     }
 
@@ -224,9 +266,35 @@ impl Health {
         self.armor -= save;
         self.health -= take;
         self.pause_regen_until = self.pause_regen_until.max(self.time + p.pause_regen);
-        if self.health < 1.0 {
-            self.death = Some((self.time, cause));
+        // The pain sound, by the health left, at most every 0.5 s.
+        if self.time > self.pain_until {
+            self.pain_until = self.time + PAIN_SOUND_INTERVAL;
+            if cause != Cause::OwnLaser || self.health < LASER_JUMP_QUIET_ABOVE {
+                let voice = match self.health {
+                    h if h > 75.0 => Some(Voice::Pain100),
+                    h if h > 50.0 => Some(Voice::Pain75),
+                    h if h > 25.0 => Some(Voice::Pain50),
+                    h if h > 1.0 => Some(Voice::Pain25),
+                    _ => None,
+                };
+                self.voices.extend(voice);
+            }
         }
+        if self.health < 1.0 {
+            self.die(cause);
+        }
+    }
+
+    /// `player_die` with `g_player_death_sound 1`: the drowning or death
+    /// sound.
+    fn die(&mut self, cause: Cause) {
+        self.death = Some((self.time, cause));
+        self.voices.push(if cause == Cause::Drowned { Voice::Drown } else { Voice::Death });
+    }
+
+    /// The voice sounds since the last call.
+    pub fn take_voices(&mut self) -> Vec<Voice> {
+        std::mem::take(&mut self.voices)
     }
 
     /// The health and armour part of `item_give_to`: add `amount` up to
@@ -314,7 +382,7 @@ impl Health {
             p.health_limit,
         );
         if self.health < 1.0 {
-            self.death = Some((self.time, Cause::Rot));
+            self.die(Cause::Rot);
         }
         self.armor = rot_regen(
             self.armor,
@@ -354,6 +422,35 @@ fn rot_regen(current: f32, regen: (f32, f32, f32), rot: (f32, f32, f32), limit: 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pain_sounds_follow_the_health_left_at_most_every_half_second() {
+        let p = Params::default();
+        let mut h = Health::spawn(&p);
+        h.damage(10.0, Cause::Shot, &p);
+        h.damage(10.0, Cause::Shot, &p);
+        assert_eq!(h.take_voices(), [Voice::Pain100]);
+        h.time = 1.0;
+        // 70 left.
+        h.damage(60.0, Cause::Shot, &p);
+        assert_eq!(h.take_voices(), [Voice::Pain75]);
+        // Laser jumps are quiet above 43 health.
+        h.time = 2.0;
+        h.health = 100.0;
+        h.damage(20.0, Cause::OwnLaser, &p);
+        assert!(h.take_voices().is_empty());
+        h.time = 3.0;
+        h.health = 50.0;
+        h.damage(20.0, Cause::OwnLaser, &p);
+        assert_eq!(h.take_voices(), [Voice::Pain50]);
+        // Dying: the death sound, or the drowning one.
+        h.time = 4.0;
+        h.damage(500.0, Cause::Shot, &p);
+        assert_eq!(h.take_voices(), [Voice::Death]);
+        let mut h = Health::spawn(&p);
+        h.damage(500.0, Cause::Drowned, &p);
+        assert_eq!(h.take_voices(), [Voice::Drown]);
+    }
     use crate::player::{WATER_FEET, WATER_SWIMMING};
     use glam::Vec3;
     use rexuiz_assets::collision::CONTENTS_WATER;
