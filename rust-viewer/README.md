@@ -48,8 +48,15 @@ powerups' icons and seconds, blinking over the last 5; the elapsed time
 at the top right; and the red crosshair in the middle (the engine's own
 `gfx/crosshair1`, which Rexuiz's data does not have). Each slot's key shows on its
 first weapon in the bar, in the engine's default font (`gfx/conchars`, a
-16 by 16 character sheet). Not drawn yet: the scores and the scoreboard,
-and the RM mode's HUD.
+16 by 16 character sheet). Not drawn yet: the RM mode's HUD.
+
+Tab shows the scoreboard, as does dying (`cl_deathscoreboard 1`): the
+deathmatch columns of Rexuiz's default layout (ping, packet loss, client,
+name, then kills, deaths, suicides, best weapon and score), best score
+first, in the Vera Sans font. You are #1; the figures at the spawn points
+are listed as bots named after `bots.txt`. Killing one gives you a frag; any
+death of your own, and a figure's death by a fall or lava, is a suicide
+(`score_give_frag`). The best weapon stays empty: accuracy is not kept yet.
 
 In first person you hold the weapon in hand: its `h_<name>.dpm` plays the
 fire, idle and reload scenes of its framegroups, with the `v_<name>.md3`

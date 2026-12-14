@@ -33,9 +33,20 @@ pub struct Pic {
     pub color: Vec3,
     pub alpha: f32,
     pub additive: bool,
-    /// A character of the picture taken as a 16 by 16 font sheet, instead
-    /// of the whole picture.
-    pub glyph: Option<u8>,
+    /// What part of the picture is drawn.
+    pub region: Region,
+}
+
+/// The part of a picture a [`Pic`] draws.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Region {
+    Whole,
+    /// A character of a 16 by 16 font sheet, `width` of its cell wide
+    /// from its left edge (the font's `.width` entry, 1 for a full cell).
+    Glyph { ch: u8, width: f32 },
+    /// The top left part of the picture, as a fraction of its size
+    /// (`drawsubpic` from the corner, for tiling).
+    Corner(Vec2),
 }
 
 /// What the HUD shows.
@@ -111,6 +122,9 @@ const CROSSHAIR1: [&str; 16] = [
 /// A built-in picture of the engine (`draw_generatepic`), for names no
 /// file provides.
 pub fn embedded(name: &str) -> Option<rexuiz_assets::image::Image> {
+    if name == FILL {
+        return Some(rexuiz_assets::image::Image { width: 1, height: 1, rgba: vec![255; 4] });
+    }
     if name != CROSSHAIR {
         return None;
     }
@@ -171,6 +185,7 @@ pub fn weapon_icons(name: &str) -> [String; 2] {
 pub fn pictures() -> Vec<String> {
     let mut names: Vec<String> = [
         FONT,
+        FILL,
         "gfx/hud/sb_armor",
         "gfx/hud/sb_health",
         "gfx/hud/sb_ammobg",
@@ -215,6 +230,9 @@ const AMMO_PICS: [&str; 4] = ["gfx/hud/sb_shells", "gfx/hud/sb_bullets", "gfx/hu
 /// character is as wide as the font size.
 pub const FONT: &str = "gfx/conchars";
 
+/// A white picture for `drawfill`: plain rectangles in a colour.
+pub const FILL: &str = "*fill";
+
 struct Canvas {
     width: f32,
     pics: Vec<Pic>,
@@ -222,7 +240,7 @@ struct Canvas {
 
 impl Canvas {
     fn pic(&mut self, name: &str, pos: Vec2, size: Vec2, color: Vec3, alpha: f32) {
-        self.pics.push(Pic { name: name.to_string(), pos, size, color, alpha, additive: false, glyph: None });
+        self.pics.push(Pic { name: name.to_string(), pos, size, color, alpha, additive: false, region: Region::Whole });
     }
 
     /// `drawstring` in the default font: characters `size` big, from
@@ -230,7 +248,7 @@ impl Canvas {
     fn string(&mut self, pos: Vec2, text: &str, size: Vec2, color: Vec3, alpha: f32) {
         for (i, ch) in text.bytes().enumerate() {
             let at = pos + Vec2::new(size.x * i as f32, 0.0);
-            self.pics.push(Pic { name: FONT.into(), pos: at, size, color, alpha, additive: false, glyph: Some(ch) });
+            self.pics.push(Pic { name: FONT.into(), pos: at, size, color, alpha, additive: false, region: Region::Glyph { ch, width: 1.0 } });
         }
     }
 
@@ -437,9 +455,9 @@ fn powerups(c: &mut Canvas, s: &Status) {
             if dt < 5.0 {
                 let lerp = ((dt.ceil() - dt) / 0.5).clamp(0.0, 1.0);
                 expanding(c, pos, image, size, lerp);
-                c.pics.push(Pic { name: image.into(), pos, size, color: Vec3::ONE, alpha: ALPHA_FG * lerp, additive: true, glyph: None });
+                c.pics.push(Pic { name: image.into(), pos, size, color: Vec3::ONE, alpha: ALPHA_FG * lerp, additive: true, region: Region::Whole });
             } else {
-                c.pics.push(Pic { name: image.into(), pos, size, color: Vec3::ONE, alpha: ALPHA_FG, additive: true, glyph: None });
+                c.pics.push(Pic { name: image.into(), pos, size, color: Vec3::ONE, alpha: ALPHA_FG, additive: true, region: Region::Whole });
             }
             c.num(pos - Vec2::new(40.0, -2.0), dt.min(99.0).ceil(), 2, 18.0, Vec3::ONE, ALPHA_FG);
         }
@@ -452,7 +470,7 @@ fn powerups(c: &mut Canvas, s: &Status) {
 fn expanding(c: &mut Canvas, pos: Vec2, image: &str, size: Vec2, lerp: f32) {
     let factor = 1.2 / (1.2 - lerp);
     let offset = size * (0.5 * (1.0 - factor));
-    c.pics.push(Pic { name: image.into(), pos: pos + offset, size: size * factor, color: Vec3::ONE, alpha: ALPHA_FG * (1.0 - lerp), additive: true, glyph: None });
+    c.pics.push(Pic { name: image.into(), pos: pos + offset, size: size * factor, color: Vec3::ONE, alpha: ALPHA_FG * (1.0 - lerp), additive: true, region: Region::Whole });
 }
 
 #[cfg(test)]
@@ -474,7 +492,7 @@ mod tests {
         let missing: Vec<String> = pictures().into_iter().filter(|n| !n.contains("inv_weapon") && !loads(n)).collect();
         // Rexuiz has no speed, invisibility or akimbo icons in its base
         // data: those timers show only their seconds.
-        assert_eq!(missing, ["gfx/hud/sb_invisibility", "gfx/hud/sb_speed", "gfx/hud/sb_akimbo", CROSSHAIR]);
+        assert_eq!(missing, [FILL, "gfx/hud/sb_invisibility", "gfx/hud/sb_speed", "gfx/hud/sb_akimbo", CROSSHAIR]);
         // The DLC weapons' icons come with their DLCs.
         for name in ["laser", "shotgun", "uzi", "grenadelauncher", "electro", "crylink", "nex", "hagar", "rocketlauncher", "porto", "minstanex", "hook", "hlac", "tuba", "campingrifle", "fireball"] {
             assert!(weapon_icons(name).iter().any(|n| loads(n)), "{name}");
@@ -542,7 +560,13 @@ mod tests {
         assert_eq!(icon("shotgun").color, Vec3::splat(2.0));
         // Each slot's key on its first weapon only: 1, 2 and 3, 2 units
         // into the icon, 12 units big.
-        let keys: Vec<(u8, Vec2)> = pics.iter().filter(|p| p.name == FONT).map(|p| (p.glyph.unwrap(), p.pos)).collect();
+        let keys: Vec<(u8, Vec2)> = pics
+            .iter()
+            .filter_map(|p| match p.region {
+                Region::Glyph { ch, .. } if p.name == FONT => Some((ch, p.pos)),
+                _ => None,
+            })
+            .collect();
         assert_eq!(keys.len(), 3);
         assert!(keys.contains(&(b'1', icon("laser").pos + Vec2::new(2.0, 0.0))));
         assert!(keys.contains(&(b'3', icon("uzi").pos + Vec2::new(2.0, 0.0))));

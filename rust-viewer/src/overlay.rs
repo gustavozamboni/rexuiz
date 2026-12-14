@@ -9,7 +9,7 @@ use glam::Vec2;
 use rexuiz_assets::image::Image;
 use wgpu::util::DeviceExt;
 
-use crate::hud::{Pic, CONSOLE_HEIGHT};
+use crate::hud::{Pic, Region, CONSOLE_HEIGHT};
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -180,9 +180,10 @@ impl Overlay {
         for (pic, picture) in &drawn {
             let color = [pic.color.x, pic.color.y, pic.color.z, pic.alpha];
             let (a, b) = (pic.pos, pic.pos + pic.size);
-            let (lo, hi) = match pic.glyph {
-                Some(ch) => glyph_cell(ch, picture.size),
-                None => (Vec2::ZERO, Vec2::ONE),
+            let (lo, hi) = match pic.region {
+                Region::Whole => (Vec2::ZERO, Vec2::ONE),
+                Region::Glyph { ch, width } => glyph_cell(ch, width, picture.size),
+                Region::Corner(part) => (Vec2::ZERO, part),
             };
             let corner = |x: f32, y: f32, u: f32, v: f32| Vertex { position: ndc(Vec2::new(x, y)), texcoord: [u, v], color };
             let (tl, tr, bl, br) = (corner(a.x, a.y, lo.x, lo.y), corner(b.x, a.y, hi.x, lo.y), corner(a.x, b.y, lo.x, hi.y), corner(b.x, b.y, hi.x, hi.y));
@@ -214,12 +215,13 @@ impl Overlay {
 }
 
 /// The texture coordinates of character `ch` in a 16 by 16 font sheet of
-/// `size` texels (`DrawQ_String_Scale`): its cell shrunk by half a texel
-/// on each side, so linear filtering never reads the next character.
-fn glyph_cell(ch: u8, size: Vec2) -> (Vec2, Vec2) {
+/// `size` texels (`DrawQ_String_Scale`): the left `width` of its cell,
+/// shrunk by half a texel on each side, so linear filtering never reads
+/// the next character.
+fn glyph_cell(ch: u8, width: f32, size: Vec2) -> (Vec2, Vec2) {
     let inset = Vec2::splat(0.5) / size.max(Vec2::ONE);
     let lo = Vec2::new(f32::from(ch & 15), f32::from(ch >> 4)) * 0.0625 + inset;
-    (lo, lo + Vec2::splat(0.0625) - 2.0 * inset)
+    (lo, lo + Vec2::new(0.0625 * width, 0.0625) - 2.0 * inset)
 }
 
 #[cfg(test)]
@@ -228,7 +230,7 @@ mod tests {
 
     #[test]
     fn characters_come_from_their_cell_of_the_font_sheet() {
-        let (lo, hi) = glyph_cell(b'1', Vec2::splat(256.0));
+        let (lo, hi) = glyph_cell(b'1', 1.0, Vec2::splat(256.0));
         // '1' is 0x31: column 1, row 3.
         assert!((lo - Vec2::new(1.0 / 16.0 + 0.5 / 256.0, 3.0 / 16.0 + 0.5 / 256.0)).length() < 1e-6);
         assert!((hi - lo - Vec2::splat(1.0 / 16.0 - 1.0 / 256.0)).length() < 1e-6);

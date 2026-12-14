@@ -61,6 +61,7 @@ mod player;
 mod player_sounds;
 mod portals;
 mod render;
+mod scoreboard;
 mod shots;
 mod triggers;
 mod viewmodel;
@@ -400,6 +401,16 @@ struct App {
     /// When the weapon bar was last shown (`sbar_weapons_time`), on the
     /// clock of `started`.
     weapon_list_at: f32,
+    /// Everyone's frags: you first, then the standing figures in order.
+    scores: scoreboard::Scores,
+    scoreboard: scoreboard::Scoreboard,
+    score_font: scoreboard::Font,
+    /// Tab held (`+showscores`).
+    show_scores: bool,
+    /// Your death was counted (`score_give_frag` once per death).
+    death_scored: bool,
+    map_short_name: String,
+    map_description: String,
     /// The player model's voice, its movement sounds and their settings.
     voices: player_sounds::Voices,
     move_sounds: player_sounds::MoveSounds,
@@ -423,6 +434,17 @@ fn show_view_weapon(
         renderer.update_instance(*instance, parts);
         visible[*instance] = true;
     }
+}
+
+/// The `description` line of the map's `.mapinfo`, if any.
+fn map_description(vfs: &Vfs, map_name: &str) -> String {
+    let stem = map_name.trim_end_matches(".bsp");
+    let path = if stem.starts_with("maps/") { format!("{stem}.mapinfo") } else { format!("maps/{stem}.mapinfo") };
+    let Some(data) = vfs.read(&path) else { return String::new() };
+    String::from_utf8_lossy(&data)
+        .lines()
+        .find_map(|l| l.strip_prefix("description ").map(|d| d.trim().to_string()))
+        .unwrap_or_default()
 }
 
 /// The weapons whose first-person models are loaded, when they exist.
@@ -455,9 +477,26 @@ impl App {
     }
 
     /// The HUD at `time` on the clock of `started`, when playing.
-    fn hud(&self, time: f32, console_width: f32) -> Vec<hud::Pic> {
+    fn hud(&mut self, time: f32, console_width: f32) -> Vec<hud::Pic> {
         if self.player.is_none() {
             return Vec::new();
+        }
+        // `sbar_scoreboard_draw` under the HUD, while Tab is held or dead
+        // (`cl_deathscoreboard 1`), and then no crosshair.
+        let mut pics = Vec::new();
+        let scores_shown = self.show_scores || self.health.is_dead();
+        if scores_shown {
+            let pictures = &self.hud_pictures;
+            let size = |n: &str| pictures.iter().find(|(p, _)| p == n).map(|(_, i)| glam::Vec2::new(i.width as f32, i.height as f32));
+            let view = scoreboard::View {
+                font: &self.score_font,
+                picture_size: &size,
+                map: &self.map_short_name,
+                description: &self.map_description,
+                width: console_width,
+                time,
+            };
+            pics = self.scoreboard.draw(&self.scores, &view);
         }
         let crosshair = self
             .hud_pictures
@@ -483,9 +522,10 @@ impl App {
             powerups: &inv.powerups,
             fuel: inv.jetpack.then(|| inv.ammo(pickups::Ammo::Fuel)),
             elapsed: time,
-            crosshair,
+            crosshair: crosshair.filter(|_| !scores_shown),
         };
-        hud::draw(&status, console_width)
+        pics.extend(hud::draw(&status, console_width));
+        pics
     }
 
     fn set_capture(&mut self, capture: bool) {
@@ -564,6 +604,7 @@ impl App {
             // `reload` (impulse 20), on R as in the game's default binds.
             KeyCode::KeyR if pressed && !event.repeat => self.arsenal.request_reload(),
             KeyCode::KeyF if pressed && !event.repeat => self.toggle_walk(),
+            KeyCode::Tab => self.show_scores = pressed,
             KeyCode::KeyT if pressed && !event.repeat => {
                 self.third_person = !self.third_person;
                 println!("{} person view", if self.third_person { "third" } else { "first" });
@@ -653,6 +694,9 @@ impl App {
             if h.is_dead() && !was_dead {
                 // Killed by a fall, lava or slime.
                 println!("player at spawn point {i} died ({:?})", h.death.map(|d| d.1));
+                if i + 1 < self.scores.players.len() {
+                    self.scores.suicide(i + 1);
+                }
                 f.start_dying(clock, coin(&mut self.rng));
             }
             // Gibbed by a shot or a fall (`player_body_remove`).
@@ -1185,6 +1229,9 @@ impl App {
                             }
                             if h.is_dead() && !was_dead {
                                 println!("player at spawn point {i} killed");
+                                if i + 1 < self.scores.players.len() {
+                                    self.scores.frag(0, i + 1);
+                                }
                                 f.start_dying(clock, coin);
                             } else if !h.is_dead() && clock > f.pain_until {
                                 // pain1 or pain2 for half a second, not
@@ -1356,6 +1403,12 @@ impl ApplicationHandler for App {
                 let lights = self.dynamic_lights();
                 let beam_list = self.beams();
                 let console_width = hud::CONSOLE_HEIGHT * self.renderer.as_ref().map_or(4.0 / 3.0, Renderer::aspect);
+                // Your death, whatever killed you, is a suicide: nobody else
+                // shoots.
+                if self.health.is_dead() && !self.death_scored && self.player.is_some() {
+                    self.scores.suicide(0);
+                }
+                self.death_scored = self.health.is_dead();
                 let pics = self.hud(self.started.elapsed().as_secs_f32(), console_width);
                 let view_weapon = self.pose_view_weapon(self.started.elapsed().as_secs_f32());
                 if let Some(renderer) = &mut self.renderer {
@@ -1721,6 +1774,11 @@ fn main() -> Result<()> {
     // one for yourself, shown in third person.
     let mut figures = Vec::new();
     let mut own_figure = None;
+    // `_cl_name Player` and `_cl_color 102`, then the figures, named
+    // after the bots of `bots.txt`.
+    let mut score_players =
+        vec![scoreboard::Player { name: "Player".into(), colors: DEFAULT_COLORMAP, bot: false, score: scoreboard::Score::default() }];
+    let bot_names = vfs.read("bots.txt").map(|d| scoreboard::bot_names(&String::from_utf8_lossy(&d))).unwrap_or_default();
     let player_model = if show_players && !benchmark {
         match load_animated_model(&vfs, &shaders, &player_model_path) {
             Ok(m) => Some(m),
@@ -1783,6 +1841,10 @@ fn main() -> Result<()> {
             .collect();
         // Then one corpse slot per standing player, in its colours.
         let own = places.len() - 1;
+        for (n, place) in places[..own].iter().enumerate() {
+            let name = bot_names.get(n).cloned().unwrap_or_else(|| format!("Bot{}", n + 1));
+            score_players.push(scoreboard::Player { name, colors: place.2, bot: true, score: scoreboard::Score::default() });
+        }
         let places: Vec<(Vec3, f32, u8)> = places.iter().chain(&places[..own]).copied().collect();
         for n in 0..places.len() {
             let (origin, yaw, _) = places[n];
@@ -2138,9 +2200,20 @@ fn main() -> Result<()> {
         // A file first, else the engine's own picture (`Draw_CachePic`).
         hud_pictures: hud::pictures()
             .into_iter()
+            .chain(scoreboard::pictures())
             .filter_map(|n| Some((n.clone(), rexuiz_assets::image::load(&vfs, &n).or_else(|| hud::embedded(&n))?)))
             .collect(),
         weapon_list_at: 0.0,
+        scores: scoreboard::Scores { players: score_players },
+        scoreboard: scoreboard::Scoreboard::default(),
+        score_font: vfs
+            .read(&format!("{}.width", scoreboard::FONT))
+            .map(|d| scoreboard::Font::parse(&String::from_utf8_lossy(&d)))
+            .unwrap_or_default(),
+        show_scores: false,
+        death_scored: false,
+        map_short_name: map_name.rsplit('/').next().unwrap_or(&map_name).trim_end_matches(".bsp").to_string(),
+        map_description: map_description(&vfs, &map_name),
         sounds: audio::Sounds::open(vfs, &[weapons::SOUNDS, pickups::SOUNDS].concat()),
     };
     // The movers' sounds that play from the start.

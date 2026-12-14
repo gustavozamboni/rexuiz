@@ -1,0 +1,702 @@
+//! The scores and the scoreboard of a deathmatch, as Rexuiz keeps them
+//! (`score_give_frag` in `server/score.qc`) and draws them while Tab is
+//! held or you are dead (`sbar_scoreboard_draw` in `client/sbar.qc`,
+//! `cl_deathscoreboard 1`).
+//!
+//! The players are you (#1) and the figures standing at the spawn points,
+//! listed like bots, named after `bots.txt`. The columns are those of the
+//! default layout (`sbar_columns default`) in a deathmatch without the RM
+//! mode (`rm 0`), `sv_rank 0`, `g_score_damage 0`, `g_score_bestweapon
+//! 1` and no country flags (`sv_ip2country 0`): `ping pl cv name |
+//! kills deaths suicides bestwep score`.
+//!
+//! Not ported: the accuracy behind `bestwep` (the column stays empty),
+//! the time, frag and lead limits line (the viewer has none), the server's
+//! message of the day, spectators, teams and the RM mode's fading.
+
+use glam::{Vec2, Vec3};
+
+use crate::hud::{Pic, Region, FILL};
+
+/// `sbar_font`: `loadfont user1 gfx/vera-sans`.
+pub const FONT: &str = "gfx/vera-sans";
+/// `sbar_fontsize 11`, in console units.
+const FONT_SIZE: Vec2 = Vec2::splat(11.0);
+/// `SBAR_SCOREBOARD_OFFSET`: the top of the scoreboard.
+const TOP: f32 = 50.0;
+/// `sbar_scoreboard_alpha_bg`.
+const ALPHA_BG: f32 = 0.6;
+/// `sbar_border_thickness`.
+const BORDER: f32 = 1.0;
+/// `sbar_color_bg_r`, `_g`, `_b`, and `sbar_color_bg_team`.
+const COLOR_BG: Vec3 = Vec3::new(0.0, 0.25, 0.17);
+const COLOR_BG_TEAM: f32 = 0.5;
+pub const TABLE_HEADER: &str = "gfx/hud/sb_scoreboard_tableheader";
+pub const TABLE_BACKGROUND: &str = "gfx/hud/sb_scoreboard_bg";
+pub const ICONS: [&str; 3] = ["gfx/sb_playercolor_base", "gfx/sb_playercolor_shirt", "gfx/sb_playercolor_pants"];
+
+/// The pictures the scoreboard draws.
+pub fn pictures() -> Vec<String> {
+    [FONT, TABLE_HEADER, TABLE_BACKGROUND].into_iter().chain(ICONS).map(String::from).collect()
+}
+
+/// One player's scores (`SP_KILLS`, `SP_DEATHS`, `SP_SUICIDES` and
+/// `SP_SCORE`, the primary one).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Score {
+    pub kills: i32,
+    pub deaths: i32,
+    pub suicides: i32,
+    pub score: i32,
+}
+
+/// A player on the scoreboard.
+#[derive(Debug, Clone)]
+pub struct Player {
+    /// With colour codes (`^1`, `^x1F0`).
+    pub name: String,
+    /// `colors`: shirt in the high nibble, pants in the low one.
+    pub colors: u8,
+    /// Shown as a bot in the `cv` column, else as a Rexuiz client.
+    pub bot: bool,
+    pub score: Score,
+}
+
+/// Everyone's scores, you first (entity #1).
+#[derive(Debug, Clone, Default)]
+pub struct Scores {
+    pub players: Vec<Player>,
+}
+
+impl Scores {
+    /// `score_give_frag(attacker, target, 1)`: a frag of another player.
+    pub fn frag(&mut self, attacker: usize, target: usize) {
+        self.players[target].score.deaths += 1;
+        let a = &mut self.players[attacker].score;
+        a.kills += 1;
+        a.score += 1;
+    }
+
+    /// `score_give_frag(target, target, -1)`: killed by oneself or the
+    /// world (falls, lava, drowning, crushing, own splash damage).
+    pub fn suicide(&mut self, target: usize) {
+        let s = &mut self.players[target].score;
+        s.deaths += 1;
+        s.suicides += 1;
+        s.score -= 1;
+    }
+}
+
+/// The names of `bots.txt`: the first field of each line not starting
+/// with `//`.
+pub fn bot_names(text: &str) -> Vec<String> {
+    text.lines()
+        .filter(|l| !l.trim_start().starts_with("//"))
+        .filter_map(|l| l.split('\t').next().map(str::trim).filter(|n| !n.is_empty()).map(String::from))
+        .collect()
+}
+
+/// A 16 by 16 character sheet's widths (`<font>.width`), in character
+/// cells; 1 for each character without the file.
+#[derive(Debug, Clone)]
+pub struct Font {
+    widths: [f32; 256],
+}
+
+impl Default for Font {
+    fn default() -> Self {
+        Self { widths: [1.0; 256] }
+    }
+}
+
+impl Font {
+    /// `LoadFont`'s width file: numbers, each plus the current
+    /// `extraspacing`, for the characters in order. Its `scale` keyword is
+    /// read and left out: Rexuiz's fonts do not use it.
+    pub fn parse(text: &str) -> Self {
+        let mut font = Self::default();
+        let mut extra = 0.0;
+        let mut tokens = text.split_whitespace();
+        let mut ch = 0;
+        while ch < 256 {
+            let Some(t) = tokens.next() else { break };
+            match t {
+                "extraspacing" => extra = tokens.next().and_then(|v| v.parse().ok()).unwrap_or(0.0),
+                "scale" => {
+                    tokens.next();
+                }
+                _ => {
+                    if let Ok(w) = t.parse::<f32>() {
+                        font.widths[ch] = w + extra;
+                        ch += 1;
+                    }
+                }
+            }
+        }
+        font
+    }
+
+    /// `stringwidth(text, colors)` without a size: in character cells.
+    /// With `colors`, colour codes take no room.
+    pub fn width(&self, text: &str, colors: bool) -> f32 {
+        if colors {
+            colored(text, Vec3::ONE, 1.0).iter().map(|(ch, _, _)| self.widths[usize::from(*ch)]).sum()
+        } else {
+            text.bytes().map(|ch| self.widths[usize::from(ch)]).sum()
+        }
+    }
+}
+
+/// DarkPlacesRM's colour code colours (`string_colors`): `^0` to `^9`, the
+/// alpha last.
+const CODE_COLORS: [[f32; 4]; 10] = [
+    [0.0, 0.0, 0.0, 1.0],
+    [1.0, 0.0, 0.0, 1.0],
+    [0.0, 1.0, 0.0, 1.0],
+    [1.0, 1.0, 0.0, 1.0],
+    [0.0, 0.0, 1.0, 1.0],
+    [0.0, 1.0, 1.0, 1.0],
+    [1.0, 0.0, 1.0, 1.0],
+    [1.0, 1.0, 1.0, 1.0],
+    [1.0, 1.0, 1.0, 0.5],
+    [0.5, 0.5, 0.5, 1.0],
+];
+
+/// The characters of `text` with their colour and alpha: `^N` and
+/// `^xRGB` set the colour (times `base`, from white `^7`), `^^` is a `^`.
+fn colored(text: &str, base: Vec3, alpha: f32) -> Vec<(u8, Vec3, f32)> {
+    let bytes = text.as_bytes();
+    let hex = |b: u8| char::from(b).to_digit(16).map(|d| d as f32 / 15.0);
+    let (mut color, mut a) = (base, alpha);
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'^' && i + 1 < bytes.len() {
+            let next = bytes[i + 1];
+            if next.is_ascii_digit() {
+                let c = CODE_COLORS[usize::from(next - b'0')];
+                color = base * Vec3::new(c[0], c[1], c[2]);
+                a = alpha * c[3];
+                i += 2;
+                continue;
+            }
+            if next == b'x'
+                && i + 4 < bytes.len()
+                && let (Some(r), Some(g), Some(b)) = (hex(bytes[i + 2]), hex(bytes[i + 3]), hex(bytes[i + 4]))
+            {
+                color = base * Vec3::new(r, g, b);
+                a = alpha;
+                i += 5;
+                continue;
+            }
+            if next == b'^' {
+                out.push((b'^', color, a));
+                i += 2;
+                continue;
+            }
+        }
+        out.push((bytes[i], color, a));
+        i += 1;
+    }
+    out
+}
+
+/// `colormap_palette_color`: the scoreboard's colour of a shirt or pants
+/// number; 15 cycles through the colours over `time` (seconds).
+fn palette_color(c: u8, pants: bool, time: f32) -> Vec3 {
+    let table = [
+        [0.8, 0.8, 0.8],
+        [0.6, 0.4, 0.0],
+        [0.0, 1.0, 0.501961],
+        [0.0, 1.0, 0.0],
+        [1.0, 0.0, 0.0],
+        [0.0, 0.658824, 1.0],
+        [0.0, 1.0, 1.0],
+        [0.501961, 1.0, 0.0],
+        [0.501961, 0.0, 1.0],
+        [1.0, 0.0, 1.0],
+        [1.0, 0.0, 0.501961],
+        [0.6, 0.6, 0.6],
+        [1.0, 1.0, 0.0],
+        [0.0, 0.313725, 1.0],
+        [1.0, 0.501961, 0.0],
+    ];
+    match c {
+        0..=14 => Vec3::from(table[usize::from(c)]),
+        15 => {
+            // Phases in sixths of a turn.
+            let third = std::f32::consts::FRAC_PI_3;
+            let (period, phases) = if pants {
+                (std::f32::consts::E, [0.0, 2.0 * third, 4.0 * third])
+            } else {
+                (std::f32::consts::PI, [5.0 * third, 3.0 * third, third])
+            };
+            Vec3::from(phases.map(|p| 0.502 + 0.498 * (time / period + p).sin()))
+        }
+        _ => Vec3::ZERO,
+    }
+}
+
+/// A scoreboard column (`sbar_field`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Field {
+    Ping,
+    PacketLoss,
+    Version,
+    Name,
+    Separator,
+    Kills,
+    Deaths,
+    Suicides,
+    BestWeapon,
+    Score,
+}
+
+/// The default layout's columns in a deathmatch, with their titles.
+const COLUMNS: [(&str, Field); 10] = [
+    ("ping", Field::Ping),
+    ("pl", Field::PacketLoss),
+    ("cv", Field::Version),
+    ("name", Field::Name),
+    ("|", Field::Separator),
+    ("kills", Field::Kills),
+    ("deaths", Field::Deaths),
+    ("suicides", Field::Suicides),
+    ("bestwep", Field::BestWeapon),
+    ("score", Field::Score),
+];
+
+/// What a column shows for a player (`sbar_field_get`).
+struct Cell {
+    text: String,
+    color: Vec3,
+    /// The name's colour icons: picture and colour.
+    icons: Vec<(&'static str, Vec3)>,
+}
+
+fn cell(field: Field, player: &Player, number: usize, time: f32) -> Cell {
+    let plain = |text: String, color: Vec3| Cell { text, color, icons: Vec::new() };
+    let s = &player.score;
+    match field {
+        // A local game's players and bots have a ping and a packet loss
+        // of 0: "N/A" and nothing.
+        Field::Ping => plain("N/A".into(), Vec3::ONE),
+        Field::PacketLoss => plain(String::new(), Vec3::ONE),
+        Field::Version if player.bot => plain("B".into(), Vec3::new(0.5, 0.5, 1.0)),
+        Field::Version => plain("R+".into(), Vec3::new(0.25, 1.0, 0.25)),
+        Field::Name => Cell {
+            text: format!("{}^0#{number}", player.name),
+            color: Vec3::ONE,
+            icons: vec![
+                (ICONS[0], Vec3::ONE),
+                (ICONS[1], palette_color(player.colors >> 4, false, time)),
+                (ICONS[2], palette_color(player.colors & 15, true, time)),
+            ],
+        },
+        Field::Separator => plain(String::new(), Vec3::ONE),
+        Field::Kills => plain(s.kills.to_string(), Vec3::ONE),
+        Field::Deaths => plain(s.deaths.to_string(), Vec3::ONE),
+        Field::Suicides => plain(s.suicides.to_string(), Vec3::ONE),
+        // No accuracy kept: `score_string(0, 0)`, which draws nothing.
+        Field::BestWeapon => plain("0".into(), Vec3::ONE),
+        // The primary score in yellow.
+        Field::Score => plain(s.score.to_string(), Vec3::new(1.0, 1.0, 0.0)),
+    }
+}
+
+/// The scoreboard's state from one frame to the next: the columns only
+/// grow (`sbar_size`), the width follows the widest row of the frame
+/// before (`sbar_width_wanted`), and players keep their order on a tie.
+#[derive(Debug, Clone)]
+pub struct Scoreboard {
+    sizes: Vec<f32>,
+    width_wanted: f32,
+    order: Vec<usize>,
+}
+
+/// What the scoreboard needs besides the scores.
+pub struct View<'a> {
+    pub font: &'a Font,
+    /// A picture's size in pixels, if it is loaded.
+    pub picture_size: &'a dyn Fn(&str) -> Option<Vec2>,
+    /// The map's name without its folder nor extension.
+    pub map: &'a str,
+    /// Its mapinfo's `description`, if any.
+    pub description: &'a str,
+    /// The console's width (its height is [`crate::hud::CONSOLE_HEIGHT`]).
+    pub width: f32,
+    /// For the cycling colour 15, in seconds.
+    pub time: f32,
+}
+
+/// Draws into a list of pictures.
+struct Pen<'a> {
+    font: &'a Font,
+    pics: Vec<Pic>,
+}
+
+impl Pen<'_> {
+    fn pic(&mut self, name: &str, pos: Vec2, size: Vec2, color: Vec3, alpha: f32, region: Region) {
+        self.pics.push(Pic { name: name.into(), pos, size, color, alpha, additive: false, region });
+    }
+
+    fn fill(&mut self, pos: Vec2, size: Vec2, color: Vec3, alpha: f32) {
+        self.pic(FILL, pos, size, color, alpha, Region::Whole);
+    }
+
+    /// `drawstring` (colour codes drawn as they are) or
+    /// `drawcolorcodedstring` (`colors`).
+    fn text(&mut self, pos: Vec2, text: &str, color: Vec3, alpha: f32, colors: bool) {
+        let chars = if colors { colored(text, color, alpha) } else { text.bytes().map(|ch| (ch, color, alpha)).collect() };
+        let mut x = pos.x;
+        for (ch, color, alpha) in chars {
+            let width = self.font.widths[usize::from(ch)];
+            if ch != b' ' {
+                let size = Vec2::new(FONT_SIZE.x * width, FONT_SIZE.y);
+                self.pic(FONT, Vec2::new(x, pos.y), size, color, alpha, Region::Glyph { ch, width });
+            }
+            x += width * FONT_SIZE.x;
+        }
+    }
+
+    /// `draw_borderlines`: a frame of `thickness` around the box.
+    fn border(&mut self, thickness: f32, pos: Vec2, dim: Vec2, color: Vec3, alpha: f32) {
+        let side = Vec2::new(thickness, dim.y);
+        let left = pos - Vec2::new(thickness, 0.0);
+        self.fill(left, side, color, alpha);
+        self.fill(left + Vec2::new(dim.x + thickness, 0.0), side, color, alpha);
+        let line = Vec2::new(dim.x + thickness * 2.0, thickness);
+        let top = left - Vec2::new(0.0, thickness);
+        self.fill(top, line, color, alpha);
+        self.fill(top + Vec2::new(0.0, dim.y + thickness), line, color, alpha);
+    }
+
+    /// `draw_pic_tiled`: `area` covered with copies of a `tile` big
+    /// picture, the last row and column cut.
+    fn tiled(&mut self, pos: Vec2, name: &str, tile: Vec2, area: Vec2, color: Vec3, alpha: f32) {
+        if tile.x <= 0.0 || tile.y <= 0.0 {
+            return;
+        }
+        let end = pos + area;
+        let mut y = pos.y;
+        while y < end.y {
+            let mut x = pos.x;
+            while x < end.x {
+                let size = Vec2::new(tile.x.min(end.x - x), tile.y.min(end.y - y));
+                self.pic(name, Vec2::new(x, y), size, color, alpha, Region::Corner(size / tile));
+                x += tile.x;
+            }
+            y += tile.y;
+        }
+    }
+}
+
+impl Default for Scoreboard {
+    fn default() -> Self {
+        // `sbar_field_set`: each column starts as wide as its title.
+        Self { sizes: Vec::new(), width_wanted: 0.0, order: Vec::new() }
+    }
+}
+
+impl Scoreboard {
+    /// The scoreboard's pictures for this frame.
+    pub fn draw(&mut self, scores: &Scores, v: &View) -> Vec<Pic> {
+        let font = v.font;
+        let fs = FONT_SIZE;
+        if self.sizes.len() != COLUMNS.len() {
+            self.sizes = COLUMNS.iter().map(|(title, _)| font.width(title, false)).collect();
+        }
+        // `sbar_scores_players_compare`: the higher score first; a tie
+        // keeps the order of the frame before.
+        self.order.retain(|&i| i < scores.players.len());
+        for i in 0..scores.players.len() {
+            if !self.order.contains(&i) {
+                self.order.push(i);
+            }
+        }
+        self.order.sort_by_key(|&i| std::cmp::Reverse(scores.players[i].score.score));
+
+        let width = (self.width_wanted * fs.x).min(v.width - 13.0 * fs.x).max(400.0);
+        self.width_wanted = 0.0;
+        let (xmin, xmax) = (0.5 * (v.width - width), v.width - 0.5 * (v.width - width));
+        let mut pen = Pen { font, pics: Vec::new() };
+        let mut pos = Vec2::new(xmin, TOP);
+        let centred = |pen: &mut Pen, pos: Vec2, text: &str| {
+            let x = 0.5 * (width - fs.x * font.width(text, true));
+            pen.text(pos + Vec2::new(x, 0.0), text, Vec3::ONE, 0.8, true);
+        };
+        centred(&mut pen, pos, &format!("^7Playing ^3DM^7 on ^2{}", v.map));
+        pos.y += fs.y;
+        if !v.description.is_empty() {
+            centred(&mut pen, pos, &format!("^7({}^7)", v.description));
+            pos.y += fs.y;
+        }
+        pos.y += fs.y;
+        let tile = (v.picture_size)(TABLE_BACKGROUND).unwrap_or(Vec2::ZERO);
+        self.table(&mut pen, pos, scores, v, width, (xmin, xmax), tile);
+        pen.pics
+    }
+
+    /// `sbar_scoreboard_table_draw` for the players, in the dark green
+    /// of `sbar_color_bg`.
+    #[allow(clippy::too_many_arguments)]
+    fn table(&mut self, pen: &mut Pen, mut pos: Vec2, scores: &Scores, v: &View, width: f32, (xmin, xmax): (f32, f32), tile: Vec2) {
+        let fs = FONT_SIZE;
+        let rgb = COLOR_BG;
+        let row = 1.25 * fs.y;
+        let body = row * scores.players.len().max(1) as f32;
+        pos -= Vec2::ONE;
+        let mut dim = Vec2::new(width + 2.0, row);
+        pen.pic(TABLE_HEADER, pos, dim, Vec3::splat(0.5), ALPHA_BG, Region::Whole);
+        dim.y += BORDER + body;
+        pen.border(BORDER, pos, dim, Vec3::ZERO, ALPHA_BG);
+        pos.y += row;
+        pen.fill(pos, Vec2::new(dim.x, BORDER), Vec3::ZERO, ALPHA_BG);
+        pos.y += BORDER;
+        pen.tiled(pos, TABLE_BACKGROUND, tile, Vec2::new(dim.x, body), rgb * COLOR_BG_TEAM, ALPHA_BG);
+        pos.y -= row + BORDER;
+        pos += Vec2::ONE;
+        // The titles, with every other column shaded
+        // (`sbar_scoreboard_highlight 1`).
+        let column_height = row + BORDER + body;
+        let separator = COLUMNS.iter().position(|(_, f)| *f == Field::Separator).unwrap_or(COLUMNS.len());
+        for i in 0..separator {
+            let column = Vec2::new(fs.x * self.sizes[i] + fs.x, column_height);
+            if i % 2 == 1 {
+                pen.fill(pos - Vec2::new(fs.x / 2.0, 1.0), column, Vec3::ZERO, ALPHA_BG * 0.2);
+            }
+            pen.text(pos, COLUMNS[i].0, rgb, 1.0, false);
+            pos.x += column.x;
+        }
+        pos.x = xmax;
+        for i in (separator + 1..COLUMNS.len()).rev() {
+            pos.x -= self.sizes[i] * fs.x;
+            if i % 2 == 0 {
+                let w = if i == COLUMNS.len() - 1 { fs.x * self.sizes[i] + fs.x / 2.0 + 1.0 } else { fs.x * self.sizes[i] + fs.x };
+                pen.fill(pos - Vec2::new(fs.x / 2.0, 1.0), Vec2::new(w, column_height), Vec3::ZERO, ALPHA_BG * 0.2);
+            }
+            let title = COLUMNS[i].0;
+            pen.text(pos + Vec2::new((self.sizes[i] - pen.font.width(title, false)) * fs.x, 0.0), title, rgb, 1.0, false);
+            pos.x -= fs.x;
+        }
+        pos = Vec2::new(xmin, pos.y + row + BORDER);
+        for (n, &p) in self.order.clone().iter().enumerate() {
+            self.row(pen, pos, &scores.players[p], p + 1, p == 0, n, v, width, xmax);
+            pos.y += row;
+        }
+    }
+
+    /// `sbar_scoreboard_columns_width_fix`: the text to draw, its width,
+    /// and the name's icons' width and margin, in character cells; widens
+    /// the column to fit.
+    fn fit(&mut self, i: usize, cell: &Cell, v: &View, width: f32) -> (String, f32, f32, f32) {
+        let font = v.font;
+        let fs = FONT_SIZE;
+        let icon = cell
+            .icons
+            .iter()
+            .filter_map(|(name, _)| (v.picture_size)(name))
+            .map(|s| s.x / s.y.max(1.0))
+            .fold(0.0, f32::max)
+            * fs.y
+            / fs.x;
+        let margin = if icon != 0.0 { font.width(" ", false) } else { 0.0 };
+        let (text, len) = match COLUMNS[i].1 {
+            Field::Name => {
+                // The name takes the room the other columns leave; the
+                // separator counts too, as in Rexuiz.
+                let mut room = width / fs.x;
+                for (j, size) in self.sizes.iter().enumerate() {
+                    if j != i {
+                        room -= size + 1.0;
+                    }
+                }
+                room += 1.0;
+                self.sizes[i] = room;
+                if icon != 0.0 {
+                    room -= margin + icon;
+                }
+                let text = shorten(font, &cell.text, room);
+                let len = font.width(&text, true);
+                (text, len)
+            }
+            Field::BestWeapon => (cell.text.clone(), font.width("XXXXXX", false)),
+            _ => (cell.text.clone(), font.width(&cell.text, false)),
+        };
+        let needed = len + margin + icon;
+        if self.sizes[i] < needed {
+            self.sizes[i] = needed;
+        }
+        (text, len, icon, margin)
+    }
+
+    /// `sbar_scoreboard_item_draw`: one player's row, numbers right
+    /// aligned in their columns.
+    #[allow(clippy::too_many_arguments)]
+    fn row(&mut self, pen: &mut Pen, mut pos: Vec2, player: &Player, number: usize, is_self: bool, n: usize, v: &View, width: f32, xmax: f32) {
+        let fs = FONT_SIZE;
+        let band = Vec2::new(width + 2.0, 1.25 * fs.y);
+        if is_self {
+            pen.fill(pos - Vec2::ONE, band, Vec3::ONE, 0.25);
+        } else if n.is_multiple_of(2) {
+            pen.fill(pos - Vec2::ONE, band, Vec3::ONE, 0.09);
+        }
+        let mut wanted = 0.0;
+        let separator = COLUMNS.iter().position(|(_, f)| *f == Field::Separator).unwrap_or(COLUMNS.len());
+        let draw = |board: &mut Self, pen: &mut Pen, i: usize, pos: Vec2, right: bool, wanted: &mut f32| {
+            let field = COLUMNS[i].1;
+            let title_width = pen.font.width(COLUMNS[i].0, false) + 1.0;
+            let size = board.sizes[i];
+            let c = cell(field, player, number, v.time);
+            let (text, len, icon, margin) = board.fit(i, &c, v, width);
+            *wanted += if field == Field::Name { (pen.font.width(&c.text, false) + margin + icon + 1.0).max(title_width) } else { title_width };
+            // Left columns: `pos` is past the column; right ones: at its
+            // right edge.
+            let lead = if right { 0.0 } else { fs.x };
+            match field {
+                Field::Name => {
+                    let x = if right { fs.x * len } else { fs.x * (size - icon - margin) + fs.x };
+                    pen.text(pos - Vec2::new(x, 0.0), &text, Vec3::ONE, 1.0, true);
+                    let x = fs.x * board.sizes[i] + lead;
+                    for (name, color) in &c.icons {
+                        pen.pic(name, pos - Vec2::new(x, 0.0), Vec2::new(fs.x * icon, fs.y), *color, 1.0, Region::Whole);
+                    }
+                }
+                // Nothing for a best weapon of 0.
+                Field::BestWeapon => {}
+                _ => pen.text(pos - Vec2::new(len * fs.x + lead, 0.0), &text, c.color, 1.0, false),
+            }
+            size
+        };
+        for i in 0..separator {
+            pos.x += fs.x * self.sizes[i] + fs.x;
+            draw(self, pen, i, pos, false, &mut wanted);
+        }
+        pos.x = xmax;
+        for i in (separator + 1..COLUMNS.len()).rev() {
+            let size = draw(self, pen, i, pos, true, &mut wanted);
+            pos.x -= fs.x * size + fs.x;
+        }
+        self.width_wanted = self.width_wanted.max(wanted);
+    }
+}
+
+/// `str_shorten_to_width` with colour codes: the longest start of `text`
+/// at most `room` cells wide, codes taking no room.
+fn shorten(font: &Font, text: &str, room: f32) -> String {
+    if font.width(text, true) <= room {
+        return text.to_string();
+    }
+    let mut end = text.len();
+    while end > 0 {
+        end -= 1;
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        if font.width(&text[..end], true) <= room {
+            return text[..end].to_string();
+        }
+    }
+    String::new()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn players(n: usize) -> Scores {
+        Scores {
+            players: (0..n).map(|i| Player { name: ["Ann", "Bob", "Cid"][i].into(), colors: 102, bot: i > 0, score: Score::default() }).collect(),
+        }
+    }
+
+    #[test]
+    fn frags_and_suicides_follow_score_give_frag() {
+        let mut s = players(2);
+        s.frag(0, 1);
+        s.frag(0, 1);
+        s.suicide(0);
+        assert_eq!(s.players[0].score, Score { kills: 2, deaths: 1, suicides: 1, score: 1 });
+        assert_eq!(s.players[1].score, Score { kills: 0, deaths: 2, suicides: 0, score: 0 });
+    }
+
+    #[test]
+    fn widths_and_colour_codes_follow_darkplaces() {
+        let font = Font::parse("extraspacing 0.5\n0.25 0.75\nscale 2\n1");
+        assert_eq!(font.widths[..3], [0.75, 1.25, 1.5]);
+        assert_eq!(font.widths[3], 1.0);
+        let font = Font::default();
+        assert_eq!(font.width("^1ab^x0F0c^^", true), 4.0);
+        assert_eq!(font.width("^1ab", false), 4.0);
+        let chars = colored("a^1b^8c", Vec3::ONE, 0.8);
+        assert_eq!(chars[0], (b'a', Vec3::ONE, 0.8));
+        assert_eq!(chars[1], (b'b', Vec3::new(1.0, 0.0, 0.0), 0.8));
+        assert_eq!(chars[2], (b'c', Vec3::ONE, 0.4));
+        assert_eq!(bot_names("//name\tmodel\nHellfire\tcarni\t0\n\nToxic\tcarni\n"), ["Hellfire", "Toxic"]);
+        assert_eq!(shorten(&font, "^1abcdef", 3.0), "^1abc");
+    }
+
+    #[test]
+    fn the_scoreboard_lists_the_best_first_and_settles_its_width() {
+        let mut s = players(3);
+        s.frag(2, 1);
+        let font = Font::default();
+        let size = |n: &str| match n {
+            TABLE_BACKGROUND => Some(Vec2::new(1024.0, 384.0)),
+            n if ICONS.contains(&n) => Some(Vec2::new(32.0, 16.0)),
+            _ => None,
+        };
+        let view = View { font: &font, picture_size: &size, map: "dance", description: "", width: 800.0, time: 0.0 };
+        let mut board = Scoreboard::default();
+        let first = board.draw(&s, &view);
+        // At first 400 units wide, centred.
+        let header = first.iter().find(|p| p.name == TABLE_HEADER).unwrap();
+        assert_eq!(header.pos.x, 200.0 - 1.0);
+        assert_eq!(header.size.x, 402.0);
+        let pics = board.draw(&s, &view);
+        let names: Vec<f32> = pics
+            .iter()
+            .filter(|p| matches!(p.region, Region::Glyph { ch: b'#', .. }))
+            .map(|p| p.pos.y)
+            .collect();
+        assert_eq!(names.len(), 3);
+        // The fragger (#3) first, then you (#1), then the fragged (#2).
+        let digit_after_hash = |y: f32| {
+            pics.iter()
+                .filter(|p| p.pos.y == y && p.name == FONT)
+                .filter_map(|p| match p.region {
+                    Region::Glyph { ch, .. } if ch.is_ascii_digit() => Some((p.pos.x, ch)),
+                    _ => None,
+                })
+                .min_by(|a, b| a.0.total_cmp(&b.0))
+                .map(|(_, ch)| ch)
+        };
+        let order: Vec<Option<u8>> = names.iter().map(|&y| digit_after_hash(y)).collect();
+        assert_eq!(order, [Some(b'3'), Some(b'1'), Some(b'2')]);
+        // Your row is lit brighter.
+        assert!(pics.iter().any(|p| p.name == FILL && p.alpha == 0.25 && p.pos.y == names[1] - 1.0));
+        // The width now fits the widest row, and the background is tiled
+        // over the table.
+        let header = pics.iter().find(|p| p.name == TABLE_HEADER).unwrap();
+        assert!(header.size.x >= 402.0);
+        assert!(pics.iter().any(|p| p.name == TABLE_BACKGROUND && matches!(p.region, Region::Corner(_))));
+    }
+
+    #[test]
+    #[ignore = "needs the Rexuiz game data"]
+    fn the_scoreboard_font_pictures_and_bot_names_load() {
+        let mut vfs = rexuiz_assets::Vfs::new();
+        for dir in rexuiz_assets::default_game_dirs() {
+            vfs.mount_game_dir(&dir).unwrap();
+        }
+        for name in pictures() {
+            let image = rexuiz_assets::image::load(&vfs, &name).unwrap_or_else(|| panic!("{name}"));
+            println!("{name}: {}x{}", image.width, image.height);
+        }
+        let font = Font::parse(&String::from_utf8_lossy(&vfs.read(&format!("{FONT}.width")).unwrap()));
+        // Vera Sans: a space is 0.40625 cells, an "m" 0.953125.
+        assert_eq!((font.widths[usize::from(b' ')], font.widths[usize::from(b'm')]), (0.40625, 0.953125));
+        let bots = bot_names(&String::from_utf8_lossy(&vfs.read("bots.txt").unwrap()));
+        assert_eq!(bots.first().map(String::as_str), Some("Hellfire"));
+    }
+}
