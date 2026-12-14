@@ -38,6 +38,9 @@ pub const CRYLINK_MODEL: &str = "models/plasmatrail.mdl";
 pub const HAGAR_MODEL: &str = "models/hagarmissile.mdl";
 /// Model of an HLAC bolt (`PROJECTILE_HLAC`).
 pub const HLAC_MODEL: &str = "models/hlac_bullet.md3";
+/// Model of a super shotgun pellet (`PROJECTILE_BULLET_BIG`), drawn 3
+/// times its size.
+pub const BIG_PELLET_MODEL: &str = "models/tracer.mdl";
 /// Shots drawn at once. The laser refires every 0.7 s and its shots fly at
 /// 9000 units/s, so a few are in the air at a time; more are not drawn.
 pub const POOL: usize = 16;

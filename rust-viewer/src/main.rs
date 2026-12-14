@@ -1464,6 +1464,7 @@ fn main() -> Result<()> {
             (weapons::ImpactKind::Hagar, shots::HAGAR_MODEL, 0.0, 0.4),
             (weapons::ImpactKind::HagarMine, shots::HAGAR_MODEL, 0.0, 1.0),
             (weapons::ImpactKind::Hlac, shots::HLAC_MODEL, 0.0, 1.0),
+            (weapons::ImpactKind::BigPellet, shots::BIG_PELLET_MODEL, 0.0, 3.0),
         ]
     {
         match load_model(&vfs, &shaders, model) {
@@ -1589,6 +1590,7 @@ fn main() -> Result<()> {
         hagar_shot_tag: shot_tag(&vfs, "hagar"),
         hlac_shot_tag: shot_tag(&vfs, "hlac"),
         fireball_shot_tag: shot_tag(&vfs, "fireball"),
+        supershotgun_shot_tag: shot_tag(&vfs, "supershotgun"),
         rifle_shot_tag: shot_tag(&vfs, "campingrifle"),
         ..weapons::Params::default()
     };
@@ -1782,11 +1784,19 @@ mod tests {
             // Forward of the eyes, as `weapon_setup_shotdir` needs.
             assert!(tag.x > 0.0, "{weapon}: {tag}");
         }
+        // The super shotgun is a DLC whose files are in `rexdlc`.
+        let mut dlc = Vfs::new();
+        dlc.mount_game_dir(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../rexdlc/supershotgun")).unwrap();
+        let tag = shot_tag(&dlc, "supershotgun");
+        assert!(tag.x > 0.0, "supershotgun: {tag}");
         // The nails box, for the uzi: an MD3 named `.mdl`.
         let shaders = rexuiz_assets::ShaderLibrary::load(&vfs);
         let path = rexuiz_assets::items::model_for("item_bullets").unwrap();
         let parts = rexuiz_assets::map::load_model(&vfs, &shaders, &path).unwrap();
         assert!(!parts.is_empty());
+        // So is the super shotgun's pellet, with two surfaces.
+        let parts = rexuiz_assets::map::load_model(&vfs, &shaders, shots::BIG_PELLET_MODEL).unwrap();
+        assert_eq!(parts.len(), 2);
         // Quake 1 models: the electro beam and the hagar missile, with the
         // skin inside the file.
         for path in ["models/elaser.mdl", "models/hagarmissile.mdl"] {

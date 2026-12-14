@@ -106,9 +106,9 @@ click to fire, right click for the secondary fire (burst of 3 with the
 shotgun, back to the previous weapon with the laser), keys 1 to 9 (top row)
 and the mouse wheel to switch weapons. Only the laser, the shotgun, the
 uzi, the rifle, the grenade launcher, the electro, the crylink, the HLAC,
-the nex, the hagar, the rocket launcher and the fireball fire. As in
-`weapon_setup_shotdir`, the shot leaves 14 units in front of the eyes,
-shifted right and down by the `shot` tag of
+the nex, the hagar, the super shotgun, the rocket launcher and the
+fireball fire. As in `weapon_setup_shotdir`, the shot leaves 14 units in
+front of the eyes, shifted right and down by the `shot` tag of
 `models/weapons/h_<weapon>.dpm`, and aims at the point under the crosshair.
 Laser projectiles are drawn with `models/laser.mdl` (an MD3 despite its
 extension), turned along their flight; its `deformVertexes autosprite` core
@@ -179,6 +179,17 @@ slime, and spreads to the living players a burning one touches. Fire on
 you counts as your own shot (`g_balance_selfdamagepercent`), even when
 caught from someone else. Not ported: the expanding sphere of the
 fireball's blast, the charge's flashes and the sounds.
+The super shotgun (key 8 like the hagar, to pick up on the map;
+`weapon/supershotgun.qc`) uses shells. It is a DLC the game downloads: its
+models are in `rexdlc/supershotgun`, to add with `--data` (after the usual
+data directories, which `--data` replaces). Its pellets are projectiles,
+drawn with `models/tracer.mdl` three times its size, that fly straight and
+bounce off walls, showing `shotgun_impact` at each touch; after a bounce
+they can hit you. Each pellet does 18 damage to the first player it
+touches. Left click (every 0.8 s, 2 shells): 12 pellets from all three
+barrels at 2500 to 4375 units/s, bouncing once. Right click (every 0.6 s):
+the left barrel, then 0.2 s later the right one, 6 pellets each at 1500 to
+2625 units/s, 1 shell each, bouncing twice.
 The electro (key 5, to pick up on the map; `weapon/electro.qc`) uses cells.
 Left click (refire 0.6 s, 3 cells): a beam at 2000 units/s, drawn with
 `models/elaser.mdl` (a Quake 1 model), that explodes on any contact: 65

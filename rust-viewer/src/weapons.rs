@@ -166,6 +166,22 @@
 //!   Burning itself is [`crate::fire`]'s; this module asks for it with
 //!   [`Burn`]s.
 //!
+//! - `weapon_supershotgun` (`server/weapon/supershotgun.qc`, a DLC), on
+//!   shells, with `ballistic 0`: pellets are projectiles
+//!   (`PROJECTILE_BULLET_BIG`) without gravity, mirrored off walls
+//!   (`MOVETYPE_BOUNCEMISSILE`) and able to hit their shooter after a
+//!   bounce. Each does 18 damage and force 60 to whoever it touches, then
+//!   is gone, as it is on a wall with no bounces left; every wall touch
+//!   shows `EFFECT_IMPACT_PELLET`. They vanish after 10 s. Each pellet
+//!   flies along the barrel's direction plus `spread` (0.15) times a
+//!   random vector, normalised, at `speed * (1 + random() * spread * 5)`.
+//!   The primary (refire 0.8 s, 2 shells) fires all three barrels: 12
+//!   pellets at 2500 units/s, spread a further 1.5 times `spread` across,
+//!   bouncing once. The secondary (refire 0.6 s) fires the left barrel
+//!   then, 0.2 s later and if a shell is left, the right one (shifted by
+//!   a quarter of `spread`): 6 pellets each at 1500 units/s, 1 shell
+//!   each, bouncing twice.
+//!
 //! Bullets of the shotgun and the uzi never go through walls or players
 //! with the default cvars:
 //! `bullet_leave_solid` lets one through only when it could go deeper than
@@ -251,6 +267,11 @@ pub struct Params {
     pub rifle_secondary: Pellets,
     /// `g_balance_campingrifle_magazinecapacity` and `_reloadtime`.
     pub rifle: Magazine,
+    /// The `shot` tag of `models/weapons/h_supershotgun.dpm`.
+    pub supershotgun_shot_tag: Vec3,
+    /// `g_balance_supershotgun_primary_*` and `_secondary_*`.
+    pub supershotgun_primary: Scatter,
+    pub supershotgun_secondary: Scatter,
     /// The `shot` tag of `models/weapons/h_fireball.dpm`.
     pub fireball_shot_tag: Vec3,
     /// `g_balance_fireball_primary_*`: fire mines.
@@ -428,6 +449,27 @@ pub struct Pellets {
     /// The trail drawn along its flight (`bullet_begin`).
     pub trail: &'static str,
 }
+
+/// Super shotgun pellets.
+#[derive(Debug, Clone, Copy)]
+pub struct Scatter {
+    /// Pellets per barrel fired (`_bullets`).
+    pub pellets: u32,
+    pub damage: f32,
+    pub force: f32,
+    pub spread: f32,
+    pub speed: f32,
+    /// Walls a pellet bounces off before stopping at the next.
+    pub bounces: u32,
+    pub refire: f32,
+    /// Primary: the shot's animation. Secondary: the time to the second
+    /// barrel.
+    pub animtime: f32,
+    pub ammo: f32,
+}
+
+/// Seconds a super shotgun pellet lives.
+const SCATTER_LIFETIME: f32 = 10.0;
 
 /// The fire a mine or fireball sets around it every 0.1 s
 /// (`_laserradius`, `_laserdamage`, `_laseredgedamage`, `_laserburntime`).
@@ -719,6 +761,29 @@ impl Default for Params {
                 trail: "tr_rifle",
             },
             rifle: Magazine { capacity: 8.0, reload_time: 2.0 },
+            supershotgun_shot_tag: Vec3::ZERO,
+            supershotgun_primary: Scatter {
+                pellets: 12,
+                damage: 18.0,
+                force: 60.0,
+                spread: 0.15,
+                speed: 2500.0,
+                bounces: 1,
+                refire: 0.8,
+                animtime: 0.3,
+                ammo: 2.0,
+            },
+            supershotgun_secondary: Scatter {
+                pellets: 6,
+                damage: 18.0,
+                force: 60.0,
+                spread: 0.15,
+                speed: 1500.0,
+                bounces: 2,
+                refire: 0.6,
+                animtime: 0.2,
+                ammo: 1.0,
+            },
             fireball_shot_tag: Vec3::ZERO,
             fire_mines: FireMines {
                 speed: 1000.0,
@@ -867,6 +932,9 @@ pub enum ImpactKind {
     /// A fireball (`PROJECTILE_FIREBALL`, `EFFECT_IMPACT_FIREBALL`): a
     /// `fireball` trail, no model.
     Fireball,
+    /// A super shotgun pellet (`PROJECTILE_BULLET_BIG`); on walls it shows
+    /// the shotgun's `EFFECT_IMPACT_PELLET`.
+    BigPellet,
 }
 
 impl ImpactKind {
@@ -875,7 +943,7 @@ impl ImpactKind {
     pub fn effect(self) -> (&'static str, f32, bool) {
         match self {
             ImpactKind::Laser | ImpactKind::Hlac => ("laser_impact", 6.0, true),
-            ImpactKind::Pellet => ("shotgun_impact", 2.0, true),
+            ImpactKind::Pellet | ImpactKind::BigPellet => ("shotgun_impact", 2.0, true),
             ImpactKind::Bullet => ("machinegun_impact", 2.0, true),
             ImpactKind::Rocket => ("rocket_explode", 12.0, false),
             ImpactKind::Grenade => ("grenade_explode", 12.0, false),
@@ -908,7 +976,7 @@ impl ImpactKind {
             ImpactKind::Hagar | ImpactKind::HagarMine => Some("TR_GRENADE"),
             ImpactKind::FireMine => Some("firemine"),
             ImpactKind::Fireball => Some("fireball"),
-            ImpactKind::Laser | ImpactKind::Pellet | ImpactKind::Bullet | ImpactKind::Nex | ImpactKind::Hlac => None,
+            ImpactKind::Laser | ImpactKind::Pellet | ImpactKind::Bullet | ImpactKind::Nex | ImpactKind::Hlac | ImpactKind::BigPellet => None,
         }
     }
 }
@@ -936,7 +1004,7 @@ pub struct Aim {
 
 /// Weapons this module can fire.
 fn fires(name: &str) -> bool {
-    matches!(name, "laser" | "shotgun" | "uzi" | "campingrifle" | "grenadelauncher" | "electro" | "crylink" | "hlac" | "nex" | "hagar" | "rocketlauncher" | "fireball")
+    matches!(name, "laser" | "shotgun" | "uzi" | "campingrifle" | "grenadelauncher" | "electro" | "crylink" | "hlac" | "nex" | "hagar" | "rocketlauncher" | "fireball" | "supershotgun")
 }
 
 /// Weapon slot keys (`i` in `WEAPON_REGISTER`): `1` laser, `2` shotgun,
@@ -1111,6 +1179,9 @@ pub struct Arsenal {
     /// The fireball's next charging frame and when (`_frame1` to
     /// `_frame4`, which fires).
     fireball_charge: Option<(u32, f32)>,
+    /// When the super shotgun's secondary fires its second barrel
+    /// (`weapon_supershotgun_attack2`).
+    second_barrel: Option<f32>,
     /// Fire mines thrown since the fireball was taken (`bulletcounter`),
     /// for the point they leave from.
     fire_mine_count: u32,
@@ -1147,6 +1218,7 @@ fn ammo_per_shot(name: &str, p: &Params, secondary: bool) -> Option<(usize, f32)
         "hlac" => Some((Ammo::Cells as usize, if secondary { p.hlac_secondary.ammo } else { p.hlac_primary.ammo })),
         "hagar" => Some((Ammo::Rockets as usize, if secondary { p.hagar_secondary.ammo } else { p.hagar_primary.ammo })),
         "shotgun" => Some((Ammo::Shells as usize, p.shotgun_primary.ammo)),
+        "supershotgun" => Some((Ammo::Shells as usize, if secondary { p.supershotgun_secondary.ammo } else { p.supershotgun_primary.ammo })),
         "uzi" => Some((Ammo::Nails as usize, p.uzi_first.ammo)),
         "campingrifle" => Some((Ammo::Nails as usize, if secondary { p.rifle_secondary.ammo } else { p.rifle_primary.ammo })),
         "rocketlauncher" => Some((Ammo::Rockets as usize, p.rocket.ammo)),
@@ -1179,6 +1251,7 @@ impl Arsenal {
             rifle_check_at: None,
             reload_requested: false,
             fireball_charge: None,
+            second_barrel: None,
             fire_mine_count: 0,
             burns: Vec::new(),
             effects: Vec::new(),
@@ -1329,6 +1402,7 @@ impl Arsenal {
             self.hagar_burst = None;
             self.hlac_stream = None;
             self.fireball_charge = None;
+            self.second_barrel = None;
         }
         self.move_projectiles(dt, aim, p, gravity, world, bodies, liquid, &mut hits);
         hits
@@ -1360,6 +1434,23 @@ impl Arsenal {
             return;
         }
         let reload = std::mem::take(&mut self.reload_requested);
+        // The super shotgun's second barrel, if a shell is left, then
+        // ready after `refire - animtime`.
+        if let Some(at) = self.second_barrel {
+            if self.time < at {
+                return;
+            }
+            self.second_barrel = None;
+            let s = &p.supershotgun_secondary;
+            if ammo[SHELLS] < s.ammo {
+                self.ready_at = self.time;
+                return;
+            }
+            ammo[SHELLS] -= s.ammo;
+            self.scatter(aim, s, Barrels::Right, p, world);
+            self.ready_at = at + s.refire - s.animtime;
+            return;
+        }
         // The fireball charges for 4 frames of `animtime`, then leaves
         // along the view of that moment (`weapon_fireball_attack2_frame0`
         // to `_frame4`).
@@ -1482,7 +1573,7 @@ impl Arsenal {
         }
         // Out of ammunition: `weapon_prepareattack` switches to the best
         // weapon left, the laser.
-        let uses_ammo = primary || (secondary && matches!(self.current.as_str(), "shotgun" | "uzi" | "grenadelauncher" | "electro" | "crylink" | "hagar" | "hlac" | "campingrifle" | "fireball"));
+        let uses_ammo = primary || (secondary && matches!(self.current.as_str(), "shotgun" | "uzi" | "grenadelauncher" | "electro" | "crylink" | "hagar" | "hlac" | "campingrifle" | "fireball" | "supershotgun"));
         if let Some((kind, needed)) = ammo_per_shot(&self.current, p, !primary)
             && uses_ammo
             && ammo[kind] < needed
@@ -1651,6 +1742,21 @@ impl Arsenal {
                     self.hagar_burst = (m.burst > 0).then_some((m.burst, self.time + m.refire));
                 }
             }
+            "supershotgun" => {
+                let s = &p.supershotgun_primary;
+                if primary && self.prepare_attack(s.refire) {
+                    ammo[SHELLS] -= s.ammo;
+                    self.scatter(aim, s, Barrels::All, p, world);
+                    self.ready_at = self.time + s.animtime;
+                }
+                let s = &p.supershotgun_secondary;
+                if secondary && self.prepare_attack(s.refire) {
+                    ammo[SHELLS] -= s.ammo;
+                    self.scatter(aim, s, Barrels::Left, p, world);
+                    self.second_barrel = Some(self.time + s.animtime);
+                    self.ready_at = self.time + s.animtime;
+                }
+            }
             "fireball" => {
                 let m = &p.fire_mines;
                 if primary && self.prepare_attack(m.refire) {
@@ -1743,6 +1849,31 @@ impl Arsenal {
         self.switching.is_none() && self.time >= self.ready_at && self.attack_finished <= self.time
     }
 
+
+    /// `weapon_supershotgun_attack` with `ballistic 0`: a barrel's pellets
+    /// (`weapon_supershotgun_pellet`).
+    fn scatter(&mut self, aim: Aim, s: &Scatter, barrels: Barrels, p: &Params, world: &WorldTrace) {
+        let (origin, dir) = shot_setup(aim, p.supershotgun_shot_tag, p, world);
+        let (right, _) = view_axes(aim.forward);
+        let (across, shift) = match barrels {
+            Barrels::All => (s.spread * 1.5, 0.0),
+            Barrels::Right => (0.0, s.spread * 0.25),
+            Barrels::Left => (0.0, -s.spread * 0.25),
+        };
+        let dir = dir + right * shift;
+        let hit = Splash { damage: s.damage, edge_damage: 0.0, radius: 0.0, force: s.force };
+        for _ in 0..s.pellets {
+            let barrel = dir + right * (across * (self.random() - 0.5));
+            let speed = s.speed + s.speed * self.random() * s.spread * 5.0;
+            let velocity = (barrel + self.random_vec() * s.spread).normalize_or_zero() * speed;
+            let velocity = newton_velocity(aim.velocity, velocity);
+            self.projectiles.push(Projectile {
+                reflect: s.bounces > 0,
+                wall_bounces: s.bounces,
+                ..Projectile::new(ImpactKind::BigPellet, origin, velocity, self.time + SCATTER_LIFETIME, hit)
+            });
+        }
+    }
 
     /// Fire to set since the last call.
     pub fn take_burns(&mut self) -> Vec<Burn> {
@@ -2032,7 +2163,7 @@ impl Arsenal {
             if time >= pr.die_at {
                 // Laser, crylink shots and fire mines vanish
                 // (`stdproc_remove`); the others explode.
-                if matches!(pr.kind, ImpactKind::Laser | ImpactKind::Hlac | ImpactKind::Crylink | ImpactKind::CrylinkBig | ImpactKind::FireMine) {
+                if matches!(pr.kind, ImpactKind::Laser | ImpactKind::Hlac | ImpactKind::Crylink | ImpactKind::CrylinkBig | ImpactKind::FireMine | ImpactKind::BigPellet) {
                     self.projectiles.swap_remove(i);
                     continue;
                 }
@@ -2148,6 +2279,13 @@ impl Arsenal {
             }
             // `weapon_crylink_touch` on a wall with bounces left: a weaker
             // splash where it touched (`EFFECT_IMPACT_CRYLINK_BIG`).
+            if pr.kind == ImpactKind::BigPellet {
+                // `weapoon_supershotgun_touch`: each wall touch shows an
+                // impact.
+                for (at, velocity) in bounced.drain(..) {
+                    self.impacts.push(Impact { at, backoff: -velocity.normalize_or_zero(), kind: ImpactKind::BigPellet });
+                }
+            }
             if !bounced.is_empty() {
                 let f = pr.bounce_splash;
                 let s = Splash { damage: pr.splash.damage * f, edge_damage: pr.splash.edge_damage * f, radius: pr.splash.radius, force: pr.splash.force * f };
@@ -2159,6 +2297,19 @@ impl Arsenal {
                 }
             }
             let pr = &mut self.projectiles[i];
+            // `weapoon_supershotgun_touch` on the last wall or anyone: the
+            // pellet's own damage, no blast.
+            if pr.kind == ImpactKind::BigPellet
+                && let Some((at, target)) = explode_at
+            {
+                let dir = pr.velocity.normalize_or_zero();
+                match target {
+                    Some(target) => hits.push(Hit { target, damage: pr.splash.damage, force: dir * pr.splash.force }),
+                    None => self.impacts.push(Impact { at, backoff: -dir, kind: ImpactKind::BigPellet }),
+                }
+                self.projectiles.swap_remove(i);
+                continue;
+            }
             // `weapon_fireball_mine_touch`: a living player catches fire,
             // and the mine is gone.
             if pr.kind == ImpactKind::FireMine
@@ -2382,6 +2533,16 @@ pub fn newton_velocity(shooter: Vec3, projectile: Vec3) -> Vec3 {
 fn hlac_spread(h: &Hlac, counter: u32, crouching: bool) -> f32 {
     let spread = (h.spread + h.spread_add * counter as f32).min(h.spread_max);
     if crouching { spread * h.crouch_spread } else { spread }
+}
+
+/// The super shotgun's barrels fired together.
+#[derive(Debug, Clone, Copy)]
+enum Barrels {
+    /// All three: the primary.
+    All,
+    /// The left, then the right one: the secondary.
+    Left,
+    Right,
 }
 
 /// Where fire mines leave from in turn, along the view's up and right
@@ -3641,6 +3802,84 @@ mod tests {
         let hits = run_with(&mut a, 16.0, false, true, &mut rockets(25.0), aim_x(), &open, &[body(Target::Figure(0), Vec3::new(0.0, 500.0, 11.0))]);
         assert!(a.take_impacts().iter().any(|i| i.kind == ImpactKind::Fireball));
         assert!(hits.is_empty(), "{hits:?}");
+    }
+
+    fn shells(n: f32) -> [f32; 5] {
+        let mut ammo = [0.0; 5];
+        ammo[SHELLS] = n;
+        ammo
+    }
+
+    #[test]
+    fn the_super_shotgun_primary_fires_twelve_pellets_that_bounce_once() {
+        let p = Params::default();
+        let s = &p.supershotgun_primary;
+        let mut a = Arsenal::new("supershotgun", &p);
+        let mut ammo = shells(10.0);
+        run_with(&mut a, 0.008, true, false, &mut ammo, aim_x(), &corridor, &[]);
+        assert_eq!(ammo[SHELLS], 8.0);
+        let pellets: Vec<Flying> = a.projectiles().collect();
+        assert_eq!(pellets.len(), 12);
+        for f in &pellets {
+            let speed = f.velocity.length();
+            assert!(f.kind == ImpactKind::BigPellet && speed >= s.speed && speed <= s.speed * (1.0 + s.spread * 5.0), "{speed}");
+            assert!(f.velocity.x > 0.0);
+        }
+        // Each shows an impact on the far wall, bounces, and stops on the
+        // near one with another.
+        run_with(&mut a, 1.5, false, false, &mut ammo, aim_x(), &corridor, &[]);
+        let impacts = a.take_impacts();
+        assert_eq!(impacts.len(), 24, "{impacts:?}");
+        assert!(impacts.iter().all(|i| i.kind == ImpactKind::BigPellet && (i.at.x.abs() - 500.0).abs() < 0.1));
+        assert_eq!(impacts.iter().filter(|i| i.at.x > 0.0).count(), 12);
+        assert_eq!(a.projectiles().count(), 0);
+        // Every 0.8 s.
+        let mut a = Arsenal::new("supershotgun", &p);
+        let mut ammo = shells(10.0);
+        run_with(&mut a, 0.79, true, false, &mut ammo, aim_x(), &open, &[]);
+        assert_eq!(ammo[SHELLS], 8.0);
+        run_with(&mut a, 0.02, true, false, &mut ammo, aim_x(), &open, &[]);
+        assert_eq!(ammo[SHELLS], 6.0);
+    }
+
+    #[test]
+    fn super_shotgun_pellets_hit_once_and_can_come_back_at_their_shooter() {
+        let p = Params::default();
+        let target = body(Target::Figure(0), Vec3::new(200.0, 0.0, 35.0));
+        let mut a = Arsenal::new("supershotgun", &p);
+        let hits = run_with(&mut a, 0.3, true, false, &mut shells(2.0), aim_x(), &open, &[target]);
+        assert!(!hits.is_empty() && hits.len() <= 12);
+        assert!(hits.iter().all(|h| h.target == Target::Figure(0) && h.damage == 18.0 && (h.force.length() - 60.0).abs() < 1e-3 && h.force.x > 0.0));
+        // Off a wall 100 units ahead, back into the shooter.
+        let me = body(Target::Player, Vec3::new(0.0, 0.0, 11.0));
+        let mut a = Arsenal::new("supershotgun", &p);
+        let hits = run_with(&mut a, 0.3, true, false, &mut shells(2.0), aim_x(), &wall_at(100.0), &[me]);
+        assert!(hits.iter().any(|h| h.target == Target::Player && h.force.x < 0.0), "{hits:?}");
+    }
+
+    #[test]
+    fn the_super_shotgun_secondary_fires_its_barrels_a_fifth_of_a_second_apart() {
+        let p = Params::default();
+        let mut a = Arsenal::new("supershotgun", &p);
+        let mut ammo = shells(10.0);
+        run_with(&mut a, 0.1, false, true, &mut ammo, aim_x(), &open, &[]);
+        assert_eq!((ammo[SHELLS], a.projectiles().count()), (9.0, 6));
+        // Left of the aim, then right.
+        assert!(a.projectiles().map(|f| f.velocity.y).sum::<f32>() > 0.0);
+        run_with(&mut a, 0.12, false, false, &mut ammo, aim_x(), &open, &[]);
+        assert_eq!((ammo[SHELLS], a.projectiles().count()), (8.0, 12));
+        // Slower, bouncing twice.
+        assert!(a.projectiles().all(|f| f.velocity.length() < 1500.0 * 1.76));
+        // Ready again 0.6 s after the press.
+        run_with(&mut a, 0.36, false, true, &mut ammo, aim_x(), &open, &[]);
+        assert_eq!(ammo[SHELLS], 8.0);
+        run_with(&mut a, 0.04, false, true, &mut ammo, aim_x(), &open, &[]);
+        assert_eq!(ammo[SHELLS], 7.0);
+        // With one shell, one barrel.
+        let mut a = Arsenal::new("supershotgun", &p);
+        let mut ammo = shells(1.0);
+        run_with(&mut a, 0.5, false, true, &mut ammo, aim_x(), &open, &[]);
+        assert_eq!((ammo[SHELLS], a.projectiles().count()), (0.0, 6));
     }
 
     #[test]
