@@ -462,12 +462,14 @@ pub enum Message {
     TempEntity(TempEntity),
     /// A temporary entity of Rexuiz's client QuakeC.
     CsqcTemp(crate::csqc::TempEvent),
+    /// `svc_csqcentities`: the client QuakeC's entities that changed.
+    CsqcEntities(Vec<crate::csqc::EntityMessage>),
     /// `svc_killedmonster`, `svc_foundsecret`, `svc_sellscreen`.
     Other(i32),
 }
 
 /// Why [`parse`] stopped before the end of a message.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Stop {
     /// A message this port cannot read yet (or an unknown number, which
     /// the engine takes as "Illegible server message").
@@ -480,7 +482,7 @@ pub enum Stop {
 /// packet in order, and why it stopped early if it did. `protocol` is the
 /// one in use, `None` before `svc_serverinfo` (coordinates then read as
 /// DP7's). A `svc_serverinfo` changes it for the rest of the packet.
-pub fn parse(data: &[u8], mut protocol: Option<Protocol>) -> (Vec<Message>, Option<Stop>) {
+pub fn parse(data: &[u8], mut protocol: Option<Protocol>, csqc: &mut crate::csqc::EntityState) -> (Vec<Message>, Option<Stop>) {
     let mut r = Reader::new(data);
     let mut out = Vec::new();
     while !r.done() {
@@ -508,6 +510,8 @@ pub fn parse(data: &[u8], mut protocol: Option<Protocol>) -> (Vec<Message>, Opti
             svc::SERVERINFO => match server_info(&mut r) {
                 Some(info) => {
                     protocol = Some(info.protocol);
+                    // A new level restarts the client QuakeC.
+                    *csqc = crate::csqc::EntityState::new(info.max_clients);
                     Message::ServerInfo(info)
                 }
                 // "Server is unrecognized protocol number".
@@ -577,6 +581,12 @@ pub fn parse(data: &[u8], mut protocol: Option<Protocol>) -> (Vec<Message>, Opti
                     }
                 }
             }
+            // `CSQC_ReadEntities`; an entity the client QuakeC cannot read
+            // is a host error there.
+            svc::CSQCENTITIES => match crate::csqc::read_entities(&mut r, p, csqc) {
+                Some(list) => Message::CsqcEntities(list),
+                None => return (out, Some(Stop::BadRead)),
+            },
             svc::SIGNONNUM => Message::SignonNum(r.byte()),
             svc::KILLEDMONSTER | svc::FOUNDSECRET | svc::SELLSCREEN => Message::Other(cmd),
             svc::UPDATESTAT => {
@@ -856,6 +866,12 @@ pub struct Session {
     pub cvars: std::collections::HashMap<String, String>,
     /// Commands from the server this port does not run, in order.
     pub ignored: Vec<String>,
+    /// The client QuakeC's entity state the readers need.
+    pub csqc: crate::csqc::EntityState,
+    /// Why the last message's reading stopped early, if it did.
+    pub stop: Option<Stop>,
+    /// How many client QuakeC entity updates came, by type name.
+    pub csqc_updates: std::collections::BTreeMap<&'static str, usize>,
 }
 
 impl Session {
@@ -945,7 +961,8 @@ impl Session {
     /// needs. Returns the decoded messages.
     pub fn receive(&mut self, data: &[u8]) -> Vec<Message> {
         let protocol = self.info.as_ref().map(|i| i.protocol);
-        let (messages, stop) = parse(data, protocol);
+        let (messages, stop) = parse(data, protocol, &mut self.csqc);
+        self.stop = stop;
         for m in &messages {
             match m {
                 Message::ServerInfo(info) => {
@@ -960,6 +977,13 @@ impl Session {
                     self.signon_reply();
                 }
                 Message::Time(t) => self.server_time = *t,
+                Message::CsqcEntities(list) => {
+                    for m in list {
+                        if let crate::csqc::EntityMessage::Update { entity, .. } = m {
+                            *self.csqc_updates.entry(entity.kind_name()).or_default() += 1;
+                        }
+                    }
+                }
                 Message::Print(s) => self.console.push(s.clone()),
                 Message::StuffText(s) => {
                     self.console.push(s.clone());
@@ -1071,7 +1095,7 @@ pub fn join(server: std::net::SocketAddr, player: PlayerInfo, seconds: f64) -> s
                 if let Some(message) = r.message {
                     out.messages += 1;
                     let decoded = out.session.receive(&message);
-                    let (_, stop) = parse(&message, out.session.info.as_ref().map(|i| i.protocol));
+                    let stop = out.session.stop;
                     if std::env::var_os("REXUIZ_NET_DEBUG").is_some() {
                         let head: Vec<String> = message.iter().take(12).map(|b| format!("{b:02x}")).collect();
                         eprintln!("{:6} bytes, signon {}, stop {:?}: {}", message.len(), out.session.signon, stop, head.join(" "));
@@ -1171,7 +1195,7 @@ mod tests {
             w.float(c);
         }
         w.0.extend_from_slice(&[0xff, 2, 3, 40]);
-        let (m, stop) = parse(&w.0, Some(Protocol::Dp7));
+        let (m, stop) = parse(&w.0, Some(Protocol::Dp7), &mut Default::default());
         assert_eq!(stop, None);
         assert_eq!(m[0], Message::TempEntity(TempEntity { kind: 3, vectors: vec![[1.0, 2.0, 3.0]], ..Default::default() }));
         let Message::TempEntity(beam) = &m[1] else { panic!() };
@@ -1179,9 +1203,9 @@ mod tests {
         let Message::TempEntity(spark) = &m[2] else { panic!() };
         assert_eq!(spark.numbers, [-1.0, 2.0, 3.0, 40.0]);
         // An unknown type stops the parse.
-        assert_eq!(parse(&[svc::TEMP_ENTITY as u8, 99], Some(Protocol::Dp7)).1, Some(Stop::BadRead));
+        assert_eq!(parse(&[svc::TEMP_ENTITY as u8, 99], Some(Protocol::Dp7), &mut Default::default()).1, Some(Stop::BadRead));
         // Types 100 and up go to the client QuakeC's readers.
-        let (m, stop) = parse(&[svc::TEMP_ENTITY as u8, 118], Some(Protocol::Dp7));
+        let (m, stop) = parse(&[svc::TEMP_ENTITY as u8, 118], Some(Protocol::Dp7), &mut Default::default());
         assert_eq!((m, stop), (vec![Message::CsqcTemp(crate::csqc::TempEvent::Hit)], None));
     }
 
@@ -1285,7 +1309,7 @@ mod tests {
         w.short(1 | 1 << 5 | 1 << 10);
         w.byte(35);
         w.float(100.0);
-        let (m, stop) = parse(&w.0, Some(Protocol::Dp7));
+        let (m, stop) = parse(&w.0, Some(Protocol::Dp7), &mut Default::default());
         assert_eq!(stop, None);
         let Message::Sound(snd) = &m[0] else { panic!() };
         assert_eq!((snd.entity, snd.channel, snd.sound, snd.volume, snd.attenuation, snd.origin), (5, 3, 7, 128, 1.0, [1.0, 2.0, 3.0]));
@@ -1295,12 +1319,12 @@ mod tests {
         let Message::ClientData(d) = &m[2] else { panic!() };
         assert_eq!((d.view_height, d.velocity, d.on_ground, d.items), (Some(35), [100.0, 0.0, 0.0], true, None));
         // Cut short: a bad read.
-        assert_eq!(parse(&w.0[..w.0.len() - 2], Some(Protocol::Dp7)).1, Some(Stop::BadRead));
+        assert_eq!(parse(&w.0[..w.0.len() - 2], Some(Protocol::Dp7), &mut Default::default()).1, Some(Stop::BadRead));
         // DP7 precache: models under 32768, sounds above.
         let mut w = Writer::default();
         w.byte(svc::PRECACHE);
         w.short(32768 + 4);
         w.string("misc/hit.wav");
-        assert_eq!(parse(&w.0, Some(Protocol::Dp7)).0, [Message::Precache(true, 4, "misc/hit.wav".into())]);
+        assert_eq!(parse(&w.0, Some(Protocol::Dp7), &mut Default::default()).0, [Message::Precache(true, 4, "misc/hit.wav".into())]);
     }
 }

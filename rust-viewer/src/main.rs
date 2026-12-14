@@ -1918,6 +1918,7 @@ fn main() -> Result<()> {
                 println!("not read yet: {:?}", joined.unported);
                 println!("cl_id from the server: {:?}", s.cvar("_cl_id"));
                 println!("commands not run: {}", s.ignored.len());
+                println!("client QuakeC entity updates: {:?}", s.csqc_updates);
                 for text in s.console.iter().filter(|t| !t.starts_with("sendcvar") && !t.starts_with("curl")) {
                     print!("> {text}");
                     if !text.ends_with('\n') {

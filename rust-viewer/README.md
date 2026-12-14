@@ -549,9 +549,14 @@ reading stopped. Rexuiz's own temporary entities (types 100 to 134 of
 `svc_temp_entity`: prints, notifications, impacts, casings, gibs, race
 times, menus...) are read by `csqc.rs`, a port of the readers of the
 client QuakeC (`client/net.qc` and the files it calls); they are decoded,
-not yet shown. Against a Rexuiz server the join now reaches stage 3 and
-receives the frames; each frame stops at `svc_csqcentities`, the client
-QuakeC's entities, which come next, then the engine's entity frames.
+not yet shown. The client QuakeC's entities (`svc_csqcentities`: the 53
+`NET_CSQC_*` types, such as scores, physics settings, projectiles,
+markers, map votes and warpzones) are read the same way: each update is
+kept as the list of values it carried, under the QuakeC field names, and
+an entity whose type changes counts as new, as in `net_csqc_entity_update`.
+`--connect` lists how many updates of each type came. Against a Rexuiz
+server the join now reaches sign-on stage 4 of 4; each frame then stops at
+`svc_entities`, the engine's entity frames, which come next.
 Encryption (`d0_blind_id`), downloads, the old NetQuake connect request
 and the QuakeWorld protocol are not ported.
 

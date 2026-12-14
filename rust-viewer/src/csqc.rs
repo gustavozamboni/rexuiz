@@ -337,6 +337,1056 @@ fn hit_qualifying(r: &mut Reader) -> Race {
     Race::HitQualifying { checkpoint, time, best_time, best_name, speed, best_speed: r.short() }
 }
 
+/// The client QuakeC's entity types (`NET_CSQC_*`, from 1), by number.
+pub const KINDS: [&str; 54] = [
+    "", "ENTCS", "SCORES_INFO", "SCORES", "TEAMSCORES", "POINTPARTICLES", "RAINSNOW", "LASER", "NAGGER",
+    "WAYPOINT", "RADARLINK", "PROJECTILE", "INIT", "MAPVOTE", "RANDOMSEED", "MODEL", "MODELEFFECT", "PHYSICS",
+    "MENU", "PROGRESSBAR", "PHYSICS_SPIDERBOT", "PHYSICS_AIRCRAFT", "PHYSICS_CAR", "PHYSICS_JETPACK",
+    "PHYSICS_HOOK", "GAMESTATUS", "LOCATION_REQUEST", "DLC_LIST", "ZAPPER_SHIELD", "ZAPPER", "DMG_INDICATOR",
+    "WARPZONE_TELEPORTED", "WARPZONE", "FUNC_CAMERA", "NOTE", "HOOK", "CTF_STATE", "LMS_SPHERE", "ICE",
+    "3RDVIEW", "SHOOTINGRANGE", "PORTO", "PORTAL", "CHESS_INFO", "RACE_RECORDS", "TELEPORT_PREDICTION",
+    "TRIGGER_PUSH_PREDICTION", "RM_FLAK_CHARGE_INDICATOR", "RM_GAME_TYPE_VOTE", "RM_BUFFMODEL",
+    "RM_EFFECT_HEAL_EMITTER", "UNUSED", "PIN_CODE_REQUEST", "TRIGGER_IMPULSE_PREDICTION",
+];
+
+/// `SCORE_FILEDS_MAX`, `SCORE_TEAM_FIELDS_MAX` (`client-server/score.qh`).
+const SCORE_FIELDS_MAX: usize = 20;
+const SCORE_TEAM_FIELDS_MAX: usize = 2;
+/// `MAP_VOTE_COUNT`, `GAME_MENU_ITEMS_COUNT_MAX`.
+const MAP_VOTE_COUNT: i32 = 10;
+const GAME_MENU_ITEMS_COUNT_MAX: usize = 16;
+
+/// A value an entity reader took, under the QuakeC name it went to.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Value {
+    Int(i32),
+    Float(f32),
+    Vector([f32; 3]),
+    Text(String),
+}
+
+/// What one `CSQC_Ent_Update` read: the type and, in order, each value
+/// with the name of the field or global the QuakeC stored it in (indexed
+/// names such as `scores[3]` for arrays).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Entity {
+    pub kind: i32,
+    pub fields: Vec<(String, Value)>,
+}
+
+impl Entity {
+    /// The last value stored under `name`.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn get(&self, name: &str) -> Option<&Value> {
+        self.fields.iter().rev().find(|(n, _)| n == name).map(|(_, v)| v)
+    }
+
+    /// The type's name (`NET_CSQC_` left out).
+    pub fn kind_name(&self) -> &'static str {
+        KINDS.get(self.kind as usize).copied().unwrap_or("?")
+    }
+}
+
+/// One entry of `svc_csqcentities` (`CSQC_ReadEntities`).
+#[derive(Debug, Clone, PartialEq)]
+pub enum EntityMessage {
+    /// The entity left (`CSQC_Ent_Remove`).
+    Remove(u32),
+    /// The entity changed; `new` when the client did not have it.
+    Update { number: u32, new: bool, entity: Entity },
+}
+
+/// The client QuakeC's state the entity readers need across messages:
+/// the player count (`maxclients`, for `ready_read`), the map vote's
+/// count, mask and detail flag (`map_vote_*`), and which entities exist
+/// with their type.
+#[derive(Debug, Clone, Default)]
+pub struct EntityState {
+    pub max_clients: i32,
+    map_vote_count: i32,
+    map_vote_mask: i32,
+    map_vote_detail: bool,
+    /// The entities the client has, with their type (`enttype`).
+    known: std::collections::HashMap<u32, i32>,
+}
+
+impl EntityState {
+    /// The state of a client QuakeC just started on a server of
+    /// `max_clients` slots.
+    pub fn new(max_clients: i32) -> Self {
+        Self { max_clients, ..Self::default() }
+    }
+}
+
+/// A reader that records each value under its name.
+struct Rec<'r, 'a> {
+    r: &'r mut Reader<'a>,
+    p: Protocol,
+    out: Vec<(String, Value)>,
+}
+
+impl Rec<'_, '_> {
+    fn put(&mut self, name: impl Into<String>, v: Value) {
+        self.out.push((name.into(), v));
+    }
+    fn byte(&mut self, name: &str) -> i32 {
+        let v = self.r.byte();
+        self.put(name, Value::Int(v));
+        v
+    }
+    fn char(&mut self, name: &str) -> i32 {
+        let v = self.r.char();
+        self.put(name, Value::Int(v));
+        v
+    }
+    fn short(&mut self, name: &str) -> i32 {
+        let v = self.r.short();
+        self.put(name, Value::Int(v));
+        v
+    }
+    fn int24(&mut self, name: &str) -> i32 {
+        let v = int24(self.r);
+        self.put(name, Value::Int(v));
+        v
+    }
+    fn coord(&mut self, name: &str) -> f32 {
+        let v = self.r.coord(self.p);
+        self.put(name, Value::Float(v));
+        v
+    }
+    fn angle(&mut self, name: &str) -> f32 {
+        let v = self.r.angle(self.p);
+        self.put(name, Value::Float(v));
+        v
+    }
+    fn vector(&mut self, name: &str) -> [f32; 3] {
+        let v = self.r.vector(self.p);
+        self.put(name, Value::Vector(v));
+        v
+    }
+    fn angles(&mut self, name: &str) -> [f32; 3] {
+        let v = [self.r.angle(self.p), self.r.angle(self.p), self.r.angle(self.p)];
+        self.put(name, Value::Vector(v));
+        v
+    }
+    fn string(&mut self, name: &str) -> String {
+        let v = self.r.string();
+        self.put(name, Value::Text(v.clone()));
+        v
+    }
+    /// `n` coordinates under one name, as a vector when 3.
+    fn coords(&mut self, name: &str, n: usize) {
+        for i in 0..n {
+            self.coord(&format!("{name}[{i}]"));
+        }
+    }
+}
+
+/// `CSQC_ReadEntities`: a list of entity numbers, each followed by its
+/// update unless the high bit marks a removal, ended by 0 (or a bad read).
+/// Returns the entries read, or `None` where one could not be read (an
+/// unknown type, as the QuakeC's `error`).
+pub fn read_entities(r: &mut Reader, p: Protocol, state: &mut EntityState) -> Option<Vec<EntityMessage>> {
+    let mut out = Vec::new();
+    loop {
+        let n = r.ushort();
+        if n == 0 || r.bad {
+            return Some(out);
+        }
+        let number = n & 0x7fff;
+        if n & 0x8000 != 0 {
+            // A removal of an entity the client does not have is ignored.
+            if state.known.remove(&number).is_some() {
+                out.push(EntityMessage::Remove(number));
+            }
+            continue;
+        }
+        let entity = read_entity(r, p, state)?;
+        // A type change resets the entity: it counts as new.
+        let new = state.known.insert(number, entity.kind) != Some(entity.kind);
+        out.push(EntityMessage::Update { number, new, entity });
+    }
+}
+
+/// `CSQC_Ent_Update` (`net_csqc_entity_update`): the type byte, then the
+/// type's reader.
+fn read_entity(r: &mut Reader, p: Protocol, st: &mut EntityState) -> Option<Entity> {
+    let kind = r.byte();
+    let mut e = Rec { r, p, out: Vec::new() };
+    match kind {
+        1 => {
+            // player_info_read
+            let f = e.byte("sendflags");
+            if f & 1 != 0 {
+                e.byte("sv_entnum");
+                e.short("shownames_entnum");
+            }
+            if f & 64 != 0 {
+                if f & 2 != 0 {
+                    e.short("origin_x");
+                    e.short("origin_y");
+                }
+                if f & 4 != 0 {
+                    e.short("origin_z");
+                    e.short("angles_y");
+                }
+            }
+            if f & 8 != 0 {
+                e.short("maxs_z");
+            }
+            if f & 128 != 0 && f & 16 != 0 {
+                e.byte("health");
+                e.byte("armorvalue");
+            }
+        }
+        2 => {
+            // score_info_read
+            e.byte("game_type");
+            for i in 0..SCORE_FIELDS_MAX {
+                e.string(&format!("scores_label[{i}]"));
+                e.byte(&format!("scores_flags[{i}]"));
+            }
+            for i in 0..SCORE_TEAM_FIELDS_MAX {
+                e.string(&format!("teamscores_label[{i}]"));
+                e.byte(&format!("teamscores_flags[{i}]"));
+            }
+        }
+        3 => {
+            // score_player_read: the slot + 1, the width of the flags,
+            // then the fields whose bit is set, 24 bits or a char each.
+            e.byte("sv_entnum");
+            let l = e.byte("flag_width");
+            let (n, sf, lf) = match l {
+                4 => (SCORE_FIELDS_MAX, e.coord("sendflags") as i64, e.coord("longflags") as i64),
+                2 => (16, e.short("sendflags") as i64, e.short("longflags") as i64),
+                _ => (8, e.byte("sendflags") as i64, e.byte("longflags") as i64),
+            };
+            for i in 0..n {
+                let bit = 1i64 << i;
+                if sf & bit != 0 {
+                    if lf & bit != 0 { e.int24(&format!("scores[{i}]")) } else { e.char(&format!("scores[{i}]")) };
+                }
+            }
+        }
+        4 => {
+            // score_team_read (SCORE_TEAM_FIELDS_MAX <= 8: byte flags)
+            e.byte("team");
+            let sf = e.byte("sendflags");
+            let lf = e.byte("longflags");
+            for i in 0..SCORE_TEAM_FIELDS_MAX {
+                if sf & (1 << i) != 0 {
+                    if lf & (1 << i) != 0 { e.int24(&format!("teamscores[{i}]")) } else { e.char(&format!("teamscores[{i}]")) };
+                }
+            }
+        }
+        5 => {
+            // particles_point_read
+            let f = e.byte("sendflags");
+            if f & 2 != 0 {
+                e.coord("impulse");
+            }
+            if f & 4 != 0 {
+                e.vector("origin");
+            }
+            if f & 1 != 0 {
+                let model = e.short("modelindex");
+                if f & 0x80 != 0 {
+                    if model != 0 {
+                        e.vector("mins");
+                    }
+                    e.vector("maxs");
+                }
+                e.short("cnt");
+                if f & 0x20 != 0 {
+                    e.short("velocity");
+                    e.short("movedir");
+                }
+                if f & 0x40 != 0 {
+                    e.short("waterlevel");
+                    e.byte("count");
+                }
+                if !e.string("noise").is_empty() {
+                    e.byte("atten");
+                    e.byte("volume");
+                }
+                if !e.string("bgmscript").is_empty() {
+                    for n in ["bgmscriptattack", "bgmscriptdecay", "bgmscriptsustain", "bgmscriptrelease"] {
+                        e.byte(n);
+                    }
+                }
+            }
+        }
+        6 => {
+            // particles_rain_or_snow_read
+            e.byte("impulse");
+            e.vector("origin");
+            e.vector("maxs");
+            e.short("velocity");
+            e.short("count");
+            e.byte("glow_color");
+        }
+        7 => {
+            // laser_read
+            let f = e.byte("sendflags");
+            if f & 1 != 0 {
+                e.vector("origin");
+            }
+            if f & 8 != 0 {
+                for n in ["colormod_x", "colormod_y", "colormod_z"] {
+                    e.byte(n);
+                }
+                if f & 0x40 != 0 {
+                    e.byte("alpha");
+                }
+                if f & 0x20 != 0 {
+                    e.byte("scale");
+                    e.byte("modelscale");
+                }
+                e.short("cnt");
+            }
+            if f & 2 != 0 {
+                if f & 0x80 != 0 {
+                    e.vector("velocity");
+                } else {
+                    e.angle("angles_x");
+                    e.angle("angles_y");
+                }
+            }
+            if f & 4 != 0 {
+                e.byte("state");
+            }
+        }
+        8 => {
+            // ready_read: a byte per 8 player slots.
+            if e.byte("nags") & 1 != 0 {
+                let mut i = 1;
+                while i <= st.max_clients {
+                    e.byte(&format!("ready[{}]", i - 1));
+                    i += 8;
+                }
+            }
+        }
+        9 => {
+            // marker_read
+            let f = e.byte("sendflags");
+            if f & 0x80 != 0 {
+                let t = e.byte("health");
+                if t >= 192 {
+                    e.byte("build_time_low");
+                }
+            }
+            if f & 64 != 0 {
+                e.vector("origin");
+            }
+            if f & 1 != 0 {
+                e.byte("team");
+            }
+            for (bit, name) in [(2, "netname"), (4, "netname2"), (8, "netname3")] {
+                if f & bit != 0 {
+                    e.string(name);
+                }
+            }
+            if f & 16 != 0 {
+                e.coord("lifetime");
+                e.coord("fadetime");
+                e.short("maxdistance");
+                e.byte("hideflags");
+            }
+            if f & 32 != 0 {
+                e.byte("radar_icon");
+                for c in ["radar_color", "text_color1", "text_color2", "text_color3"] {
+                    for i in 0..3 {
+                        e.byte(&format!("{c}[{i}]"));
+                    }
+                }
+            }
+        }
+        10 => {
+            // radar_link_read
+            let f = e.byte("sendflags");
+            if f & 1 != 0 {
+                e.vector("origin");
+            }
+            if f & 2 != 0 {
+                e.vector("velocity");
+            }
+            if f & 4 != 0 {
+                e.byte("team");
+            }
+        }
+        11 => {
+            // projectile_read
+            let f = e.byte("sendflags");
+            if f & 1 != 0 {
+                e.vector("origin");
+                if f & 128 != 0 {
+                    e.vector("velocity");
+                    e.coord("gravity");
+                } else if f & 32 != 0 {
+                    e.coord("teleport_time");
+                    e.vector("teleport_origin");
+                }
+            }
+            if f & 2 != 0 {
+                e.byte("cnt");
+                if f & 16 != 0 {
+                    e.char("team");
+                }
+            }
+            if f & 4 != 0 {
+                e.vector("server_angles");
+            }
+        }
+        12 => main_init_read(&mut e)?,
+        13 => {
+            // map_vote_read
+            let sf = e.byte("sendflags");
+            if sf & 1 != 0 {
+                // map_vote_init
+                e.string("map_vote_gametype");
+                st.map_vote_count = e.byte("map_vote_count").min(MAP_VOTE_COUNT);
+                e.byte("map_vote_abstain");
+                st.map_vote_detail = e.byte("map_vote_detail") != 0;
+                e.coord("map_vote_timeout");
+                st.map_vote_mask = if st.map_vote_count <= 8 { e.byte("map_vote_maps_mask") } else { e.short("map_vote_maps_mask") };
+                for i in 0..st.map_vote_count {
+                    if st.map_vote_mask & (1 << i) != 0 {
+                        e.string(&format!("map_vote_maps[{i}]"));
+                        e.string(&format!("map_vote_pics[{i}]"));
+                        e.string(&format!("map_vote_paks[{i}]"));
+                    }
+                }
+            }
+            if sf & 2 != 0 {
+                st.map_vote_mask = if st.map_vote_count <= 8 { e.byte("map_vote_maps_mask") } else { e.short("map_vote_maps_mask") };
+            }
+            if sf & 4 != 0 {
+                for i in 0..st.map_vote_count {
+                    if st.map_vote_mask & (1 << i) != 0 && st.map_vote_detail {
+                        e.byte(&format!("map_vote_votes[{i}]"));
+                    }
+                }
+                e.byte("map_vote_ownvote");
+            }
+        }
+        14 => {
+            e.short("prandom_seed");
+        }
+        15 => {
+            // model_read
+            let f = e.byte("sendflags");
+            if f & 1 != 0 && f & 0x40 != 0 {
+                e.short("colormap");
+            }
+            if f & 2 != 0 {
+                e.vector("origin");
+            }
+            if f & 4 != 0 && f & 0x10 != 0 {
+                e.angles("angles");
+            }
+            if f & 8 != 0 {
+                e.short("modelindex");
+                e.byte("solid");
+                e.coord("alpha");
+                e.coord("scale");
+                if f & 0x20 != 0 {
+                    e.vector("mins");
+                    e.vector("maxs");
+                }
+                if !e.string("bgmscript").is_empty() {
+                    for n in ["bgmscriptattack", "bgmscriptdecay", "bgmscriptsustain", "bgmscriptrelease"] {
+                        e.byte(n);
+                    }
+                    e.vector("movedir");
+                    e.byte("lip");
+                }
+            }
+        }
+        16 => {
+            // effect_model_read
+            let f = e.byte("sendflags");
+            e.short("modelindex");
+            e.byte("skin");
+            e.byte("frame");
+            e.vector("origin");
+            if f & 1 != 0 {
+                e.vector("velocity");
+            }
+            if f & 2 != 0 {
+                e.angles("angles");
+            }
+            if f & 4 != 0 {
+                e.angles("avelocity");
+            }
+            e.short("scale1");
+            e.short("scale2");
+            e.byte("lifetime");
+            e.byte("fadetime");
+            e.byte("alpha");
+        }
+        17 => physics_read(&mut e),
+        18 => {
+            // menu_read
+            let f = e.byte("sendflags");
+            if f & 8 != 0 {
+                e.string("netname");
+            }
+            if f & 4 != 0 {
+                e.coord("timeout");
+            }
+            if f & 2 != 0 {
+                e.string("message");
+            }
+            if f & 1 != 0 {
+                let n = e.byte("cnt");
+                for i in 0..n.max(0) {
+                    e.string(&format!("items[{i}]"));
+                }
+            }
+        }
+        19 => {
+            // progressbar_read
+            let f = e.byte("sendflags");
+            e.byte("progress");
+            if f & 2 != 0 {
+                e.string("netname");
+            }
+        }
+        20..=22 => {
+            // physics_spiderbot_read, _aircraft_read, _car_read
+            let f = e.short("sendflags");
+            if f & 1 != 0 {
+                e.coord("vehicle_adjust_view_up");
+                e.coord("vehicle_adjust_view_back");
+                e.coord("vehicle_adjust_view_start_offs");
+                e.vector("mins");
+                e.vector("maxs");
+                // The spiderbot sends 7 settings, the aircraft and car 5.
+                e.coords("settings", if kind == 20 { 7 } else { 5 });
+                e.short("physics_player_ent");
+                if kind == 22 {
+                    e.byte("g_vehicle_car_align");
+                }
+            }
+            if f & 2 != 0 {
+                e.vector("start_angles");
+                e.vector("start_origin");
+                e.vector("start_velocity");
+            }
+        }
+        23 => {
+            // jetpack_read
+            e.coords("jetpack", 5);
+            e.byte("g_jetpack_hook_button");
+        }
+        24 => {
+            // hook_physics_read
+            e.coords("grapplehook", 8);
+        }
+        25 => {
+            // game_status_read
+            let f = e.byte("sendflags");
+            if f & 1 != 0 {
+                e.string("message");
+                for i in 1..=3 {
+                    e.string(&format!("arg{i}"));
+                }
+            }
+            if f & 2 != 0 {
+                e.byte("alpha");
+            }
+        }
+        26 => {
+            if e.byte("sendflags") & 1 != 0 {
+                e.string("netname");
+            }
+        }
+        27 => {
+            // dlc_read
+            let f = e.byte("sendflags");
+            if f & 1 != 0 {
+                e.string("dlc_repos");
+            }
+            if f & 2 != 0 {
+                e.string("dlc_list");
+                e.string("dlc_extra_pk3_list");
+            }
+            if f & 8 != 0 {
+                e.string("dlc_sounds");
+            }
+        }
+        28 | 29 => {
+            // zapper_read
+            let sf = e.byte("sendflags");
+            if sf & 1 != 0 {
+                if sf & 16 != 0 {
+                    e.byte("team");
+                } else {
+                    e.byte("sv_entnum");
+                }
+            }
+            if sf & 2 != 0 {
+                e.vector("enemy.origin");
+            }
+            if sf & 4 != 0 {
+                e.vector("origin");
+            }
+            if sf & 32 != 0 {
+                e.vector("zapper_shotorg");
+            }
+        }
+        30 => {
+            // damage_indicator_read
+            e.byte("cnt");
+            for n in ["origin_x", "origin_y", "origin_z"] {
+                e.short(n);
+            }
+        }
+        31 => {
+            // warpzone_teleported_read
+            e.vector("origin");
+            e.coord("angles_x");
+            e.coord("angles_y");
+            e.coord("entnum");
+        }
+        32 => {
+            // warpzone_read
+            e.vector("origin");
+            e.short("modelindex");
+            e.vector("mins");
+            e.vector("maxs");
+            e.byte("scale");
+            e.vector("enemy.oldorigin");
+            e.vector("enemy.avelocity");
+            e.vector("oldorigin");
+            e.vector("avelocity");
+            e.coord("sv_entnum");
+        }
+        33 => {
+            // func_camera_read
+            e.vector("origin");
+            e.short("modelindex");
+            e.vector("mins");
+            e.vector("maxs");
+            e.byte("scale");
+            e.vector("oldorigin");
+            e.vector("avelocity");
+            e.byte("cnt");
+            e.byte("solid");
+        }
+        34 => {
+            // note_read: print_text_prepare of four strings.
+            for n in ["message", "arg1", "arg2", "arg3"] {
+                e.string(n);
+            }
+        }
+        35 => {
+            // hook_read
+            let f = e.byte("sendflags");
+            if f & 1 != 0 {
+                e.byte("sv_entnum");
+            }
+            if f & 2 != 0 {
+                for n in ["hook_shootorg_x", "hook_shootorg_y", "hook_shootorg_z"] {
+                    e.char(n);
+                }
+            }
+            if f & 4 != 0 {
+                e.vector("origin");
+            }
+            if f & 8 != 0 {
+                e.vector("enemy.origin");
+            }
+            if f & 16 != 0 {
+                e.coord("hook_pull_length");
+            }
+        }
+        36 => {
+            for n in ["ctf_state_shielded", "ctf_state_red", "ctf_state_blue"] {
+                e.byte(n);
+            }
+        }
+        37 => {
+            // lms_sphere_read
+            let f = e.byte("sendflags");
+            if f & 1 != 0 {
+                e.short("modelindex");
+                e.coord("cnt");
+            }
+            if f & 2 != 0 {
+                e.coord("scale");
+            }
+            if f & 4 != 0 {
+                for n in ["colormod_x", "colormod_y", "colormod_z"] {
+                    e.byte(n);
+                }
+            }
+            if f & 8 != 0 {
+                e.byte("alpha");
+            }
+            if f & 16 != 0 {
+                e.vector("origin");
+            }
+            if f & 32 != 0 {
+                e.vector("angles");
+            }
+        }
+        38 => {
+            // ice_read
+            let f = e.byte("sendflags");
+            if f & 1 != 0 {
+                e.short("modelindex");
+                for n in ["colormod_x", "colormod_y", "colormod_z"] {
+                    e.byte(n);
+                }
+                e.coord("scale");
+                e.vector("iorigin1");
+                e.byte("skin");
+            }
+            if f & 2 != 0 {
+                e.byte("alpha");
+            }
+        }
+        39 => {
+            // thirdview_read
+            e.short("back");
+            e.short("up");
+            e.coord("time");
+        }
+        40 => {
+            e.coord("shootingrange_round_start");
+            e.short("shootingrange_round_time");
+        }
+        41 => {}
+        42 => {
+            // portal_read
+            e.short("modelindex");
+            e.short("skin");
+            e.coord("effects");
+            e.vector("origin");
+            e.vector("angles");
+            if e.byte("has_camera") != 0 {
+                e.vector("oldorigin");
+                e.vector("view_ofs");
+            }
+        }
+        43 => {
+            // chess_info_read
+            let f = e.byte("sendflags");
+            if f & 1 != 0 {
+                e.coord("chess_timer_white");
+            }
+            if f & 2 != 0 {
+                e.coord("chess_timer_black");
+            }
+            if f & 8 != 0 {
+                let mut i = 0;
+                while e.byte(&format!("piece[{i}].skin")) > 0 {
+                    for n in ["x", "y", "team"] {
+                        e.byte(&format!("piece[{i}].{n}"));
+                    }
+                    i += 1;
+                }
+            }
+        }
+        44 => {
+            // race_records_read
+            for i in 0..10 {
+                e.coord(&format!("race_records_time[{i}]"));
+                e.short(&format!("race_records_speed[{i}]"));
+                e.string(&format!("race_records_name[{i}]"));
+            }
+        }
+        45 => {
+            // teleport_prediction_read
+            e.coord("sv_entnum");
+            e.coord("modelindex");
+            e.vector("origin");
+            e.vector("mins");
+            e.vector("maxs");
+            e.coord("cnt");
+            e.vector("movedir");
+            e.coord("iorigin1_x");
+            e.coord("iorigin1_y");
+            e.coord("g_teleport_keep_velocity");
+            e.coord("g_teleport_keep_velocity_crouch");
+            e.coord("g_teleport_time");
+        }
+        46 => {
+            // trigger_push_prediction_read
+            e.coord("modelindex");
+            e.vector("origin");
+            e.vector("mins");
+            e.vector("maxs");
+            e.vector("movedir");
+            e.coord("cnt");
+            if e.byte("state") != 0 {
+                e.vector("iorigin1");
+            }
+            e.coord("trigger_push_use_trigger_origin");
+        }
+        47 => {
+            // rm_flak_charge_indicator_read
+            let sf = e.byte("sendflags");
+            if sf & 1 != 0 {
+                e.coord("spread");
+                e.coord("spread_mod");
+                e.coord("charge_speed");
+            }
+            if sf & 2 != 0 {
+                e.coord("charge");
+                e.vector("shotorg");
+            }
+        }
+        48 => {
+            // rm_game_type_vote_read
+            let sf = e.byte("sendflags");
+            if sf & 1 != 0 {
+                e.coord("timeout");
+                e.string("map");
+                e.string("map_pic");
+                e.string("pakfile");
+                for i in 0..10 {
+                    e.byte(&format!("types[{i}]"));
+                }
+            }
+            if sf & 2 != 0 {
+                for i in 0..10 {
+                    e.byte(&format!("votes[{i}]"));
+                }
+            }
+        }
+        49 => {
+            // rm_buffs_model_read
+            let sf = e.byte("sendflags");
+            if sf & 1 != 0 {
+                e.byte("sv_entnum");
+            }
+            if sf & 2 != 0 {
+                e.byte("buff_active");
+            }
+            if sf & 4 != 0 {
+                e.coord("buff");
+            }
+            if sf & 8 != 0 {
+                e.vector("origin");
+            }
+            if sf & 16 != 0 {
+                e.byte("team");
+            }
+        }
+        50 => {
+            for n in ["origin_x", "origin_y", "origin_z"] {
+                e.int24(n);
+            }
+        }
+        52 => {
+            e.coord("cnt");
+        }
+        53 => {
+            // trigger_impulse_prediction_read
+            e.coord("modelindex");
+            e.vector("origin");
+            e.vector("mins");
+            e.vector("maxs");
+            match e.byte("cnt") {
+                1 => {
+                    e.vector("iorigin1");
+                }
+                2 => {}
+                _ => {
+                    e.coord("radius");
+                    e.coord("falloff");
+                }
+            }
+            e.coord("strength");
+        }
+        // 0, NET_CSQC_UNUSED and past the end: "unknown entity type".
+        _ => return None,
+    }
+    Some(Entity { kind, fields: e.out })
+}
+
+/// `main_init_read` (`NET_CSQC_INIT`), with `weapon_info_read`,
+/// `vote_commands_read`, `game_menu_read` and `projectile_info_read`.
+fn main_init_read(e: &mut Rec) -> Option<()> {
+    let sf = e.short("sendflags");
+    if sf & 1 != 0 {
+        let mut i = 0;
+        while e.byte(&format!("weapon[{i}].id")) > 0 {
+            e.byte(&format!("weapon[{i}].impulse"));
+            e.coord(&format!("weapon[{i}].items"));
+            e.string(&format!("weapon[{i}].netname"));
+            e.short(&format!("weapon[{i}].health"));
+            i += 1;
+        }
+    }
+    if sf & 2 != 0 {
+        e.byte("flags");
+        e.vector("world_min");
+        e.vector("world_max");
+        e.string("sv_ip2country_subpath");
+        e.short("player_localnum");
+    }
+    if sf & 4 != 0 {
+        e.string("fog_settings");
+    }
+    if sf & 8 != 0 {
+        e.string("vote_commands");
+    }
+    if sf & 16 != 0 {
+        for i in 0..GAME_MENU_ITEMS_COUNT_MAX {
+            if e.string(&format!("game_menu_items[{i}]")).is_empty() {
+                break;
+            }
+            e.string(&format!("game_menu_commands[{i}]"));
+        }
+    }
+    if sf & 32 != 0 {
+        e.byte("team_teams");
+        e.byte("_teams_available");
+    }
+    if sf & 64 != 0 {
+        let highest = e.byte("projectile_highest");
+        for i in 0..highest.max(0) {
+            match e.byte(&format!("projectile_info_type[{i}]")) {
+                0 | 2 | 3 => {}
+                1 | 4 | 5 => {
+                    e.coord(&format!("projectile_info_sizes[{i}]"));
+                }
+                // "Invalid ProjInfo type".
+                _ => return None,
+            }
+        }
+    }
+    if sf & 128 != 0 {
+        e.string("map_description");
+        e.string("server_motd");
+    }
+    if sf & 256 != 0 {
+        e.coord("sbar_armor_block_percentage");
+        e.coord("sbar_health_nice");
+    }
+    if sf & 512 != 0 && e.byte("rm_active") != 0 {
+        for n in ["main_hostname", "main_motd", "main_profile", "main_rexuiz_info"] {
+            e.string(n);
+        }
+        e.coord("g_buffs_enabled");
+    }
+    Some(())
+}
+
+/// `physics_read` (`NET_CSQC_PHYSICS`): the movement settings and the
+/// player's movement state for prediction.
+fn physics_read(e: &mut Rec) {
+    let f = e.short("sendflags");
+    let f2 = if f & 16384 != 0 { e.byte("sendflags2") } else { 0 };
+    if f & 1 != 0 {
+        for n in [
+            "sv_stepheight", "g_stepairslowdown", "sv_gravity", "sv_maxairspeed", "sv_maxspeed", "sv_friction",
+            "sv_accelerate", "sv_airaccelerate", "sv_airaccel_sideways_friction", "sv_airaccel_qw", "sv_stopspeed",
+            "sv_airstopaccelerate", "sv_airstrafeaccelerate", "sv_maxairstrafespeed", "sv_aircontrol",
+            "sv_warsowbunny_turnaccel", "sv_warsowbunny_airforwardaccel", "sv_warsowbunny_accel",
+            "sv_warsowbunny_topspeed", "sv_warsowbunny_backtosideratio", "sv_jumpvelocity", "sv_waterjumpvelocity",
+            "g_skimming_time", "g_waterfriction", "g_wateraccelerate", "g_maxwaterspeed",
+        ] {
+            e.coord(n);
+        }
+        // The switches travel as a float: its integer bits.
+        let switches = e.coord("switches") as i64;
+        let switches2 = e.byte("switches2");
+        let (walljump, dodging, dodging_frozen) = (switches & 32 != 0, switches & 64 != 0, switches & 128 != 0);
+        let (sideview, topview, doublejump) = (switches & 2097152 != 0, switches & 4194304 != 0, switches & 8388608 != 0);
+        if walljump {
+            for n in [
+                "g_walljump_delay", "g_walljump_delay_other_plane", "g_walljump_force", "g_walljump_velocity_xy_factor",
+                "g_walljump_velocity_z_factor", "g_walljump_velocity_reflection", "g_walljump_other_plane_cos",
+            ] {
+                e.coord(n);
+            }
+        }
+        if dodging || dodging_frozen {
+            for n in ["g_dodging_horiz_speed", "g_dodging_up_speed", "g_dodging_delay", "g_dodging_frozen_delay", "g_dodging_frozen_factor"] {
+                e.coord(n);
+            }
+        }
+        if sideview {
+            e.short("g_sideview_up");
+        }
+        if topview {
+            e.short("g_topview_angles_x");
+            e.short("g_topview_angles_y");
+        }
+        if switches2 & 4 != 0 {
+            e.coord("g_climb_height");
+            e.coord("g_climb_speed");
+        }
+        if doublejump {
+            e.coord("g_doublejump_speed");
+        }
+    }
+    if f & 2 != 0 {
+        for n in ["crouch_mins", "crouch_maxs", "stand_mins", "stand_maxs", "crouch_view_ofs", "stand_view_ofs"] {
+            e.vector(n);
+        }
+    }
+    if f & 4 != 0 {
+        e.vector("physics_start_origin");
+        e.vector("pmove_velocity");
+        e.coord("physics_start_flags");
+        if f & 32 != 0 && f & 64 != 0 {
+            e.coord("physics_ladder_speed");
+            e.coord("physics_ladder_watertype");
+            e.coord("physics_ladder_top");
+        }
+        if f & 128 != 0 {
+            e.vector("physics_start_ladder_normal");
+        }
+        if f & 512 != 0 {
+            e.coord("physics_maxspeedmod");
+            e.coord("physics_jump_velocity_factor");
+        }
+        if f & 1024 != 0 {
+            e.byte("physics_movetype");
+        }
+        if f & 2048 != 0 {
+            e.coord("physics_gravity_factor");
+        }
+        if f & 4096 != 0 {
+            e.coord("physics_start_teleport_time");
+        }
+        if f & 8192 != 0 {
+            e.coord("physics_lastwj");
+        }
+        if f2 & 4 != 0 {
+            let d = e.byte("dodging_flags");
+            for (bit, n) in [(1, "last_dodging"), (2, "last_FORWARD_KEY_time"), (4, "last_BACKWARD_KEY_time"), (8, "last_LEFT_KEY_time"), (16, "last_RIGHT_KEY_time")] {
+                if d & bit != 0 {
+                    e.coord(n);
+                }
+            }
+        }
+        if f2 & 8 != 0 {
+            e.coord("physics_start_frametime_accumulator");
+        }
+        if f2 & 16 != 0 {
+            e.coord("physics_start_nofriction_time");
+        }
+        if f & 32768 != 0 {
+            e.coord("ground_ent");
+            e.vector("physics_ground_origin");
+            e.byte("ground_teleport_bit");
+            e.vector("physics_ground_angles");
+        }
+        if f2 & 1 != 0 {
+            e.coord("physics_skimming_start");
+        }
+        if f2 & 2 != 0 {
+            e.coord("physics_cpmdoublejump_time_start");
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -346,6 +1396,82 @@ mod tests {
         let mut r = Reader::new(&w.0);
         let e = read_temp(kind, &mut r, Protocol::Dp7);
         (e, r.done() && !r.bad)
+    }
+
+    #[test]
+    fn entity_numbers_follow_the_type_list() {
+        assert_eq!(KINDS[1], "ENTCS");
+        assert_eq!(KINDS[11], "PROJECTILE");
+        assert_eq!(KINDS[17], "PHYSICS");
+        assert_eq!(KINDS[49], "RM_BUFFMODEL");
+        assert_eq!(KINDS[53], "TRIGGER_IMPULSE_PREDICTION");
+    }
+
+    #[test]
+    fn entities_update_and_go_and_a_list_ends_at_zero() {
+        let mut st = EntityState { max_clients: 16, ..Default::default() };
+        let mut w = Writer::default();
+        // Entity 5: a projectile with its origin and kind.
+        w.short(5);
+        w.byte(11);
+        w.byte(1 | 2);
+        for c in [1.0, 2.0, 3.0] {
+            w.float(c);
+        }
+        w.byte(3);
+        // Entity 6: ready flags for 16 slots, 2 bytes.
+        w.short(6);
+        w.byte(8);
+        w.byte(1);
+        w.byte(0xff);
+        w.byte(0x01);
+        // Entity 5 leaves.
+        w.short(0x8000u32 as i32 | 5);
+        w.short(0);
+        let mut r = Reader::new(&w.0);
+        let list = read_entities(&mut r, Protocol::Dp7, &mut st).unwrap();
+        assert!(r.done() && !r.bad);
+        let EntityMessage::Update { number: 5, new: true, entity } = &list[0] else { panic!("{list:?}") };
+        assert_eq!((entity.kind_name(), entity.get("origin"), entity.get("cnt")), ("PROJECTILE", Some(&Value::Vector([1.0, 2.0, 3.0])), Some(&Value::Int(3))));
+        let EntityMessage::Update { entity: ready, .. } = &list[1] else { panic!() };
+        assert_eq!(ready.get("ready[8]"), Some(&Value::Int(1)));
+        assert_eq!(list[2], EntityMessage::Remove(5));
+        // An unknown type cannot be read past.
+        let mut r = Reader::new(&[7, 0, 51]);
+        assert_eq!(read_entities(&mut r, Protocol::Dp7, &mut st), None);
+    }
+
+    #[test]
+    fn a_map_vote_remembers_its_maps_for_later_updates() {
+        let mut st = EntityState::default();
+        let mut w = Writer::default();
+        w.short(9);
+        w.byte(13);
+        w.byte(1);
+        w.string("dm");
+        w.byte(3);
+        w.byte(0);
+        w.byte(1);
+        w.float(30.0);
+        w.byte(0b101);
+        for m in ["a", "b"] {
+            w.string(m);
+            w.string("");
+            w.string("");
+        }
+        // Then votes alone: one per listed map, then our own.
+        w.short(9);
+        w.byte(13);
+        w.byte(4);
+        w.byte(2);
+        w.byte(1);
+        w.byte(0);
+        w.short(0);
+        let mut r = Reader::new(&w.0);
+        let list = read_entities(&mut r, Protocol::Dp7, &mut st).unwrap();
+        assert!(r.done() && !r.bad && list.len() == 2);
+        let EntityMessage::Update { new: false, entity, .. } = &list[1] else { panic!() };
+        assert_eq!((entity.get("map_vote_votes[0]"), entity.get("map_vote_votes[2]")), (Some(&Value::Int(2)), Some(&Value::Int(1))));
     }
 
     #[test]
