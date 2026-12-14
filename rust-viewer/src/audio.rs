@@ -50,6 +50,8 @@ pub const MOVERS: u32 = 2 << 16;
 pub const SPEAKERS: u32 = 3 << 16;
 /// The arsenal's projectiles: this plus their id (1 to 65535).
 pub const PROJECTILES: u32 = 4 << 16;
+/// The other players (`FIGURES + index`), for their impact sounds.
+pub const FIGURES: u32 = 5 << 16;
 
 /// `CHAN_*` of `client-server/sound.qh` used so far: 0 (auto) never
 /// replaces a sound; 1 to 127 replace the entity's sound on the same

@@ -18,7 +18,7 @@
 //!   It fades `g_player_corpse_fade_time` (15 s) after death.
 //!
 //! Not ported: lava's fire damage (`fire_add_damage`), the spawn shield
-//! (`g_spawnshieldtime 0` by default), the gibs themselves, sounds, death messages and the
+//! (`g_spawnshieldtime 0` by default), death messages and the
 //! per-mode overrides (`ca_`, `lms_`…). Everything here works on its own
 //! clock, advanced by [`Health::frame`], so it can be tested without a map.
 
@@ -280,10 +280,11 @@ impl Health {
     /// liquids, drowning, crushing, hurt triggers) within the push time
     /// counts as the pusher's and keeps that time at least 0.6 s ahead;
     /// later, it ends it. Your own damage leaves it ("may be an attempt
-    /// to escape a lava pit").
-    pub fn damage(&mut self, amount: f32, cause: Cause, p: &Params) {
+    /// to escape a lava pit"). Returns the armour's and the health's
+    /// shares (`save`, `take`), both 0 for the dead.
+    pub fn damage(&mut self, amount: f32, cause: Cause, p: &Params) -> (f32, f32) {
         if self.is_dead() || amount <= 0.0 {
-            return;
+            return (0.0, 0.0);
         }
         let from_world = !matches!(cause, Cause::Shot | Cause::OwnShot | Cause::OwnLaser | Cause::Rot);
         let mut credited = false;
@@ -317,7 +318,11 @@ impl Health {
         if self.health < 1.0 {
             self.pushed_to_death = credited;
             self.die(cause);
+            // `player_die` calls the corpse damage "just in case it wants
+            // to gib": 1 more point off, gibbed at the limit.
+            self.corpse_damage(0.0, p);
         }
+        (save, take)
     }
 
     /// `player_die` with `g_player_death_sound 1`: the drowning or death
@@ -599,14 +604,29 @@ mod tests {
     }
 
     #[test]
+    fn an_overkill_gibs_at_once() {
+        let p = Params::default();
+        let mut h = Health::spawn(&p);
+        (h.health, h.armor) = (100.0, 0.0);
+        h.damage(150.0, Cause::Shot, &p);
+        // 100 - 150, then 1 more from the corpse damage.
+        assert!(h.is_dead() && !h.gibbed && h.health == -51.0);
+        let mut h = Health::spawn(&p);
+        (h.health, h.armor) = (100.0, 0.0);
+        h.damage(174.0, Cause::Shot, &p);
+        assert!(h.gibbed, "{}", h.health);
+    }
+
+    #[test]
     fn a_corpse_resists_a_little_then_is_gibbed_and_fades() {
         let p = Params::default();
         let mut h = Health::spawn(&p);
         h.damage(150.0, Cause::Shot, &p);
-        assert!(h.is_dead() && h.health == 0.0);
+        // 0, and 1 off at death.
+        assert!(h.is_dead() && h.health == -1.0);
         // A pellet of 4: at least 1 gets through.
         assert!(!h.corpse_damage(4.0, &p));
-        assert_eq!(h.health, -1.0);
+        assert_eq!(h.health, -2.0);
         // 105 - 5 = 100: below -75.
         assert!(h.corpse_damage(105.0, &p));
         assert!(h.gibbed);
@@ -631,8 +651,9 @@ mod tests {
         h.frame(0.008, &player, &p);
         player.velocity = Vec3::ZERO;
         h.frame(0.008, &player, &p);
-        // (1350 - 150) * 0.05 = 60, less the corpse's 5, with no cap.
-        assert!((h.health + 55.0).abs() < 1e-3, "{}", h.health);
+        // -1 at death, then (1350 - 150) * 0.05 = 60, less the corpse's
+        // 5, with no cap.
+        assert!((h.health + 56.0).abs() < 1e-3, "{}", h.health);
     }
 
     #[test]

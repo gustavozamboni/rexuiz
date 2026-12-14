@@ -46,6 +46,7 @@
 //! (`_cl_playermodel`); `--no-players` leaves them out. O cycles the overbright
 //! factor, L shows the lighting alone, V turns visibility culling off and on.
 
+mod debris;
 mod decals;
 mod announcer;
 mod audio;
@@ -348,6 +349,12 @@ struct App {
     /// Copies of `models/portal.md3` for each skin: the skin, its vertices
     /// and the first copy's number.
     portal_copies: Vec<(usize, Vec<Vec<rexuiz_assets::bsp::Vertex>>, usize)>,
+    /// Gibs and casings, and copies of each of their models: the model,
+    /// its vertices and the first copy's number.
+    debris: debris::Debris,
+    debris_copies: Vec<(debris::Model, Vec<Vec<rexuiz_assets::bsp::Vertex>>, usize)>,
+    /// Your body has come apart (`gibbed` seen), until you respawn.
+    own_gibbed: bool,
     /// Impact particles and the model copies that draw them (additive,
     /// then alpha blended), if the particle font loaded.
     particles: Option<(particles::Particles, [usize; 2])>,
@@ -739,8 +746,12 @@ impl App {
                 }
                 f.start_dying(clock, coin(&mut self.rng));
             }
-            // Gibbed by a shot or a fall (`player_body_remove`).
+            // Gibbed by a shot or a fall (`player_body_remove`), after
+            // `violence_gib_splash(self, 1, 1, attacker)` from its eyes.
             let mut vanish = h.gibbed && !f.hidden;
+            if vanish {
+                self.debris.splash(debris::Splash::Body, f.origin + Vec3::Z * player::STAND_VIEW_HEIGHT, f.body.velocity, 1.0);
+            }
             if f.is_corpse && h.fade_due(&self.health_params) {
                 // `player_corpse_think`: dissolves.
                 vanish = true;
@@ -915,6 +926,23 @@ impl App {
         out
     }
 
+    /// Move the gibs and casings through the world and its movers, and
+    /// play what they ask for: sounds at their place, effects.
+    fn update_debris(&mut self, dt: f32) {
+        let (collision, movers) = (&self.map.collision, &self.movers);
+        let trace = |s: Vec3, e: Vec3, mins: Vec3, maxs: Vec3| movers.trace_mask(collision, s, e, mins, maxs, CONTENTS_SOLID);
+        self.debris.update(dt, self.physics.gravity, &trace);
+        for s in self.debris.take_sounds() {
+            self.sounds.play(audio::WORLD, audio::CHAN_AUTO, &s.name, s.at, audio::VOL_BASE, audio::ATTN_NORM);
+        }
+        for e in self.debris.take_effects() {
+            if let Some((particles, _)) = &mut self.particles {
+                let underwater = collision.point_contents(e.at.into()) & (CONTENTS_WATER | CONTENTS_SLIME) != 0;
+                particles.effect_count(e.name, e.at, e.velocity, underwater, e.count);
+            }
+        }
+    }
+
     fn update(&mut self, dt: f32) {
         // `zapper_lightning_arc_draw`: alpha down by 3 a second.
         self.arcs.retain_mut(|a| {
@@ -923,6 +951,7 @@ impl App {
         });
         // The standing players regenerate, die and come back.
         self.update_figures(dt);
+        self.update_debris(dt);
         let k = &self.keys;
         let axis = |pos: bool, neg: bool| f32::from(u8::from(pos)) - f32::from(u8::from(neg));
         let steps = (dt / MAX_STEP).ceil().max(1.0);
@@ -1051,7 +1080,7 @@ impl App {
                             }
                             let (mins, maxs) = figure_box(f.origin, false);
                             if (mins - Vec3::ONE).cmple(hi).all() && (maxs + Vec3::ONE).cmpge(lo).all() {
-                                telefrags.push(weapons::Hit { target: weapons::Target::Figure(i), damage: portals::TELEFRAG_DAMAGE, force: Vec3::ZERO, weapon: None });
+                                telefrags.push(weapons::Hit { target: weapons::Target::Figure(i), damage: portals::TELEFRAG_DAMAGE, force: Vec3::ZERO, at: f.origin, weapon: None });
                                 println!("player at spawn point {i} telefragged");
                             }
                         }
@@ -1195,6 +1224,9 @@ impl App {
                         particles.effect_count(e.name, e.at, e.velocity, underwater(e.at), e.count);
                     }
                 }
+                for c in self.arsenal.take_casings() {
+                    self.debris.casing(&c);
+                }
                 // Your weapon's sounds come from you, the view entity: full
                 // volume, not spatialised.
                 // Pain and death (`player_sound` on `CHAN_PAIN`).
@@ -1290,7 +1322,13 @@ impl App {
                             // Laser jumps are quieter; the weapon in hand
                             // stands for the one that fired.
                             let cause = if self.arsenal.current == "laser" { health::Cause::OwnLaser } else { health::Cause::OwnShot };
-                            self.health.damage(hit.damage * wp.self_damage, cause, &self.health_params);
+                            let alive = !self.health.is_dead();
+                            let damage = hit.damage * wp.self_damage;
+                            let (save, take) = self.health.damage(damage, cause, &self.health_params);
+                            // Your own blood, and the impact on you.
+                            if alive && let Some(sound) = self.debris.wound(hit.at, hit.force, damage, debris::Wound::Alive { save, take }) {
+                                self.sounds.play(audio::VIEW_ENTITY, weapons::CHAN_PROJECTILE, sound, player.eye(), audio::VOL_BASE, audio::ATTN_NORM);
+                            }
                             player.velocity += hit.force * wp.force_scale;
                             if hit.force.z > 0.0 {
                                 player.on_ground = false;
@@ -1307,16 +1345,21 @@ impl App {
                             {
                                 self.scores.players[0].accuracy.hits(weapon, hit.damage);
                             }
-                            if was_dead {
+                            let wound = if was_dead {
                                 // A gibbed corpse vanishes at the next
                                 // figure update.
                                 if h.corpse_damage(hit.damage, &self.health_params) {
                                     println!("corpse at spawn point {i} gibbed");
                                 }
+                                debris::Wound::Corpse
                             } else {
                                 // You hurt them: you are their pusher.
                                 h.pushed(&self.health_params);
-                                h.damage(hit.damage, health::Cause::Shot, &self.health_params);
+                                let (save, take) = h.damage(hit.damage, health::Cause::Shot, &self.health_params);
+                                debris::Wound::Alive { save, take }
+                            };
+                            if let Some(sound) = self.debris.wound(hit.at, hit.force, hit.damage, wound) {
+                                self.sounds.play(audio::FIGURES + i as u32, weapons::CHAN_PROJECTILE, sound, hit.at, audio::VOL_BASE, audio::ATTN_NORM);
                             }
                             let coin = coin(&mut self.rng);
                             let f = &mut self.figures[i];
@@ -1346,6 +1389,11 @@ impl App {
                     }
                 }
             }
+            // Your body comes apart from your eyes.
+            if self.health.gibbed && !self.own_gibbed {
+                self.debris.splash(debris::Splash::Body, player.eye(), player.velocity, 1.0);
+            }
+            self.own_gibbed = self.health.gibbed;
             // A dead player's view drops to the floor.
             self.camera.position = if self.health.is_dead() { player.origin } else { player.eye() };
             if self.third_person {
@@ -1572,6 +1620,7 @@ impl ApplicationHandler for App {
                         }
                         place_shots(&self.shots, &self.arsenal, &self.portals, shots::View::looking(self.camera.forward()), renderer, &mut instances);
                         place_portals(&self.portal_copies, &self.portals, renderer, &mut instances);
+                        place_debris(&self.debris_copies, &self.debris, &self.map, renderer, &mut instances);
                         place_particles(self.particles.as_ref(), shots::View::looking(self.camera.forward()), self.settings.overbright, renderer, &mut instances);
                         place_beams(&self.beam_copies, &beam_list, self.camera.position, self.settings.overbright, renderer, &mut instances);
                         place_decals(self.decals.as_mut(), renderer, &mut instances);
@@ -1592,6 +1641,7 @@ impl ApplicationHandler for App {
                         }
                         place_shots(&self.shots, &self.arsenal, &self.portals, shots::View::looking(self.camera.forward()), renderer, &mut instances);
                         place_portals(&self.portal_copies, &self.portals, renderer, &mut instances);
+                        place_debris(&self.debris_copies, &self.debris, &self.map, renderer, &mut instances);
                         place_particles(self.particles.as_ref(), shots::View::looking(self.camera.forward()), self.settings.overbright, renderer, &mut instances);
                         place_beams(&self.beam_copies, &beam_list, self.camera.position, self.settings.overbright, renderer, &mut instances);
                         place_decals(self.decals.as_mut(), renderer, &mut instances);
@@ -1721,7 +1771,9 @@ fn burn(
     for (target, fire) in fires {
         let damage = fire.tick(dt);
         if damage > 0.0 {
-            hits.push(weapons::Hit { target, damage, force: Vec3::ZERO, weapon: None });
+            // `fire_damage`: from the burning one's origin.
+            let at = bodies.iter().find(|b| b.target == target).map_or(Vec3::ZERO, |b| b.mins - player::STAND_MINS);
+            hits.push(weapons::Hit { target, damage, force: Vec3::ZERO, at, weapon: None });
         }
     }
     hits
@@ -2095,6 +2147,23 @@ fn main() -> Result<()> {
             }
         }
     }
+    // Copies of each gib and casing model; a body's gibs use skin 0
+    // (`gib.skin = specnum`, human).
+    let mut debris_copies = Vec::new();
+    for model in debris::Model::ALL {
+        let path = model.path();
+        let loaded = if path.ends_with(".md3") { rexuiz_assets::map::load_model_skin(&vfs, &shaders, path, 0) } else { load_model(&vfs, &shaders, path) };
+        match loaded {
+            Ok(parts) => {
+                let base: Vec<Vec<rexuiz_assets::bsp::Vertex>> = parts.iter().map(|p| p.vertices.clone()).collect();
+                let first = models.iter().map(|m| m.instances.len()).sum::<usize>();
+                let instances = (0..model.pool()).map(|_| Instance { origin: [0.0; 3], spins: false, parts: base.clone() }).collect();
+                models.push(PlacedModel { parts, instances });
+                debris_copies.push((model, base, first));
+            }
+            Err(e) => eprintln!("{path} will not be drawn: {e:#}"),
+        }
+    }
     // One copy holding every impact particle, drawn with the particle font.
     let particles = match rexuiz_assets::image::load(&vfs, particles::FONT) {
         Some(mut image) => {
@@ -2257,6 +2326,13 @@ fn main() -> Result<()> {
         pryaxe_shot_tag: shot_tag(&vfs, "pryaxe"),
         porto_shot_tag: shot_tag(&vfs, "porto"),
         rifle_shot_tag: shot_tag(&vfs, "campingrifle"),
+        shell_tags: weapons::ShellTags {
+            shotgun: shell_tag(&vfs, "shotgun"),
+            supershotgun: shell_tag(&vfs, "supershotgun"),
+            flak: shell_tag(&vfs, "flak"),
+            uzi: shell_tag(&vfs, "uzi"),
+            rifle: shell_tag(&vfs, "campingrifle"),
+        },
         ..weapons::Params::default()
     };
     let speakers = speakers::speakers(&map);
@@ -2273,6 +2349,9 @@ fn main() -> Result<()> {
         portals: portals::Portals::default(),
         portal_params: portals::Params::default(),
         portal_copies,
+        debris: debris::Debris::new(debris::Params::default()),
+        debris_copies,
+        own_gibbed: false,
         particles,
         beam_copies,
         view_weapons,
@@ -2359,12 +2438,23 @@ fn main() -> Result<()> {
 /// (`weapon_gettagindex` also tries `tag_shot`), or zero when the model or
 /// tag is missing, which fires from the eyes.
 fn shot_tag(vfs: &Vfs, weapon: &str) -> Vec3 {
-    let name = rexuiz_assets::items::weapon_model_name(weapon).unwrap_or(weapon);
-    let path = format!("models/weapons/h_{name}.dpm");
+    weapon_tag(vfs, weapon, "shot")
+}
+
+/// The `shell` tag of the same model, where casings leave from, or zero.
+fn shell_tag(vfs: &Vfs, weapon: &str) -> Vec3 {
+    weapon_tag(vfs, weapon, "shell")
+}
+
+/// The tag `name` (or `tag_<name>`) of a weapon's `h_` model in its
+/// first pose, or zero.
+fn weapon_tag(vfs: &Vfs, weapon: &str, name: &str) -> Vec3 {
+    let model_name = rexuiz_assets::items::weapon_model_name(weapon).unwrap_or(weapon);
+    let path = format!("models/weapons/h_{model_name}.dpm");
     let Some(model) = vfs.read(&path).and_then(|d| rexuiz_assets::skeletal::SkeletalModel::parse(&d).ok()) else {
         return Vec3::ZERO;
     };
-    let Some(bone) = model.bone("shot").or_else(|| model.bone("tag_shot")) else { return Vec3::ZERO };
+    let Some(bone) = model.bone(name).or_else(|| model.bone(&format!("tag_{name}"))) else { return Vec3::ZERO };
     let m = model.bone_matrices(0, 0, 0.0)[bone];
     Vec3::new(m[3], m[7], m[11])
 }
@@ -2531,6 +2621,41 @@ fn place_shots(
     }
 }
 
+/// Show one pooled copy per gib or casing of each model, turned by its
+/// angles as the engine turns a model (`angles_x` inverted), lit by the
+/// light grid where it is and faded over its last second; pieces past
+/// the pool are not drawn.
+fn place_debris(
+    copies: &[(debris::Model, Vec<Vec<rexuiz_assets::bsp::Vertex>>, usize)],
+    debris: &debris::Debris,
+    map: &Map,
+    renderer: &mut Renderer,
+    visible: &mut [bool],
+) {
+    for (model, base, first) in copies {
+        let mut these = debris.pieces().filter(|(p, _)| p.model == *model);
+        for i in *first..first + model.pool() {
+            let shown = match these.next() {
+                Some((p, alpha)) => {
+                    let (f, r, u) = portals::angle_vectors(Vec3::new(-p.angles.x, p.angles.y, p.angles.z));
+                    let axes = [f.into(), (-r).into(), u.into()];
+                    let mut parts = map.place_vertices_axes(base.iter().map(Vec::as_slice), p.origin.into(), axes, p.origin.into());
+                    let a = (alpha * 255.0) as u8;
+                    for v in parts.iter_mut().flatten() {
+                        v.color[3] = a;
+                    }
+                    renderer.update_instance(i, &parts);
+                    true
+                }
+                None => false,
+            };
+            if let Some(v) = visible.get_mut(i) {
+                *v = shown;
+            }
+        }
+    }
+}
+
 /// Where `zapper_draw` draws the beam: from the barrel, the shot tag's
 /// place before the eyes; in first person along the view for as long as
 /// the beam reaches `hit` (the client's `vlen(start - self.origin)`), in
@@ -2656,6 +2781,9 @@ mod tests {
             if weapon == "flak" {
                 assert!(rexuiz_assets::image::load(&dlc, FLAK_GUIDE_TEXTURE).is_some());
             }
+            if matches!(weapon, "supershotgun" | "flak") {
+                assert!(shell_tag(&dlc, weapon) != Vec3::ZERO, "{weapon}");
+            }
             if weapon == "zapper" {
                 // Its beam's texture, and the effects of `rm_effects_v2`'s
                 // `effectinfo.txt`, which replaces the game's.
@@ -2672,6 +2800,14 @@ mod tests {
         let path = rexuiz_assets::items::model_for("item_bullets").unwrap();
         let parts = rexuiz_assets::map::load_model(&vfs, &shaders, &path).unwrap();
         assert!(!parts.is_empty());
+        // The gibs and casings, and the guns' `shell` tags.
+        for model in debris::Model::ALL {
+            assert!(!rexuiz_assets::map::load_model(&vfs, &shaders, model.path()).unwrap().is_empty(), "{}", model.path());
+        }
+        for weapon in ["shotgun", "uzi", "campingrifle"] {
+            let shell = shell_tag(&vfs, weapon);
+            assert!(shell != Vec3::ZERO, "{weapon}");
+        }
         // The grapple and its rope.
         assert!(!rexuiz_assets::map::load_model(&vfs, &shaders, shots::HOOK_MODEL).unwrap().is_empty());
         assert!(rexuiz_assets::image::load(&vfs, HOOK_ROPE_TEXTURE).is_some());

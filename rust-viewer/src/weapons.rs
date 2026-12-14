@@ -268,6 +268,7 @@
 //! flak's charge indicator, shell casings, and the Nex whoosh (heard
 //! only near other players' beams).
 
+use crate::debris::Casing;
 use glam::Vec3;
 
 use crate::audio::{ATTN_NORM, CHAN_AUTO, CHAN_WEAPON, CHAN_WEAPON2, VOL_BASE};
@@ -343,6 +344,9 @@ pub struct Params {
     pub ballistics_min_distance: f32,
     /// The `shot` tag of `models/weapons/h_campingrifle.dpm`.
     pub rifle_shot_tag: Vec3,
+    /// The `shell` tags of the weapons that throw casings, see
+    /// [`ShellTags`].
+    pub shell_tags: ShellTags,
     /// `g_balance_campingrifle_primary_*` and `_secondary_*`.
     pub rifle_primary: Pellets,
     pub rifle_secondary: Pellets,
@@ -843,6 +847,17 @@ fn recoil(weapon: &str) -> f32 {
     }
 }
 
+/// The `shell` tags (`tag_shell`) of the `h_` models of the weapons that
+/// throw casings, in the shot tags' frame; zero for a missing one.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ShellTags {
+    pub shotgun: Vec3,
+    pub supershotgun: Vec3,
+    pub flak: Vec3,
+    pub uzi: Vec3,
+    pub rifle: Vec3,
+}
+
 /// `rm_flak_charge_indicator_draw`: the two lines' yaw from the view, in
 /// degrees either side: the spread across goes from `spread_side` to
 /// `spread_side * charge_spreadmod_side` as the charge goes from 0 to 1
@@ -1261,6 +1276,7 @@ impl Default for Params {
             material_constant: 1414213562.0,
             ballistics_min_distance: 16.0,
             rifle_shot_tag: Vec3::ZERO,
+            shell_tags: ShellTags::default(),
             rifle_primary: Pellets {
                 count: 1,
                 damage: 60.0,
@@ -1526,6 +1542,9 @@ pub struct Hit {
     pub damage: f32,
     /// Force before `damageforcescale`.
     pub force: Vec3,
+    /// Where it landed (`hitloc`): a shot's point of impact, a blast's
+    /// nearest point of the box; blood and gibs spray from there.
+    pub at: Vec3,
     /// The weapon that dealt it, for the accuracy (`DEATH_WEAPONOF`);
     /// `None` for damage no weapon accounts for.
     pub weapon: Option<&'static str>,
@@ -2139,6 +2158,8 @@ pub struct Arsenal {
     /// Fire to set, and effects to start, not yet taken.
     burns: Vec<Burn>,
     effects: Vec<PointEffect>,
+    /// The casings thrown since the last [`Arsenal::take_casings`].
+    casings: Vec<Casing>,
     /// When a held uzi primary next fires or stops
     /// (`weapon_uzi_fire1_02`).
     uzi_stream: Option<f32>,
@@ -2291,6 +2312,7 @@ impl Arsenal {
             fire_mine_count: 0,
             burns: Vec::new(),
             effects: Vec::new(),
+            casings: Vec::new(),
             time: 0.0,
             last_think: 0.0,
             projectiles: Vec::new(),
@@ -2689,6 +2711,7 @@ impl Arsenal {
                     self.fire_sound("weapons/shotgun_fire.wav");
                     self.muzzle("shotgun_muzzleflash", aim, p.shotgun_shot_tag, p, world, 1000.0, p.shotgun_primary.ammo);
                     self.bullets(aim, &p.shotgun_secondary, p.shotgun_shot_tag, ImpactKind::Pellet, p, gravity, world, bodies, hits);
+                    self.casing(aim, p.shotgun_shot_tag, p.shell_tags.shotgun, true);
                 }
             }
             return;
@@ -2835,6 +2858,7 @@ impl Arsenal {
             self.fire_sound("weapons/uzi_fire.wav");
             self.muzzle("uzi_muzzleflash", aim, p.uzi_shot_tag, p, world, 1000.0, 1.0);
             self.bullets(aim, s, p.uzi_shot_tag, ImpactKind::Bullet, p, gravity, world, bodies, hits);
+            self.casing(aim, p.uzi_shot_tag, p.shell_tags.uzi, false);
             return;
         }
         if !fires(&self.current) {
@@ -2895,12 +2919,14 @@ impl Arsenal {
                     self.fire_sound("weapons/shotgun_fire.wav");
                     self.muzzle("shotgun_muzzleflash", aim, p.shotgun_shot_tag, p, world, 1000.0, p.shotgun_primary.ammo);
                     self.bullets(aim, &p.shotgun_primary, p.shotgun_shot_tag, ImpactKind::Pellet, p, gravity, world, bodies, hits);
+                    self.casing(aim, p.shotgun_shot_tag, p.shell_tags.shotgun, true);
                 } else if secondary && self.prepare_attack(p.shotgun_secondary.refire) {
                     self.ready_at = self.time + p.shotgun_secondary.animtime;
                     ammo[SHELLS] -= p.shotgun_secondary.ammo;
                     self.fire_sound("weapons/shotgun_fire.wav");
                     self.muzzle("shotgun_muzzleflash", aim, p.shotgun_shot_tag, p, world, 1000.0, p.shotgun_primary.ammo);
                     self.bullets(aim, &p.shotgun_secondary, p.shotgun_shot_tag, ImpactKind::Pellet, p, gravity, world, bodies, hits);
+                    self.casing(aim, p.shotgun_shot_tag, p.shell_tags.shotgun, true);
                     self.burst = Some((BURST_EXTRA, self.time + p.shotgun_secondary.animtime));
                 }
             }
@@ -2921,6 +2947,7 @@ impl Arsenal {
                     self.fire_sound("weapons/uzi_fire.wav");
                     self.muzzle("uzi_muzzleflash", aim, p.uzi_shot_tag, p, world, 1000.0, 1.0);
                     self.bullets(aim, first, p.uzi_shot_tag, ImpactKind::Bullet, p, gravity, world, bodies, hits);
+                    self.casing(aim, p.uzi_shot_tag, p.shell_tags.uzi, false);
                 }
             }
             "rocketlauncher" => {
@@ -3333,6 +3360,7 @@ impl Arsenal {
                             self.fire_sound(if secondary { "weapons/campingrifle_fire2.wav" } else { "weapons/campingrifle_fire.wav" });
                             self.muzzle("shotgun_muzzleflash", aim, p.rifle_shot_tag, p, world, 2000.0, 1.0);
                             self.bullets(aim, s, p.rifle_shot_tag, ImpactKind::Bullet, p, gravity, world, bodies, hits);
+                            self.casing(aim, p.rifle_shot_tag, p.shell_tags.rifle, false);
                             self.rifle_clip.shots -= 1.0;
                             self.rifle_clip.check_max(&p.rifle, ammo[NAILS], rifle_per_shot(p));
                             self.ready_at = self.time + s.animtime;
@@ -3379,23 +3407,23 @@ impl Arsenal {
     /// The first player or corpse on the melee line, other than the
     /// shooter, in front of any wall: from 20 units behind the shot origin
     /// to `distance` ahead. Returns it and the aim's direction.
-    fn melee_target(aim: Aim, tag: Vec3, p: &Params, world: &WorldTrace, bodies: &[Body]) -> Option<(Target, Vec3)> {
+    fn melee_target(aim: Aim, tag: Vec3, p: &Params, world: &WorldTrace, bodies: &[Body]) -> Option<(Target, Vec3, Vec3)> {
         let (origin, dir) = shot_setup(aim, tag, p, world);
         let from = origin - dir * 20.0;
         let (_, end, _) = world(from, origin + dir * p.melee.distance);
         let others: Vec<Body> = bodies.iter().copied().filter(|b| b.target != Target::Player).collect();
-        first_body(from, end, &others).map(|(_, b)| (b.target, dir))
+        first_body(from, end, &others).map(|(t, b)| (b.target, dir, from + (end - from) * t))
     }
 
     /// `weapon_chainsaw_attack` at step `at`: hit, then saw again 0.05 s
     /// later.
     fn saw(&mut self, at: f32, aim: Aim, p: &Params, world: &WorldTrace, bodies: &[Body], hits: &mut Vec<Hit>) {
         let c = &p.chainsaw;
-        if let Some((target, dir)) = Self::melee_target(aim, p.chainsaw_shot_tag, p, world, bodies)
+        if let Some((target, dir, hit_at)) = Self::melee_target(aim, p.chainsaw_shot_tag, p, world, bodies)
             && self.chainsaw_last_hit <= self.time
         {
             self.chainsaw_last_hit = self.time + c.refire;
-            hits.push(Hit { target, damage: c.damage, force: dir * c.force, weapon: None });
+            hits.push(Hit { target, damage: c.damage, force: dir * c.force, at: hit_at, weapon: None });
         }
         // `weapon_setup_shot(self, 0, "", ..)`: no sound but the strength's.
         self.fire_sound("");
@@ -3412,8 +3440,8 @@ impl Arsenal {
             let mut s = self.swings[i];
             while s.left >= 0 && self.time >= s.at {
                 s.left -= 1;
-                if let Some((target, dir)) = Self::melee_target(aim, p.chainsaw_shot_tag, p, world, bodies) {
-                    hits.push(Hit { target, damage: s.damage / s.count, force: dir * m.force / s.count, weapon: None });
+                if let Some((target, dir, at)) = Self::melee_target(aim, p.chainsaw_shot_tag, p, world, bodies) {
+                    hits.push(Hit { target, damage: s.damage / s.count, force: dir * m.force / s.count, at, weapon: None });
                 }
                 s.at += m.ticrate;
             }
@@ -3450,7 +3478,7 @@ impl Arsenal {
         while dt >= z.refire {
             self.count_fired(Some("zapper"), 1.0);
             if let Some(target) = target {
-                hits.push(Hit { target, damage: z.damage, force: dir * z.force, weapon: None });
+                hits.push(Hit { target, damage: z.damage, force: dir * z.force, at: end, weapon: None });
             }
             ammo[CELLS] -= z.ammo;
             last_damage += z.refire;
@@ -3488,7 +3516,7 @@ impl Arsenal {
             };
             fraction += (1.0 - fraction) * segment;
             if let Some(target) = target {
-                hits.push(Hit { target, damage: z.secondary_damage, force: dir * z.secondary_force, weapon: None });
+                hits.push(Hit { target, damage: z.secondary_damage, force: dir * z.secondary_force, at: end, weapon: None });
             }
             // `zapper_lightning_read`.
             self.lightning.push((from, end));
@@ -3598,6 +3626,10 @@ impl Arsenal {
     fn scatter(&mut self, aim: Aim, s: &Scatter, barrels: Barrels, p: &Params, world: &WorldTrace) {
         self.fire_sound("weapons/shotgun_fire.wav");
         self.muzzle("shotgun_muzzleflash", aim, p.supershotgun_shot_tag, p, world, 1000.0, p.shotgun_primary.ammo);
+        // Two shells for both barrels, one for each of the secondary's.
+        for _ in 0..if matches!(barrels, Barrels::All) { 2 } else { 1 } {
+            self.casing(aim, p.supershotgun_shot_tag, p.shell_tags.supershotgun, true);
+        }
         let (origin, dir) = shot_setup(aim, p.supershotgun_shot_tag, p, world);
         let (right, _) = view_axes(aim.forward);
         let (across, shift) = match barrels {
@@ -3687,7 +3719,7 @@ impl Arsenal {
                 continue;
             }
             let dir = (center - o).normalize_or_zero();
-            hits.push(Hit { target: b.target, damage: f.bfg_damage * points, force: dir * f.bfg_force, weapon: None });
+            hits.push(Hit { target: b.target, damage: f.bfg_damage * points, force: dir * f.bfg_force, at: center, weapon: None });
             self.effects.push(PointEffect { name: "fireball_bfgdamage", at: center, velocity: -dir, count: 1.0 });
         }
     }
@@ -3720,6 +3752,29 @@ impl Arsenal {
         let tag = if tag.x > 0.0 { tag } else { Vec3::ZERO };
         let at = aim.eye + aim.forward * (p.shoot_forward + 48.0) + right * -tag.y + up * tag.z;
         self.effects.push(PointEffect { name, at, velocity: dir * speed, count });
+    }
+
+    /// `casing_spawn` with `g_casings 2`: a shotgun `shell` or a bullet's
+    /// brass from the gun's `shell` tag (`spawnorigin`; `cl_gunalign 3`
+    /// without the centring bit leaves it where the model has it), or from
+    /// its shot tag without one. It flies right at 50 to 100 units/s, back
+    /// at 25 to 50 and up at `lift` less 0 to 5 (30 for shells, 70 for
+    /// brass).
+    fn casing(&mut self, aim: Aim, shot: Vec3, shell_tag: Vec3, shell: bool) {
+        let (right, up) = view_axes(aim.forward);
+        let o = if shell_tag != Vec3::ZERO { shell_tag } else { shot };
+        // The tag's Y points left.
+        let at = aim.eye + aim.forward * o.x - right * o.y + up * o.z;
+        let lift = if shell { 30.0 } else { 70.0 };
+        let velocity = (self.random() * 50.0 + 50.0) * right - aim.forward * (self.random() * 25.0 + 25.0) - (self.random() * 5.0 - lift) * up;
+        let f = aim.forward;
+        let angles = Vec3::new(f.z.clamp(-1.0, 1.0).asin().to_degrees(), f.y.atan2(f.x).to_degrees(), 0.0);
+        self.casings.push(Casing { shell, at, velocity, angles });
+    }
+
+    /// The casings thrown since the last call.
+    pub fn take_casings(&mut self) -> Vec<Casing> {
+        std::mem::take(&mut self.casings)
     }
 
     /// The hits to praise since the last call, see [`Praise`].
@@ -3830,8 +3885,9 @@ impl Arsenal {
         let from = origin - dir * 10.0;
         let (fraction, wall, _) = world(from, origin + dir * p.pryaxe_primary.range);
         let others: Vec<Body> = bodies.iter().copied().filter(|b| b.target != Target::Player).collect();
-        if let Some((_, body)) = first_body(from, wall, &others) {
-            hits.push(Hit { target: body.target, damage: fire.damage, force: dir * fire.force, weapon: None });
+        if let Some((t, body)) = first_body(from, wall, &others) {
+            let at = from + (wall - from) * t;
+            hits.push(Hit { target: body.target, damage: fire.damage, force: dir * fire.force, at, weapon: None });
         } else if fraction < 1.0 {
             self.impacts.push(Impact { at: wall, backoff: -dir, kind: ImpactKind::PryAxe });
         }
@@ -3894,7 +3950,7 @@ impl Arsenal {
         if let Some((t, body)) = first_body(axe.origin, wall, &others) {
             axe.origin += (wall - axe.origin) * t;
             axe.returning = true;
-            hits.push(Hit { target: body.target, damage: axe.damage, force: dir * axe.force, weapon: None });
+            hits.push(Hit { target: body.target, damage: axe.damage, force: dir * axe.force, at: axe.origin, weapon: None });
         } else if fraction < 1.0 {
             let from = axe.origin;
             axe.origin = wall;
@@ -3922,6 +3978,7 @@ impl Arsenal {
         self.flak_clip.shots -= 1.0;
         self.fire_sound("weapons/shotgun_fire.wav");
         self.muzzle("shotgun_muzzleflash", aim, p.flak_shot_tag, p, world, 1000.0, p.shotgun_primary.ammo);
+        self.casing(aim, p.flak_shot_tag, p.shell_tags.flak, true);
         let mut pellets = f.primary;
         if f.charge > 0.0 {
             let c = self.flak_charge.clamp(0.0, 1.0);
@@ -4027,8 +4084,9 @@ impl Arsenal {
         let (start, dir) = shot_setup(aim, tag, p, world);
         let (fraction, end, _) = world(start, start + dir * (MAX_SHOT_DISTANCE + 1.0));
         for b in bodies.iter().filter(|b| b.target != Target::Player) {
-            if segment_box(start, end, b.mins, b.maxs).is_some() {
-                hits.push(Hit { target: b.target, damage: r.damage, force: dir * r.force, weapon: None });
+            if let Some(t) = segment_box(start, end, b.mins, b.maxs) {
+                let at = start + (end - start) * t;
+                hits.push(Hit { target: b.target, damage: r.damage, force: dir * r.force, at, weapon: None });
             }
         }
         // "flash and burn the wall", with the force along the rail.
@@ -4086,7 +4144,7 @@ impl Arsenal {
                         // line 0.1 s either side of the hit.
                         let head = !body.corpse && head_hit(&body, at - velocity * 0.1, at + velocity * 0.1);
                         let damage = s.damage * f * if head { 1.0 + s.headshot_bonus } else { 1.0 };
-                        hits.push(Hit { target: body.target, damage, force: velocity.normalize_or_zero() * s.force * f, weapon: None });
+                        hits.push(Hit { target: body.target, damage, force: velocity.normalize_or_zero() * s.force * f, at, weapon: None });
                         // `bullet_hit` with a `dmg_edge` (head shot bonus):
                         // a living player's head, or a flying player.
                         if s.headshot_bonus != 0.0 && matches!(body.target, Target::Figure(_)) && damage > 0.0 {
@@ -4393,7 +4451,7 @@ impl Arsenal {
             {
                 let dir = pr.velocity.normalize_or_zero();
                 match target {
-                    Some(target) => hits.push(Hit { target, damage: pr.splash.damage, force: dir * pr.splash.force, weapon: None }),
+                    Some(target) => hits.push(Hit { target, damage: pr.splash.damage, force: dir * pr.splash.force, at, weapon: None }),
                     None => self.impacts.push(Impact { at, backoff: -dir, kind: ImpactKind::BigPellet }),
                 }
                 self.projectiles.swap_remove(i);
@@ -4802,8 +4860,10 @@ pub fn radius_damage(blast: Vec3, s: &Splash, bodies: &[Body], direct: Option<Ta
     let mut hits = Vec::new();
     for b in bodies {
         if Some(b.target) == direct {
+            // `entity_nearest_point_on_box`.
             let center = (b.mins + b.maxs) * 0.5;
-            hits.push(Hit { target: b.target, damage: s.damage, force: (center - blast).normalize_or_zero() * s.force, weapon: None });
+            let at = blast.clamp(b.mins, b.maxs);
+            hits.push(Hit { target: b.target, damage: s.damage, force: (center - blast).normalize_or_zero() * s.force, at, weapon: None });
             continue;
         }
         let nearest = blast.clamp(b.mins, b.maxs);
@@ -4815,7 +4875,7 @@ pub fn radius_damage(blast: Vec3, s: &Splash, bodies: &[Body], direct: Option<Ta
         let damage = s.damage * power + s.edge_damage * (1.0 - power);
         let scale = if s.damage != 0.0 { damage / s.damage } else { 1.0 };
         let force = (b.center - blast).normalize_or_zero() * scale * s.force;
-        hits.push(Hit { target: b.target, damage, force, weapon: None });
+        hits.push(Hit { target: b.target, damage, force, at: nearest, weapon: None });
     }
     hits
 }
@@ -6307,7 +6367,10 @@ mod tests {
         // The first tick at once, then every 1/16 s.
         let hits = run_with(&mut a, 1.0, true, false, &mut ammo, aim_x(), &open, &[target, far]);
         assert_eq!(hits.len(), 16, "{hits:?}");
-        assert!(hits.iter().all(|h| *h == Hit { target: Target::Figure(0), damage: 13.0, force: Vec3::new(65.0, 0.0, 0.0), weapon: Some("zapper") }));
+        let expected = Hit { target: Target::Figure(0), damage: 13.0, force: Vec3::new(65.0, 0.0, 0.0), at: Vec3::ZERO, weapon: Some("zapper") };
+        assert!(hits.iter().all(|h| Hit { at: Vec3::ZERO, ..*h } == expected));
+        // Where the beam enters the box's front, 16 units before it.
+        assert!((hits[0].at.x - 284.0).abs() < 1e-3, "{:?}", hits[0].at);
         assert_eq!(ammo[CELLS], 84.0);
         let end = a.zapper_end().unwrap();
         assert!((end.x - 284.0).abs() < 1e-3, "{end}");
@@ -6351,7 +6414,8 @@ mod tests {
         // Off the wall 100 units ahead and back into you: only its first
         // segment spares you.
         let hits = run_with(&mut a, 0.5, false, true, &mut ammo, aim_x(), &wall_at(100.0), &[me]);
-        assert_eq!(hits, [Hit { target: Target::Player, damage: 80.0, force: Vec3::new(-200.0, 0.0, 0.0), weapon: Some("zapper") }]);
+        assert_eq!(hits.len(), 1);
+        assert_eq!(Hit { at: Vec3::ZERO, ..hits[0] }, Hit { target: Target::Player, damage: 80.0, force: Vec3::new(-200.0, 0.0, 0.0), at: Vec3::ZERO, weapon: Some("zapper") });
         assert_eq!(ammo[CELLS], 93.0);
         let segments = a.take_lightning();
         assert_eq!(segments.len(), 2, "{segments:?}");
@@ -6365,7 +6429,8 @@ mod tests {
         let front = body(Target::Figure(0), Vec3::new(60.0, 0.0, 24.0));
         let mut a = Arsenal::new("zapper", &p);
         let hits = run_with(&mut a, 0.1, false, true, &mut ammo, aim_x(), &wall_at(100.0), &[me, front]);
-        assert_eq!(hits, [Hit { target: Target::Figure(0), damage: 80.0, force: Vec3::new(200.0, 0.0, 0.0), weapon: Some("zapper") }]);
+        assert_eq!(hits.len(), 1);
+        assert_eq!(Hit { at: Vec3::ZERO, ..hits[0] }, Hit { target: Target::Figure(0), damage: 80.0, force: Vec3::new(200.0, 0.0, 0.0), at: Vec3::ZERO, weapon: Some("zapper") });
         assert_eq!(a.take_lightning().len(), 1);
     }
 
@@ -6725,8 +6790,8 @@ mod tests {
     fn the_strength_triples_damage_on_others_and_adds_half_on_you() {
         let p = Params::default();
         let mut hits = [
-            Hit { target: Target::Figure(0), damage: 10.0, force: Vec3::X, weapon: None },
-            Hit { target: Target::Player, damage: 10.0, force: Vec3::X, weapon: None },
+            Hit { target: Target::Figure(0), damage: 10.0, force: Vec3::X, at: Vec3::ZERO, weapon: None },
+            Hit { target: Target::Player, damage: 10.0, force: Vec3::X, at: Vec3::ZERO, weapon: None },
         ];
         strengthen(&mut hits, &p);
         assert_eq!((hits[0].damage, hits[0].force), (30.0, Vec3::X * 4.0));
@@ -6758,6 +6823,25 @@ mod tests {
         a.think(1.0, false, false, Some(aim_x()), &mut ammo, &p, 800.0, &open, &[], &|_| false, &|_, _| false);
         assert_eq!(a.punch(), 0.0);
         assert_eq!(recoil("uzi"), 0.0);
+    }
+
+    #[test]
+    fn a_shotgun_shell_leaves_its_tag_to_the_right_and_back() {
+        let p = Params { shell_tags: ShellTags { shotgun: Vec3::new(25.0, -12.0, -15.0), ..ShellTags::default() }, ..Params::default() };
+        let mut a = Arsenal::new("shotgun", &p);
+        let mut ammo = [100.0, 0.0, 0.0, 0.0, 0.0];
+        for _ in 0..50 {
+            a.think(0.008, true, false, Some(aim_x()), &mut ammo, &p, 800.0, &open, &[], &|_| false, &|_, _| false);
+        }
+        // One shot so far, one shell.
+        assert_eq!(ammo[SHELLS], 99.0);
+        let casings = a.take_casings();
+        assert_eq!(casings.len(), 1, "{casings:?}");
+        let c = casings[0];
+        // The eye at (0, 0, 35) looking along +X: right is -Y.
+        assert!(c.shell && c.at == Vec3::new(25.0, -12.0, 20.0), "{c:?}");
+        assert!(c.velocity.y <= -50.0 && c.velocity.y >= -100.0 && c.velocity.x <= -25.0 && c.velocity.z > 24.0, "{c:?}");
+        assert_eq!(c.angles, Vec3::ZERO);
     }
 
     #[test]

@@ -240,8 +240,7 @@ the shotgun's pellets, one nail each, at 18000 units/s. Held, the left
 button fires every 0.1 s: a first bullet (35 damage, force 50, spread
 0.015), then sustained ones (20 damage, force 27, spread 0.05). The right
 button fires single first bullets every 0.2 s. After any shot, a new press
-waits 0.2 s. A bullet hitting a wall produces `machinegun_impact`. Not
-ported: casings, as for the shotgun.
+waits 0.2 s. A bullet hitting a wall produces `machinegun_impact`.
 The rifle (key 3 like the uzi, to pick up on the map;
 `weapon/campingrifle.qc`) fires bullets on nails, 5 per shot, from a
 magazine of 8 shots shown in the window title. An emptied magazine
@@ -251,7 +250,7 @@ a bullet at 35000 units/s without spread, 60 damage. Right click (every
 head shot adds 100 or 15. Rifle bullets go through up to 56 (left) or 18
 (right) units of wall or of a player without armour, losing damage on
 the way out, with an impact where they enter and leave a wall. Not
-ported: zooming, which shoots from the eye, and the casings.
+ported: zooming, which shoots from the eye.
 Shotgun, uzi and rifle bullets draw their trails (`tr_bullet`,
 `tr_rifle`) over their first 8192 units. Each shot shows its weapon's
 muzzle flash (`<weapon>_muzzleflash`, from the shot tag 48 units ahead,
@@ -301,8 +300,7 @@ after 10 s. Pellets fall, bounce at half speed (once, twice for the
 bomb's), are drawn like the super shotgun's and do 18 damage; the bomb's
 can hit you. While it charges, two yellow guide lines from the gun show
 the pellets' spread across, closing and then crossing as the charge
-grows (`rm_flak_charge_indicator_draw`, `particles/guideline`). Not
-ported: the shell casings.
+grows (`rm_flak_charge_indicator_draw`, `particles/guideline`).
 The pry axe (key 1, to pick up on the map with `--rm --dlc rexdlc`;
 `weapon/pryaxe.qc`) needs no ammunition. Either click strikes 0.3 s later
 (once a second): 120 damage to the first player or corpse within 60 units,
@@ -472,9 +470,26 @@ the `morphed_damage_dissolve` effect. A body that is hit ignores 5 points of
 each hit (at least 1 gets through) and is gibbed below -75 health
 (`g_player_corpse_health_limit`); a fall hurts it from 150 units/s of lost
 speed, with no cap. It slides along walls (`sv_gameplayfix_slidemoveprojectiles
-1`) and stops dead on a floor. Not ported yet: the gibs themselves (the body just
-disappears), more than one body at a time per player (a new body replaces
-the previous one), your own body, and picking another spawn point.
+1`) and stops dead on a floor. Not ported yet: more than one body at a time
+per player (a new body replaces the previous one), your own body, and
+picking another spawn point.
+
+Blood, gibs and casings (`debris.rs`, from `client/gib.qc` and
+`client/casing.qc`, with the game's default client settings, whatever
+`cl_nogibs` and `cl_casings` say): every hit on a player or a body bleeds
+`blood` where it lands, as much as the damage up to 200, and sounds
+`misc/armorimpact` (armour took over 10), `misc/bodyimpact2` (over 30 hurt)
+or `bodyimpact1` (over 10); over 50 hurt throws a chunk back, over 100 a
+second one. A death 75 or more below 0, or a body shot past -75, comes
+apart from the eyes with `misc/gib.wav`, `bloodshower`s, an eye, a skull,
+arms, chests, legs and chunks, carried along with its speed. The pieces
+bounce off the world (half the speed kept, resting on floors), the
+chunks splatting with `misc/gib_splat0x` and blood on their first impact;
+the others stay 14 to 16 s and fade over the last second, at most 100 at
+once. The shotgun, super shotgun, flak, uzi and rifle throw shells or brass
+from their model's `shell` tag, to the right and back, which clink on
+landing and stay 5 s, at most 30 at once. A sky takes any piece away.
+Only human gibs are drawn.
 
 Not ported yet: double jumps, wall jumps and dodging (off by default,
 `g_walljump 0`, `g_dodging 0`), CPMA air control, lava's fire, the spawn
