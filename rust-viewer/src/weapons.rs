@@ -265,8 +265,7 @@
 //! Not ported: the other weapons (they can be carried and selected but
 //! do not fire), `g_shootfromeye` and `g_shootfromcenter` (modes only),
 //! recoil, the other magazines (`magazinecapacity 0` by default), the
-//! flak's charge indicator, headshots, the strength powerup but for its
-//! fire sound, shell casings, muzzle flashes, bullet tracers
+//! flak's charge indicator, headshots, shell casings, muzzle flashes, bullet tracers
 //! (`tr_bullet`), the rocket's `rocket_guide` particles, and the Nex
 //! whoosh (heard only near other players' beams).
 
@@ -280,6 +279,12 @@ pub struct Params {
     pub switch_delay: f32,
     pub shoot_forward: f32,
     pub self_damage: f32,
+    /// `g_balance_powerup_strength_damage`, `_force`, `_selfdamage` and
+    /// `_selfforce`: what the strength multiplies (`cfg/powerup.in`).
+    pub strength_damage: f32,
+    pub strength_force: f32,
+    pub strength_self_damage: f32,
+    pub strength_self_force: f32,
     /// `damageforcescale` of players.
     pub force_scale: f32,
     pub laser: Splash,
@@ -809,6 +814,20 @@ pub struct Airshot {
 /// The chainsaw running, played on each attack (`chainsaw_active_1`).
 const CHAINSAW_ACTIVE: &str = "weapons/chainsaw_active_1.wav";
 
+/// `powerup_strength_damage_mods_set`: your hits with the strength, on
+/// you and on others. In `damage` it multiplies after the self damage
+/// share and before the hit is counted for the accuracy.
+pub fn strengthen(hits: &mut [Hit], p: &Params) {
+    for h in hits {
+        let (damage, force) = match h.target {
+            Target::Player => (p.strength_self_damage, p.strength_self_force),
+            Target::Figure(_) => (p.strength_damage, p.strength_force),
+        };
+        h.damage *= damage;
+        h.force *= force;
+    }
+}
+
 /// `CHAN_PROJECTILE`: the channel of a projectile's own sounds.
 pub const CHAN_PROJECTILE: i32 = 4;
 
@@ -1028,6 +1047,10 @@ impl Default for Params {
             switch_delay: 0.15,
             shoot_forward: 14.0,
             self_damage: 0.6,
+            strength_damage: 3.0,
+            strength_force: 4.0,
+            strength_self_damage: 1.5,
+            strength_self_force: 1.5,
             force_scale: 2.0,
             laser: Splash { damage: 35.0, edge_damage: 10.0, radius: 70.0, force: 400.0 },
             laser_refire: 0.7,
@@ -6567,6 +6590,18 @@ mod tests {
         assert_eq!(names(&mut a), [(CHAINSAW_ACTIVE, CHAN_WEAPON)]);
         run_with(&mut a, p.melee.animtime + 0.01, false, false, &mut ammo, aim_x(), &open, &[]);
         assert_eq!(names(&mut a), [(NULL_SOUND, CHAN_WEAPON)]);
+    }
+
+    #[test]
+    fn the_strength_triples_damage_on_others_and_adds_half_on_you() {
+        let p = Params::default();
+        let mut hits = [
+            Hit { target: Target::Figure(0), damage: 10.0, force: Vec3::X, weapon: None },
+            Hit { target: Target::Player, damage: 10.0, force: Vec3::X, weapon: None },
+        ];
+        strengthen(&mut hits, &p);
+        assert_eq!((hits[0].damage, hits[0].force), (30.0, Vec3::X * 4.0));
+        assert_eq!((hits[1].damage, hits[1].force), (15.0, Vec3::X * 1.5));
     }
 
     #[test]

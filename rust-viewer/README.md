@@ -30,7 +30,10 @@ off by default, is not ported). The chainsaw runs
 noise is off by default, `g_balance_chainsaw_noise 0`). Reloading a
 magazine sounds, a rocket sounds when its
 guiding starts, and with the strength each shot adds
-`weapons/strength_fire.wav`. Port-O-Launch balls sound as they open a portal
+`weapons/strength_fire.wav`. The strength also triples your damage on
+others and quadruples its push (`g_balance_powerup_strength_damage 3`,
+`_force 4`), fire included, and makes your own splash hurt and push
+you 1.5 times as much. Port-O-Launch balls sound as they open a portal
 (`porto/create`), bounce off slick walls, or fail (`porto/unsupported`),
 and portals as they expire or give way to new ones (`porto/expire`). A
 The announcer speaks to you

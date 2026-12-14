@@ -1144,6 +1144,11 @@ impl App {
                     }
                 }
                 hits.extend(burn(step, player, &mut self.player_fire, &self.figures, &mut self.figure_fire, &bodies));
+                // Every hit and fire here is yours (`attacker`): with the
+                // strength, `powerup_strength_damage_mods_set`.
+                if self.arsenal.strength {
+                    weapons::strengthen(&mut hits, &self.weapon_params);
+                }
                 // Impact effects back off from the wall's normal; marks
                 // only go on the static world.
                 let surface = |s: Vec3, e: Vec3| {
