@@ -63,6 +63,9 @@ pub struct Params {
     pub fall_max_damage: f32,
     /// `g_balance_falldamage_deadminspeed`.
     pub fall_dead_min_speed: f32,
+    /// `g_maxpushtime`: how long the world's damage counts as done by
+    /// the player who last hurt you (`pusher`).
+    pub max_push_time: f32,
     /// `g_player_corpse_health_limit`, `g_player_corpse_fade_time`.
     pub corpse_health_limit: f32,
     pub corpse_fade_time: f32,
@@ -100,6 +103,7 @@ impl Default for Params {
             fall_factor: 0.05,
             fall_max_damage: 50.0,
             fall_dead_min_speed: 150.0,
+            max_push_time: 8.0,
             corpse_health_limit: -75.0,
             corpse_fade_time: 15.0,
             pause_health_rot: 5.0,
@@ -196,6 +200,11 @@ pub struct Health {
     pain_until: f32,
     /// Voice sounds since [`Health::take_voices`].
     voices: Vec<Voice>,
+    /// `pushltime`: until then the world's damage is the pusher's (see
+    /// [`Health::pushed`]); 0 when none.
+    push_until: f32,
+    /// The damage that killed was credited to the pusher.
+    pub pushed_to_death: bool,
 }
 
 impl Health {
@@ -220,6 +229,8 @@ impl Health {
             // The game clock is past 0 at the first hit.
             pain_until: f32::NEG_INFINITY,
             voices: Vec::new(),
+            push_until: 0.0,
+            pushed_to_death: false,
         }
     }
 
@@ -257,9 +268,32 @@ impl Health {
     /// `player_damage`: armour absorbs its share, the rest comes off the
     /// health, and below 1 the player dies. Damage to a dead player is
     /// ignored (its corpse would gib).
+    /// `player_damage` by another player (`attacker.classname ==
+    /// "player"`): they become the pusher for `g_maxpushtime`. Call it
+    /// before [`Health::damage`] for their hit.
+    pub fn pushed(&mut self, p: &Params) {
+        self.push_until = self.time + p.max_push_time;
+    }
+
+    /// `player_damage`'s health and armour: `armor_block` of the damage
+    /// goes to the armour while it lasts. The world's damage (falls,
+    /// liquids, drowning, crushing, hurt triggers) within the push time
+    /// counts as the pusher's and keeps that time at least 0.6 s ahead;
+    /// later, it ends it. Your own damage leaves it ("may be an attempt
+    /// to escape a lava pit").
     pub fn damage(&mut self, amount: f32, cause: Cause, p: &Params) {
         if self.is_dead() || amount <= 0.0 {
             return;
+        }
+        let from_world = !matches!(cause, Cause::Shot | Cause::OwnShot | Cause::OwnLaser | Cause::Rot);
+        let mut credited = false;
+        if from_world {
+            if self.time < self.push_until {
+                credited = true;
+                self.push_until = self.push_until.max(self.time + 0.6);
+            } else {
+                self.push_until = 0.0;
+            }
         }
         let save = (amount * p.armor_block).clamp(0.0, self.armor.max(0.0));
         let take = (amount - save).clamp(0.0, amount);
@@ -281,6 +315,7 @@ impl Health {
             }
         }
         if self.health < 1.0 {
+            self.pushed_to_death = credited;
             self.die(cause);
         }
     }
@@ -612,5 +647,36 @@ mod tests {
         player.velocity = Vec3::ZERO;
         h.frame(0.008, &player, &p);
         assert_eq!(h.health, before);
+    }
+
+    #[test]
+    fn a_fall_soon_after_a_hit_is_the_hitters_kill() {
+        let p = Params::default();
+        let mut h = Health::spawn(&p);
+        h.pushed(&p);
+        h.damage(10.0, Cause::Shot, &p);
+        h.time = 7.9;
+        h.damage(500.0, Cause::Fall, &p);
+        assert!(h.is_dead() && h.pushed_to_death);
+        // Too late: the world's own.
+        let mut h = Health::spawn(&p);
+        h.pushed(&p);
+        h.time = 8.1;
+        h.damage(500.0, Cause::Lava, &p);
+        assert!(h.is_dead() && !h.pushed_to_death);
+        // Lava at the end of the time keeps it 0.6 s more.
+        let mut h = Health::spawn(&p);
+        h.pushed(&p);
+        h.time = 7.9;
+        h.damage(1.0, Cause::Lava, &p);
+        h.time = 8.4;
+        h.damage(500.0, Cause::Lava, &p);
+        assert!(h.pushed_to_death);
+        // World damage after the time ends it for good.
+        let mut h = Health::spawn(&p);
+        h.time = 1.0;
+        h.damage(1.0, Cause::Fall, &p);
+        h.damage(500.0, Cause::Fall, &p);
+        assert!(!h.pushed_to_death);
     }
 }

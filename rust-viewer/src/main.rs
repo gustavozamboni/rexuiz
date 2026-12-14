@@ -724,9 +724,16 @@ impl App {
             let was_dead = h.is_dead();
             h.frame(dt, &f.body, &self.health_params);
             if h.is_dead() && !was_dead {
-                // Killed by a fall, lava or slime.
+                // Killed by a fall, lava or slime: yours if you hurt them
+                // shortly before (`pushltime`), else their suicide.
                 println!("player at spawn point {i} died ({:?})", h.death.map(|d| d.1));
-                if i + 1 < self.scores.players.len() {
+                if h.pushed_to_death {
+                    if i + 1 < self.scores.players.len() {
+                        self.scores.frag(0, i + 1);
+                    }
+                    let line = self.announcer.frag(clock);
+                    say(&mut self.sounds, self.camera.position, line);
+                } else if i + 1 < self.scores.players.len() {
                     self.scores.suicide(i + 1);
                 }
                 f.start_dying(clock, coin(&mut self.rng));
@@ -1285,6 +1292,8 @@ impl App {
                                     println!("corpse at spawn point {i} gibbed");
                                 }
                             } else {
+                                // You hurt them: you are their pusher.
+                                h.pushed(&self.health_params);
                                 h.damage(hit.damage, health::Cause::Shot, &self.health_params);
                             }
                             let coin = coin(&mut self.rng);

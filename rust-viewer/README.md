@@ -85,7 +85,9 @@ name, then kills, deaths, suicides, best weapon and score), best score
 first, in the Vera Sans font. You are #1; the figures at the spawn points
 are listed as bots named after `bots.txt`. Killing one gives you a frag; any
 death of your own, and a figure's death by a fall or lava, is a suicide
-(`score_give_frag`). The best weapon is the one that dealt the most damage,
+(`score_give_frag`), unless you hurt that figure in the 8 s before
+(`g_maxpushtime`, kept 0.6 s ahead while the world hurts it): then the
+frag is yours. The best weapon is the one that dealt the most damage,
 with its hits per 100 shots: each shot counts its pellets or projectiles,
 each hit on a living figure counts once (`server/weapon/score.qc`).
 
