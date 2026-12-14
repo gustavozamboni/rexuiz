@@ -249,7 +249,7 @@ mod tests {
 
     #[test]
     #[ignore = "needs the Rexuiz game data"]
-    fn the_marines_voice_loads_and_its_files_exist() {
+    fn the_marines_voice_and_the_item_sounds_load() {
         let mut vfs = Vfs::new();
         for dir in rexuiz_assets::default_game_dirs() {
             vfs.mount_game_dir(&dir).unwrap();
@@ -258,6 +258,9 @@ mod tests {
         for name in ["jump", "death", "drown", "pain25", "pain100"] {
             let file = v.pick(name, 0.5).unwrap();
             assert!(rexuiz_assets::sound::load(&vfs, &file).is_some(), "{name}: {file}");
+        }
+        for file in crate::pickups::SOUNDS {
+            assert!(rexuiz_assets::sound::load(&vfs, file).is_some(), "{file}");
         }
         for sound in [MoveSound::Land { metal: false }, MoveSound::Land { metal: true }, MoveSound::IntoWater, MoveSound::Footstep { metal: true }] {
             let file = sound.file(&v, 0.5).unwrap();

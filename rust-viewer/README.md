@@ -28,8 +28,12 @@ after more than 0.3 s in the air (metal floors sound of metal), falling
 into water, and the teleporters' and jump pads' sounds. As in Rexuiz by
 default, jumping and running are silent: `--jump-grunt` turns on the
 jump's grunt (`g_jump_grunt 1`) and `--footsteps` the footsteps
-(`g_footsteps 1`, when running faster than 240 units/s). The items', the
-movers' and the map's ambient sounds do not play yet. On Linux the
+(`g_footsteps 1`, when running faster than 240 units/s). Items sound
+when taken and when back; powerups beep for their last 10 s away and
+tick over the last seconds of their effect. Doors and lifts sound as
+they start and stop, buttons when pressed, and `func_rotating` and
+`func_bobbing` play their `noise`, from the mover's centre. The map's
+own ambient sounds (`target_speaker`, `ambient_*`) do not play yet. On Linux the
 sound needs ALSA's development files to build (`libasound2-dev`);
 `cargo build --no-default-features` builds without sound.
 `--no-vsync` draws as many frames as possible to measure the FPS, which

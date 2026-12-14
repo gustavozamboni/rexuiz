@@ -10,8 +10,13 @@
 //! `blocked` function does, crushing included: [`Movers::update`] returns
 //! the damage for [`crate::health::Health`]. A blocked mover deals its
 //! damage on every step (1/125 s) as DarkPlacesRM does on every server
-//! frame. Not ported: shootable doors and buttons, keys, sounds, team triggers, `func_train`,
+//! frame. Not ported: shootable doors and buttons, keys, team triggers, `func_train`,
 //! `func_door_secret` and the bidirectional rotating door flags.
+//!
+//! Sounds, on `CHAN_TRIGGER` from the mover's centre: doors and lifts
+//! sound as they start and as they stop, buttons as they are pressed;
+//! [`Movers::take_sounds`] gives them. `func_rotating`'s `noise` loops in
+//! place and `func_bobbing`'s plays from it ([`Movers::ambients`]).
 
 use glam::{Mat3, Vec3};
 use rexuiz_assets::bsp::CONTENTS_SOLID;
@@ -122,6 +127,29 @@ pub struct Mover {
     local_mins: Vec3,
     local_maxs: Vec3,
     targetname: Option<String>,
+    /// Played as it starts moving (`noise2` of doors, `noise` of plats
+    /// and buttons) and as it stops (`noise1`).
+    noise_move: Option<String>,
+    noise_stop: Option<String>,
+    /// `noise` of `func_rotating` and `func_bobbing`.
+    ambient: Option<String>,
+}
+
+/// A sound for the caller to play (see [`Movers::take_sounds`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct MoverSound {
+    /// Index in [`Movers::movers`].
+    pub mover: usize,
+    pub name: String,
+}
+
+/// A sound playing from the map's start (see [`Movers::ambients`]).
+#[derive(Debug, Clone, PartialEq)]
+pub enum Ambient {
+    /// `ambientsound`: a static looping sound at a point.
+    Static { name: String, at: Vec3 },
+    /// A sound of mover `mover`, following it.
+    Mover { mover: usize, name: String },
 }
 
 /// A touch volume that uses its targets.
@@ -141,6 +169,7 @@ pub struct Movers {
     /// Touch fields of door groups: bounds and the group's first door.
     door_fields: Vec<(Vec3, Vec3, usize)>,
     time: f32,
+    sounds: Vec<MoverSound>,
 }
 
 /// Rotation of Quake angles (pitch, yaw, roll in degrees) for brush
@@ -165,6 +194,13 @@ impl Mover {
     /// World-space transform: `origin + rotation * local`.
     pub fn transform(&self) -> (Vec3, Mat3) {
         (self.origin, rotation(self.angles))
+    }
+
+    /// Where its sounds come from: the centre of its bounds
+    /// (`soundfromcenter` of brush models in DarkPlacesRM).
+    pub fn sound_origin(&self) -> Vec3 {
+        let (lo, hi) = self.bounds();
+        (lo + hi) * 0.5
     }
 
     /// Bounds in world space, enlarged to cover any rotation.
@@ -247,6 +283,7 @@ impl Movers {
             let mut angles = Vec3::ZERO;
             let mut state = State::Bottom;
             let mut at = origin;
+            let (noise_move, noise_stop, ambient) = noises(e);
             let kind = match e.classname() {
                 "func_door" => {
                     let movedir = forward(entity_angles(e));
@@ -388,10 +425,42 @@ impl Movers {
                 local_mins,
                 local_maxs,
                 targetname: e.get("targetname").map(str::to_string),
+                noise_move,
+                noise_stop,
+                ambient,
             });
         }
         let door_fields = link_doors(&mut movers);
-        Self { movers, triggers, door_fields, time: 0.0 }
+        Self { movers, triggers, door_fields, time: 0.0, sounds: Vec::new() }
+    }
+
+    /// The sounds that start with the map: `func_rotating`'s
+    /// `ambientsound` at its `origin` key (the map's origin when it has
+    /// none, as in QuakeC) and `func_bobbing`'s sound from the mover.
+    pub fn ambients(&self) -> Vec<Ambient> {
+        let mut out = Vec::new();
+        for (i, m) in self.movers.iter().enumerate() {
+            let Some(name) = m.ambient.clone() else { continue };
+            match m.kind {
+                // It turns in place: `origin` stays its `origin` key.
+                Kind::Rotating { .. } => out.push(Ambient::Static { name, at: m.origin }),
+                _ => out.push(Ambient::Mover { mover: i, name }),
+            }
+        }
+        out
+    }
+
+    /// The sounds since the last call.
+    pub fn take_sounds(&mut self) -> Vec<MoverSound> {
+        std::mem::take(&mut self.sounds)
+    }
+
+    /// Queue mover `i`'s sound for starting (`stop` false) or stopping.
+    fn sound(&mut self, i: usize, stop: bool) {
+        let m = &self.movers[i];
+        if let Some(name) = if stop { &m.noise_stop } else { &m.noise_move } {
+            self.sounds.push(MoverSound { mover: i, name: name.clone() });
+        }
     }
 
     /// Trace through the world and every mover, as a player.
@@ -591,6 +660,7 @@ impl Movers {
                     m.state = State::Up;
                     let (o, a) = if rotating { (m.origin, pos2) } else { (pos2, m.angles) };
                     m.calc_move(o, a, speed, Step::DoorTop);
+                    self.sound(j, false);
                 }
             }
         }
@@ -611,12 +681,21 @@ impl Movers {
                 m.state = State::Up;
                 let angles = m.angles;
                 m.calc_move(pos2, angles, speed, Step::ButtonTop);
+                self.sound(i, false);
             }
         }
     }
 
     /// The end of a move or a timer.
     fn run(&mut self, i: usize, step: Step) {
+        // `func_door_hit_top` and `_hit_bottom`, `func_plat_hit_top` and
+        // `_hit_bottom`: the stop sound; `func_door_go_down`,
+        // `func_plat_go_up` and `_go_down`: the move sound.
+        match step {
+            Step::DoorTop | Step::DoorBottom | Step::PlatTop | Step::PlatBottom => self.sound(i, true),
+            Step::DoorClose | Step::PlatGoUp | Step::PlatGoDown => self.sound(i, false),
+            Step::ButtonTop | Step::ButtonReturn | Step::ButtonBottom => {}
+        }
         let now = self.time;
         let kind = self.movers[i].kind.clone();
         let m = &mut self.movers[i];
@@ -702,6 +781,44 @@ impl Movers {
         m.state = State::Up;
         let (o, a) = if rotating { (m.origin, pos2) } else { (pos2, m.angles) };
         m.calc_move(o, a, speed, Step::DoorTop);
+        self.sound(i, false);
+    }
+}
+
+/// The sounds of a mover entity: (start, stop, ambient).
+///
+/// - Doors: `sounds > 0` gives `plats/medplat1.wav` to start and
+///   `plats/medplat2.wav` to stop, over the `noise2` and `noise1` keys.
+/// - `func_plat`: `sounds` 0 means 2; 1 gives `plats/plat1.wav` and
+///   `plat2.wav`, 2 and more `medplat1` and `medplat2`; the `sound1` and
+///   `sound2` keys win; a negative `sounds` keeps `noise` and `noise1`.
+/// - `func_button`: `noise`, or `misc/menu1.wav` when `sounds > 0`.
+/// - `func_rotating`, `func_bobbing`: `noise` plays from the start.
+fn noises(e: &Entity) -> (Option<String>, Option<String>, Option<String>) {
+    let key = |k: &str| e.get(k).filter(|s| !s.is_empty()).map(str::to_string);
+    let sounds = e.float("sounds").unwrap_or(0.0);
+    let med = || (Some("plats/medplat1.wav".to_string()), Some("plats/medplat2.wav".to_string()));
+    match e.classname() {
+        "func_door" | "func_door_rotating" => {
+            let (start, stop) = if sounds > 0.0 { med() } else { (key("noise2"), key("noise1")) };
+            (start, stop, None)
+        }
+        "func_plat" => {
+            let sounds = if sounds == 0.0 { 2.0 } else { sounds };
+            let (mut start, mut stop) = if sounds >= 2.0 {
+                med()
+            } else if sounds == 1.0 {
+                (Some("plats/plat1.wav".to_string()), Some("plats/plat2.wav".to_string()))
+            } else {
+                (key("noise"), key("noise1"))
+            };
+            start = key("sound1").or(start);
+            stop = key("sound2").or(stop);
+            (start, stop, None)
+        }
+        "func_button" => (key("noise").or_else(|| (sounds > 0.0).then(|| "misc/menu1.wav".to_string())), None, None),
+        "func_rotating" | "func_bobbing" => (None, None, key("noise")),
+        _ => (None, None, None),
     }
 }
 
@@ -774,6 +891,23 @@ mod tests {
         assert!((rotation(Vec3::new(90.0, 0.0, 0.0)) * Vec3::X).distance(-Vec3::Z) < 1e-6);
         assert!((forward(Vec3::new(0.0, 180.0, 0.0))).distance(-Vec3::X) < 1e-6);
     }
+
+    #[test]
+    fn movers_take_their_sounds_from_sounds_noise_and_sound_keys() {
+        let entity = |pairs: &[(&str, &str)]| Entity { fields: pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect() };
+        let some = |s: &str| Some(s.to_string());
+        let med = (some("plats/medplat1.wav"), some("plats/medplat2.wav"), None);
+        // A plat sounds `medplat` by default, `plat` with `sounds 1`.
+        assert_eq!(noises(&entity(&[("classname", "func_plat")])), med);
+        assert_eq!(noises(&entity(&[("classname", "func_plat"), ("sounds", "1")])), (some("plats/plat1.wav"), some("plats/plat2.wav"), None));
+        assert_eq!(noises(&entity(&[("classname", "func_plat"), ("sound1", "a.wav")])), (some("a.wav"), some("plats/medplat2.wav"), None));
+        // A door is silent unless `sounds` or its `noise` keys say.
+        assert_eq!(noises(&entity(&[("classname", "func_door")])), (None, None, None));
+        assert_eq!(noises(&entity(&[("classname", "func_door"), ("noise1", "b.wav"), ("noise2", "c.wav")])), (some("c.wav"), some("b.wav"), None));
+        assert_eq!(noises(&entity(&[("classname", "func_door_rotating"), ("sounds", "1"), ("noise1", "b.wav")])), med);
+        assert_eq!(noises(&entity(&[("classname", "func_button"), ("sounds", "1")])), (some("misc/menu1.wav"), None, None));
+        assert_eq!(noises(&entity(&[("classname", "func_rotating"), ("noise", "d.wav")])), (None, None, some("d.wav")));
+    }
 }
 
 /// Real-map checks, run with `cargo test -p rexuiz-viewer -- --ignored`:
@@ -845,6 +979,10 @@ mod real_map {
                 let mut idle = Player::new(Vec3::splat(1.0e5));
                 run(&map, &mut movers, &mut idle, 4.0 + rise / speed);
                 assert_eq!(movers.movers[i].state, State::Bottom, "{name}: lift {i} did not come back");
+                // Up and down: start, stop, start, stop.
+                let heard: Vec<String> = movers.take_sounds().into_iter().filter(|s| s.mover == i).map(|s| s.name).collect();
+                let (start, stop) = (movers.movers[i].noise_move.clone().unwrap(), movers.movers[i].noise_stop.clone().unwrap());
+                assert_eq!(heard, [start.clone(), stop.clone(), start, stop], "{name}: lift {i}");
             }
         }
     }
@@ -880,6 +1018,7 @@ mod real_map {
                     continue;
                 };
                 let mut player = Player::new(spot);
+                movers.take_sounds();
                 run(&map, &mut movers, &mut player, 0.1);
                 assert_ne!(movers.movers[door].state, State::Bottom, "{name}: door {door} did not open");
                 run(&map, &mut movers, &mut player, 3.0);
@@ -888,6 +1027,11 @@ mod real_map {
                 let mut away = Player::new(Vec3::splat(1.0e5));
                 run(&map, &mut movers, &mut away, 12.0);
                 assert_eq!(movers.movers[door].state, State::Bottom, "{name}: door {door} did not close");
+                let heard: Vec<String> = movers.take_sounds().into_iter().filter(|s| s.mover == door).map(|s| s.name).collect();
+                let m = &movers.movers[door];
+                let expected: Vec<String> = [&m.noise_move, &m.noise_stop, &m.noise_move, &m.noise_stop].into_iter().flatten().cloned().collect();
+                println!("{name}: door {door} sounds {heard:?}");
+                assert_eq!(heard, expected, "{name}: door {door}");
             }
         }
     }

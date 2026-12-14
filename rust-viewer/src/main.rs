@@ -858,9 +858,12 @@ impl App {
                     }
                 }
                 self.health.frame(step, player, &self.health_params);
-                self.inventory.tick(step);
+                for _ in 0..self.inventory.tick(step) {
+                    self.sounds.play(audio::VIEW_ENTITY, audio::CHAN_AUTO, pickups::POWEROFF_SOUND, player.eye(), audio::VOL_BASE, audio::ATTN_NORM);
+                }
                 for taken in self.items.update(step, Some(player), &mut self.inventory, &mut self.health, &self.health_params) {
                     println!("picked up {}", taken.classname);
+                    self.sounds.play(audio::VIEW_ENTITY, audio::CHAN_AUTO, taken.sound, player.eye(), audio::VOL_BASE, audio::ATTN_NORM);
                 }
                 // Shots: through brushes and movers, at the standing
                 // players still alive and at yourself (for splash).
@@ -1117,6 +1120,19 @@ impl App {
                 let there = bsp.cluster_at(p.into());
                 here < 0 || there < 0 || bsp.visibility.bits.is_empty() || bsp.visibility.can_see(here, there)
             };
+            // The movers' starts and stops; their sounds follow them
+            // (`cl_gameplayfix_soundsmovewithentities 1`).
+            for s in self.movers.take_sounds() {
+                let at = self.movers.movers[s.mover].sound_origin();
+                self.sounds.play(audio::MOVERS + s.mover as u32, audio::CHAN_TRIGGER, &s.name, at, audio::VOL_BASE, audio::ATTN_NORM);
+            }
+            let origins: std::collections::HashMap<u32, Vec3> =
+                self.movers.movers.iter().enumerate().map(|(i, m)| (audio::MOVERS + i as u32, m.sound_origin())).collect();
+            self.sounds.move_entities(&origins);
+            // The items' respawns and countdowns, each from its item.
+            for s in self.items.take_sounds() {
+                self.sounds.play(audio::ITEMS + s.item as u32, audio::CHAN_TRIGGER, s.name, s.at, audio::VOL_BASE, audio::ATTN_NORM);
+            }
             self.sounds.update(listener, &audible);
             // The body animation follows the keys and the ground.
             if let Some(f) = self.own_figure.and_then(|i| self.figures.get_mut(i)) {
@@ -1990,8 +2006,18 @@ fn main() -> Result<()> {
         voices: player_sounds::Voices::load(&vfs, &player_model_path, 0),
         move_sounds: player_sounds::MoveSounds::default(),
         move_sound_settings,
-        sounds: audio::Sounds::open(vfs, weapons::SOUNDS),
+        sounds: audio::Sounds::open(vfs, &[weapons::SOUNDS, pickups::SOUNDS].concat()),
     };
+    // The movers' sounds that play from the start.
+    for ambient in app.movers.ambients() {
+        match ambient {
+            movers::Ambient::Static { name, at } => app.sounds.play_static(&name, at, audio::VOL_BASE, audio::ATTN_IDLE),
+            movers::Ambient::Mover { mover, name } => {
+                let at = app.movers.movers[mover].sound_origin();
+                app.sounds.play(audio::MOVERS + mover as u32, audio::CHAN_TRIGGER, &name, at, audio::VOL_BASE, audio::ATTN_IDLE);
+            }
+        }
+    }
     EventLoop::new()?.run_app(&mut app)?;
     Ok(())
 }

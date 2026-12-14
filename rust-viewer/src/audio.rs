@@ -40,6 +40,12 @@ impl Default for Settings {
 /// the view entity's sounds play at full volume without spatialisation.
 pub const WORLD: u32 = 0;
 pub const VIEW_ENTITY: u32 = 1;
+/// The items' entity numbers start here (`ITEMS + index`), so that a
+/// respawn sound replaces its own countdown on `CHAN_TRIGGER`.
+pub const ITEMS: u32 = 1 << 16;
+/// The movers' entity numbers (`MOVERS + index`): their sounds follow
+/// them.
+pub const MOVERS: u32 = 2 << 16;
 
 /// `CHAN_*` of `client-server/sound.qh` used so far: 0 (auto) never
 /// replaces a sound; 1 to 127 replace the entity's sound on the same
@@ -56,6 +62,7 @@ pub const VOL_BASE: f32 = 0.7;
 #[cfg_attr(not(test), allow(dead_code))]
 pub const ATTN_NONE: f32 = 0.0;
 pub const ATTN_NORM: f32 = 0.5;
+pub const ATTN_IDLE: f32 = 2.0;
 #[cfg_attr(not(test), allow(dead_code))]
 pub const ATTN_STATIC: f32 = 3.0;
 
@@ -144,7 +151,6 @@ impl Mixer {
     }
 
     /// `S_StaticSound`: an ambient sound looping forever at `origin`.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn start_static(&mut self, sound: Arc<Sound>, origin: Vec3, volume: f32, attenuation: f32) {
         let mut c = Channel {
             sound,
@@ -183,7 +189,6 @@ impl Mixer {
 
     /// `cl_gameplayfix_soundsmovewithentities 1`: sounds of entities
     /// follow them; `origins` gives each entity's place this frame.
-    #[allow(dead_code)]
     pub fn move_entities(&mut self, origins: &HashMap<u32, Vec3>) {
         for c in &mut self.dynamic {
             if let Some(&o) = origins.get(&c.entity) {
@@ -385,6 +390,24 @@ impl Sounds {
         let Some(sound) = self.cache.get(&self.vfs, name) else { return };
         if let Ok(mut m) = mixer.lock() {
             m.start(entity, channel, sound, origin, volume, attenuation);
+        }
+    }
+
+    /// `ambientsound`: see [`Mixer::start_static`].
+    pub fn play_static(&mut self, name: &str, origin: Vec3, volume: f32, attenuation: f32) {
+        let Some(mixer) = &self.mixer else { return };
+        let Some(sound) = self.cache.get(&self.vfs, name) else { return };
+        if let Ok(mut m) = mixer.lock() {
+            m.start_static(sound, origin, volume, attenuation);
+        }
+    }
+
+    /// [`Mixer::move_entities`].
+    pub fn move_entities(&mut self, origins: &HashMap<u32, Vec3>) {
+        if let Some(mixer) = &self.mixer
+            && let Ok(mut m) = mixer.lock()
+        {
+            m.move_entities(origins);
         }
     }
 
