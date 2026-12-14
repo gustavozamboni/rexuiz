@@ -1761,6 +1761,9 @@ pub const SOUNDS: &[&str] = &[
     "weapons/campingrifle_reload.wav",
     "weapons/rocket_mode.wav",
     "weapons/strength_fire.wav",
+    "weapons/zapper_fly.wav",
+    "misc/arc1.wav",
+    "misc/arc2.wav",
 ];
 
 const PRIORITY: [&str; 21] = [
@@ -2058,6 +2061,8 @@ pub struct Arsenal {
     /// The last projectile id given, and the projectiles playing a loop.
     projectile_id: u32,
     looping: Vec<u32>,
+    /// The id the zapper's beam sounds from while on.
+    zapper_sound: Option<u32>,
     /// Shots fired by weapon (`weapon_score_fires`' `maxhits`).
     fired: Vec<(&'static str, f32)>,
     /// The grapple out, if any (`self.hook`).
@@ -2159,6 +2164,7 @@ impl Arsenal {
             sounds: Vec::new(),
             projectile_id: 0,
             looping: Vec::new(),
+            zapper_sound: None,
             fired: Vec::new(),
             grapple: None,
             hook_waiting: false,
@@ -3304,6 +3310,11 @@ impl Arsenal {
     #[allow(clippy::too_many_arguments)]
     fn zapper_lightning(&mut self, aim: Aim, p: &Params, world: &WorldTrace, bodies: &[Body], sky: &dyn Fn(Vec3, Vec3) -> bool, hits: &mut Vec<Hit>) {
         self.count_fired(Some("zapper"), 1.0);
+        // `weapon_zapper_attack2`: an arc on `CHAN_WEAPON`, then
+        // `weapon_setup_shot` without a sound of its own.
+        let arc = if self.random() > 0.5 { "misc/arc1.wav" } else { "misc/arc2.wav" };
+        self.sound(arc, CHAN_WEAPON);
+        self.fire_sound("");
         let z = &p.zapper;
         let (mut from, dir) = shot_setup(aim, p.zapper_shot_tag, p, world);
         let mut to = from + dir * z.secondary_range;
@@ -3551,7 +3562,8 @@ impl Arsenal {
     /// Where each projectile with an id is, for its sounds to follow it
     /// (`cl_gameplayfix_soundsmovewithentities`).
     pub fn projectile_origins(&self) -> impl Iterator<Item = (u32, Vec3)> + '_ {
-        self.projectiles.iter().filter(|pr| pr.id != 0).map(|pr| (pr.id, pr.origin))
+        let beam = self.zapper_sound.zip(self.zapper_beam).map(|(id, (_, end))| (id, end));
+        self.projectiles.iter().filter(|pr| pr.id != 0).map(|pr| (pr.id, pr.origin)).chain(beam)
     }
 
     /// Number the new projectiles, start the fly loop of those that have
@@ -3559,6 +3571,22 @@ impl Arsenal {
     /// silence the loops of those gone (`projectile_remove` plays
     /// `misc/null.wav` on `CHAN_PROJECTILE`). Ids are 1 to 65535 and wrap.
     fn sound_projectiles(&mut self) {
+        // The zapper's beam entity (`zapper_read`): `zapper_fly.wav` from
+        // where it ends while on, `misc/null.wav` once gone
+        // (`Zapper_Remove`).
+        match (self.zapper_beam, self.zapper_sound) {
+            (Some((_, end)), None) => {
+                self.projectile_id = self.projectile_id % 0xFFFF + 1;
+                let id = self.projectile_id;
+                self.zapper_sound = Some(id);
+                self.projectile_sound(id, end, "weapons/zapper_fly.wav");
+            }
+            (None, Some(id)) => {
+                self.zapper_sound = None;
+                self.projectile_sound(id, Vec3::ZERO, NULL_SOUND);
+            }
+            _ => {}
+        }
         let gone: Vec<u32> = self.looping.iter().copied().filter(|&id| !self.projectiles.iter().any(|pr| pr.id == id)).collect();
         for id in gone {
             self.looping.retain(|&l| l != id);
@@ -3584,7 +3612,7 @@ impl Arsenal {
         self.sounds.push(SoundEvent { name, channel: CHAN_PROJECTILE, at: Some(at), volume: VOL_BASE, attenuation: ATTN_NORM, projectile: Some(id) });
     }
 
-    /// `weapon_setup_shot`'s sound, on `CHAN_WEAPON`, and with the
+    /// `weapon_setup_shot`'s sound (none if empty), on `CHAN_WEAPON`, and with the
     /// strength `strength_fire.wav` on `CHAN_AUTO`: once a frame
     /// (`lastshot_time < time`).
     fn fire_sound(&mut self, name: &'static str) {
@@ -3592,7 +3620,9 @@ impl Arsenal {
             return;
         }
         self.last_shot_time = self.time;
-        self.sound(name, CHAN_WEAPON);
+        if !name.is_empty() {
+            self.sound(name, CHAN_WEAPON);
+        }
         if self.strength {
             self.sound("weapons/strength_fire.wav", CHAN_AUTO);
         }
@@ -6065,9 +6095,18 @@ mod tests {
         assert_eq!(ammo[CELLS], 84.0);
         let end = a.zapper_end().unwrap();
         assert!((end.x - 284.0).abs() < 1e-3, "{end}");
-        // Released: off; pressed again, back on 0.3 s after it was last held.
+        // `zapper_fly.wav` loops from the beam's end while on.
+        let beam: Vec<SoundEvent> = a.take_sounds().into_iter().filter(|s| s.projectile.is_some()).collect();
+        assert_eq!(beam.len(), 1);
+        assert_eq!((beam[0].name, beam[0].channel), ("weapons/zapper_fly.wav", CHAN_PROJECTILE));
+        assert_eq!(a.projectile_origins().collect::<Vec<_>>(), [(beam[0].projectile.unwrap(), end)]);
+        // Released: off, and silenced; pressed again, back on 0.3 s after
+        // it was last held.
         run_with(&mut a, 0.1, false, false, &mut ammo, aim_x(), &open, &[target]);
         assert!(a.zapper_end().is_none());
+        let off: Vec<SoundEvent> = a.take_sounds().into_iter().filter(|s| s.projectile.is_some()).collect();
+        assert_eq!(off.iter().map(|s| (s.name, s.projectile)).collect::<Vec<_>>(), [(NULL_SOUND, beam[0].projectile)]);
+        assert_eq!(a.projectile_origins().count(), 0);
         assert!(run_with(&mut a, 0.15, true, false, &mut ammo, aim_x(), &open, &[target]).is_empty());
         assert!(!run_with(&mut a, 0.2, true, false, &mut ammo, aim_x(), &open, &[target]).is_empty());
         // Out of cells: off, and the laser comes out.
@@ -6076,6 +6115,15 @@ mod tests {
         assert_eq!(run_with(&mut a, 0.5, true, false, &mut ammo, aim_x(), &open, &[target]).len(), 1);
         assert!(a.zapper_end().is_none());
         assert_eq!(a.wanted(), "laser");
+    }
+
+    #[test]
+    fn the_zappers_lightning_sounds_an_arc() {
+        let mut a = Arsenal::new("zapper", &Params::default());
+        let mut ammo = cells(100.0);
+        run_with(&mut a, 0.008, false, true, &mut ammo, aim_x(), &open, &[]);
+        let names: Vec<&str> = a.take_sounds().iter().map(|s| s.name).collect();
+        assert!(names == ["misc/arc1.wav"] || names == ["misc/arc2.wav"], "{names:?}");
     }
 
     #[test]
