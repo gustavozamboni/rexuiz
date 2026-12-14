@@ -431,7 +431,8 @@ impl App {
                     KeyCode::Digit8 => 8,
                     _ => 9,
                 };
-                if let Some(name) = self.inventory.weapons.iter().find(|w| weapons::slot(w) == wanted).cloned() {
+                let current = self.arsenal.wanted().to_string();
+                if let Some(name) = weapons::weapon_on_impulse(wanted, &self.inventory.weapons, &current, &self.inventory.ammo, &self.weapon_params) {
                     self.arsenal.switch_to(&name);
                 }
             }

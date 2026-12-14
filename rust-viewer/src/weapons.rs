@@ -1196,6 +1196,56 @@ pub fn slot(name: &str) -> u8 {
     }
 }
 
+/// The default `cl_weaponpriority` ("11 9 16 7 4 18 13 17 8 6 15 3 5 14
+/// 2 1 12 10 19"), by entity name: the flak and the pry axe share their
+/// numbers with the super shotgun and the chainsaw.
+const PRIORITY: [&str; 21] = [
+    "minstanex",
+    "rocketlauncher",
+    "fireball",
+    "nex",
+    "grenadelauncher",
+    "zapper",
+    "hlac",
+    "supershotgun",
+    "flak",
+    "hagar",
+    "crylink",
+    "campingrifle",
+    "uzi",
+    "electro",
+    "tuba",
+    "shotgun",
+    "laser",
+    "hook",
+    "porto",
+    "chainsaw",
+    "pryaxe",
+];
+
+/// `weapon_next_on_impulse`: the weapon a slot key picks among those
+/// `carried`, in priority order: the one after `current` when it is of
+/// that slot, else the first. With `g_weapon_switch_to_empty 0`, only
+/// weapons with ammunition for their cheaper fire count
+/// (`weapon_ammo_limits`).
+pub fn weapon_on_impulse(slot_key: u8, carried: &[String], current: &str, ammo: &[f32], p: &Params) -> Option<String> {
+    let usable = |name: &str| {
+        let needs = [ammo_per_shot(name, p, false), ammo_per_shot(name, p, true)];
+        let least = needs.iter().flatten().filter(|(_, n)| *n > 0.0).min_by(|a, b| a.1.total_cmp(&b.1));
+        least.is_none_or(|&(kind, n)| ammo.get(kind).is_some_and(|&have| have >= n))
+    };
+    let mut first = None;
+    let mut next = false;
+    for name in PRIORITY.iter().filter(|n| slot(n) == slot_key && carried.iter().any(|c| c == *n) && usable(n)) {
+        if next {
+            return Some(name.to_string());
+        }
+        first.get_or_insert(*name);
+        next = *name == current;
+    }
+    first.map(str::to_string)
+}
+
 #[derive(Debug, Clone)]
 struct Projectile {
     kind: ImpactKind,
@@ -1521,6 +1571,11 @@ impl Arsenal {
         let (right, up) = view_axes(aim.forward);
         let hand = aim.eye + aim.forward * 26.0 + right * 9.0 - up * 16.0;
         Some((hand, g.origin - g.heading.normalize_or_zero() * 9.0))
+    }
+
+    /// The weapon in hand, or the one being switched to.
+    pub fn wanted(&self) -> &str {
+        self.switching.as_ref().map_or(&self.current, |(n, _)| n)
     }
 
     /// Start switching to `name` (`weapon_switch`), unless already there.
@@ -4541,6 +4596,22 @@ mod tests {
         assert_eq!(ammo[CELLS], 50.0);
         run_with(&mut a, 0.1, false, true, &mut ammo, aim_x(), &floor, &[]);
         assert_eq!(ammo[CELLS], 0.0);
+    }
+
+    #[test]
+    fn a_slot_key_cycles_its_weapons_with_ammunition_in_priority_order() {
+        let p = Params::default();
+        let carried: Vec<String> = ["laser", "tuba", "chainsaw", "shotgun", "hook"].map(String::from).to_vec();
+        let ammo = cells_and(0.0);
+        assert_eq!(weapon_on_impulse(1, &carried, "laser", &ammo, &p).as_deref(), Some("chainsaw"));
+        assert_eq!(weapon_on_impulse(1, &carried, "chainsaw", &ammo, &p).as_deref(), Some("tuba"));
+        assert_eq!(weapon_on_impulse(1, &carried, "tuba", &ammo, &p).as_deref(), Some("laser"));
+        // From another slot: the first of this one.
+        assert_eq!(weapon_on_impulse(1, &carried, "hook", &ammo, &p).as_deref(), Some("tuba"));
+        // Without shells or cells, no shotgun nor hook.
+        assert_eq!(weapon_on_impulse(2, &carried, "laser", &ammo, &p), None);
+        assert_eq!(weapon_on_impulse(0, &carried, "laser", &ammo, &p), None);
+        assert_eq!(weapon_on_impulse(0, &carried, "laser", &cells_and(5.0), &p).as_deref(), Some("hook"));
     }
 
     #[test]

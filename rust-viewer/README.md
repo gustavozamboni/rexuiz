@@ -108,7 +108,8 @@ count down).
 Firing (`weapons.rs`, after `server/weapon/laser.qc` and `shotgun.qc`): left
 click to fire, right click for the secondary fire (burst of 3 with the
 shotgun, back to the previous weapon with the laser), keys 0 to 9 (top row)
-and the mouse wheel to switch weapons. Only the laser, the shotgun, the
+and the mouse wheel to switch weapons. A key cycles through the weapons of
+its slot that have ammunition, in the default `cl_weaponpriority` order. Only the laser, the shotgun, the
 uzi, the rifle, the grenade launcher, the electro, the crylink, the HLAC,
 the nex, the hagar, the super shotgun, the rocket launcher, the fireball,
 the chainsaw, the tuba and the hook fire. As in `weapon_setup_shotdir`, the shot leaves 14
