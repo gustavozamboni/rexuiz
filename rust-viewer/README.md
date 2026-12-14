@@ -12,7 +12,7 @@ weapon (`dlc_require`): the super shotgun, the chainsaw, the zapper and the
 flak are not in the game data, the game downloads them.
 `--rm` places the weapons of the game's RM mode (`rm 1`, off by default):
 the flak where a map puts the super shotgun, and the pry axe where it puts
-the chainsaw (it does not fire yet). The rest of the RM mode (its menus,
+the chainsaw. The rest of the RM mode (its menus,
 skins and buffs) is not ported.
 `--no-vsync` draws as many frames as possible to measure the FPS, which
 show in the window title with the number of triangles drawn.
@@ -117,7 +117,7 @@ its slot that have ammunition, in the default `cl_weaponpriority` order. Only th
 uzi, the rifle, the grenade launcher, the electro, the crylink, the HLAC,
 the nex, the hagar, the super shotgun, the rocket launcher, the fireball,
 the chainsaw, the tuba, the hook, the Port-O-Launch, the zapper and the
-flak fire. As in `weapon_setup_shotdir`, the shot leaves 14
+flak and the pry axe fire. As in `weapon_setup_shotdir`, the shot leaves 14
 units in front of the eyes, shifted right and down by the `shot` tag of
 `models/weapons/h_<weapon>.dpm`, and aims at the point under the crosshair.
 Laser projectiles are drawn with `models/laser.mdl` (an MD3 despite its
@@ -211,6 +211,14 @@ after 10 s. Pellets fall, bounce at half speed (once, twice for the
 bomb's), are drawn like the super shotgun's and do 18 damage; the bomb's
 can hit you. Not ported: the charge indicator, the recoil, the shell
 casings, the muzzle flashes and the sounds.
+The pry axe (key 1, to pick up on the map with `--rm --dlc rexdlc`;
+`weapon/pryaxe.qc`) needs no ammunition. Either click strikes 0.3 s later
+(once a second): 120 damage to the first player or corpse within 60 units,
+or `hagar_bounce` sparks on a wall. Keep the right button held past the
+strike and the axe is thrown instead, spinning, at 2000 units/s: it hurts
+the first player it touches the same way, then flies back through walls to
+your hand; until it is back you cannot strike. Not ported: the sounds and
+the empty hands while it is away (the viewer draws no weapon in hand).
 The chainsaw (key 1 like the laser, to pick up on the map;
 `weapon/chainsaw.qc`, a DLC) needs no ammunition. The game only places it
 with `g_balance_melee 1` and removes it otherwise, the default; the viewer

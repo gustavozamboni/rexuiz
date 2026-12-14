@@ -203,6 +203,22 @@
 //!   shooter's, or the bomb's), and the bomb's can hit its thrower from
 //!   the start, the others after a bounce.
 //!
+//! - `weapon_pryaxe` (`server/weapon/pryaxe.qc`, a DLC), without
+//!   ammunition: the RM mode's weapon in the chainsaw's place (like it,
+//!   kept although `g_balance_melee 0` removes it from maps). Either
+//!   button (refire 1 s, ready after 0.6 s) strikes 0.3 s after the
+//!   press: the first player or corpse on the line from 10 units behind
+//!   the shot origin to 60 ahead takes 120 damage, force 400 along the
+//!   aim; a wall shows `EFFECT_IMPACT_RM_PRYAXE`. With `_secondary_throw
+//!   2`, the secondary still held at the strike throws the axe instead,
+//!   at 2000 units/s plus the thrower's speed: its first touch hurts the
+//!   same way, or shows the impact on a wall that is not the sky; then,
+//!   or after 10 s, it flies back through everything and is caught within
+//!   64 units (`speed * sys_ticrate`). Meanwhile the hands are empty
+//!   (`weapon_pryaxe_weapon_switch_mod`), and the axe comes back up a
+//!   weapon switch delay after it was both put down and caught. The
+//!   thrown axe is a point against the world.
+//!
 //! - `weapon_chainsaw` (`server/weapon/chainsaw.qc`, a DLC), without
 //!   ammunition. The game only places it with `g_balance_melee 1` (the
 //!   default 0 removes it from maps); the viewer keeps it. Held, the
@@ -358,6 +374,11 @@ pub struct Params {
     pub flak_shot_tag: Vec3,
     /// `g_balance_flak_*`.
     pub flak: Flak,
+    /// The `shot` tag of `models/weapons/h_pryaxe2.dpm`.
+    pub pryaxe_shot_tag: Vec3,
+    /// `g_balance_pryaxe_primary_*` and `_secondary_*`.
+    pub pryaxe_primary: AxeFire,
+    pub pryaxe_secondary: AxeFire,
     /// The `shot` tag of `models/weapons/h_fireball.dpm`.
     pub fireball_shot_tag: Vec3,
     /// `g_balance_fireball_primary_*`: fire mines.
@@ -684,6 +705,66 @@ pub struct Flak {
     /// `_magazinecapacity` (shots of either fire) and `_reloadtime`.
     pub magazine: Magazine,
 }
+
+/// A fire of the pry axe (`weapon/pryaxe.qc`, `g_balance_pryaxe_*`), the
+/// RM mode's weapon in the chainsaw's place, with
+/// `g_balance_pryaxe_swap_buttons 0`.
+#[derive(Debug, Clone, Copy)]
+pub struct AxeFire {
+    /// The strike, `delay` seconds after the press: from 10 units behind
+    /// the shot origin to `range` ahead. Both fires reach the primary's
+    /// `range` (`weapon_pryaxe_melee` reads `_primary_range`).
+    pub damage: f32,
+    pub force: f32,
+    pub range: f32,
+    pub refire: f32,
+    pub delay: f32,
+    pub animtime: f32,
+    /// 0 strikes; 1 throws; with 2, a button still held at the strike
+    /// throws, and released strikes; 3 is the reverse.
+    pub throw: u8,
+    pub throw_damage: f32,
+    pub throw_force: f32,
+    pub throw_speed: f32,
+}
+
+impl AxeFire {
+    /// `weapon_pryaxe_attack`: whether the fire throws, with its button
+    /// `held` at the strike.
+    fn throws(&self, held: bool) -> bool {
+        match self.throw {
+            0 => false,
+            t if t & 2 != 0 => held != (t & 1 != 0),
+            _ => true,
+        }
+    }
+}
+
+/// The thrown pry axe (`PROJECTILE_RM_PRYAXE`): a box 32 units across
+/// and 8 high, flying straight at `speed` until it touches something or
+/// 10 s have passed, then flying back through everything
+/// (`MOVETYPE_NOCLIP`) to its thrower's centre at the same speed.
+#[derive(Debug, Clone, Copy)]
+struct ThrownAxe {
+    origin: Vec3,
+    velocity: Vec3,
+    speed: f32,
+    damage: f32,
+    force: f32,
+    thrown_at: f32,
+    die_at: f32,
+    returning: bool,
+}
+
+/// Half the size of the thrown axe's box (`'16 -4 4'`: 16 across, from
+/// -4 to 4 up), against players; against the world it is a point.
+const AXE_SIZE: Vec3 = Vec3::new(16.0, 16.0, 4.0);
+/// `rot '0 1000 0'` of `projectile_draw`: degrees per second about its up
+/// axis.
+const AXE_SPIN: f32 = 1000.0;
+/// `sys_ticrate` (`cfg/engine.in`): the returning axe is caught within
+/// `speed * sys_ticrate` units of its thrower's centre.
+const SYS_TICRATE: f32 = 0.032;
 
 /// A Port-O-Launch ball thrown, for [`crate::portals::Portals::throw`].
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -1181,6 +1262,31 @@ impl Default for Params {
                 bomb_lifetime: 10.0,
                 magazine: Magazine { capacity: 6.0, reload_time: 2.0 },
             },
+            pryaxe_shot_tag: Vec3::ZERO,
+            pryaxe_primary: AxeFire {
+                damage: 120.0,
+                force: 400.0,
+                range: 60.0,
+                refire: 1.0,
+                delay: 0.3,
+                animtime: 0.6,
+                throw: 0,
+                throw_damage: 120.0,
+                throw_force: 400.0,
+                throw_speed: 2000.0,
+            },
+            pryaxe_secondary: AxeFire {
+                damage: 120.0,
+                force: 400.0,
+                range: 60.0,
+                refire: 1.0,
+                delay: 0.3,
+                animtime: 0.6,
+                throw: 2,
+                throw_damage: 120.0,
+                throw_force: 400.0,
+                throw_speed: 2000.0,
+            },
             zapper: Zapper {
                 ammo: 1.0,
                 damage: 13.0,
@@ -1362,6 +1468,9 @@ pub enum ImpactKind {
     /// trail. It shows no impact: touching anything, it bursts into
     /// pellets with a `hagar_explode` effect.
     FlakBomb,
+    /// The pry axe on a wall (`EFFECT_IMPACT_RM_PRYAXE`): `hagar_bounce`
+    /// with a count of 5; thrown, `models/weapons/pryaxe2_thrown.md3`.
+    PryAxe,
 }
 
 impl ImpactKind {
@@ -1375,6 +1484,7 @@ impl ImpactKind {
             // No effect: they never reach the impacts.
             ImpactKind::PortoRed | ImpactKind::PortoBlue | ImpactKind::FlakBomb => ("", 0.0, false),
             ImpactKind::HookBomb => ("hookbomb_explode", 2.0, false),
+            ImpactKind::PryAxe => ("hagar_bounce", 0.0, true),
             ImpactKind::Bullet => ("machinegun_impact", 2.0, true),
             ImpactKind::Rocket => ("rocket_explode", 12.0, false),
             ImpactKind::Grenade => ("grenade_explode", 12.0, false),
@@ -1388,6 +1498,11 @@ impl ImpactKind {
             // Mines never explode; given the fireball's for completeness.
             ImpactKind::Fireball | ImpactKind::FireMine => ("fireball_explode", 16.0, false),
         }
+    }
+
+    /// The effect's count (`pointparticles`' last argument).
+    pub fn count(self) -> f32 {
+        if self == ImpactKind::PryAxe { 5.0 } else { 1.0 }
     }
 
     /// Whether the effect backs off along the wall's normal when one is
@@ -1408,7 +1523,7 @@ impl ImpactKind {
             ImpactKind::FireMine => Some("firemine"),
             ImpactKind::Fireball => Some("fireball"),
             ImpactKind::PortoRed | ImpactKind::PortoBlue => Some("TR_WIZSPIKE"),
-            ImpactKind::Laser | ImpactKind::Pellet | ImpactKind::Bullet | ImpactKind::Nex | ImpactKind::Hlac | ImpactKind::BigPellet | ImpactKind::Hook => None,
+            ImpactKind::Laser | ImpactKind::Pellet | ImpactKind::Bullet | ImpactKind::Nex | ImpactKind::Hlac | ImpactKind::BigPellet | ImpactKind::Hook | ImpactKind::PryAxe => None,
         }
     }
 }
@@ -1438,7 +1553,7 @@ pub struct Aim {
 
 /// Weapons this module can fire.
 fn fires(name: &str) -> bool {
-    matches!(name, "laser" | "shotgun" | "uzi" | "campingrifle" | "grenadelauncher" | "electro" | "crylink" | "hlac" | "nex" | "hagar" | "rocketlauncher" | "fireball" | "supershotgun" | "chainsaw" | "tuba" | "hook" | "porto" | "zapper" | "flak")
+    matches!(name, "laser" | "shotgun" | "uzi" | "campingrifle" | "grenadelauncher" | "electro" | "crylink" | "hlac" | "nex" | "hagar" | "rocketlauncher" | "fireball" | "supershotgun" | "chainsaw" | "tuba" | "hook" | "porto" | "zapper" | "flak" | "pryaxe")
 }
 
 /// Weapon slot keys (`i` in `WEAPON_REGISTER`): `1` laser, `2` shotgun,
@@ -1690,6 +1805,11 @@ pub struct Arsenal {
     chainsaw_last_hit: f32,
     /// Melee swings going on: they last beyond a weapon switch.
     swings: Vec<Swing>,
+    /// The pry axe's strike to come and whether it is the secondary's
+    /// (`weapon_thinkf` with `_delay`), and the axe thrown, if any
+    /// (`pryaxe_throwed`).
+    axe_swing: Option<(f32, bool)>,
+    axe: Option<ThrownAxe>,
     /// The grapple out, if any (`self.hook`).
     grapple: Option<Grapple>,
     /// `HOOK_WAITING_FOR_RELEASE`: no new grapple until the button is
@@ -1780,6 +1900,8 @@ impl Arsenal {
             chainsaw_stream: None,
             chainsaw_last_hit: 0.0,
             swings: Vec::new(),
+            axe_swing: None,
+            axe: None,
             grapple: None,
             hook_waiting: false,
             hook_fuel_from: 0.0,
@@ -1861,6 +1983,14 @@ impl Arsenal {
                 start: p.start,
             })
             .chain(grapple)
+            .chain(self.axe.map(|a| Flying {
+                kind: ImpactKind::PryAxe,
+                origin: a.origin,
+                velocity: a.velocity,
+                heading: a.velocity,
+                spin: AXE_SPIN * (self.time - a.thrown_at),
+                start: a.origin,
+            }))
     }
 
     /// Where a latched grapple pulls from (`hook_get`), for the player's
@@ -2014,6 +2144,7 @@ impl Arsenal {
             self.uzi_stream = None;
             self.chainsaw_stream = None;
             self.swings.clear();
+            self.axe_swing = None;
             self.hagar_burst = None;
             self.hlac_stream = None;
             self.fireball_charge = None;
@@ -2021,6 +2152,7 @@ impl Arsenal {
         }
         self.move_projectiles(dt, aim, p, gravity, world, bodies, liquid, &mut hits);
         self.move_grapple(dt, world, bodies);
+        self.move_axe(dt, world, bodies, sky, &mut hits);
         self.gravity_pulls(p, bodies, &mut hits);
         hits
     }
@@ -2041,6 +2173,20 @@ impl Arsenal {
     ) {
         // Swings go on whatever the weapon does.
         self.swing(aim, p, world, bodies, hits);
+        // `weapon_pryaxe_attack1` or `_attack2`, `delay` after the press.
+        if let Some((at, second)) = self.axe_swing
+            && self.time >= at
+        {
+            self.axe_swing = None;
+            let fire = if second { p.pryaxe_secondary } else { p.pryaxe_primary };
+            if fire.throws(if second { secondary } else { primary }) {
+                self.axe_throw(aim, &fire, p, world);
+                // `weapon_ready` at once.
+                self.ready_at = self.time;
+            } else {
+                self.axe_strike(aim, &fire, p, world, bodies, hits);
+            }
+        }
         // A burst goes on by itself (`weapon_shotgun_fire2_02`, `_03`).
         if let Some((left, at)) = self.burst {
             if self.time >= at {
@@ -2559,6 +2705,19 @@ impl Arsenal {
                     self.ready_at = self.time + f.animtime;
                 }
             }
+            "pryaxe" => {
+                // `weapon_pryaxe_weapon_switch_mod`: with the axe away the
+                // hands are empty, until it is back and raised.
+                if self.axe.is_some() || self.axe_swing.is_some() {
+                    return;
+                }
+                for (held, fire, second) in [(primary, &p.pryaxe_primary, false), (secondary, &p.pryaxe_secondary, true)] {
+                    if held && self.prepare_attack(fire.refire) {
+                        self.axe_swing = Some((self.time + fire.delay, second));
+                        self.ready_at = self.time + fire.animtime;
+                    }
+                }
+            }
             "flak" => {
                 let f = &p.flak;
                 if reload && self.switching.is_none() {
@@ -2986,6 +3145,91 @@ impl Arsenal {
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn flak_charge(&self) -> f32 {
         self.flak_charge.clamp(0.0, 1.0)
+    }
+
+    /// `weapon_pryaxe_melee`: the first player or corpse on the line from
+    /// 10 units behind the shot origin to the primary's `range` ahead,
+    /// in front of any wall, takes the fire's damage, pushed along the
+    /// aim; a wall shows the axe's impact.
+    fn axe_strike(&mut self, aim: Aim, fire: &AxeFire, p: &Params, world: &WorldTrace, bodies: &[Body], hits: &mut Vec<Hit>) {
+        let (origin, dir) = shot_setup(aim, p.pryaxe_shot_tag, p, world);
+        let from = origin - dir * 10.0;
+        let (fraction, wall, _) = world(from, origin + dir * p.pryaxe_primary.range);
+        let others: Vec<Body> = bodies.iter().copied().filter(|b| b.target != Target::Player).collect();
+        if let Some((_, body)) = first_body(from, wall, &others) {
+            hits.push(Hit { target: body.target, damage: fire.damage, force: dir * fire.force });
+        } else if fraction < 1.0 {
+            self.impacts.push(Impact { at: wall, backoff: -dir, kind: ImpactKind::PryAxe });
+        }
+    }
+
+    /// `weapon_pryaxe_throw`: the axe leaves the shot origin along the
+    /// shot, its speed gaining the thrower's.
+    fn axe_throw(&mut self, aim: Aim, fire: &AxeFire, p: &Params, world: &WorldTrace) {
+        let (origin, dir) = shot_setup(aim, p.pryaxe_shot_tag, p, world);
+        self.axe = Some(ThrownAxe {
+            origin,
+            velocity: newton_velocity(aim.velocity, dir * fire.throw_speed),
+            speed: fire.throw_speed,
+            damage: fire.throw_damage,
+            force: fire.throw_force,
+            thrown_at: self.time,
+            die_at: self.time + 10.0,
+            returning: false,
+        });
+    }
+
+    /// The thrown axe's flight (`weapon_pryaxe_touch`, `_flyback_think`).
+    /// Its first touch hurts a player or corpse, or shows its impact on a
+    /// wall that is not the sky, then it flies back. Caught, the axe is
+    /// raised again (`g_balance_weaponswitchdelay`) once it was put down.
+    fn move_axe(&mut self, dt: f32, world: &WorldTrace, bodies: &[Body], sky: &dyn Fn(Vec3, Vec3) -> bool, hits: &mut Vec<Hit>) {
+        let Some(axe) = &mut self.axe else { return };
+        if axe.returning {
+            let Some(owner) = bodies.iter().find(|b| b.target == Target::Player) else {
+                self.axe = None;
+                return;
+            };
+            let to = (owner.mins + owner.maxs) * 0.5 - axe.origin;
+            if to.length() < axe.speed * SYS_TICRATE {
+                let thrown_at = axe.thrown_at;
+                self.axe = None;
+                if self.current == "pryaxe" && self.switching.is_none() {
+                    let put_down = (thrown_at + self.switch_delay).max(self.time);
+                    self.ready_at = self.ready_at.max(put_down + self.switch_delay);
+                }
+                return;
+            }
+            axe.velocity = to.normalize() * axe.speed;
+            axe.origin += axe.velocity * dt;
+            return;
+        }
+        if self.time >= axe.die_at {
+            axe.returning = true;
+            return;
+        }
+        let end = axe.origin + axe.velocity * dt;
+        let (fraction, wall, _) = world(axe.origin, end);
+        let others: Vec<Body> = bodies
+            .iter()
+            .filter(|b| b.target != Target::Player)
+            .map(|b| Body { mins: b.mins - AXE_SIZE, maxs: b.maxs + AXE_SIZE, ..*b })
+            .collect();
+        let dir = axe.velocity.normalize_or_zero();
+        if let Some((t, body)) = first_body(axe.origin, wall, &others) {
+            axe.origin += (wall - axe.origin) * t;
+            axe.returning = true;
+            hits.push(Hit { target: body.target, damage: axe.damage, force: dir * axe.force });
+        } else if fraction < 1.0 {
+            let from = axe.origin;
+            axe.origin = wall;
+            axe.returning = true;
+            if !sky(from, end) {
+                self.impacts.push(Impact { at: wall, backoff: -dir, kind: ImpactKind::PryAxe });
+            }
+        } else {
+            axe.origin = end;
+        }
     }
 
     /// `weapon_clip_reload` for the flak; without shells for a shot, the
@@ -5054,6 +5298,74 @@ mod tests {
         let mut a = Arsenal::new("flak", &p);
         let hits = run_with(&mut a, 0.6, false, true, &mut shells(4.0), aim_x(), &wall_at(100.0), &[me]);
         assert!(hits.iter().any(|h| h.target == Target::Player && h.damage == 18.0 && h.force.x < 0.0), "{hits:?}");
+    }
+
+    #[test]
+    fn the_pry_axe_strikes_three_tenths_of_a_second_after_the_press() {
+        let p = Params::default();
+        let target = body(Target::Figure(0), Vec3::new(60.0, 0.0, 11.0));
+        let mut a = Arsenal::new("pryaxe", &p);
+        let mut ammo = [0.0; 5];
+        assert!(run_with(&mut a, 0.29, true, false, &mut ammo, aim_x(), &open, &[target]).is_empty());
+        let hits = run_with(&mut a, 0.032, true, false, &mut ammo, aim_x(), &open, &[target]);
+        assert_eq!(hits.len(), 1);
+        assert!(hits[0].target == Target::Figure(0) && hits[0].damage == 120.0 && (hits[0].force - Vec3::X * 400.0).length() < 1e-3);
+        // Once a second.
+        assert!(run_with(&mut a, 0.68, true, false, &mut ammo, aim_x(), &open, &[target]).is_empty());
+        assert_eq!(run_with(&mut a, 0.336, true, false, &mut ammo, aim_x(), &open, &[target]).len(), 1);
+        // Out of reach (60 units past the shot origin), nothing; a wall
+        // there shows the axe's impact.
+        let far = body(Target::Figure(0), Vec3::new(120.0, 0.0, 11.0));
+        let mut a = Arsenal::new("pryaxe", &p);
+        assert!(run_with(&mut a, 0.4, true, false, &mut ammo, aim_x(), &open, &[far]).is_empty());
+        assert!(a.take_impacts().is_empty());
+        let mut a = Arsenal::new("pryaxe", &p);
+        run_with(&mut a, 0.4, true, false, &mut ammo, aim_x(), &wall_at(50.0), &[]);
+        let impacts = a.take_impacts();
+        assert!(impacts.len() == 1 && impacts[0].kind == ImpactKind::PryAxe && (impacts[0].at.x - 50.0).abs() < 1e-3);
+        assert_eq!(ImpactKind::PryAxe.count(), 5.0);
+    }
+
+    #[test]
+    fn the_pry_axe_secondary_strikes_on_a_tap_and_throws_when_held() {
+        let p = Params::default();
+        let me = body(Target::Player, Vec3::new(0.0, 0.0, 11.0));
+        let near = body(Target::Figure(0), Vec3::new(60.0, 0.0, 11.0));
+        // Released before the strike: a strike.
+        let mut a = Arsenal::new("pryaxe", &p);
+        let mut ammo = [0.0; 5];
+        run_with(&mut a, 0.008, false, true, &mut ammo, aim_x(), &open, &[me, near]);
+        let hits = run_with(&mut a, 0.4, false, false, &mut ammo, aim_x(), &open, &[me, near]);
+        assert!(hits.len() == 1 && hits[0].target == Target::Figure(0));
+        assert_eq!(a.projectiles().count(), 0);
+        // Held: thrown at 2000 units/s, spinning; it hits someone 500
+        // units away and comes back.
+        let far = body(Target::Figure(1), Vec3::new(500.0, 0.0, 11.0));
+        let mut a = Arsenal::new("pryaxe", &p);
+        run_with(&mut a, 0.32, false, true, &mut ammo, aim_x(), &open, &[me, far]);
+        let axe: Vec<Flying> = a.projectiles().collect();
+        assert!(axe.len() == 1 && axe[0].kind == ImpactKind::PryAxe && (axe[0].velocity.length() - 2000.0).abs() < 1.0);
+        let hits = run_with(&mut a, 0.3, false, false, &mut ammo, aim_x(), &open, &[me, far]);
+        assert_eq!(hits.len(), 1);
+        assert!(hits[0].target == Target::Figure(1) && hits[0].damage == 120.0 && hits[0].force.x > 399.0);
+        assert!(a.projectiles().next().is_some_and(|f| f.velocity.x < 0.0));
+        // Away, the hands are empty: no strike.
+        assert!(run_with(&mut a, 0.1, true, false, &mut ammo, aim_x(), &open, &[me, near]).is_empty());
+        run_with(&mut a, 0.2, false, false, &mut ammo, aim_x(), &open, &[me]);
+        assert_eq!(a.projectiles().count(), 0);
+        // Caught, then raised: striking again after the refire.
+        let hits = run_with(&mut a, 0.8, true, false, &mut ammo, aim_x(), &open, &[me, near]);
+        assert_eq!(hits.len(), 1);
+        // Thrown at a wall, it shows its impact; at the sky, none.
+        for (sky, impacts) in [(false, 1), (true, 0)] {
+            let mut a = Arsenal::new("pryaxe", &p);
+            let world = wall_at(300.0);
+            for _ in 0..60 {
+                a.think(0.008, false, true, Some(aim_x()), &mut ammo, &p, 800.0, &world, &[me], &|_| false, &|_, _| sky);
+            }
+            assert_eq!(a.take_impacts().len(), impacts);
+            assert!(a.projectiles().next().is_some_and(|f| f.velocity.x < 0.0));
+        }
     }
 
     #[test]

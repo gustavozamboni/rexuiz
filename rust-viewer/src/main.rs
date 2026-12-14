@@ -958,7 +958,7 @@ impl App {
                     let origin = impact.at + backoff * offset;
                     let velocity = if moving { backoff * 1000.0 } else { Vec3::ZERO };
                     if let Some((particles, _)) = &mut self.particles {
-                        let spawned = particles.effect(effect, origin, velocity, underwater(origin));
+                        let spawned = particles.effect_count(effect, origin, velocity, underwater(origin), impact.kind.count());
                         if let Some((decals, _)) = &mut self.decals {
                             for mark in spawned.decals {
                                 decals.add(mark, &static_surface);
@@ -1688,6 +1688,7 @@ fn main() -> Result<()> {
             (weapons::ImpactKind::Hook, shots::HOOK_MODEL, 0.0, 1.0),
             (weapons::ImpactKind::HookBomb, shots::GRENADE_MODEL, 0.0, 1.0),
             (weapons::ImpactKind::FlakBomb, shots::GRENADE_MODEL, 0.0, 1.0),
+            (weapons::ImpactKind::PryAxe, shots::PRYAXE_MODEL, 0.0, 1.0),
             (weapons::ImpactKind::PortoRed, shots::GRENADE_MODEL, 0.0, 4.0),
             (weapons::ImpactKind::PortoBlue, shots::GRENADE_MODEL, 0.0, 4.0),
         ]
@@ -1862,6 +1863,7 @@ fn main() -> Result<()> {
         hook_shot_tag: shot_tag(&vfs, "hook"),
         zapper_shot_tag: shot_tag(&vfs, "zapper"),
         flak_shot_tag: shot_tag(&vfs, "flak"),
+        pryaxe_shot_tag: shot_tag(&vfs, "pryaxe"),
         porto_shot_tag: shot_tag(&vfs, "porto"),
         rifle_shot_tag: shot_tag(&vfs, "campingrifle"),
         ..weapons::Params::default()
@@ -2206,7 +2208,7 @@ mod tests {
             assert!(tag.x > 0.0, "{weapon}: {tag}");
         }
         // DLC weapons, whose files are in `rexdlc`.
-        for weapon in ["supershotgun", "chainsaw", "zapper", "flak"] {
+        for weapon in ["supershotgun", "chainsaw", "zapper", "flak", "pryaxe"] {
             let mut dlc = Vfs::new();
             for name in rexuiz_assets::items::weapon_dlcs(weapon) {
                 dlc.mount_game_dir(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../rexdlc").join(name)).unwrap();

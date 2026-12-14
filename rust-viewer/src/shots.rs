@@ -25,6 +25,8 @@ pub const MODEL: &str = "models/laser.mdl";
 pub const ROCKET_MODEL: &str = "models/rocket.md3";
 /// Model of a grenade (`PROJECTILE_GRENADE`, `_BOUNCING`).
 pub const GRENADE_MODEL: &str = "models/grenademodel.md3";
+/// The thrown pry axe (`PROJECTILE_RM_PRYAXE`), from the `pryaxe` DLC.
+pub const PRYAXE_MODEL: &str = "models/weapons/pryaxe2_thrown.md3";
 /// Model of the electro's beam (`PROJECTILE_ELECTRO_BEAM`), a Quake 1 model.
 pub const ELECTRO_BEAM_MODEL: &str = "models/elaser.mdl";
 /// Model of the electro's ball (`PROJECTILE_ELECTRO`), an MD3 despite its
