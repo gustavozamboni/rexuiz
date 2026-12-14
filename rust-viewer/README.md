@@ -107,11 +107,11 @@ count down).
 
 Firing (`weapons.rs`, after `server/weapon/laser.qc` and `shotgun.qc`): left
 click to fire, right click for the secondary fire (burst of 3 with the
-shotgun, back to the previous weapon with the laser), keys 1 to 9 (top row)
+shotgun, back to the previous weapon with the laser), keys 0 to 9 (top row)
 and the mouse wheel to switch weapons. Only the laser, the shotgun, the
 uzi, the rifle, the grenade launcher, the electro, the crylink, the HLAC,
 the nex, the hagar, the super shotgun, the rocket launcher, the fireball,
-the chainsaw and the tuba fire. As in `weapon_setup_shotdir`, the shot leaves 14
+the chainsaw, the tuba and the hook fire. As in `weapon_setup_shotdir`, the shot leaves 14
 units in front of the eyes, shifted right and down by the `shot` tag of
 `models/weapons/h_<weapon>.dpm`, and aims at the point under the crosshair.
 Laser projectiles are drawn with `models/laser.mdl` (an MD3 despite its
@@ -206,6 +206,20 @@ ammunition. Each note (either click, every 0.25 s) hurts everyone else
 within 200 units of you, walls or not: 25 damage, less with distance, and
 a push away from you. A smoke ring (`smoke_ring`) rises from it. The notes
 themselves are sounds, which the viewer does not play.
+The grappling hook (key 0, to pick up on the map; `weapon/hook.qc` and
+`hook.qc`) uses cells. Left click (5
+cells) throws the grapple (`models/hook.md3`) at 1800 units/s; it latches
+onto the first wall, player or corpse it meets and pulls you there with its
+green rope (`particles/hook_green`, `physics_hook`): the rope reels in at
+2000 units/s down to 50 units and pulls like a spring. Crouch to stop
+reeling in, and to keep the grapple without holding the button; release
+the button to let go. A latched player is pulled towards you too. The
+first 2 s latched are free, then 5 cells burn every second. Falls do not
+hurt while latched. Right click (every 3 s, 50 cells) drops a gravity
+bomb (a grenade's model) with 5 times the gravity; where it lands it pulls
+everyone else within 500 units towards it for 1.5 s, up to 25 damage in
+all (`hookbomb_explode`). Not ported: shooting the grapple down (130
+health), the bomb's spin and the sounds.
 The electro (key 5, to pick up on the map; `weapon/electro.qc`) uses cells.
 Left click (refire 0.6 s, 3 cells): a beam at 2000 units/s, drawn with
 `models/elaser.mdl` (a Quake 1 model), that explodes on any contact: 65

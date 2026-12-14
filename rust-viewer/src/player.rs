@@ -36,6 +36,18 @@ pub struct Params {
     pub water_accelerate: f32,
     /// Upward speed of a jump out of water onto a ledge.
     pub water_jump_velocity: f32,
+    /// The grappling hook's rope (`g_balance_grapplehook_*`, with
+    /// `g_grappling_hook_tarzan 2`): reeled in at `hook_speed_pull` down
+    /// to `hook_length_min`, pulling with `hook_force_rubber` (plus
+    /// `_overstretch` while moving away) at full strength once
+    /// `hook_stretch` longer than the rope, and slowing the player by
+    /// `hook_air_friction` a second.
+    pub hook_speed_pull: f32,
+    pub hook_length_min: f32,
+    pub hook_stretch: f32,
+    pub hook_force_rubber: f32,
+    pub hook_force_rubber_overstretch: f32,
+    pub hook_air_friction: f32,
 }
 
 impl Default for Params {
@@ -57,6 +69,12 @@ impl Default for Params {
             water_friction: 7.0,
             water_accelerate: 8.0,
             water_jump_velocity: 225.0,
+            hook_speed_pull: 2000.0,
+            hook_length_min: 50.0,
+            hook_stretch: 50.0,
+            hook_force_rubber: 2000.0,
+            hook_force_rubber_overstretch: 1000.0,
+            hook_air_friction: 0.2,
         }
     }
 }
@@ -85,6 +103,8 @@ pub struct Input {
     pub crouch: bool,
     /// Touching a `func_ladder` (its `ladder_time` not yet over).
     pub ladder: bool,
+    /// Where a latched grappling hook pulls from (`hook_get`).
+    pub hook: Option<Vec3>,
 }
 
 pub type TraceFn<'a> = dyn Fn(Vec3, Vec3, Vec3, Vec3) -> Trace + 'a;
@@ -119,6 +139,11 @@ pub struct Player {
     pub teleport_time: f32,
     /// Horizontal push of a jump out of water, or `None`.
     water_jump: Option<Vec3>,
+    /// The hook's rope length (`hook_length`); negative until measured.
+    pub rope_length: f32,
+    /// The speed the rope gave the player this frame along it, which it
+    /// takes from a hooked player (`hook_pull_aiment`'s `dv`).
+    pub rope_pull: Vec3,
 }
 
 impl Player {
@@ -132,6 +157,8 @@ impl Player {
             water_type: 0,
             teleport_time: 0.0,
             water_jump: None,
+            rope_length: -1.0,
+            rope_pull: Vec3::ZERO,
         }
     }
 
@@ -217,6 +244,13 @@ impl Player {
         if self.water_level == WATER_SWIMMING {
             self.check_water_jump(input.yaw, p, trace);
         }
+        // `physics_player_plug`: the hook changes the speed, then the
+        // movement goes on as usual.
+        self.rope_pull = Vec3::ZERO;
+        match input.hook {
+            Some(anchor) => self.pull_rope(anchor, input.crouch, dt, p),
+            None => self.rope_length = -1.0,
+        }
 
         let forward = Vec3::new(input.yaw.cos(), input.yaw.sin(), 0.0);
         let right = Vec3::new(input.yaw.sin(), -input.yaw.cos(), 0.0);
@@ -295,6 +329,28 @@ impl Player {
             }
         }
         self.slide_move(dt, gravity, p, trace);
+    }
+
+    /// `physics_hook` with `g_grappling_hook_tarzan 2`: reel the rope in
+    /// (not while crouching), then pull the player towards `anchor` by how
+    /// much longer than the rope they are.
+    fn pull_rope(&mut self, anchor: Vec3, crouch: bool, dt: f32, p: &Params) {
+        let dist = (anchor - self.origin).length();
+        let dir = (anchor - self.origin).normalize_or_zero();
+        if self.rope_length < 0.0 {
+            self.rope_length = dist;
+        }
+        let v0 = self.velocity;
+        let length = if crouch { self.rope_length } else { (self.rope_length - p.hook_speed_pull * dt).max(p.hook_length_min) };
+        let strength = ((dist - length) / p.hook_stretch).clamp(0.0, 1.0);
+        self.rope_length = length;
+        let mut v = v0 * (1.0 - dt * p.hook_air_friction);
+        if v.dot(dir) < 0.0 {
+            v += dir * (dt * strength * p.hook_force_rubber_overstretch);
+        }
+        v += dir * (dt * strength * p.hook_force_rubber);
+        self.rope_pull = dir * (v - v0).dot(dir);
+        self.velocity = v;
     }
 
     /// The liquid part of `physics_update_status`: feet, waist and eyes.
@@ -557,6 +613,34 @@ mod tests {
         // Items fall through: they trace with CONTENTS_SOLID only.
         let item = collision.trace((other + Vec3::Z * 200.0).into(), (other - Vec3::Z * 100.0).into(), [0.0; 3], [0.0; 3], CONTENTS_SOLID);
         assert!(item.end[2].abs() < 0.1, "{:?}", item.end);
+    }
+
+    #[test]
+    fn the_hook_reels_the_player_up_to_its_anchor() {
+        let trace = world(0.0);
+        let anchor = Vec3::new(0.0, 0.0, 600.0);
+        let mut player = Player::new(Vec3::new(0.0, 0.0, 24.0));
+        let hooked = Input { hook: Some(anchor), ..Default::default() };
+        run(&mut player, hooked, 0.008, &trace);
+        // Measured at once (576), then reeled in by 2000 units/s.
+        assert!((player.rope_length - (576.0 - 16.0)).abs() < 0.1, "{}", player.rope_length);
+        // Pulled up like a spring: at most 2000 units/s² against gravity's
+        // 800, so it swings past and back around the anchor.
+        let mut highest = player.origin.z;
+        for _ in 0..250 {
+            run(&mut player, hooked, 0.008, &trace);
+            highest = highest.max(player.origin.z);
+        }
+        assert_eq!(player.rope_length, 50.0);
+        assert!(highest > anchor.z - 100.0, "{highest}");
+        assert!(!player.on_ground);
+        // Crouching keeps the rope's length: no more reeling in.
+        let mut player = Player::new(Vec3::new(0.0, 0.0, 24.0));
+        run(&mut player, Input { hook: Some(anchor), crouch: true, ..Default::default() }, 1.0, &trace);
+        assert!((player.rope_length - 576.0).abs() < 0.1, "{}", player.rope_length);
+        // Let go: the length is forgotten.
+        run(&mut player, Input::default(), 0.008, &trace);
+        assert_eq!(player.rope_length, -1.0);
     }
 
     #[test]

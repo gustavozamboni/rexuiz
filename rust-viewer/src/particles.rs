@@ -1044,12 +1044,14 @@ lightcolor 6 3 1
             ImpactKind::FireMine,
             ImpactKind::Fireball,
             ImpactKind::BigPellet,
+            ImpactKind::Hook,
+            ImpactKind::HookBomb,
         ] {
             for name in std::iter::once(kind.effect().0).chain(kind.trail()) {
                 assert!(info.has(name), "{name}");
             }
         }
-        for name in ["nex_beam", "tr_bullet", "tr_rifle", "fireball_laser", "fireball_bfgdamage", "EF_FLAME", "smoke_ring"] {
+        for name in ["nex_beam", "tr_bullet", "tr_rifle", "fireball_laser", "fireball_bfgdamage", "EF_FLAME", "smoke_ring", "grapple_muzzleflash"] {
             assert!(info.has(name), "{name}");
         }
         let mut p = Particles::new(info, font_tiles(None));

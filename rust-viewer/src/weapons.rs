@@ -201,6 +201,23 @@
 //!   instrument. The note itself, chosen from the movement keys, is a
 //!   sound and is not played.
 //!
+//! - `weapon_hook` (`server/weapon/hook.qc` and `server/hook.qc`), on
+//!   cells. The primary throws the grapple (5 cells, `hook_fire`) along
+//!   the aim at 1800 units/s without gravity. It latches onto the first
+//!   wall, player or corpse it meets (`hook_touch`), following a player;
+//!   [`Arsenal::hook_anchor`] then gives the point that pulls the player
+//!   (`physics_hook`, in [`crate::player`]). Releasing the button lets go,
+//!   unless crouching, which also stops reeling in; keeping it held after
+//!   a grapple is gone needs a new press. Latched, the first 2 s are free,
+//!   then 5 cells a second burn, and without them the grapple lets go and
+//!   the laser comes out. It lets go when its player dies or is gibbed,
+//!   and when the hook is put away. The secondary (refire 3 s, 50 cells)
+//!   drops a gravity bomb (`weapon_hook_attack2`): no throw, 5 times the
+//!   gravity, and on any touch (or after 30 s) it pulls for 1.5 s
+//!   (`weapon_hook_explode_think`, every 0.05 s): each pull does the share
+//!   `(1 - t / 1.5)³` lost since the last of 25 damage (5 at the edge of
+//!   500 units) and force -2000, to everyone but its thrower.
+//!
 //! Bullets of the shotgun and the uzi never go through walls or players
 //! with the default cvars:
 //! `bullet_leave_solid` lets one through only when it could go deeper than
@@ -297,6 +314,10 @@ pub struct Params {
     pub chainsaw: Chainsaw,
     /// `g_balance_melee_*`, for the chainsaw's secondary.
     pub melee: Melee,
+    /// The `shot` tag of `models/weapons/h_hookgun.dpm`.
+    pub hook_shot_tag: Vec3,
+    /// `g_balance_hook_*` and `g_balance_grapplehook_*`.
+    pub hook: Hook,
     /// `g_balance_tuba_*`.
     pub tuba: Splash,
     pub tuba_refire: f32,
@@ -523,6 +544,53 @@ pub struct Melee {
     pub time: f32,
     pub refire: f32,
     pub animtime: f32,
+}
+
+/// The grappling hook and its gravity bomb.
+#[derive(Debug, Clone, Copy)]
+pub struct Hook {
+    /// Cells to throw the grapple (`primary_fuel`).
+    pub fuel: f32,
+    pub animtime: f32,
+    /// Seconds latched before cells burn, and cells a second after.
+    pub free_time: f32,
+    pub hooked_fuel: f32,
+    /// `grapplehook_speed_fly`.
+    pub speed: f32,
+    /// The bomb (`secondary_*`): its blast spread over `duration`.
+    pub bomb: Splash,
+    pub bomb_ammo: f32,
+    pub bomb_refire: f32,
+    pub bomb_animtime: f32,
+    pub bomb_gravity: f32,
+    pub bomb_lifetime: f32,
+    pub bomb_duration: f32,
+    pub bomb_power: f32,
+}
+
+/// Time between two pulls of a gravity bomb (`nextthink = time + 0.05`).
+const GRAVITY_BOMB_STEP: f32 = 0.05;
+
+/// A thrown grapple (`grapplinghook`).
+#[derive(Debug, Clone, Copy)]
+struct Grapple {
+    origin: Vec3,
+    velocity: Vec3,
+    /// Its angles, kept once it stops (`vectoangles` at the throw).
+    heading: Vec3,
+    /// Latched (`state 1`): on the world (`None`) or on a body, with the
+    /// offset from its box's lower corner and whether it was a corpse.
+    latched: Option<Option<(Target, Vec3, bool)>>,
+}
+
+/// A gravity bomb pulling (`weapon_hook_explode2`).
+#[derive(Debug, Clone, Copy)]
+struct Pull {
+    at: Vec3,
+    started: f32,
+    next: f32,
+    /// Share of the blast not yet done (`cnt`).
+    left: f32,
 }
 
 /// Time between two chainsaw primary checks (`weapon_thinkf(…, 0.05,
@@ -858,6 +926,22 @@ impl Default for Params {
             chainsaw_shot_tag: Vec3::ZERO,
             chainsaw: Chainsaw { damage: 100.0, force: 100.0, refire: 0.5, secondary_damage: 300.0 },
             melee: Melee { distance: 150.0, force: 120.0, delay: 0.2, ticrate: 0.1, time: 0.4, refire: 1.2, animtime: 1.0 },
+            hook_shot_tag: Vec3::ZERO,
+            hook: Hook {
+                fuel: 5.0,
+                animtime: 0.3,
+                free_time: 2.0,
+                hooked_fuel: 5.0,
+                speed: 1800.0,
+                bomb: Splash { damage: 25.0, edge_damage: 5.0, radius: 500.0, force: -2000.0 },
+                bomb_ammo: 50.0,
+                bomb_refire: 3.0,
+                bomb_animtime: 0.3,
+                bomb_gravity: 5.0,
+                bomb_lifetime: 30.0,
+                bomb_duration: 1.5,
+                bomb_power: 3.0,
+            },
             tuba: Splash { damage: 25.0, edge_damage: 0.0, radius: 200.0, force: 200.0 },
             tuba_refire: 0.25,
             tuba_animtime: 0.25,
@@ -1012,6 +1096,12 @@ pub enum ImpactKind {
     /// A super shotgun pellet (`PROJECTILE_BULLET_BIG`); on walls it shows
     /// the shotgun's `EFFECT_IMPACT_PELLET`.
     BigPellet,
+    /// The grapple, `models/hook.md3`; it shows `grapple_impact` where it
+    /// latches.
+    Hook,
+    /// A gravity bomb (`PROJECTILE_HOOKBOMB`), a grenade's model and
+    /// trail; `EFFECT_IMPACT_HOOKBOOMB` where it lands.
+    HookBomb,
 }
 
 impl ImpactKind {
@@ -1021,6 +1111,8 @@ impl ImpactKind {
         match self {
             ImpactKind::Laser | ImpactKind::Hlac => ("laser_impact", 6.0, true),
             ImpactKind::Pellet | ImpactKind::BigPellet => ("shotgun_impact", 2.0, true),
+            ImpactKind::Hook => ("grapple_impact", 0.0, false),
+            ImpactKind::HookBomb => ("hookbomb_explode", 2.0, false),
             ImpactKind::Bullet => ("machinegun_impact", 2.0, true),
             ImpactKind::Rocket => ("rocket_explode", 12.0, false),
             ImpactKind::Grenade => ("grenade_explode", 12.0, false),
@@ -1047,13 +1139,13 @@ impl ImpactKind {
     pub fn trail(self) -> Option<&'static str> {
         match self {
             ImpactKind::Rocket => Some("TR_ROCKET"),
-            ImpactKind::Grenade => Some("TR_KNIGHTSPIKE"),
+            ImpactKind::Grenade | ImpactKind::HookBomb => Some("TR_KNIGHTSPIKE"),
             ImpactKind::Plasma | ImpactKind::PlasmaBall | ImpactKind::PlasmaCombo => Some("TR_NEXUIZPLASMA"),
             ImpactKind::Crylink | ImpactKind::CrylinkBig => Some("TR_CRYLINKPLASMA"),
             ImpactKind::Hagar | ImpactKind::HagarMine => Some("TR_GRENADE"),
             ImpactKind::FireMine => Some("firemine"),
             ImpactKind::Fireball => Some("fireball"),
-            ImpactKind::Laser | ImpactKind::Pellet | ImpactKind::Bullet | ImpactKind::Nex | ImpactKind::Hlac | ImpactKind::BigPellet => None,
+            ImpactKind::Laser | ImpactKind::Pellet | ImpactKind::Bullet | ImpactKind::Nex | ImpactKind::Hlac | ImpactKind::BigPellet | ImpactKind::Hook => None,
         }
     }
 }
@@ -1077,11 +1169,13 @@ pub struct Aim {
     /// Crouched and on the ground (`self.crouch` and
     /// `FLAG_ONGROUND_OR_SLICK`): the HLAC spreads less.
     pub crouching: bool,
+    /// The crouch key (`BUTTON_CROUCH`): the hook keeps its grapple.
+    pub crouch_key: bool,
 }
 
 /// Weapons this module can fire.
 fn fires(name: &str) -> bool {
-    matches!(name, "laser" | "shotgun" | "uzi" | "campingrifle" | "grenadelauncher" | "electro" | "crylink" | "hlac" | "nex" | "hagar" | "rocketlauncher" | "fireball" | "supershotgun" | "chainsaw" | "tuba")
+    matches!(name, "laser" | "shotgun" | "uzi" | "campingrifle" | "grenadelauncher" | "electro" | "crylink" | "hlac" | "nex" | "hagar" | "rocketlauncher" | "fireball" | "supershotgun" | "chainsaw" | "tuba" | "hook")
 }
 
 /// Weapon slot keys (`i` in `WEAPON_REGISTER`): `1` laser, `2` shotgun,
@@ -1097,6 +1191,7 @@ pub fn slot(name: &str) -> u8 {
         "nex" | "minstanex" => 7,
         "hagar" | "supershotgun" | "flak" => 8,
         "rocketlauncher" | "fireball" => 9,
+        // "hook" and "porto", and anything unknown.
         _ => 0,
     }
 }
@@ -1153,6 +1248,8 @@ struct Projectile {
     /// The direction it last moved in and when it was fired, for drawing.
     heading: Vec3,
     born: f32,
+    /// Multiplies gravity (`gravity` of the entity): 5 for a gravity bomb.
+    gravity_scale: f32,
 }
 
 impl Projectile {
@@ -1187,6 +1284,7 @@ impl Projectile {
             far_count: 0,
             heading: velocity,
             born: 0.0,
+            gravity_scale: 1.0,
         }
     }
 }
@@ -1274,6 +1372,16 @@ pub struct Arsenal {
     chainsaw_last_hit: f32,
     /// Melee swings going on: they last beyond a weapon switch.
     swings: Vec<Swing>,
+    /// The grapple out, if any (`self.hook`).
+    grapple: Option<Grapple>,
+    /// `HOOK_WAITING_FOR_RELEASE`: no new grapple until the button is
+    /// released.
+    hook_waiting: bool,
+    /// When latched cells start to burn, and burnt up to
+    /// (`hook_time_fueldecrease`).
+    hook_fuel_from: f32,
+    /// Gravity bombs pulling.
+    pulls: Vec<Pull>,
     /// `g_balance_weaponswitchdelay`.
     switch_delay: f32,
     time: f32,
@@ -1303,6 +1411,7 @@ fn ammo_per_shot(name: &str, p: &Params, secondary: bool) -> Option<(usize, f32)
         "shotgun" => Some((Ammo::Shells as usize, p.shotgun_primary.ammo)),
         "supershotgun" => Some((Ammo::Shells as usize, if secondary { p.supershotgun_secondary.ammo } else { p.supershotgun_primary.ammo })),
         "uzi" => Some((Ammo::Nails as usize, p.uzi_first.ammo)),
+        "hook" => Some((Ammo::Cells as usize, if secondary { p.hook.bomb_ammo } else { p.hook.fuel })),
         "campingrifle" => Some((Ammo::Nails as usize, if secondary { p.rifle_secondary.ammo } else { p.rifle_primary.ammo })),
         "rocketlauncher" => Some((Ammo::Rockets as usize, p.rocket.ammo)),
         "grenadelauncher" => Some((Ammo::Rockets as usize, p.grenade_primary.ammo)),
@@ -1329,6 +1438,10 @@ impl Arsenal {
             chainsaw_stream: None,
             chainsaw_last_hit: 0.0,
             swings: Vec::new(),
+            grapple: None,
+            hook_waiting: false,
+            hook_fuel_from: 0.0,
+            pulls: Vec::new(),
             hagar_burst: None,
             hlac_stream: None,
             // `weapon_clip_reset`: full at spawn.
@@ -1365,15 +1478,49 @@ impl Arsenal {
     /// Projectiles in flight, for drawing. A ball about to go off as a
     /// combo is still drawn as a ball.
     pub fn projectiles(&self) -> impl Iterator<Item = Flying> + '_ {
-        self.projectiles.iter().map(|p| Flying {
-            kind: if p.kind == ImpactKind::PlasmaCombo { ImpactKind::PlasmaBall } else { p.kind },
-            origin: p.origin,
-            velocity: p.velocity,
-            heading: p.heading,
-            // Only bouncing grenades spin (`projectile_draw`).
-            spin: if p.bounce && p.kind == ImpactKind::Grenade { GRENADE_SPIN * (self.time - p.born) } else { 0.0 },
-            start: p.start,
-        })
+        let grapple = self.grapple.map(|g| Flying {
+            kind: ImpactKind::Hook,
+            origin: g.origin,
+            velocity: g.velocity,
+            heading: g.heading,
+            spin: 0.0,
+            start: g.origin,
+        });
+        self.projectiles
+            .iter()
+            .map(|p| Flying {
+                kind: if p.kind == ImpactKind::PlasmaCombo { ImpactKind::PlasmaBall } else { p.kind },
+                origin: p.origin,
+                velocity: p.velocity,
+                heading: p.heading,
+                // Only bouncing grenades spin (`projectile_draw`).
+                spin: if p.bounce && p.kind == ImpactKind::Grenade { GRENADE_SPIN * (self.time - p.born) } else { 0.0 },
+                start: p.start,
+            })
+            .chain(grapple)
+    }
+
+    /// Where a latched grapple pulls from (`hook_get`), for the player's
+    /// physics; `None` while it flies or when there is none.
+    pub fn hook_anchor(&self) -> Option<Vec3> {
+        self.grapple.filter(|g| g.latched.is_some()).map(|g| g.origin)
+    }
+
+    /// The player or corpse the grapple holds, which the rope pulls too
+    /// (`hook_pull_aiment`).
+    pub fn hooked_body(&self) -> Option<Target> {
+        self.grapple.and_then(|g| g.latched.flatten()).map(|(t, _, _)| t)
+    }
+
+    /// The rope's ends while a grapple is out: the hand, from the eyes
+    /// (`'26 9 -16'` forward, right and up, the client's first-person
+    /// `hook_shootorg`), and 9 units behind the grapple along its angles
+    /// (`hook_think`'s `pos1`).
+    pub fn rope(&self, aim: Aim) -> Option<(Vec3, Vec3)> {
+        let g = self.grapple?;
+        let (right, up) = view_axes(aim.forward);
+        let hand = aim.eye + aim.forward * 26.0 + right * 9.0 - up * 16.0;
+        Some((hand, g.origin - g.heading.normalize_or_zero() * 9.0))
     }
 
     /// Start switching to `name` (`weapon_switch`), unless already there.
@@ -1463,6 +1610,10 @@ impl Arsenal {
                 if self.current == "fireball" {
                     self.fire_mine_count = 0;
                 }
+                // `weapon_hook(WEAPON_REQUEST_SETUP)`.
+                if self.current == "hook" {
+                    self.hook_waiting = false;
+                }
                 // `weapon_setup`: `weapon_clip_setup`.
                 if self.current == "campingrifle" {
                     self.rifle_check_max(ammo, p);
@@ -1480,6 +1631,11 @@ impl Arsenal {
             self.rifle_clip = p.rifle.capacity;
             self.rifle_check_max(ammo, p);
         }
+        // `hook_player_think`: without the hook in hand, no grapple;
+        // `hook_player_clear`: nor once dead.
+        if self.current != "hook" || aim.is_none() {
+            self.grapple = None;
+        }
         if let Some(aim) = aim {
             self.fire(primary, secondary, aim, ammo, p, gravity, world, bodies, &mut hits);
         } else {
@@ -1493,6 +1649,8 @@ impl Arsenal {
             self.second_barrel = None;
         }
         self.move_projectiles(dt, aim, p, gravity, world, bodies, liquid, &mut hits);
+        self.move_grapple(dt, world, bodies);
+        self.gravity_pulls(p, bodies, &mut hits);
         hits
     }
 
@@ -1678,7 +1836,9 @@ impl Arsenal {
         }
         // Out of ammunition: `weapon_prepareattack` switches to the best
         // weapon left, the laser.
-        let uses_ammo = primary || (secondary && matches!(self.current.as_str(), "shotgun" | "uzi" | "grenadelauncher" | "electro" | "crylink" | "hagar" | "hlac" | "campingrifle" | "fireball" | "supershotgun"));
+        // The hook checks its primary's fuel only when it throws.
+        let uses_ammo = (primary && self.current != "hook")
+            || (secondary && matches!(self.current.as_str(), "shotgun" | "uzi" | "grenadelauncher" | "electro" | "crylink" | "hagar" | "hlac" | "campingrifle" | "fireball" | "supershotgun" | "hook"));
         if let Some((kind, needed)) = ammo_per_shot(&self.current, p, !primary)
             && uses_ammo
             && ammo[kind] < needed
@@ -1866,6 +2026,71 @@ impl Arsenal {
                     self.ready_at = self.time + m.animtime;
                 }
             }
+            "hook" => {
+                let h = &p.hook;
+                let mut throw = false;
+                let mut remove = false;
+                // `weapon_prepareattack(0, -1)`: no refire, only the fuel.
+                if primary && self.grapple.is_none() && !self.hook_waiting && self.switching.is_none() {
+                    if ammo[CELLS] < h.fuel {
+                        self.switch_to("laser");
+                    } else {
+                        ammo[CELLS] -= h.fuel;
+                        throw = true;
+                        self.ready_at = self.time + h.animtime;
+                    }
+                }
+                if secondary && self.prepare_attack(h.bomb_refire) {
+                    ammo[CELLS] -= h.bomb_ammo;
+                    self.ready_at = self.time + h.bomb_animtime;
+                    let (origin, _) = shot_setup(aim, p.hook_shot_tag, p, world);
+                    // `secondary_speed 0`: it only keeps the thrower's
+                    // speed.
+                    let velocity = newton_velocity(aim.velocity, Vec3::Z * 0.0);
+                    self.projectiles.push(Projectile {
+                        gravity: true,
+                        gravity_scale: h.bomb_gravity,
+                        born: self.time,
+                        ..Projectile::new(ImpactKind::HookBomb, origin, velocity, self.time + h.bomb_lifetime, h.bomb)
+                    });
+                }
+                // Latched: free for a while, then burning cells.
+                if self.grapple.is_some_and(|g| g.latched.is_some()) {
+                    if self.time > self.hook_fuel_from {
+                        let burnt = (self.time - self.hook_fuel_from) * h.hooked_fuel;
+                        if ammo[CELLS] >= burnt {
+                            ammo[CELLS] -= burnt;
+                            self.hook_fuel_from = self.time;
+                        } else {
+                            ammo[CELLS] = 0.0;
+                            remove = true;
+                            self.switch_to("laser");
+                        }
+                    }
+                } else {
+                    self.hook_fuel_from = self.time + h.free_time;
+                }
+                // Crouching keeps the grapple whatever the button.
+                if !aim.crouch_key {
+                    if primary {
+                        if self.grapple.is_some() {
+                            self.hook_waiting = true;
+                        }
+                    } else {
+                        remove = true;
+                        self.hook_waiting = false;
+                    }
+                }
+                if throw {
+                    // `hook_fire`.
+                    let (origin, dir) = shot_setup(aim, p.hook_shot_tag, p, world);
+                    let velocity = newton_velocity(aim.velocity, dir * h.speed);
+                    self.effects.push(PointEffect { name: "grapple_muzzleflash", at: origin, velocity: Vec3::ZERO });
+                    self.grapple = Some(Grapple { origin, velocity, heading: velocity, latched: None });
+                } else if remove {
+                    self.grapple = None;
+                }
+            }
             "tuba" => {
                 if (primary || secondary) && self.prepare_attack(p.tuba_refire) {
                     self.ready_at = self.time + p.tuba_animtime;
@@ -2026,6 +2251,72 @@ impl Arsenal {
                 i += 1;
             }
         }
+    }
+
+    /// The grapple flies until it meets a wall, a player or a corpse
+    /// other than its thrower (`hook_touch`), then holds there, following
+    /// a body (`hook_follow`) until it dies or is gibbed
+    /// (`hook_lost_follow`).
+    fn move_grapple(&mut self, dt: f32, world: &WorldTrace, bodies: &[Body]) {
+        let Some(mut g) = self.grapple else { return };
+        match g.latched {
+            None => {
+                let end = g.origin + g.velocity * dt;
+                let (fraction, wall, _) = world(g.origin, end);
+                let others: Vec<Body> = bodies.iter().copied().filter(|b| b.target != Target::Player).collect();
+                let held = match first_body(g.origin, wall, &others) {
+                    Some((t, b)) => {
+                        let at = g.origin + (wall - g.origin) * t;
+                        Some((at, Some((b.target, at - b.mins, b.corpse))))
+                    }
+                    None if fraction < 1.0 => Some((wall, None)),
+                    None => None,
+                };
+                match held {
+                    Some((at, on)) => {
+                        // `hook_stop`.
+                        self.impacts.push(Impact { at, backoff: -g.velocity.normalize_or_zero(), kind: ImpactKind::Hook });
+                        g.origin = at;
+                        g.velocity = Vec3::ZERO;
+                        g.latched = Some(on);
+                    }
+                    None => g.origin = end,
+                }
+            }
+            Some(Some((target, offset, corpse))) => match bodies.iter().find(|b| b.target == target) {
+                Some(b) if b.corpse == corpse => g.origin = b.mins + offset,
+                _ => {
+                    self.grapple = None;
+                    return;
+                }
+            },
+            Some(None) => {}
+        }
+        self.grapple = Some(g);
+    }
+
+    /// `weapon_hook_explode_think` for the gravity bombs due: the share of
+    /// the blast lost since the last pull, on everyone but the thrower.
+    fn gravity_pulls(&mut self, p: &Params, bodies: &[Body], hits: &mut Vec<Hit>) {
+        let h = &p.hook;
+        let others: Vec<Body> = bodies.iter().copied().filter(|b| b.target != Target::Player).collect();
+        let time = self.time;
+        self.pulls.retain_mut(|pull| {
+            if time < pull.next {
+                return true;
+            }
+            let t = time - pull.started;
+            let left = (1.0 - t / h.bomb_duration).clamp(0.0, 1.0).powf(h.bomb_power);
+            let f = pull.left - left;
+            pull.left = left;
+            // `damage_radius` hurts only with damage or a positive force.
+            if f > 0.0 {
+                let share = Splash { damage: h.bomb.damage * f, edge_damage: h.bomb.edge_damage * f, radius: h.bomb.radius, force: h.bomb.force * f };
+                hits.extend(radius_damage(pull.at, &share, &others, None));
+            }
+            pull.next = time + GRAVITY_BOMB_STEP;
+            t < h.bomb_duration
+        });
     }
 
     /// `weapon_tuba_attack`: a blast from the centre of the player's box
@@ -2438,7 +2729,7 @@ impl Arsenal {
                 let was_stuck = pr.stuck;
                 let mine = pr.kind == ImpactKind::FireMine;
                 let (some, all): (&[Body], &[Body]) = if mine { (&living_others, &living) } else { (&others, bodies) };
-                let (moved, hit, bounces) = toss(pr, dt, gravity, world, some, all);
+                let (moved, hit, bounces) = toss(pr, dt, gravity * pr.gravity_scale, world, some, all);
                 if pr.stuck && !was_stuck {
                     pr.die_at = time + p.hagar_secondary.sticked_lifetime;
                 }
@@ -2489,6 +2780,18 @@ impl Arsenal {
                 }
             }
             let pr = &mut self.projectiles[i];
+            // `weapon_hook_touch2` or its lifetime over: the gravity bomb
+            // stops and pulls (`weapon_hook_explode2`), showing its impact
+            // with the first pull.
+            if pr.kind == ImpactKind::HookBomb
+                && let Some((at, _)) = explode_at
+            {
+                let backoff = -pr.velocity.try_normalize().unwrap_or(Vec3::NEG_Z);
+                self.impacts.push(Impact { at, backoff, kind: ImpactKind::HookBomb });
+                self.pulls.push(Pull { at, started: time, next: time, left: 1.0 });
+                self.projectiles.swap_remove(i);
+                continue;
+            }
             // `weapoon_supershotgun_touch` on the last wall or anyone: the
             // pellet's own damage, no blast.
             if pr.kind == ImpactKind::BigPellet
@@ -2923,7 +3226,7 @@ mod tests {
     }
 
     fn aim_x() -> Aim {
-        Aim { eye: Vec3::new(0.0, 0.0, 35.0), forward: Vec3::X, velocity: Vec3::ZERO, crouching: false }
+        Aim { eye: Vec3::new(0.0, 0.0, 35.0), forward: Vec3::X, velocity: Vec3::ZERO, crouching: false, crouch_key: false }
     }
 
     fn run(a: &mut Arsenal, seconds: f32, primary: bool, secondary: bool, shells: &mut f32, bodies: &[Body]) -> Vec<Hit> {
@@ -3193,7 +3496,7 @@ mod tests {
                 for yaw in (0..360).step_by(45) {
                     let (yaw, pitch) = ((yaw as f32).to_radians(), pitch.to_radians());
                     let forward = Vec3::new(yaw.cos() * pitch.cos(), yaw.sin() * pitch.cos(), pitch.sin());
-                    let aim = Aim { eye, forward, velocity: Vec3::ZERO, crouching: false };
+                    let aim = Aim { eye, forward, velocity: Vec3::ZERO, crouching: false, crouch_key: false };
                     let mut a = Arsenal::new("grenadelauncher", &params);
                     let mut ammo = grenades(100.0);
                     let mut hits = Vec::new();
@@ -4141,6 +4444,103 @@ mod tests {
         let effects = a.take_effects();
         assert_eq!(effects.len(), 3);
         assert!(effects.iter().all(|e| e.name == "smoke_ring" && e.at == Vec3::new(8.0, 6.0, 69.0) && e.velocity == Vec3::new(0.0, 0.0, 100.0)));
+    }
+
+    fn cells_and(n: f32) -> [f32; 5] {
+        let mut ammo = [0.0; 5];
+        ammo[CELLS] = n;
+        ammo
+    }
+
+    #[test]
+    fn the_grapple_latches_onto_the_first_wall_and_lets_go_on_release() {
+        let p = Params::default();
+        let mut a = Arsenal::new("hook", &p);
+        let mut ammo = cells_and(20.0);
+        run_with(&mut a, 0.1, true, false, &mut ammo, aim_x(), &wall_at(500.0), &[]);
+        assert_eq!(ammo[CELLS], 15.0);
+        // 1800 units/s: still flying after 0.1 s, latched by 0.3 s.
+        assert!(a.hook_anchor().is_none());
+        let flying = a.projectiles().find(|f| f.kind == ImpactKind::Hook).unwrap();
+        assert!((flying.velocity.length() - 1800.0).abs() < 1.0);
+        run_with(&mut a, 0.2, true, false, &mut ammo, aim_x(), &wall_at(500.0), &[]);
+        let anchor = a.hook_anchor().unwrap();
+        assert!((anchor.x - 500.0).abs() < 0.1, "{anchor}");
+        assert!(a.take_impacts().iter().any(|i| i.kind == ImpactKind::Hook));
+        let (hand, end) = a.rope(aim_x()).unwrap();
+        assert_eq!(hand, Vec3::new(26.0, -9.0, 19.0));
+        assert!((end.x - 491.0).abs() < 0.1, "{end}");
+        // Held: free for 2 s from the latch (about 0.28 s), then 5 cells
+        // a second.
+        run_with(&mut a, 1.9, true, false, &mut ammo, aim_x(), &wall_at(500.0), &[]);
+        assert_eq!(ammo[CELLS], 15.0);
+        run_with(&mut a, 1.0, true, false, &mut ammo, aim_x(), &wall_at(500.0), &[]);
+        assert!(ammo[CELLS] > 10.0 && ammo[CELLS] < 11.0, "{}", ammo[CELLS]);
+        // Crouching keeps it without the button; releasing lets go.
+        let crouch = Aim { crouch_key: true, ..aim_x() };
+        run_with(&mut a, 0.1, false, false, &mut ammo, crouch, &wall_at(500.0), &[]);
+        assert!(a.hook_anchor().is_some());
+        run_with(&mut a, 0.01, false, false, &mut ammo, aim_x(), &wall_at(500.0), &[]);
+        assert!(a.hook_anchor().is_none() && a.projectiles().count() == 0);
+    }
+
+    #[test]
+    fn a_held_button_needs_a_new_press_after_the_grapple_is_gone() {
+        let p = Params::default();
+        let mut a = Arsenal::new("hook", &p);
+        let mut ammo = cells_and(20.0);
+        let target = body(Target::Figure(0), Vec3::new(200.0, 0.0, 11.0));
+        run_with(&mut a, 0.3, true, false, &mut ammo, aim_x(), &open, &[target]);
+        // Latched onto the player, it follows them.
+        assert_eq!(a.hooked_body(), Some(Target::Figure(0)));
+        let moved = body(Target::Figure(0), Vec3::new(250.0, 10.0, 11.0));
+        run_with(&mut a, 0.1, true, false, &mut ammo, aim_x(), &open, &[moved]);
+        let anchor = a.hook_anchor().unwrap();
+        assert!((anchor - Vec3::new(234.0, 10.0, 35.0)).length() < 1.0, "{anchor}");
+        // Dead, the player lets the grapple go; the button still held
+        // throws no new one.
+        run_with(&mut a, 0.5, true, false, &mut ammo, aim_x(), &open, &[Body { corpse: true, ..moved }]);
+        assert!(a.projectiles().count() == 0);
+        assert_eq!(ammo[CELLS], 15.0);
+        run_with(&mut a, 0.01, false, false, &mut ammo, aim_x(), &open, &[]);
+        run_with(&mut a, 0.01, true, false, &mut ammo, aim_x(), &open, &[]);
+        assert_eq!(ammo[CELLS], 10.0);
+        // Not enough for a throw: out comes the laser.
+        let mut a = Arsenal::new("hook", &p);
+        run_with(&mut a, 0.5, true, false, &mut cells_and(4.0), aim_x(), &open, &[]);
+        assert_eq!(a.current, "laser");
+    }
+
+    #[test]
+    fn the_gravity_bomb_drops_and_pulls_the_others_for_a_second_and_a_half() {
+        let p = Params::default();
+        let me = body(Target::Player, Vec3::new(0.0, 0.0, 30.0));
+        let near = body(Target::Figure(0), Vec3::new(300.0, 0.0, 24.0));
+        let mut a = Arsenal::new("hook", &p);
+        let mut ammo = cells_and(100.0);
+        let mut hits = run_with(&mut a, 0.05, false, true, &mut ammo, aim_x(), &floor, &[me, near]);
+        assert_eq!(ammo[CELLS], 50.0);
+        let bomb = a.projectiles().find(|f| f.kind == ImpactKind::HookBomb).unwrap();
+        assert!(bomb.velocity.z < -150.0 && bomb.velocity.x == 0.0, "{bomb:?}");
+        hits.extend(run_with(&mut a, 2.0, false, false, &mut ammo, aim_x(), &floor, &[me, near]));
+        let landed = a.take_impacts().into_iter().find(|i| i.kind == ImpactKind::HookBomb).unwrap().at;
+        assert!(hits.iter().all(|h| h.target == Target::Figure(0)), "{hits:?}");
+        // Pulled towards the bomb, and the shares add up to one blast.
+        assert!(hits.iter().all(|h| h.force.x < 0.0));
+        let total: f32 = hits.iter().map(|h| h.damage).sum();
+        // From the shot origin, 14 units ahead, to the nearest point of
+        // the box.
+        let nearest = landed.clamp(near.mins, near.maxs);
+        let power = 1.0 - ((nearest - landed).length() - 2.0) / 500.0;
+        let whole = 25.0 * power + 5.0 * (1.0 - power);
+        assert!((total - whole).abs() < 0.5, "{total} {whole}");
+        // Every 0.05 s or so for 1.5 s: about 30 pulls.
+        assert!((25..=31).contains(&hits.len()), "{}", hits.len());
+        // Refire 3 s.
+        run_with(&mut a, 0.9, false, true, &mut ammo, aim_x(), &floor, &[]);
+        assert_eq!(ammo[CELLS], 50.0);
+        run_with(&mut a, 0.1, false, true, &mut ammo, aim_x(), &floor, &[]);
+        assert_eq!(ammo[CELLS], 0.0);
     }
 
     #[test]

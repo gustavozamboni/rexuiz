@@ -150,6 +150,9 @@ pub struct Health {
     hurt_until: f32,
     /// Speed after the previous frame (`oldvelocity`), for fall damage.
     old_speed: f32,
+    /// Held by a latched grappling hook: falls do not hurt
+    /// (`hook_damage_mods_set`).
+    pub hooked: bool,
     /// Time of death and its cause, once dead.
     pub death: Option<(f32, Cause)>,
     /// The corpse was blown apart.
@@ -172,6 +175,7 @@ impl Health {
             // The game clock is past 0 at the first touch.
             hurt_until: f32::NEG_INFINITY,
             old_speed: 0.0,
+            hooked: false,
             death: None,
             gibbed: false,
         }
@@ -290,7 +294,7 @@ impl Health {
             if dmg > 0.0 {
                 self.corpse_damage(dmg, p);
             }
-        } else if lost > 0.0 {
+        } else if lost > 0.0 && !self.hooked {
             let dmg = ((lost - p.fall_min_speed) * p.fall_factor).min(p.fall_max_damage);
             if dmg > 0.0 {
                 self.damage(dmg, Cause::Fall, p);
@@ -497,5 +501,19 @@ mod tests {
         h.frame(0.008, &player, &p);
         // (1350 - 150) * 0.05 = 60, less the corpse's 5, with no cap.
         assert!((h.health + 55.0).abs() < 1e-3, "{}", h.health);
+    }
+
+    #[test]
+    fn a_hooked_player_is_not_hurt_by_falls() {
+        let p = Params::default();
+        let mut h = Health::spawn(&p);
+        let before = h.health;
+        h.hooked = true;
+        let mut player = standing();
+        player.velocity = Vec3::new(0.0, 0.0, -1350.0);
+        h.frame(0.008, &player, &p);
+        player.velocity = Vec3::ZERO;
+        h.frame(0.008, &player, &p);
+        assert_eq!(h.health, before);
     }
 }

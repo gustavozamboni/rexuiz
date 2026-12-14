@@ -45,6 +45,7 @@
 //! factor, L shows the lighting alone, V turns visibility culling off and on.
 
 mod decals;
+mod beams;
 mod fire;
 mod health;
 mod movers;
@@ -87,6 +88,9 @@ const SPEED: f32 = 320.0;
 const MAX_STEP: f32 = 1.0 / 125.0;
 /// Key speeds from DarkPlacesRM's `cl_forwardspeed`, `cl_backspeed` and
 /// `cl_sidespeed` defaults.
+/// `g_balance_grapplehook_onground_pullfactor`: a hooked player on the
+/// ground is pulled this much harder.
+const HOOK_ONGROUND_PULLFACTOR: f32 = 4.0;
 const FORWARD_SPEED: f32 = 400.0;
 const BACK_SPEED: f32 = 400.0;
 const SIDE_SPEED: f32 = 350.0;
@@ -320,6 +324,10 @@ struct App {
     /// Impact particles and the model copies that draw them (additive,
     /// then alpha blended), if the particle font loaded.
     particles: Option<(particles::Particles, [usize; 2])>,
+    /// A copy for each beam texture and blend, by [`BEAM_TEXTURES`].
+    beam_copies: Vec<(&'static str, beams::Blend, usize)>,
+    /// Varies the rope's texture offset every frame (`random()`).
+    beam_seed: u32,
     /// Scorch marks and the model copy that draws them.
     decals: Option<(decals::Decals, usize)>,
     /// Light flashes of explosions and impacts.
@@ -398,11 +406,21 @@ impl App {
                 self.fire = (false, false);
             }
             // Weapon slots by physical key: the digit row, also on AZERTY.
-            KeyCode::Digit1 | KeyCode::Digit2 | KeyCode::Digit3 | KeyCode::Digit4 | KeyCode::Digit5 | KeyCode::Digit6
-            | KeyCode::Digit7 | KeyCode::Digit8 | KeyCode::Digit9
+            KeyCode::Digit0
+            | KeyCode::Digit1
+            | KeyCode::Digit2
+            | KeyCode::Digit3
+            | KeyCode::Digit4
+            | KeyCode::Digit5
+            | KeyCode::Digit6
+            | KeyCode::Digit7
+            | KeyCode::Digit8
+            | KeyCode::Digit9
                 if pressed && !event.repeat =>
             {
+                // 0 is `impulse 14`, the weapons of slot 0.
                 let wanted = match code {
+                    KeyCode::Digit0 => 0,
                     KeyCode::Digit1 => 1,
                     KeyCode::Digit2 => 2,
                     KeyCode::Digit3 => 3,
@@ -614,6 +632,27 @@ impl App {
         lights.into_iter().map(|l| render::DynamicLight { origin: l.origin, radius: l.radius, color: l.color }).collect()
     }
 
+    /// The beams to draw this frame, by texture and blend: the grappling
+    /// hook's rope (`hook_draw`: 8 units wide, its texture repeating every
+    /// 32 units from a random offset, green without teams).
+    fn beams(&mut self) -> Vec<(&'static str, beams::Blend, beams::Beam)> {
+        let mut out = Vec::new();
+        let Some(player) = &self.player else { return out };
+        let aim = weapons::Aim {
+            eye: player.eye(),
+            forward: self.camera.forward(),
+            velocity: player.velocity,
+            crouching: false,
+            crouch_key: false,
+        };
+        if let Some((from, to)) = self.arsenal.rope(aim) {
+            let shift = random(&mut self.beam_seed);
+            let rope = beams::Beam { from, to, thickness: 8.0, aspect: 0.25, shift, rgb: Vec3::ONE, alpha: 1.0 };
+            out.push((HOOK_ROPE_TEXTURE, beams::Blend::Alpha, rope));
+        }
+        out
+    }
+
     fn update(&mut self, dt: f32) {
         // The standing players regenerate, die and come back.
         self.update_figures(dt);
@@ -659,10 +698,23 @@ impl App {
                         jump: k.up,
                         crouch: k.down,
                         ladder: self.ladder_time > 0.0,
+                        hook: self.arsenal.hook_anchor(),
                     }
                 };
                 let step = dt / steps;
                 player.frame(&input, step, &self.physics, &env);
+                // `hook_pull_aiment`: the rope takes from a hooked player
+                // half the speed it gave (twice that on the ground).
+                if let Some(weapons::Target::Figure(i)) = self.arsenal.hooked_body()
+                    && let Some(f) = self.figures.get_mut(i)
+                {
+                    let factor = if f.body.on_ground { 0.5 * HOOK_ONGROUND_PULLFACTOR } else { 0.5 };
+                    f.body.velocity -= player.rope_pull * factor;
+                    if player.rope_pull.z < 0.0 {
+                        f.body.on_ground = false;
+                    }
+                }
+                self.health.hooked = self.arsenal.hook_anchor().is_some();
                 self.ladder_time -= step;
                 let crushed = self.movers.update(step, Some(player), collision);
                 self.health.damage(crushed, health::Cause::Crushed, &self.health_params);
@@ -725,6 +777,7 @@ impl App {
                     forward: self.camera.forward(),
                     velocity: player.velocity,
                     crouching: player.crouched && player.on_ground,
+                    crouch_key: k.down,
                 });
                 let liquid = |p: Vec3| collision.point_contents(p.into()) & CONTENTS_LIQUID != 0;
                 let mut hits = self.arsenal.think(
@@ -989,6 +1042,7 @@ impl ApplicationHandler for App {
                     self.update(dt);
                 }
                 let lights = self.dynamic_lights();
+                let beam_list = self.beams();
                 if let Some(renderer) = &mut self.renderer {
                     for (i, mover) in self.movers.movers.iter().enumerate() {
                         let placed = Some(mover.transform());
@@ -1033,6 +1087,7 @@ impl ApplicationHandler for App {
                         }
                         place_shots(&self.shots, &self.arsenal, shots::View::looking(self.camera.forward()), renderer, &mut instances);
                         place_particles(self.particles.as_ref(), shots::View::looking(self.camera.forward()), self.settings.overbright, renderer, &mut instances);
+                        place_beams(&self.beam_copies, &beam_list, self.camera.position, self.settings.overbright, renderer, &mut instances);
                         place_decals(self.decals.as_mut(), renderer, &mut instances);
                         renderer.set_visible(Some(&faces), Some(&instances));
                         animate(&mut self.figures, &self.map, self.player_model.as_ref(), self.player_weapon.as_ref(), renderer, clock, &instances);
@@ -1050,6 +1105,7 @@ impl ApplicationHandler for App {
                         }
                         place_shots(&self.shots, &self.arsenal, shots::View::looking(self.camera.forward()), renderer, &mut instances);
                         place_particles(self.particles.as_ref(), shots::View::looking(self.camera.forward()), self.settings.overbright, renderer, &mut instances);
+                        place_beams(&self.beam_copies, &beam_list, self.camera.position, self.settings.overbright, renderer, &mut instances);
                         place_decals(self.decals.as_mut(), renderer, &mut instances);
                         renderer.set_visible(None, Some(&instances));
                         animate(&mut self.figures, &self.map, self.player_model.as_ref(), self.player_weapon.as_ref(), renderer, clock, &instances);
@@ -1484,6 +1540,8 @@ fn main() -> Result<()> {
             (weapons::ImpactKind::HagarMine, shots::HAGAR_MODEL, 0.0, 1.0),
             (weapons::ImpactKind::Hlac, shots::HLAC_MODEL, 0.0, 1.0),
             (weapons::ImpactKind::BigPellet, shots::BIG_PELLET_MODEL, 0.0, 3.0),
+            (weapons::ImpactKind::Hook, shots::HOOK_MODEL, 0.0, 1.0),
+            (weapons::ImpactKind::HookBomb, shots::GRENADE_MODEL, 0.0, 1.0),
         ]
     {
         match load_model(&vfs, &shaders, model) {
@@ -1548,6 +1606,30 @@ fn main() -> Result<()> {
         (decals::Decals::new(*tiles), instance)
     });
     let particles = particles.map(|(p, instances, _, _)| (p, instances));
+    // One copy for each beam texture, rewritten every frame.
+    let mut beam_copies = Vec::new();
+    for (texture, blend) in BEAM_TEXTURES {
+        let Some(mut image) = rexuiz_assets::image::load(&vfs, texture) else {
+            eprintln!("{texture} not found: its beams will not be drawn");
+            continue;
+        };
+        let blend_mode = match blend {
+            beams::Blend::Add => {
+                particles::premultiply(&mut image.rgba);
+                rexuiz_assets::shader::Blend::Additive
+            }
+            beams::Blend::Alpha => rexuiz_assets::shader::Blend::Alpha,
+        };
+        let info = rexuiz_assets::shader::ShaderInfo { name: texture.into(), blend: blend_mode, two_sided: true, ..Default::default() };
+        let material = rexuiz_assets::Material { name: texture.into(), info: Some(info), image: Some(image), frames: Vec::new() };
+        let vertices = vec![rexuiz_assets::bsp::Vertex::default(); beams::CAPACITY * 4];
+        let instance = models.iter().map(|m| m.instances.len()).sum::<usize>();
+        models.push(PlacedModel {
+            parts: vec![ModelPart { material, vertices: vertices.clone(), indices: particles::quad_indices_for(beams::CAPACITY) }],
+            instances: vec![Instance { origin: [0.0; 3], spins: false, parts: vec![vertices] }],
+        });
+        beam_copies.push((texture, blend, instance));
+    }
     // Bounds of each copy, in the order the renderer numbers them. A
     // spinning copy covers every angle around its origin.
     let instance_bounds: Vec<InstanceBounds> = models
@@ -1611,6 +1693,7 @@ fn main() -> Result<()> {
         fireball_shot_tag: shot_tag(&vfs, "fireball"),
         supershotgun_shot_tag: shot_tag(&vfs, "supershotgun"),
         chainsaw_shot_tag: shot_tag(&vfs, "chainsaw"),
+        hook_shot_tag: shot_tag(&vfs, "hook"),
         rifle_shot_tag: shot_tag(&vfs, "campingrifle"),
         ..weapons::Params::default()
     };
@@ -1625,6 +1708,8 @@ fn main() -> Result<()> {
         instance_bounds,
         shots,
         particles,
+        beam_copies,
+        beam_seed: 0x2545_f491,
         decals,
         flashes: Vec::new(),
         benchmark: benchmark.then(|| Benchmark { frame: 0, round_start: Instant::now(), rounds_left: 3 }),
@@ -1727,6 +1812,39 @@ fn place_decals(decals: Option<&mut (decals::Decals, usize)>, renderer: &mut Ren
     }
 }
 
+/// The textures beams are drawn with, and how they blend.
+const BEAM_TEXTURES: [(&str, beams::Blend); 1] = [(HOOK_ROPE_TEXTURE, beams::Blend::Alpha)];
+/// The rope of a player without a team (`hook_draw`).
+const HOOK_ROPE_TEXTURE: &str = "particles/hook_green";
+
+/// A number from 0 to 1 for the client's `random()`.
+fn random(seed: &mut u32) -> f32 {
+    *seed ^= *seed << 13;
+    *seed ^= *seed >> 17;
+    *seed ^= *seed << 5;
+    (*seed >> 8) as f32 / (1u32 << 24) as f32
+}
+
+/// Rewrite each beam texture's quads, shown only while it has some.
+fn place_beams(
+    copies: &[(&'static str, beams::Blend, usize)],
+    list: &[(&'static str, beams::Blend, beams::Beam)],
+    eye: Vec3,
+    overbright: f32,
+    renderer: &mut Renderer,
+    visible: &mut [bool],
+) {
+    for &(texture, blend, instance) in copies {
+        let these: Vec<beams::Beam> = list.iter().filter(|(t, b, _)| *t == texture && *b == blend).map(|(_, _, beam)| *beam).collect();
+        if !these.is_empty() {
+            renderer.update_instance(instance, &[beams::vertices(&these, eye, blend, overbright)]);
+        }
+        if let Some(v) = visible.get_mut(instance) {
+            *v = !these.is_empty();
+        }
+    }
+}
+
 /// Rewrite the particle quads, shown only while some are alive.
 fn place_particles(
     particles: Option<&(particles::Particles, [usize; 2])>,
@@ -1815,7 +1933,7 @@ mod tests {
         for dir in rexuiz_assets::default_game_dirs() {
             vfs.mount_game_dir(&dir).unwrap();
         }
-        for weapon in ["laser", "shotgun", "uzi", "campingrifle", "grenadelauncher", "electro", "crylink", "hlac", "nex", "hagar", "rocketlauncher", "fireball"] {
+        for weapon in ["laser", "shotgun", "uzi", "campingrifle", "grenadelauncher", "electro", "crylink", "hlac", "nex", "hagar", "rocketlauncher", "fireball", "hook"] {
             let tag = shot_tag(&vfs, weapon);
             // Forward of the eyes, as `weapon_setup_shotdir` needs.
             assert!(tag.x > 0.0, "{weapon}: {tag}");
@@ -1834,6 +1952,9 @@ mod tests {
         let path = rexuiz_assets::items::model_for("item_bullets").unwrap();
         let parts = rexuiz_assets::map::load_model(&vfs, &shaders, &path).unwrap();
         assert!(!parts.is_empty());
+        // The grapple and its rope.
+        assert!(!rexuiz_assets::map::load_model(&vfs, &shaders, shots::HOOK_MODEL).unwrap().is_empty());
+        assert!(rexuiz_assets::image::load(&vfs, HOOK_ROPE_TEXTURE).is_some());
         // So is the super shotgun's pellet, with two surfaces.
         let parts = rexuiz_assets::map::load_model(&vfs, &shaders, shots::BIG_PELLET_MODEL).unwrap();
         assert_eq!(parts.len(), 2);
