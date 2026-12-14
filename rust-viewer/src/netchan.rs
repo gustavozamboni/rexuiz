@@ -182,6 +182,12 @@ impl Channel {
         Self { last_message: now, ..Self::default() }
     }
 
+    /// `outgoing_unreliable_sequence`: the number the next unreliable
+    /// packet will carry.
+    pub fn unreliable_sequence(&self) -> u32 {
+        self.unreliable_send_sequence
+    }
+
     /// Whether a reliable message is still on its way.
     pub fn sending(&self) -> bool {
         !self.send_message.is_empty()

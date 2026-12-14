@@ -464,6 +464,9 @@ pub enum Message {
     CsqcTemp(crate::csqc::TempEvent),
     /// `svc_csqcentities`: the client QuakeC's entities that changed.
     CsqcEntities(Vec<crate::csqc::EntityMessage>),
+    /// `svc_entities` (DP5 to DP7): the engine's entity frame; the states
+    /// are in [`ParseState::entities`].
+    Entities(crate::entframe::Frame),
     /// `svc_killedmonster`, `svc_foundsecret`, `svc_sellscreen`.
     Other(i32),
 }
@@ -482,7 +485,17 @@ pub enum Stop {
 /// packet in order, and why it stopped early if it did. `protocol` is the
 /// one in use, `None` before `svc_serverinfo` (coordinates then read as
 /// DP7's). A `svc_serverinfo` changes it for the rest of the packet.
-pub fn parse(data: &[u8], mut protocol: Option<Protocol>, csqc: &mut crate::csqc::EntityState) -> (Vec<Message>, Option<Stop>) {
+/// What [`parse`] keeps between messages: the entity states that
+/// updates change.
+#[derive(Debug, Clone, Default)]
+pub struct ParseState {
+    /// The client QuakeC's entity state.
+    pub csqc: crate::csqc::EntityState,
+    /// The engine's entities (`cl.entities`).
+    pub entities: crate::entframe::Entities,
+}
+
+pub fn parse(data: &[u8], mut protocol: Option<Protocol>, state: &mut ParseState) -> (Vec<Message>, Option<Stop>) {
     let mut r = Reader::new(data);
     let mut out = Vec::new();
     while !r.done() {
@@ -510,8 +523,9 @@ pub fn parse(data: &[u8], mut protocol: Option<Protocol>, csqc: &mut crate::csqc
             svc::SERVERINFO => match server_info(&mut r) {
                 Some(info) => {
                     protocol = Some(info.protocol);
-                    // A new level restarts the client QuakeC.
-                    *csqc = crate::csqc::EntityState::new(info.max_clients);
+                    // A new level restarts the client QuakeC and clears the
+                    // entities (`CL_ClearState`).
+                    *state = ParseState { csqc: crate::csqc::EntityState::new(info.max_clients), ..ParseState::default() };
                     Message::ServerInfo(info)
                 }
                 // "Server is unrecognized protocol number".
@@ -583,10 +597,17 @@ pub fn parse(data: &[u8], mut protocol: Option<Protocol>, csqc: &mut crate::csqc
             }
             // `CSQC_ReadEntities`; an entity the client QuakeC cannot read
             // is a host error there.
-            svc::CSQCENTITIES => match crate::csqc::read_entities(&mut r, p, csqc) {
+            svc::CSQCENTITIES => match crate::csqc::read_entities(&mut r, p, &mut state.csqc) {
                 Some(list) => Message::CsqcEntities(list),
                 None => return (out, Some(Stop::BadRead)),
             },
+            // DP1 to DP4 send other entity frame formats, not ported.
+            svc::ENTITIES if matches!(p, Protocol::Dp5 | Protocol::Dp6 | Protocol::Dp7) => {
+                match crate::entframe::read_frame(&mut r, p, &mut state.entities) {
+                    Some(f) => Message::Entities(f),
+                    None => return (out, Some(Stop::BadRead)),
+                }
+            }
             svc::SIGNONNUM => Message::SignonNum(r.byte()),
             svc::KILLEDMONSTER | svc::FOUNDSECRET | svc::SELLSCREEN => Message::Other(cmd),
             svc::UPDATESTAT => {
@@ -845,6 +866,10 @@ pub fn commands(text: &str) -> Vec<Vec<String>> {
 /// `SIGNONS`: the stage of a client in the game.
 pub const SIGNONS: i32 = 4;
 
+/// `LATESTFRAMENUMS`: how many entity frame numbers are kept to
+/// acknowledge.
+const LATESTFRAMENUMS: usize = 32;
+
 /// The client's side of the game state it keeps for the sign-on.
 #[derive(Debug, Default)]
 pub struct Session {
@@ -866,8 +891,18 @@ pub struct Session {
     pub cvars: std::collections::HashMap<String, String>,
     /// Commands from the server this port does not run, in order.
     pub ignored: Vec<String>,
-    /// The client QuakeC's entity state the readers need.
-    pub csqc: crate::csqc::EntityState,
+    /// The entity states the readers keep.
+    pub state: ParseState,
+    /// `cl.cmd.sequence`: the channel's next unreliable sequence, which
+    /// the caller sets before each receive and send.
+    pub move_sequence: u32,
+    /// `cls.servermovesequence`: the last input the server ran.
+    pub server_move_sequence: u32,
+    /// `cl.latestframenums` and `cl.latestsendnums`: the last entity frame
+    /// numbers received, with the move sequence at their arrival, in a
+    /// ring at `frames_position`.
+    frames: [(i32, u32); LATESTFRAMENUMS],
+    frames_position: usize,
     /// Why the last message's reading stopped early, if it did.
     pub stop: Option<Stop>,
     /// How many client QuakeC entity updates came, by type name.
@@ -961,7 +996,7 @@ impl Session {
     /// needs. Returns the decoded messages.
     pub fn receive(&mut self, data: &[u8]) -> Vec<Message> {
         let protocol = self.info.as_ref().map(|i| i.protocol);
-        let (messages, stop) = parse(data, protocol, &mut self.csqc);
+        let (messages, stop) = parse(data, protocol, &mut self.state);
         self.stop = stop;
         for m in &messages {
             match m {
@@ -977,6 +1012,19 @@ impl Session {
                     self.signon_reply();
                 }
                 Message::Time(t) => self.server_time = *t,
+                Message::Entities(frame) => {
+                    // The first frame is the last sign-on stage.
+                    if self.signon == SIGNONS - 1 {
+                        self.signon = SIGNONS;
+                        self.signon_reply();
+                    }
+                    // `CL_NewFrameReceived`.
+                    self.frames[self.frames_position] = (frame.number, self.move_sequence);
+                    self.frames_position = (self.frames_position + 1) % LATESTFRAMENUMS;
+                    if let Some(m) = frame.move_sequence {
+                        self.server_move_sequence = m;
+                    }
+                }
                 Message::CsqcEntities(list) => {
                     for m in list {
                         if let crate::csqc::EntityMessage::Update { entity, .. } = m {
@@ -1003,9 +1051,11 @@ impl Session {
     }
 
     /// `CL_SendMove` for DP7, with no input: one `clc_move` stamped with
-    /// the server time and the view angles, `sequence` 0 (not predicted).
-    /// The server needs these to keep the client and to carry its
-    /// replies.
+    /// the server time and the view angles, `sequence` 0 (not predicted),
+    /// then a `clc_ackframe` for each entity frame received since the
+    /// last two packets (`cl_netrepeatinput` 1: repeated in case a
+    /// packet is lost). The server needs these to keep the client, to
+    /// carry its replies and to know which entity states arrived.
     pub fn idle_move(&self, angles: [f32; 3]) -> Vec<u8> {
         let mut w = Writer::default();
         w.byte(clc::MOVE);
@@ -1025,6 +1075,16 @@ impl Session {
             w.float(0.0); // cursor_start, cursor_impact
         }
         w.short(0); // cursor_entitynumber
+        // `bound(1, cl_netrepeatinput + 1, 3)` packets back, from 1.
+        const DELTA: u32 = 2;
+        let oldest = if self.move_sequence > DELTA { self.move_sequence - DELTA } else { 1 };
+        for i in 0..LATESTFRAMENUMS {
+            let (frame, sent) = self.frames[(self.frames_position + i) % LATESTFRAMENUMS];
+            if sent >= oldest {
+                w.byte(clc::ACKFRAME);
+                w.long(frame);
+            }
+        }
         w.0
     }
 }
@@ -1088,6 +1148,7 @@ pub fn join(server: std::net::SocketAddr, player: PlayerInfo, seconds: f64) -> s
                     None => {}
                 }
             } else if let Some(c) = &mut channel {
+                out.session.move_sequence = c.unreliable_sequence();
                 let r = c.receive(now, packet);
                 for p in r.send {
                     socket.send_to(&p, server)?;
@@ -1133,6 +1194,7 @@ pub fn join(server: std::net::SocketAddr, player: PlayerInfo, seconds: f64) -> s
             Some(c) if now >= last_packet + 1.0 / NET_FPS => {
                 last_packet = (now * NET_FPS).floor() / NET_FPS;
                 c.reliable.append(&mut out.session.reliable.0);
+                out.session.move_sequence = c.unreliable_sequence();
                 let unreliable = out.session.idle_move([0.0; 3]);
                 for p in c.send(now, &unreliable, false).unwrap_or_default() {
                     socket.send_to(&p, server)?;
@@ -1276,9 +1338,19 @@ mod tests {
         s.receive(&[svc::SIGNONNUM as u8, 2]);
         s.receive(&[svc::SIGNONNUM as u8, 3]);
         assert_eq!(s.reliable.0, b"\x04spawn\0\x04begin\0");
-        // The first entity frame ends the sign-on.
-        s.receive(&[svc::TIME as u8, 0, 0, 0x80, 0x3f, svc::ENTITIES as u8, 1, 2, 3]);
-        assert_eq!((s.signon, s.server_time, s.unported), (SIGNONS, 1.0, Some(svc::ENTITIES)));
+        // The first entity frame (number 9, move sequence 0, no entity)
+        // ends the sign-on.
+        s.move_sequence = 5;
+        s.receive(&[svc::TIME as u8, 0, 0, 0x80, 0x3f, svc::ENTITIES as u8, 9, 0, 0, 0, 0, 0, 0, 0, 0, 0x80]);
+        assert_eq!((s.signon, s.server_time, s.unported, s.stop), (SIGNONS, 1.0, None, None));
+        // The next input packets acknowledge it after the move, while it
+        // is no more than two packets old.
+        let ack = [clc::ACKFRAME as u8, 9, 0, 0, 0];
+        assert_eq!(s.idle_move([0.0; 3])[56..], ack);
+        s.move_sequence = 7;
+        assert_eq!(s.idle_move([0.0; 3])[56..], ack);
+        s.move_sequence = 8;
+        assert_eq!(s.idle_move([0.0; 3]).len(), 56);
     }
 
     #[test]

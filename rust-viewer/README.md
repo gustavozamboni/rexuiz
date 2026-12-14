@@ -554,9 +554,15 @@ not yet shown. The client QuakeC's entities (`svc_csqcentities`: the 53
 markers, map votes and warpzones) are read the same way: each update is
 kept as the list of values it carried, under the QuakeC field names, and
 an entity whose type changes counts as new, as in `net_csqc_entity_update`.
-`--connect` lists how many updates of each type came. Against a Rexuiz
-server the join now reaches sign-on stage 4 of 4; each frame then stops at
-`svc_entities`, the engine's entity frames, which come next.
+`--connect` lists how many updates of each type came. The engine's entity
+frames (`svc_entities` of DP5 to DP7, read by `entframe.rs`) update the
+states of the entities the client keeps (origin, angles, model, frame,
+effects, colours, attachments, lights, blended animation...); each input
+packet then acknowledges the frames received since the last two packets
+(`clc_ackframe`), as `CL_SendMove` does, so the server sends only what
+changed. Against a Rexuiz server the join reaches sign-on stage 4 of 4
+and every message reads to its end; nothing received is drawn yet. The
+entity frames of DP1 to DP4 are not ported.
 Encryption (`d0_blind_id`), downloads, the old NetQuake connect request
 and the QuakeWorld protocol are not ported.
 

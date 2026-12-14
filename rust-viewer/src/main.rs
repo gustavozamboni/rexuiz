@@ -54,6 +54,7 @@ mod audio_out;
 mod beams;
 mod client;
 mod csqc;
+mod entframe;
 mod fire;
 mod health;
 mod hud;
@@ -1919,6 +1920,9 @@ fn main() -> Result<()> {
                 println!("cl_id from the server: {:?}", s.cvar("_cl_id"));
                 println!("commands not run: {}", s.ignored.len());
                 println!("client QuakeC entity updates: {:?}", s.csqc_updates);
+                let active = s.state.entities.values().filter(|e| e.active).count();
+                let models = s.state.entities.values().filter(|e| e.active && e.model != 0).count();
+                println!("engine entities: {active} active, {models} with a model; server ran input {}", s.server_move_sequence);
                 for text in s.console.iter().filter(|t| !t.starts_with("sendcvar") && !t.starts_with("curl")) {
                     print!("> {text}");
                     if !text.ends_with('\n') {
