@@ -105,8 +105,8 @@ Firing (`weapons.rs`, after `server/weapon/laser.qc` and `shotgun.qc`): left
 click to fire, right click for the secondary fire (burst of 3 with the
 shotgun, back to the previous weapon with the laser), keys 1 to 9 (top row)
 and the mouse wheel to switch weapons. Only the laser, the shotgun, the
-uzi, the grenade launcher, the electro, the crylink and the rocket
-launcher fire. As in `weapon_setup_shotdir`, the shot leaves 14 units
+uzi, the grenade launcher, the electro, the crylink, the nex and the
+rocket launcher fire. As in `weapon_setup_shotdir`, the shot leaves 14 units
 in front of the eyes, shifted right and down by the `shot` tag of
 `models/weapons/h_<weapon>.dpm`, and aims at the point under the crosshair.
 Laser projectiles are drawn with `models/laser.mdl` (an MD3 despite its
@@ -171,6 +171,12 @@ you. On a player or a second wall it explodes: 18 damage, 1 at the edge of
 stops widening after 0.3 s; each explodes on the first wall or player
 (`crylink_impact`, 18 damage over 3 units). Crylink projectiles that hit
 nothing vanish after 5 s (2 s for the line's outer ones).
+The nex (key 7, to pick up on the map; `weapon/nex.qc`) fires a hitscan
+rail along the aim (left click only, refire 1.5 s, 10 cells). It goes
+through every player on its way to the first wall: 110 damage each, force
+600 along the rail. The rail is drawn by the `nex_beam` particle trail and
+the wall shows `nex_impact`. A rail into the open sky can reach the
+viewer's limit of 2048 particles per blend, so only its first part shows.
 
 Effects come from the game's `effectinfo.txt` file, read by `particles.rs`
 with the rules of `cl_particles.c` (counters per block, trails spaced by

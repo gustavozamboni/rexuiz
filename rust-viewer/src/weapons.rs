@@ -95,6 +95,15 @@
 //!   outer ones. `link_explode 0`: one hitting a player does not set off
 //!   the others.
 //!
+//! - `weapon_nex` (`server/weapon/nex.qc`, `bullet_railgun`): a hitscan
+//!   rail (refire 1.5 s, 10 cells) along the aim, up to
+//!   `WORLD_MAX_SHOT_DISTANCE` or the first wall. It goes through every
+//!   player on the way, each taking 110 damage and force 600 along the
+//!   rail (the `damagefalloff` cvars are 0: no falloff). The wall shows
+//!   `nex_impact`, backed off along the rail rather than the wall's normal
+//!   (`effect_impact_read`), and the rail draws `nex_beam` from the gun
+//!   to its end. No secondary fire.
+//!
 //! Bullets never go through walls or players with the default cvars:
 //! `bullet_leave_solid` lets one through only when it could go deeper than
 //! `g_ballistics_mindistance` (16 units), and the uzi's bullets reach 13.1
@@ -157,6 +166,20 @@ pub struct Params {
     /// `g_balance_crylink_primary_*` and `_secondary_*`.
     pub crylink_primary: Crylink,
     pub crylink_secondary: Crylink,
+    /// The `shot` tag of `models/weapons/h_nex.dpm`.
+    pub nex_shot_tag: Vec3,
+    /// `g_balance_nex_*`.
+    pub nex: Rail,
+}
+
+/// A hitscan rail through players, such as the nex.
+#[derive(Debug, Clone, Copy)]
+pub struct Rail {
+    pub damage: f32,
+    pub force: f32,
+    pub refire: f32,
+    pub animtime: f32,
+    pub ammo: f32,
 }
 
 /// One crylink shot: `shots` linked projectiles.
@@ -411,6 +434,8 @@ impl Default for Params {
                 animtime: 0.3,
                 ammo: 4.0,
             },
+            nex_shot_tag: Vec3::ZERO,
+            nex: Rail { damage: 110.0, force: 600.0, refire: 1.5, animtime: 0.3, ammo: 10.0 },
         }
     }
 }
@@ -479,6 +504,8 @@ pub enum ImpactKind {
     Crylink,
     /// The crylink's primary and its bounces (`EFFECT_IMPACT_CRYLINK_BIG`).
     CrylinkBig,
+    /// The nex rail on a wall (`EFFECT_IMPACT_NEX`).
+    Nex,
 }
 
 impl ImpactKind {
@@ -496,7 +523,15 @@ impl ImpactKind {
             ImpactKind::PlasmaCombo => ("electro_combo", 6.0, false),
             ImpactKind::Crylink => ("crylink_impact", 2.0, false),
             ImpactKind::CrylinkBig => ("crylink_impactbig", 2.0, false),
+            ImpactKind::Nex => ("nex_impact", 6.0, false),
         }
+    }
+
+    /// Whether the effect backs off along the wall's normal when one is
+    /// found near the impact (`effect_impact_read`); the nex's always
+    /// backs off along the rail.
+    pub fn uses_wall_normal(self) -> bool {
+        self != ImpactKind::Nex
     }
 
     /// The trail a projectile leaves (`client/projectile.qc`), if any.
@@ -506,7 +541,7 @@ impl ImpactKind {
             ImpactKind::Grenade => Some("TR_KNIGHTSPIKE"),
             ImpactKind::Plasma | ImpactKind::PlasmaBall | ImpactKind::PlasmaCombo => Some("TR_NEXUIZPLASMA"),
             ImpactKind::Crylink | ImpactKind::CrylinkBig => Some("TR_CRYLINKPLASMA"),
-            ImpactKind::Laser | ImpactKind::Pellet | ImpactKind::Bullet => None,
+            ImpactKind::Laser | ImpactKind::Pellet | ImpactKind::Bullet | ImpactKind::Nex => None,
         }
     }
 }
@@ -531,7 +566,7 @@ pub struct Aim {
 
 /// Weapons this module can fire.
 fn fires(name: &str) -> bool {
-    matches!(name, "laser" | "shotgun" | "uzi" | "grenadelauncher" | "electro" | "crylink" | "rocketlauncher")
+    matches!(name, "laser" | "shotgun" | "uzi" | "grenadelauncher" | "electro" | "crylink" | "nex" | "rocketlauncher")
 }
 
 /// Weapon slot keys (`i` in `WEAPON_REGISTER`): `1` laser, `2` shotgun,
@@ -698,6 +733,7 @@ fn ammo_per_shot(name: &str, p: &Params, secondary: bool) -> Option<(usize, f32)
     match name {
         "electro" => Some((Ammo::Cells as usize, if secondary { p.electro_balls.ammo } else { p.electro_beam.ammo })),
         "crylink" => Some((Ammo::Cells as usize, if secondary { p.crylink_secondary.ammo } else { p.crylink_primary.ammo })),
+        "nex" => Some((Ammo::Cells as usize, p.nex.ammo)),
         "shotgun" => Some((Ammo::Shells as usize, p.shotgun_primary.ammo)),
         "uzi" => Some((Ammo::Nails as usize, p.uzi_first.ammo)),
         "rocketlauncher" => Some((Ammo::Rockets as usize, p.rocket.ammo)),
@@ -1072,6 +1108,14 @@ impl Arsenal {
                     }
                 }
             }
+            "nex" => {
+                if !primary || !self.prepare_attack(p.nex.refire) {
+                    return;
+                }
+                self.ready_at = self.time + p.nex.animtime;
+                ammo[CELLS] -= p.nex.ammo;
+                self.rail(aim, &p.nex, p.nex_shot_tag, p, world, bodies, hits);
+            }
             _ => {}
         }
     }
@@ -1081,6 +1125,24 @@ impl Arsenal {
         self.switching.is_none() && self.time >= self.ready_at && self.attack_finished <= self.time
     }
 
+
+    /// `bullet_railgun`: a line from the shot origin to the first wall, a
+    /// unit into it (`end + dir`), through every other player on the way.
+    #[allow(clippy::too_many_arguments)]
+    fn rail(&mut self, aim: Aim, r: &Rail, tag: Vec3, p: &Params, world: &WorldTrace, bodies: &[Body], hits: &mut Vec<Hit>) {
+        let (start, dir) = shot_setup(aim, tag, p, world);
+        let (fraction, end, _) = world(start, start + dir * (MAX_SHOT_DISTANCE + 1.0));
+        for b in bodies.iter().filter(|b| b.target != Target::Player) {
+            if segment_box(start, end, b.mins, b.maxs).is_some() {
+                hits.push(Hit { target: b.target, damage: r.damage, force: dir * r.force });
+            }
+        }
+        // "flash and burn the wall", with the force along the rail.
+        if fraction < 1.0 {
+            self.impacts.push(Impact { at: end, backoff: -dir, kind: ImpactKind::Nex });
+        }
+        self.trails.push(TrailStep { effect: "nex_beam", from: start, to: end, velocity: Vec3::ZERO });
+    }
 
     /// `bullet` for each pellet or bullet: a tossed trace in 200 segments
     /// over its lifetime, stopping at the first wall or other player.
@@ -2131,6 +2193,53 @@ mod tests {
         let mut a = Arsenal::new("crylink", &p);
         let hits = run_with(&mut a, 0.2, false, true, &mut cells(100.0), aim_x(), &open, &[target]);
         assert!(!hits.is_empty() && hits.iter().all(|h| (h.damage - 18.0).abs() < 1e-3 && h.force.x < 0.0), "{hits:?}");
+    }
+
+    #[test]
+    fn the_nex_rail_goes_through_players_and_stops_at_the_wall() {
+        let figures = [
+            body(Target::Figure(0), Vec3::new(200.0, 0.0, 0.0)),
+            body(Target::Figure(1), Vec3::new(400.0, 0.0, 0.0)),
+            // Behind the wall.
+            body(Target::Figure(2), Vec3::new(700.0, 0.0, 0.0)),
+            // Off the line.
+            body(Target::Figure(3), Vec3::new(300.0, 200.0, 0.0)),
+        ];
+        let me = body(Target::Player, Vec3::new(0.0, 0.0, 0.0));
+        let mut all = figures.to_vec();
+        all.push(me);
+        let mut a = Arsenal::new("nex", &Params::default());
+        let mut ammo = cells(100.0);
+        let hits = run_with(&mut a, 2.0, true, false, &mut ammo, aim_x(), &wall_at(500.0), &all);
+        // Shots at 0 and 1.5 s, 10 cells each.
+        assert_eq!(ammo[CELLS], 80.0);
+        let targets: Vec<_> = hits.iter().map(|h| h.target).collect();
+        assert_eq!(targets, [Target::Figure(0), Target::Figure(1), Target::Figure(0), Target::Figure(1)]);
+        assert!(hits.iter().all(|h| h.damage == 110.0 && h.force == Vec3::X * 600.0));
+        // The wall: `nex_impact`, backed off along the rail.
+        let impacts = a.take_impacts();
+        assert_eq!(impacts.len(), 2);
+        assert!(impacts.iter().all(|i| i.kind == ImpactKind::Nex && (i.at.x - 500.0).abs() < 0.1 && i.backoff == Vec3::NEG_X));
+        assert!(!ImpactKind::Nex.uses_wall_normal() && ImpactKind::Laser.uses_wall_normal());
+        // The beam, from the gun to the wall.
+        let trails = a.take_trails();
+        assert_eq!(trails.len(), 2);
+        assert!(trails.iter().all(|t| t.effect == "nex_beam" && t.from.x < 20.0 && (t.to.x - 500.0).abs() < 0.1));
+    }
+
+    #[test]
+    fn a_nex_rail_into_the_open_has_no_impact_and_needs_ten_cells() {
+        let mut a = Arsenal::new("nex", &Params::default());
+        run_with(&mut a, 0.008, true, false, &mut cells(10.0), aim_x(), &open, &[]);
+        assert!(a.take_impacts().is_empty());
+        let trails = a.take_trails();
+        assert!(trails[0].to.x > MAX_SHOT_DISTANCE);
+        // With 9 cells: no shot, the laser instead.
+        let mut a = Arsenal::new("nex", &Params::default());
+        let mut ammo = cells(9.0);
+        run_with(&mut a, 0.5, true, false, &mut ammo, aim_x(), &open, &[]);
+        assert_eq!(ammo[CELLS], 9.0);
+        assert_eq!(a.current, "laser");
     }
 
     #[test]

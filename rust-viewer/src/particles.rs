@@ -409,6 +409,9 @@ impl Particles {
         let center = (from + to) * 0.5;
         let trail_len = (to - from).length();
         let trail_dir = (to - from).normalize_or_zero();
+        // Particles of each blend, counted once: a long trail such as the
+        // nex beam spawns thousands at a time.
+        let mut counts = [Blend::Add, Blend::Alpha].map(|blend| self.list.iter().filter(|q| q.blend == blend).count());
         for i in indices {
             let b = self.info.blocks[i].clone();
             if (b.underwater && !underwater) || (b.not_underwater && underwater) {
@@ -449,10 +452,12 @@ impl Particles {
             while self.accumulators[i] >= 1.0 {
                 self.accumulators[i] -= 1.0;
                 let tile = self.pick_tile(b.tiles);
-                if let Some(p) = self.spawn(&b, tile, pos, velocity)
-                    && self.list.iter().filter(|q| q.blend == p.blend).count() < CAPACITY
-                {
-                    self.list.push(p);
+                if let Some(p) = self.spawn(&b, tile, pos, velocity) {
+                    let count = &mut counts[p.blend as usize];
+                    if *count < CAPACITY {
+                        *count += 1;
+                        self.list.push(p);
+                    }
                 }
                 pos += trail_dir * step;
             }
@@ -1024,11 +1029,13 @@ lightcolor 6 3 1
             ImpactKind::PlasmaCombo,
             ImpactKind::Crylink,
             ImpactKind::CrylinkBig,
+            ImpactKind::Nex,
         ] {
             for name in std::iter::once(kind.effect().0).chain(kind.trail()) {
                 assert!(info.has(name), "{name}");
             }
         }
+        assert!(info.has("nex_beam"));
         let mut p = Particles::new(info, font_tiles(None));
         let spawned = p.effect("rocket_explode", Vec3::ZERO, Vec3::ZERO, false);
         assert_eq!(spawned.decals.len(), 1);

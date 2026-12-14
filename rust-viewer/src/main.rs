@@ -715,7 +715,11 @@ impl App {
                 // Effects under water or slime use their `underwater` blocks.
                 let underwater = |p: Vec3| collision.point_contents(p.into()) & (CONTENTS_WATER | CONTENTS_SLIME) != 0;
                 for impact in self.arsenal.take_impacts() {
-                    let backoff = decals::backoff(impact.at, impact.backoff, &surface);
+                    let backoff = if impact.kind.uses_wall_normal() {
+                        decals::backoff(impact.at, impact.backoff, &surface)
+                    } else {
+                        impact.backoff
+                    };
                     let (effect, offset, moving) = impact.kind.effect();
                     let origin = impact.at + backoff * offset;
                     let velocity = if moving { backoff * 1000.0 } else { Vec3::ZERO };
@@ -1453,6 +1457,7 @@ fn main() -> Result<()> {
         uzi_shot_tag: shot_tag(&vfs, "uzi"),
         electro_shot_tag: shot_tag(&vfs, "electro"),
         crylink_shot_tag: shot_tag(&vfs, "crylink"),
+        nex_shot_tag: shot_tag(&vfs, "nex"),
         ..weapons::Params::default()
     };
     let mut app = App {
@@ -1638,7 +1643,7 @@ mod tests {
         for dir in rexuiz_assets::default_game_dirs() {
             vfs.mount_game_dir(&dir).unwrap();
         }
-        for weapon in ["laser", "shotgun", "uzi", "grenadelauncher", "electro", "crylink", "rocketlauncher"] {
+        for weapon in ["laser", "shotgun", "uzi", "grenadelauncher", "electro", "crylink", "nex", "rocketlauncher"] {
             let tag = shot_tag(&vfs, weapon);
             // Forward of the eyes, as `weapon_setup_shotdir` needs.
             assert!(tag.x > 0.0, "{weapon}: {tag}");
