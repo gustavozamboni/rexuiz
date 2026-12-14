@@ -381,13 +381,20 @@ impl Particles {
     /// `pointparticles(effect, origin, velocity, 1)`. Returns the marks its
     /// decal blocks ask for and its light flashes.
     pub fn effect(&mut self, name: &str, origin: Vec3, velocity: Vec3, underwater: bool) -> Spawned {
-        self.spawn_effect(name, origin, origin, velocity, underwater, false)
+        self.spawn_effect(name, origin, origin, velocity, underwater, false, 1.0)
+    }
+
+    /// The same with a count of `count` rather than 1 (`CL_ParticleTrail`'s
+    /// `pcount`): `EF_FLAME` asks for the frame's duration each frame, so
+    /// its `count` is per second.
+    pub fn effect_count(&mut self, name: &str, origin: Vec3, underwater: bool, count: f32) -> Spawned {
+        self.spawn_effect(name, origin, origin, Vec3::ZERO, underwater, false, count)
     }
 
     /// `trailparticles(entity, effect, from, to)`, for an entity moving at
     /// `velocity`. Its lights are [`Particles::glows`], asked each frame.
     pub fn trail(&mut self, name: &str, from: Vec3, to: Vec3, velocity: Vec3, underwater: bool) {
-        self.spawn_effect(name, from, to, velocity, underwater, true);
+        self.spawn_effect(name, from, to, velocity, underwater, true, 1.0);
     }
 
     /// The lights of `name` that follow an entity at `at`: those with a
@@ -403,7 +410,8 @@ impl Particles {
             .collect()
     }
 
-    fn spawn_effect(&mut self, name: &str, from: Vec3, to: Vec3, velocity: Vec3, underwater: bool, trail: bool) -> Spawned {
+    #[allow(clippy::too_many_arguments)]
+    fn spawn_effect(&mut self, name: &str, from: Vec3, to: Vec3, velocity: Vec3, underwater: bool, trail: bool, scale: f32) -> Spawned {
         let mut spawned = Spawned::default();
         let Some(indices) = self.info.by_name.get(name).cloned() else { return spawned };
         let center = (from + to) * 0.5;
@@ -439,7 +447,7 @@ impl Particles {
                 }
                 Kind::Particles(..) => {}
             }
-            let mut count = b.count_absolute + b.count;
+            let mut count = b.count_absolute + b.count * scale;
             if trail && b.trail_spacing > 0.0 {
                 count += trail_len / b.trail_spacing;
             }
@@ -1033,12 +1041,16 @@ lightcolor 6 3 1
             ImpactKind::Hagar,
             ImpactKind::HagarMine,
             ImpactKind::Hlac,
+            ImpactKind::FireMine,
+            ImpactKind::Fireball,
         ] {
             for name in std::iter::once(kind.effect().0).chain(kind.trail()) {
                 assert!(info.has(name), "{name}");
             }
         }
-        assert!(info.has("nex_beam"));
+        for name in ["nex_beam", "tr_bullet", "tr_rifle", "fireball_laser", "fireball_bfgdamage", "EF_FLAME"] {
+            assert!(info.has(name), "{name}");
+        }
         let mut p = Particles::new(info, font_tiles(None));
         let spawned = p.effect("rocket_explode", Vec3::ZERO, Vec3::ZERO, false);
         assert_eq!(spawned.decals.len(), 1);

@@ -147,6 +147,25 @@
 //!   (`bursttime 0`, `burstcost 0`: no effect) and casings are not
 //!   ported.
 //!
+//! - `weapon_fireball` (`server/weapon/fireball.qc`), on rockets. The
+//!   primary (refire 0.5 s, 8 rockets) throws a fire mine at 1000 units/s
+//!   plus 100 upwards, from one of four points around the gun in turn; it
+//!   bounces like a grenade and lives 7 s, or until it is in a liquid.
+//!   Touching a living player sets them on fire, 100 damage over 5 s,
+//!   and the mine is gone. Its shooter is spared until it has been
+//!   farther than 128 units from them for 3 thinks (0.3 s). The
+//!   secondary (refire 2 s, 25 rockets) charges for 0.6 s, then fires a
+//!   fireball at 650 units/s that explodes on contact (250 damage over
+//!   200 units, force 700) and hits everyone but its shooter in sight
+//!   within 1500 units with `200 * (1 - sqrt(distance / 1500))` damage
+//!   (`bfgdamage`). Shot down (health 50) or after 15 s, it explodes
+//!   without that. Every 0.1 s, mines and fireballs set fire to one
+//!   player near them (128 or 256 units, in sight): 80 damage per second
+//!   at the centre to 20 at the edge, for 0.5 s, chosen among those not
+//!   burning yet, nearer ones more likely (`weapon_fireball_laser_play`).
+//!   Burning itself is [`crate::fire`]'s; this module asks for it with
+//!   [`Burn`]s.
+//!
 //! Bullets of the shotgun and the uzi never go through walls or players
 //! with the default cvars:
 //! `bullet_leave_solid` lets one through only when it could go deeper than
@@ -232,6 +251,12 @@ pub struct Params {
     pub rifle_secondary: Pellets,
     /// `g_balance_campingrifle_magazinecapacity` and `_reloadtime`.
     pub rifle: Magazine,
+    /// The `shot` tag of `models/weapons/h_fireball.dpm`.
+    pub fireball_shot_tag: Vec3,
+    /// `g_balance_fireball_primary_*`: fire mines.
+    pub fire_mines: FireMines,
+    /// `g_balance_fireball_secondary_*`: the fireball.
+    pub fireball: Fireball,
     /// The `shot` tag of `models/weapons/h_hlac.dpm`.
     pub hlac_shot_tag: Vec3,
     /// `g_balance_hlac_primary_*` and `_secondary_*`.
@@ -402,6 +427,70 @@ pub struct Pellets {
     pub headshot_bonus: f32,
     /// The trail drawn along its flight (`bullet_begin`).
     pub trail: &'static str,
+}
+
+/// The fire a mine or fireball sets around it every 0.1 s
+/// (`_laserradius`, `_laserdamage`, `_laseredgedamage`, `_laserburntime`).
+#[derive(Debug, Clone, Copy)]
+pub struct FireLaser {
+    pub radius: f32,
+    /// Damage per second at the centre and at the edge.
+    pub damage: f32,
+    pub edge_damage: f32,
+    /// Seconds each burns.
+    pub burn_time: f32,
+}
+
+/// `g_balance_fireball_primary_*`.
+#[derive(Debug, Clone, Copy)]
+pub struct FireMines {
+    pub speed: f32,
+    pub speed_up: f32,
+    pub lifetime: f32,
+    pub refire: f32,
+    pub animtime: f32,
+    pub ammo: f32,
+    /// The fire set by touching a player: damage over seconds
+    /// (`_damage`, `_damagetime`).
+    pub damage: f32,
+    pub damage_time: f32,
+    pub laser: FireLaser,
+}
+
+/// `g_balance_fireball_secondary_*`.
+#[derive(Debug, Clone, Copy)]
+pub struct Fireball {
+    pub splash: Splash,
+    pub speed: f32,
+    pub lifetime: f32,
+    pub health: f32,
+    pub force_scale: f32,
+    /// The hit on everyone in sight when it explodes on contact.
+    pub bfg_damage: f32,
+    pub bfg_force: f32,
+    pub bfg_radius: f32,
+    pub refire: f32,
+    /// Each of the 4 charging frames, and the last one.
+    pub animtime: f32,
+    pub ammo: f32,
+    pub laser: FireLaser,
+}
+
+/// Fire to set on a player ([`crate::fire::Fire::add`]): `damage` over
+/// `seconds`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Burn {
+    pub target: Target,
+    pub damage: f32,
+    pub seconds: f32,
+}
+
+/// A particle effect to start (`pointparticles`) with a velocity.
+#[derive(Debug, Clone, Copy)]
+pub struct PointEffect {
+    pub name: &'static str,
+    pub at: Vec3,
+    pub velocity: Vec3,
 }
 
 /// A weapon's magazine (`weapon_clip_*`).
@@ -630,6 +719,32 @@ impl Default for Params {
                 trail: "tr_rifle",
             },
             rifle: Magazine { capacity: 8.0, reload_time: 2.0 },
+            fireball_shot_tag: Vec3::ZERO,
+            fire_mines: FireMines {
+                speed: 1000.0,
+                speed_up: 100.0,
+                lifetime: 7.0,
+                refire: 0.5,
+                animtime: 0.3,
+                ammo: 8.0,
+                damage: 100.0,
+                damage_time: 5.0,
+                laser: FireLaser { radius: 128.0, damage: 80.0, edge_damage: 20.0, burn_time: 0.5 },
+            },
+            fireball: Fireball {
+                splash: Splash { damage: 250.0, edge_damage: 0.0, radius: 200.0, force: 700.0 },
+                speed: 650.0,
+                lifetime: 15.0,
+                health: 50.0,
+                force_scale: 4.0,
+                bfg_damage: 200.0,
+                bfg_force: 0.0,
+                bfg_radius: 1500.0,
+                refire: 2.0,
+                animtime: 0.15,
+                ammo: 25.0,
+                laser: FireLaser { radius: 256.0, damage: 80.0, edge_damage: 20.0, burn_time: 0.5 },
+            },
             hlac_shot_tag: Vec3::ZERO,
             hlac_primary: Hlac {
                 splash: Splash { damage: 23.0, edge_damage: 10.0, radius: 70.0, force: 100.0 },
@@ -701,6 +816,8 @@ pub struct Body {
     pub corpse: bool,
     /// Wearing armour: bullets stop in it rather than going through.
     pub armored: bool,
+    /// On fire: the fireball's lasers prefer those who are not.
+    pub burning: bool,
 }
 
 /// Damage and push for a target.
@@ -744,6 +861,12 @@ pub enum ImpactKind {
     HagarMine,
     /// An HLAC bolt (`PROJECTILE_HLAC`, `EFFECT_IMPACT_LASER`).
     Hlac,
+    /// A fire mine (`PROJECTILE_FIREMINE`): a `firemine` trail, no model.
+    /// It never explodes: it vanishes.
+    FireMine,
+    /// A fireball (`PROJECTILE_FIREBALL`, `EFFECT_IMPACT_FIREBALL`): a
+    /// `fireball` trail, no model.
+    Fireball,
 }
 
 impl ImpactKind {
@@ -763,6 +886,8 @@ impl ImpactKind {
             ImpactKind::CrylinkBig => ("crylink_impactbig", 2.0, false),
             ImpactKind::Nex => ("nex_impact", 6.0, false),
             ImpactKind::Hagar | ImpactKind::HagarMine => ("hagar_explode", 6.0, false),
+            // Mines never explode; given the fireball's for completeness.
+            ImpactKind::Fireball | ImpactKind::FireMine => ("fireball_explode", 16.0, false),
         }
     }
 
@@ -781,6 +906,8 @@ impl ImpactKind {
             ImpactKind::Plasma | ImpactKind::PlasmaBall | ImpactKind::PlasmaCombo => Some("TR_NEXUIZPLASMA"),
             ImpactKind::Crylink | ImpactKind::CrylinkBig => Some("TR_CRYLINKPLASMA"),
             ImpactKind::Hagar | ImpactKind::HagarMine => Some("TR_GRENADE"),
+            ImpactKind::FireMine => Some("firemine"),
+            ImpactKind::Fireball => Some("fireball"),
             ImpactKind::Laser | ImpactKind::Pellet | ImpactKind::Bullet | ImpactKind::Nex | ImpactKind::Hlac => None,
         }
     }
@@ -809,7 +936,7 @@ pub struct Aim {
 
 /// Weapons this module can fire.
 fn fires(name: &str) -> bool {
-    matches!(name, "laser" | "shotgun" | "uzi" | "campingrifle" | "grenadelauncher" | "electro" | "crylink" | "hlac" | "nex" | "hagar" | "rocketlauncher")
+    matches!(name, "laser" | "shotgun" | "uzi" | "campingrifle" | "grenadelauncher" | "electro" | "crylink" | "hlac" | "nex" | "hagar" | "rocketlauncher" | "fireball")
 }
 
 /// Weapon slot keys (`i` in `WEAPON_REGISTER`): `1` laser, `2` shotgun,
@@ -872,6 +999,12 @@ struct Projectile {
     /// have stuck.
     stick: bool,
     stuck: bool,
+    /// Fire mines and fireballs: the fire set around every 0.1 s, and
+    /// when next; fire mines: thinks in a row far from the shooter
+    /// (`cnt`).
+    laser: Option<FireLaser>,
+    next_think: f32,
+    far_count: u32,
     /// The direction it last moved in and when it was fired, for drawing.
     heading: Vec3,
     born: f32,
@@ -904,6 +1037,9 @@ impl Projectile {
             straighten: None,
             stick: false,
             stuck: false,
+            laser: None,
+            next_think: 0.0,
+            far_count: 0,
             heading: velocity,
             born: 0.0,
         }
@@ -972,6 +1108,15 @@ pub struct Arsenal {
     rifle_check_at: Option<f32>,
     /// The reload key was pressed (`WEAPON_REQUEST_RELOAD`).
     reload_requested: bool,
+    /// The fireball's next charging frame and when (`_frame1` to
+    /// `_frame4`, which fires).
+    fireball_charge: Option<(u32, f32)>,
+    /// Fire mines thrown since the fireball was taken (`bulletcounter`),
+    /// for the point they leave from.
+    fire_mine_count: u32,
+    /// Fire to set, and effects to start, not yet taken.
+    burns: Vec<Burn>,
+    effects: Vec<PointEffect>,
     /// When a held uzi primary next fires or stops
     /// (`weapon_uzi_fire1_02`).
     uzi_stream: Option<f32>,
@@ -998,6 +1143,7 @@ fn ammo_per_shot(name: &str, p: &Params, secondary: bool) -> Option<(usize, f32)
         "electro" => Some((Ammo::Cells as usize, if secondary { p.electro_balls.ammo } else { p.electro_beam.ammo })),
         "crylink" => Some((Ammo::Cells as usize, if secondary { p.crylink_secondary.ammo } else { p.crylink_primary.ammo })),
         "nex" => Some((Ammo::Cells as usize, p.nex.ammo)),
+        "fireball" => Some((Ammo::Rockets as usize, if secondary { p.fireball.ammo } else { p.fire_mines.ammo })),
         "hlac" => Some((Ammo::Cells as usize, if secondary { p.hlac_secondary.ammo } else { p.hlac_primary.ammo })),
         "hagar" => Some((Ammo::Rockets as usize, if secondary { p.hagar_secondary.ammo } else { p.hagar_primary.ammo })),
         "shotgun" => Some((Ammo::Shells as usize, p.shotgun_primary.ammo)),
@@ -1032,6 +1178,10 @@ impl Arsenal {
             rifle_reload_until: None,
             rifle_check_at: None,
             reload_requested: false,
+            fireball_charge: None,
+            fire_mine_count: 0,
+            burns: Vec::new(),
+            effects: Vec::new(),
             time: 0.0,
             last_think: 0.0,
             projectiles: Vec::new(),
@@ -1141,6 +1291,7 @@ impl Arsenal {
         gravity: f32,
         world: &WorldTrace,
         bodies: &[Body],
+        liquid: &dyn Fn(Vec3) -> bool,
     ) -> Vec<Hit> {
         self.last_think = self.time;
         self.time += dt;
@@ -1149,6 +1300,10 @@ impl Arsenal {
             if self.time >= at {
                 self.previous = std::mem::replace(&mut self.current, name);
                 self.switching = None;
+                // `weapon_setup`: `bulletcounter = 0`.
+                if self.current == "fireball" {
+                    self.fire_mine_count = 0;
+                }
                 // `weapon_setup`: `weapon_clip_setup`.
                 if self.current == "campingrifle" {
                     self.rifle_check_max(ammo, p);
@@ -1173,8 +1328,9 @@ impl Arsenal {
             self.uzi_stream = None;
             self.hagar_burst = None;
             self.hlac_stream = None;
+            self.fireball_charge = None;
         }
-        self.move_projectiles(dt, aim, p, gravity, world, bodies, &mut hits);
+        self.move_projectiles(dt, aim, p, gravity, world, bodies, liquid, &mut hits);
         hits
     }
 
@@ -1204,6 +1360,31 @@ impl Arsenal {
             return;
         }
         let reload = std::mem::take(&mut self.reload_requested);
+        // The fireball charges for 4 frames of `animtime`, then leaves
+        // along the view of that moment (`weapon_fireball_attack2_frame0`
+        // to `_frame4`).
+        if let Some((frame, at)) = self.fireball_charge {
+            if self.time < at {
+                return;
+            }
+            let f = &p.fireball;
+            self.ready_at = at + f.animtime;
+            if frame < 4 {
+                self.fireball_charge = Some((frame + 1, at + f.animtime));
+                return;
+            }
+            self.fireball_charge = None;
+            let (origin, dir) = shot_setup(aim, p.fireball_shot_tag, p, world);
+            let velocity = newton_velocity(aim.velocity, dir * f.speed);
+            self.projectiles.push(Projectile {
+                health: f.health,
+                force_scale: f.force_scale,
+                laser: Some(f.laser),
+                next_think: self.time,
+                ..Projectile::new(ImpactKind::Fireball, origin, velocity, self.time + f.lifetime, f.splash)
+            });
+            return;
+        }
         // A held HLAC primary goes on every `refire`, each step scheduled
         // from the last (`weapon_hlack_fire1_02`).
         if let Some((at, counter)) = self.hlac_stream {
@@ -1301,7 +1482,7 @@ impl Arsenal {
         }
         // Out of ammunition: `weapon_prepareattack` switches to the best
         // weapon left, the laser.
-        let uses_ammo = primary || (secondary && matches!(self.current.as_str(), "shotgun" | "uzi" | "grenadelauncher" | "electro" | "crylink" | "hagar" | "hlac" | "campingrifle"));
+        let uses_ammo = primary || (secondary && matches!(self.current.as_str(), "shotgun" | "uzi" | "grenadelauncher" | "electro" | "crylink" | "hagar" | "hlac" | "campingrifle" | "fireball"));
         if let Some((kind, needed)) = ammo_per_shot(&self.current, p, !primary)
             && uses_ammo
             && ammo[kind] < needed
@@ -1470,6 +1651,33 @@ impl Arsenal {
                     self.hagar_burst = (m.burst > 0).then_some((m.burst, self.time + m.refire));
                 }
             }
+            "fireball" => {
+                let m = &p.fire_mines;
+                if primary && self.prepare_attack(m.refire) {
+                    ammo[ROCKETS] -= m.ammo;
+                    self.ready_at = self.time + m.animtime;
+                    let (origin, dir) = shot_setup(aim, p.fireball_shot_tag, p, world);
+                    let (right, up) = view_axes(aim.forward);
+                    let (along_up, along_right) = FIRE_MINE_OFFSETS[(self.fire_mine_count % 4) as usize];
+                    self.fire_mine_count += 1;
+                    let (_, origin, _) = world(origin, origin + up * along_up + right * along_right);
+                    let velocity = newton_velocity(aim.velocity, dir * m.speed + up * m.speed_up);
+                    let none = Splash { damage: 0.0, edge_damage: 0.0, radius: 0.0, force: 0.0 };
+                    self.projectiles.push(Projectile {
+                        gravity: true,
+                        bounce: true,
+                        laser: Some(m.laser),
+                        next_think: self.time,
+                        ..Projectile::new(ImpactKind::FireMine, origin, velocity, self.time + m.lifetime, none)
+                    });
+                }
+                let f = &p.fireball;
+                if secondary && self.prepare_attack(f.refire) {
+                    ammo[ROCKETS] -= f.ammo;
+                    self.fireball_charge = Some((1, self.time + f.animtime));
+                    self.ready_at = self.time + f.animtime;
+                }
+            }
             "campingrifle" => {
                 if reload && self.switching.is_none() {
                     self.rifle_reload(ammo, p);
@@ -1535,6 +1743,78 @@ impl Arsenal {
         self.switching.is_none() && self.time >= self.ready_at && self.attack_finished <= self.time
     }
 
+
+    /// Fire to set since the last call.
+    pub fn take_burns(&mut self) -> Vec<Burn> {
+        std::mem::take(&mut self.burns)
+    }
+
+    /// Effects to start since the last call.
+    pub fn take_effects(&mut self) -> Vec<PointEffect> {
+        std::mem::take(&mut self.effects)
+    }
+
+    /// `weapon_fireball_laser_play`: set fire to one player within the
+    /// laser's radius of `o` and in sight. Each is aimed at a random point
+    /// of `ENTITY_CENTER(e) + e.mins + random() * e.size`: the box's own
+    /// mins are added to its centre, so up to half a box below and beside
+    /// it. Those not burning are chosen first, then at random weighted by
+    /// `1 / (1 + distance)`. `spare_shooter`: the projectile still has its
+    /// owner, who is neither chosen nor in the way.
+    fn fire_laser(&mut self, o: Vec3, l: &FireLaser, spare_shooter: bool, world: &WorldTrace, bodies: &[Body]) {
+        let seen: Vec<Body> = bodies.iter().copied().filter(|b| !(spare_shooter && b.target == Target::Player)).collect();
+        // `random_selection_*`.
+        let (mut chosen, mut best_priority, mut total_weight) = (None, -1, 0.0);
+        for b in &seen {
+            if box_distance(o, b.mins, b.maxs) >= l.radius {
+                continue;
+            }
+            let r = Vec3::new(self.random(), self.random(), self.random());
+            let point = (b.mins + b.maxs) * 0.5 + crate::player::STAND_MINS + r * (b.maxs - b.mins);
+            let d = (o - point).length();
+            if d >= l.radius || !in_sight(o, point, b.target, world, &seen) {
+                continue;
+            }
+            let (weight, priority) = (1.0 / (1.0 + d), if b.burning { 0 } else { 1 });
+            if priority > best_priority {
+                (best_priority, total_weight, chosen) = (priority, weight, Some((b.target, point)));
+            } else if priority == best_priority {
+                total_weight += weight;
+                if self.random() * total_weight <= weight {
+                    chosen = Some((b.target, point));
+                }
+            }
+        }
+        if let Some((target, point)) = chosen {
+            let d = (o - point).length();
+            let rate = l.damage + (l.edge_damage - l.damage) * (d / l.radius);
+            self.burns.push(Burn { target, damage: rate * l.burn_time, seconds: l.burn_time });
+            self.effects.push(PointEffect { name: "fireball_laser", at: o, velocity: point - o });
+        }
+    }
+
+    /// `weapon_fireball_explode` on contact: everyone but the shooter in
+    /// sight within `bfgradius` of `o` takes `bfgdamage * (1 - sqrt(d /
+    /// bfgradius))`, `d` the distance to their box's centre.
+    fn fireball_bfg(&mut self, o: Vec3, f: &Fireball, world: &WorldTrace, bodies: &[Body], hits: &mut Vec<Hit>) {
+        let seen: Vec<Body> = bodies.iter().copied().filter(|b| b.target != Target::Player).collect();
+        for b in &seen {
+            if box_distance(o, b.mins, b.maxs) >= f.bfg_radius {
+                continue;
+            }
+            let center = (b.mins + b.maxs) * 0.5;
+            if !in_sight(o, center, b.target, world, &seen) {
+                continue;
+            }
+            let points = 1.0 - ((o - center).length() / f.bfg_radius).sqrt();
+            if points <= 0.0 {
+                continue;
+            }
+            let dir = (center - o).normalize_or_zero();
+            hits.push(Hit { target: b.target, damage: f.bfg_damage * points, force: dir * f.bfg_force });
+            self.effects.push(PointEffect { name: "fireball_bfgdamage", at: center, velocity: -dir });
+        }
+    }
 
     /// Ask for a reload (`WEAPON_REQUEST_RELOAD`), done at the next step
     /// if the weapon in hand has a magazine.
@@ -1730,6 +2010,7 @@ impl Arsenal {
         gravity: f32,
         world: &WorldTrace,
         bodies: &[Body],
+        liquid: &dyn Fn(Vec3) -> bool,
         hits: &mut Vec<Hit>,
     ) {
         let time = self.time;
@@ -1740,19 +2021,51 @@ impl Arsenal {
         let last_flying = self.projectiles.iter().any(|q| q.last);
         // The shooter is the projectiles' owner: never touched.
         let others: Vec<Body> = bodies.iter().copied().filter(|b| b.target != Target::Player).collect();
+        // Fire mines (`SOLID_CORPSE`) pass through corpses.
+        let living: Vec<Body> = bodies.iter().copied().filter(|b| !b.corpse).collect();
+        let living_others: Vec<Body> = others.iter().copied().filter(|b| !b.corpse).collect();
+        let shooter_center = bodies.iter().find(|b| b.target == Target::Player).map(|b| (b.mins + b.maxs) * 0.5);
         let mut i = 0;
         while i < self.projectiles.len() {
             let pr = &mut self.projectiles[i];
             let mut explode_at = None;
             if time >= pr.die_at {
-                // Laser and crylink shots vanish (`stdproc_remove`);
-                // the others explode.
-                if matches!(pr.kind, ImpactKind::Laser | ImpactKind::Hlac | ImpactKind::Crylink | ImpactKind::CrylinkBig) {
+                // Laser, crylink shots and fire mines vanish
+                // (`stdproc_remove`); the others explode.
+                if matches!(pr.kind, ImpactKind::Laser | ImpactKind::Hlac | ImpactKind::Crylink | ImpactKind::CrylinkBig | ImpactKind::FireMine) {
                     self.projectiles.swap_remove(i);
                     continue;
                 }
                 explode_at = Some((pr.origin, None));
             }
+            // `weapon_fireball_mine_think` and `weapon_fireball_think`.
+            if let Some(laser) = pr.laser
+                && explode_at.is_none()
+                && time >= pr.next_think
+            {
+                pr.next_think = time + FIRE_THINK;
+                if pr.kind == ImpactKind::FireMine {
+                    // `waterlevel`, at a point's feet.
+                    if liquid(pr.origin + Vec3::Z) {
+                        self.projectiles.swap_remove(i);
+                        continue;
+                    }
+                    // Hot once far from its shooter for 3 thinks in a row.
+                    if !pr.hits_owner && let Some(center) = shooter_center {
+                        if (pr.origin - center).length() > laser.radius {
+                            pr.far_count += 1;
+                            if pr.far_count == 3 {
+                                pr.hits_owner = true;
+                            }
+                        } else {
+                            pr.far_count = 0;
+                        }
+                    }
+                }
+                let (o, spare) = (pr.origin, !pr.hits_owner);
+                self.fire_laser(o, &laser, spare, world, bodies);
+            }
+            let pr = &mut self.projectiles[i];
             if pr.shot_down_at.is_some_and(|at| time > at) {
                 explode_at = Some((pr.origin, None));
             }
@@ -1796,17 +2109,26 @@ impl Arsenal {
                 }
             }
             let mut bounced = Vec::new();
+            // Exploding by touching something, not by time or damage.
+            let mut touched = false;
             if explode_at.is_none() && (pr.gravity || pr.reflect) {
                 let was_stuck = pr.stuck;
-                let (moved, hit, bounces) = toss(pr, dt, gravity, world, &others, bodies);
+                let mine = pr.kind == ImpactKind::FireMine;
+                let (some, all): (&[Body], &[Body]) = if mine { (&living_others, &living) } else { (&others, bodies) };
+                let (moved, hit, bounces) = toss(pr, dt, gravity, world, some, all);
                 if pr.stuck && !was_stuck {
                     pr.die_at = time + p.hagar_secondary.sticked_lifetime;
                 }
-                if let Some(trail) = pr.kind.trail()
-                    && moved.0 != moved.1
-                {
-                    self.trails.push(TrailStep { effect: trail, from: moved.0, to: moved.1, velocity: pr.velocity });
+                if let Some(trail) = pr.kind.trail() {
+                    if mine {
+                        // `projectile_draw`: a fire mine's trail ends a
+                        // unit above it, so it shows at rest too.
+                        self.trails.push(TrailStep { effect: trail, from: moved.0, to: moved.1 + Vec3::Z, velocity: pr.velocity });
+                    } else if moved.0 != moved.1 {
+                        self.trails.push(TrailStep { effect: trail, from: moved.0, to: moved.1, velocity: pr.velocity });
+                    }
                 }
+                touched = hit.is_some();
                 explode_at = hit;
                 bounced = bounces;
             } else if explode_at.is_none() {
@@ -1816,6 +2138,7 @@ impl Arsenal {
                 if direct.is_some() || fraction < 1.0 {
                     let at = direct.map_or(wall, |(t, _)| pr.origin + (wall - pr.origin) * t);
                     explode_at = Some((at, direct.map(|(_, b)| b.target)));
+                    touched = true;
                 } else {
                     if let Some(trail) = pr.kind.trail() {
                         self.trails.push(TrailStep { effect: trail, from: pr.origin, to: end, velocity: pr.velocity });
@@ -1836,6 +2159,16 @@ impl Arsenal {
                 }
             }
             let pr = &mut self.projectiles[i];
+            // `weapon_fireball_mine_touch`: a living player catches fire,
+            // and the mine is gone.
+            if pr.kind == ImpactKind::FireMine
+                && let Some((_, Some(target))) = explode_at
+            {
+                let m = &p.fire_mines;
+                self.burns.push(Burn { target, damage: m.damage, seconds: m.damage_time });
+                self.projectiles.swap_remove(i);
+                continue;
+            }
             if let Some((at, direct)) = explode_at {
                 let (splash, kind) = (pr.splash, pr.kind);
                 // `damage_radius`: the blast faces along the velocity, or
@@ -1847,6 +2180,10 @@ impl Arsenal {
                     self.trails.push(TrailStep { effect: trail, from: pr.origin, to: at, velocity: pr.velocity });
                 }
                 self.projectiles.swap_remove(i);
+                // `weapon_fireball_explode` hits everyone in sight first.
+                if kind == ImpactKind::Fireball && touched {
+                    self.fireball_bfg(at, &p.fireball, world, bodies, hits);
+                }
                 self.impacts.push(Impact { at, backoff, kind });
                 hits.extend(radius_damage(at, &splash, bodies, direct));
                 blast_projectiles(&mut self.projectiles, at, &splash, kind, time, p);
@@ -1862,7 +2199,7 @@ impl Arsenal {
 fn blast_projectiles(projectiles: &mut [Projectile], at: Vec3, splash: &Splash, kind: ImpactKind, time: f32, p: &Params) {
     for other in projectiles.iter_mut().filter(|o| o.health > 0.0 && o.shot_down_at.is_none()) {
         let size = if other.kind == ImpactKind::Rocket { ROCKET_SIZE } else { Vec3::ZERO };
-        let body = Body { target: Target::Player, mins: other.origin - size, maxs: other.origin + size, center: other.origin, corpse: false, armored: false };
+        let body = Body { target: Target::Player, mins: other.origin - size, maxs: other.origin + size, center: other.origin, corpse: false, armored: false, burning: false };
         for hit in radius_damage(at, splash, &[body], None) {
             other.velocity += hit.force * other.force_scale;
             if hit.force != Vec3::ZERO && other.force_scale != 0.0 {
@@ -2016,9 +2353,7 @@ fn steer_to(this: Vec3, goal: Vec3, max_degrees: f32) -> Vec3 {
 /// crosshair is on. Without a tag it leaves from the eyes along the view.
 /// Returns the origin and the unit direction.
 fn shot_setup(aim: Aim, tag: Vec3, p: &Params, world: &WorldTrace) -> (Vec3, Vec3) {
-    // `makevectors` of the view angles, without roll.
-    let right = aim.forward.cross(Vec3::Z).try_normalize().unwrap_or(Vec3::NEG_Y);
-    let up = right.cross(aim.forward);
+    let (right, up) = view_axes(aim.forward);
     let tag = if tag.x > 0.0 { tag } else { Vec3::ZERO };
     // The tag's Y points left, `v_right` right.
     let wanted = aim.eye + aim.forward * p.shoot_forward + right * -tag.y + up * tag.z;
@@ -2047,6 +2382,29 @@ pub fn newton_velocity(shooter: Vec3, projectile: Vec3) -> Vec3 {
 fn hlac_spread(h: &Hlac, counter: u32, crouching: bool) -> f32 {
     let spread = (h.spread + h.spread_add * counter as f32).min(h.spread_max);
     if crouching { spread * h.crouch_spread } else { spread }
+}
+
+/// Where fire mines leave from in turn, along the view's up and right
+/// axes from the shot origin (`f_diff` in `weapon_fireball_attack1`).
+const FIRE_MINE_OFFSETS: [(f32, f32); 4] = [(-1.25, -3.75), (1.25, -3.75), (-1.25, 3.75), (1.25, 3.75)];
+/// Seconds between a fire mine's or fireball's thinks.
+const FIRE_THINK: f32 = 0.1;
+
+/// The view's right and up axes (`makevectors`, without roll).
+fn view_axes(forward: Vec3) -> (Vec3, Vec3) {
+    let right = forward.cross(Vec3::Z).try_normalize().unwrap_or(Vec3::NEG_Y);
+    (right, right.cross(forward))
+}
+
+/// `trace_line(o, to)` stops nowhere, or first at `target`: nothing else
+/// of `bodies` or the world is in the way (`trace_fraction < 1 &&
+/// trace_ent != e`).
+fn in_sight(o: Vec3, to: Vec3, target: Target, world: &WorldTrace, bodies: &[Body]) -> bool {
+    let (fraction, end, _) = world(o, to);
+    match first_body(o, end, bodies) {
+        Some((_, first)) => first.target == target,
+        None => fraction >= 1.0,
+    }
 }
 
 /// `bullet_leave_solid`: how a bullet at `at` with `velocity` comes out
@@ -2207,6 +2565,7 @@ mod tests {
             center: origin + Vec3::new(0.0, 0.0, 10.5),
             corpse: false,
             armored: false,
+            burning: false,
         }
     }
 
@@ -2237,7 +2596,7 @@ mod tests {
         let mut hits = Vec::new();
         let dt = 1.0 / 125.0;
         for _ in 0..(seconds / dt).round() as usize {
-            hits.extend(a.think(dt, primary, secondary, Some(aim), ammo, &p, 800.0, world, bodies));
+            hits.extend(a.think(dt, primary, secondary, Some(aim), ammo, &p, 800.0, world, bodies, &|_| false));
         }
         hits
     }
@@ -2487,7 +2846,7 @@ mod tests {
                     let mut hits = Vec::new();
                     for i in 0..400 {
                         // One click, then 3.2 s.
-                        hits.extend(a.think(0.008, primary && i == 0, !primary && i == 0, Some(aim), &mut ammo, &params, 800.0, &world, &[]));
+                        hits.extend(a.think(0.008, primary && i == 0, !primary && i == 0, Some(aim), &mut ammo, &params, 800.0, &world, &[], &|_| false));
                     }
                     // Within 3.2 s, the left click explodes on the first
                     // wall or floor and the right click after 2.5 s.
@@ -3151,6 +3510,140 @@ mod tests {
     }
 
     #[test]
+    fn fire_mines_bounce_from_four_points_and_vanish_after_seven_seconds() {
+        let p = Params::default();
+        let mut a = Arsenal::new("fireball", &p);
+        let mut ammo = rockets(100.0);
+        // Every 0.5 s, 8 rockets each.
+        run_with(&mut a, 1.9, true, false, &mut ammo, aim_x(), &floor, &[]);
+        assert_eq!(ammo[ROCKETS], 68.0);
+        let starts: Vec<Vec3> = a.projectiles().map(|f| f.start).collect();
+        assert_eq!(starts.len(), 4);
+        // Below and left, above and left, below and right, above and
+        // right of the shot origin (the view's right is -Y).
+        let shot = Vec3::new(p.shoot_forward, 0.0, 35.0);
+        let offsets: Vec<(f32, f32)> = starts.iter().map(|s| ((s.z - shot.z), -(s.y - shot.y))).collect();
+        assert_eq!(offsets, FIRE_MINE_OFFSETS.to_vec(), "{starts:?}");
+        // On the floor, they rest and keep their trail going.
+        let trails = a.take_trails();
+        assert!(trails.iter().all(|t| t.effect == "firemine"));
+        run_with(&mut a, 2.0, false, false, &mut ammo, aim_x(), &floor, &[]);
+        assert!(a.projectiles().all(|f| f.origin.z >= 0.0 && f.origin.z < 1.0), "{:?}", a.projectiles().collect::<Vec<_>>());
+        assert!(!a.take_trails().is_empty());
+        // Gone after 7 s, without exploding.
+        run_with(&mut a, 5.2, false, false, &mut ammo, aim_x(), &floor, &[]);
+        assert_eq!(a.projectiles().count(), 0);
+        assert!(a.take_impacts().is_empty());
+        // And at once in a liquid.
+        let mut a = Arsenal::new("fireball", &p);
+        let mut ammo = rockets(8.0);
+        a.think(0.008, true, false, Some(aim_x()), &mut ammo, &p, 800.0, &floor, &[], &|_| false);
+        assert_eq!(a.projectiles().count(), 1);
+        a.think(0.1, false, false, Some(aim_x()), &mut ammo, &p, 800.0, &floor, &[], &|at: Vec3| at.z < 100.0);
+        assert_eq!(a.projectiles().count(), 0);
+    }
+
+    #[test]
+    fn a_fire_mine_sets_fire_to_the_living_player_it_touches() {
+        let p = Params::default();
+        let target = body(Target::Figure(0), Vec3::new(120.0, 0.0, 20.0));
+        let mut a = Arsenal::new("fireball", &p);
+        run_with(&mut a, 0.3, true, false, &mut rockets(8.0), aim_x(), &open, &[target]);
+        assert_eq!(a.projectiles().count(), 0);
+        let burns = a.take_burns();
+        let touch = Burn { target: Target::Figure(0), damage: 100.0, seconds: 5.0 };
+        assert!(burns.contains(&touch), "{burns:?}");
+        // A corpse lets it through.
+        let mut a = Arsenal::new("fireball", &p);
+        run_with(&mut a, 0.3, true, false, &mut rockets(8.0), aim_x(), &open, &[Body { corpse: true, ..target }]);
+        assert_eq!(a.projectiles().count(), 1);
+        assert!(!a.take_burns().contains(&touch));
+    }
+
+    #[test]
+    fn fire_lasers_burn_one_player_in_sight_preferring_those_not_burning() {
+        let p = Params::default();
+        let laser = p.fire_mines.laser;
+        let o = Vec3::new(0.0, 0.0, 30.0);
+        let near = body(Target::Figure(0), Vec3::new(60.0, 0.0, 20.0));
+        let other = body(Target::Figure(1), Vec3::new(-60.0, 0.0, 20.0));
+        let mut a = Arsenal::new("fireball", &p);
+        for _ in 0..50 {
+            a.fire_laser(o, &laser, true, &open, &[Body { burning: true, ..near }, other]);
+        }
+        let burns = a.take_burns();
+        assert_eq!(burns.len(), 50);
+        assert!(burns.iter().all(|b| b.target == Target::Figure(1) && b.seconds == 0.5));
+        // 80 damage per second at the centre to 20 at the edge, for 0.5 s.
+        assert!(burns.iter().all(|b| b.damage > 10.0 && b.damage < 40.0), "{burns:?}");
+        let effects = a.take_effects();
+        assert!(effects.iter().all(|e| e.name == "fireball_laser" && e.at == o && e.velocity.x < 0.0));
+        // Both burning or both not: either may be chosen.
+        for _ in 0..200 {
+            a.fire_laser(o, &laser, true, &open, &[near, other]);
+        }
+        let chosen = a.take_burns();
+        assert!(chosen.iter().any(|b| b.target == Target::Figure(0)) && chosen.iter().any(|b| b.target == Target::Figure(1)));
+        // Not through a wall, and the shooter is spared while it owns it.
+        a.fire_laser(o, &laser, true, &wall_at(30.0), &[near]);
+        let me = body(Target::Player, Vec3::new(0.0, 0.0, 20.0));
+        a.fire_laser(o, &laser, true, &open, &[me]);
+        assert!(a.take_burns().is_empty());
+        a.fire_laser(o, &laser, false, &open, &[me]);
+        assert_eq!(a.take_burns()[0].target, Target::Player);
+    }
+
+    #[test]
+    fn a_fire_mine_turns_on_its_shooter_once_far_away() {
+        let p = Params::default();
+        let me = body(Target::Player, Vec3::new(0.0, 0.0, 11.0));
+        let mut a = Arsenal::new("fireball", &p);
+        // Thrown ahead onto the floor, about 350 units away.
+        run_with(&mut a, 1.0, true, false, &mut rockets(8.0), aim_x(), &floor, &[me]);
+        assert!(a.take_burns().is_empty());
+        let mine = a.projectiles().next().unwrap().origin;
+        assert!(mine.x > 128.0, "{mine}");
+        // Walking to it: now it burns you.
+        let close = body(Target::Player, Vec3::new(mine.x - 40.0, 0.0, 24.0));
+        run_with(&mut a, 0.3, false, false, &mut rockets(0.0), aim_x(), &floor, &[close]);
+        assert!(a.take_burns().iter().any(|b| b.target == Target::Player));
+    }
+
+    #[test]
+    fn the_fireball_charges_then_hits_everyone_in_sight() {
+        let p = Params::default();
+        let f = &p.fireball;
+        let mut a = Arsenal::new("fireball", &p);
+        let mut ammo = rockets(100.0);
+        run_with(&mut a, 0.59, false, true, &mut ammo, aim_x(), &wall_at(400.0), &[]);
+        assert_eq!(ammo[ROCKETS], 75.0);
+        assert_eq!(a.projectiles().count(), 0);
+        // Fired at 0.608 s, 0.6 s after the press.
+        run_with(&mut a, 0.03, false, false, &mut ammo, aim_x(), &wall_at(400.0), &[]);
+        let ball = a.projectiles().next().unwrap();
+        assert_eq!(ball.kind, ImpactKind::Fireball);
+        assert!((ball.velocity.length() - 650.0).abs() < 1.0);
+        // It explodes on the wall at x = 400. A player 600 units behind
+        // the shooter is in sight; one behind the wall, beyond the 200
+        // units of the explosion's splash, is not.
+        let seen = body(Target::Figure(0), Vec3::new(-200.0, 0.0, 11.0));
+        let hidden = body(Target::Figure(1), Vec3::new(700.0, 0.0, 11.0));
+        let hits = run_with(&mut a, 1.0, false, false, &mut ammo, aim_x(), &wall_at(400.0), &[seen, hidden]);
+        assert!(a.take_impacts().iter().any(|i| i.kind == ImpactKind::Fireball));
+        let center = (seen.mins + seen.maxs) * 0.5;
+        let d = (center - Vec3::new(400.0, 0.0, 35.0)).length();
+        let bfg = f.bfg_damage * (1.0 - (d / f.bfg_radius).sqrt());
+        assert!(hits.iter().any(|h| h.target == Target::Figure(0) && (h.damage - bfg).abs() < 2.0), "{bfg} {hits:?}");
+        assert!(hits.iter().all(|h| h.target != Target::Figure(1)), "{hits:?}");
+        assert!(a.take_effects().iter().any(|e| e.name == "fireball_bfgdamage"));
+        // After 15 s in the open, it explodes without hitting the others.
+        let mut a = Arsenal::new("fireball", &p);
+        let hits = run_with(&mut a, 16.0, false, true, &mut rockets(25.0), aim_x(), &open, &[body(Target::Figure(0), Vec3::new(0.0, 500.0, 11.0))]);
+        assert!(a.take_impacts().iter().any(|i| i.kind == ImpactKind::Fireball));
+        assert!(hits.is_empty(), "{hits:?}");
+    }
+
+    #[test]
     fn without_shells_the_shotgun_switches_to_the_laser() {
         let mut a = Arsenal::new("shotgun", &Params::default());
         let mut shells = 0.0;
@@ -3199,7 +3692,7 @@ mod tests {
         let mut a = Arsenal::new("laser", &p);
         let shells = 0.0;
         let mut ammo = [shells; 5];
-        a.think(0.008, true, false, Some(aim_x()), &mut ammo, &p, 800.0, &wall, &[]);
+        a.think(0.008, true, false, Some(aim_x()), &mut ammo, &p, 800.0, &wall, &[], &|_| false);
         let Flying { origin, velocity, start, .. } = a.projectiles().next().unwrap();
         // Fired 14 forward, 8.3 right (-Y looking along +X) and 12.7 down.
         assert!((start - Vec3::new(14.0, -8.3, 35.0 - 12.7)).length() < 1e-3, "{start:?}");

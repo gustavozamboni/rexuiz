@@ -41,6 +41,7 @@
 //! factor, L shows the lighting alone, V turns visibility culling off and on.
 
 mod decals;
+mod fire;
 mod health;
 mod movers;
 mod particles;
@@ -60,7 +61,7 @@ use glam::{Mat4, Vec3};
 use std::collections::HashMap;
 
 use rexuiz_assets::bsp::CONTENTS_SOLID;
-use rexuiz_assets::collision::{CONTENTS_BODY, CONTENTS_LIQUID, CONTENTS_PLAYERCLIP, CONTENTS_SLIME, CONTENTS_WATER};
+use rexuiz_assets::collision::{CONTENTS_BODY, CONTENTS_LAVA, CONTENTS_LIQUID, CONTENTS_PLAYERCLIP, CONTENTS_SLIME, CONTENTS_WATER};
 use rexuiz_assets::colormap::{team_colormap, Colormap, DEFAULT_COLORMAP, TEAM_BLUE, TEAM_PINK, TEAM_RED, TEAM_YELLOW};
 use rexuiz_assets::{attach, load_animated_model, load_model, AnimatedModel, Map, ModelPart, ShaderLibrary, Vfs};
 use winit::application::ApplicationHandler;
@@ -340,6 +341,9 @@ struct App {
     rng: u32,
     /// Health of each standing player, in `figures` order.
     figure_health: Vec<Health>,
+    /// What burns on you and on each standing player (`fire.qc`).
+    player_fire: fire::Fire,
+    figure_fire: Vec<fire::Fire>,
     items: pickups::Items,
     inventory: pickups::Inventory,
     /// Seconds left of the last ladder touch (`ladder_time - time`).
@@ -564,6 +568,8 @@ impl App {
                 f.body = Player::new(f.home);
                 f.origin = f.home;
                 self.figure_health[i] = Health::spawn(&self.health_params);
+                // `fire_endtime = -1` at spawn.
+                self.figure_fire[i].put_out();
                 f.scene = anim::IDLE;
                 f.started = clock;
                 f.posed = None;
@@ -594,6 +600,12 @@ impl App {
                     lights.extend(particles.glows(trail, f.origin, underwater(f.origin)));
                 }
             }
+            // `EF_FLAME`'s light on whoever burns.
+            if let Some(player) = &self.player {
+                for at in burning_origins(player, self.health.is_dead(), self.player_fire, &self.figures, &self.figure_fire) {
+                    lights.extend(particles.glows("EF_FLAME", at, underwater(at)));
+                }
+            }
         }
         lights.into_iter().map(|l| render::DynamicLight { origin: l.origin, radius: l.radius, color: l.color }).collect()
     }
@@ -617,6 +629,7 @@ impl App {
             self.camera.yaw = angle.to_radians();
             self.camera.pitch = 0.0;
             self.health = Health::spawn(&self.health_params);
+            self.player_fire.put_out();
             self.inventory = pickups::Inventory::start();
             self.arsenal = weapons::Arsenal::new(PLAYER_WEAPON, &self.weapon_params);
             self.ladder_time = 0.0;
@@ -688,6 +701,7 @@ impl App {
                             center: (mins + maxs) * 0.5,
                             corpse: self.figure_health[i].is_dead(),
                             armored: self.figure_health[i].armor > 0.0,
+                            burning: self.figure_fire[i].burning(),
                         }
                     })
                     .collect();
@@ -699,6 +713,7 @@ impl App {
                         center: player.eye(),
                         corpse: false,
                         armored: self.health.armor > 0.0,
+                        burning: self.player_fire.burning(),
                     });
                 }
                 let aim = (!dead).then(|| weapons::Aim {
@@ -707,7 +722,8 @@ impl App {
                     velocity: player.velocity,
                     crouching: player.crouched && player.on_ground,
                 });
-                let hits = self.arsenal.think(
+                let liquid = |p: Vec3| collision.point_contents(p.into()) & CONTENTS_LIQUID != 0;
+                let mut hits = self.arsenal.think(
                     step,
                     self.fire.0,
                     self.fire.1,
@@ -717,7 +733,22 @@ impl App {
                     self.physics.gravity,
                     &world,
                     &bodies,
+                    &liquid,
                 );
+                // Fire set by the fireball, on the living only
+                // (`fire_add_damage` refuses dead players).
+                for burn in self.arsenal.take_burns() {
+                    match burn.target {
+                        weapons::Target::Player if !dead => {
+                            self.player_fire.add(burn.damage, burn.seconds);
+                        }
+                        weapons::Target::Figure(i) if !self.figure_health[i].is_dead() => {
+                            self.figure_fire[i].add(burn.damage, burn.seconds);
+                        }
+                        _ => {}
+                    }
+                }
+                hits.extend(burn(step, player, &mut self.player_fire, &self.figures, &mut self.figure_fire, &bodies));
                 // Impact effects back off from the wall's normal; marks
                 // only go on the static world.
                 let surface = |s: Vec3, e: Vec3| {
@@ -730,6 +761,17 @@ impl App {
                 };
                 // Effects under water or slime use their `underwater` blocks.
                 let underwater = |p: Vec3| collision.point_contents(p.into()) & (CONTENTS_WATER | CONTENTS_SLIME) != 0;
+                for e in self.arsenal.take_effects() {
+                    if let Some((particles, _)) = &mut self.particles {
+                        particles.effect(e.name, e.at, e.velocity, underwater(e.at));
+                    }
+                }
+                // `EF_FLAME` on whoever burns: its count is per second.
+                if let Some((particles, _)) = &mut self.particles {
+                    for at in burning_origins(player, dead, self.player_fire, &self.figures, &self.figure_fire) {
+                        particles.effect_count("EF_FLAME", at, underwater(at), step.min(0.1));
+                    }
+                }
                 for impact in self.arsenal.take_impacts() {
                     let backoff = if impact.kind.uses_wall_normal() {
                         decals::backoff(impact.at, impact.backoff, &surface)
@@ -1076,6 +1118,67 @@ impl ApplicationHandler for App {
             window.request_redraw();
         }
     }
+}
+
+/// `fire_apply_damage` for a step: water and slime put fires out,
+/// burning players pass fire to the living players they overlap, and each
+/// fire does its damage, returned as hits without force.
+fn burn(
+    dt: f32,
+    player: &Player,
+    player_fire: &mut fire::Fire,
+    figures: &[Figure],
+    figure_fire: &mut [fire::Fire],
+    bodies: &[weapons::Body],
+) -> Vec<weapons::Hit> {
+    let doused = |p: &Player| p.water_level != player::WATER_NONE && p.water_type & CONTENTS_LAVA == 0;
+    if doused(player) {
+        player_fire.put_out();
+    }
+    for (f, fire) in figures.iter().zip(figure_fire.iter_mut()) {
+        if doused(&f.body) {
+            fire.put_out();
+        }
+    }
+    // `g_balance_firetransfer_*`, to living players only.
+    for from in bodies {
+        let source = match from.target {
+            weapons::Target::Player => *player_fire,
+            weapons::Target::Figure(i) => figure_fire[i],
+        };
+        if !source.burning() {
+            continue;
+        }
+        let (damage, seconds) = source.transfer();
+        for to in bodies.iter().filter(|b| b.target != from.target && !b.corpse) {
+            if from.mins.cmple(to.maxs).all() && to.mins.cmple(from.maxs).all() {
+                match to.target {
+                    weapons::Target::Player => player_fire.add(damage, seconds),
+                    weapons::Target::Figure(i) => figure_fire[i].add(damage, seconds),
+                };
+            }
+        }
+    }
+    let mut hits = Vec::new();
+    let fires = std::iter::once((weapons::Target::Player, player_fire))
+        .chain(figure_fire.iter_mut().enumerate().map(|(i, f)| (weapons::Target::Figure(i), f)));
+    for (target, fire) in fires {
+        let damage = fire.tick(dt);
+        if damage > 0.0 {
+            hits.push(weapons::Hit { target, damage, force: Vec3::ZERO });
+        }
+    }
+    hits
+}
+
+/// Where `EF_FLAME` shows: the origin of each burning player, you
+/// included while alive.
+fn burning_origins(player: &Player, dead: bool, fire: fire::Fire, figures: &[Figure], figure_fire: &[fire::Fire]) -> Vec<Vec3> {
+    let mut at: Vec<Vec3> = figures.iter().zip(figure_fire).filter(|(f, fire)| !f.hidden && fire.burning()).map(|(f, _)| f.origin).collect();
+    if !dead && fire.burning() {
+        at.push(player.origin);
+    }
+    at
 }
 
 fn main() -> Result<()> {
@@ -1485,6 +1588,7 @@ fn main() -> Result<()> {
         nex_shot_tag: shot_tag(&vfs, "nex"),
         hagar_shot_tag: shot_tag(&vfs, "hagar"),
         hlac_shot_tag: shot_tag(&vfs, "hlac"),
+        fireball_shot_tag: shot_tag(&vfs, "fireball"),
         rifle_shot_tag: shot_tag(&vfs, "campingrifle"),
         ..weapons::Params::default()
     };
@@ -1517,6 +1621,8 @@ fn main() -> Result<()> {
         fire: (false, false),
         rng: 0x1234_5679,
         figure_health: vec![Health::spawn(&health::Params::default()); figure_count],
+        player_fire: fire::Fire::default(),
+        figure_fire: vec![fire::Fire::default(); figure_count],
         items,
         inventory: pickups::Inventory::start(),
         health_params: health::Params::default(),
@@ -1671,7 +1777,7 @@ mod tests {
         for dir in rexuiz_assets::default_game_dirs() {
             vfs.mount_game_dir(&dir).unwrap();
         }
-        for weapon in ["laser", "shotgun", "uzi", "campingrifle", "grenadelauncher", "electro", "crylink", "hlac", "nex", "hagar", "rocketlauncher"] {
+        for weapon in ["laser", "shotgun", "uzi", "campingrifle", "grenadelauncher", "electro", "crylink", "hlac", "nex", "hagar", "rocketlauncher", "fireball"] {
             let tag = shot_tag(&vfs, weapon);
             // Forward of the eyes, as `weapon_setup_shotdir` needs.
             assert!(tag.x > 0.0, "{weapon}: {tag}");

@@ -106,8 +106,9 @@ click to fire, right click for the secondary fire (burst of 3 with the
 shotgun, back to the previous weapon with the laser), keys 1 to 9 (top row)
 and the mouse wheel to switch weapons. Only the laser, the shotgun, the
 uzi, the rifle, the grenade launcher, the electro, the crylink, the HLAC,
-the nex, the hagar and the rocket launcher fire. As in `weapon_setup_shotdir`, the shot leaves 14 units
-in front of the eyes, shifted right and down by the `shot` tag of
+the nex, the hagar, the rocket launcher and the fireball fire. As in
+`weapon_setup_shotdir`, the shot leaves 14 units in front of the eyes,
+shifted right and down by the `shot` tag of
 `models/weapons/h_<weapon>.dpm`, and aims at the point under the crosshair.
 Laser projectiles are drawn with `models/laser.mdl` (an MD3 despite its
 extension), turned along their flight; its `deformVertexes autosprite` core
@@ -159,6 +160,25 @@ the way out, with an impact where they enter and leave a wall. Not
 ported: zooming, which shoots from the eye, and the casings.
 Shotgun, uzi and rifle bullets draw their trails (`tr_bullet`,
 `tr_rifle`) over their first 8192 units.
+The fireball (key 9 like the rocket launcher, to pick up on the map;
+`weapon/fireball.qc`) uses rockets; its projectiles have no model, only
+their `firemine` or `fireball` trail. Left click (every 0.5 s, 8 rockets):
+a fire mine, thrown at 1000 units/s plus 100 upwards from one of four
+points around the gun in turn. It bounces like a grenade and vanishes
+after 7 s or in a liquid. A living player touching it catches fire (100
+damage over 5 s); you are safe from it until it has been more than 128
+units from you for 0.3 s. Right click (every 2 s, 25 rockets): a 0.6 s
+charge, then a fireball at 650 units/s. On contact it explodes (250
+damage over 200 units, `fireball_explode`) and hits everyone else in sight
+within 1500 units for up to 200 (`fireball_bfgdamage`); shot down or after
+15 s, only the explosion. Every 0.1 s, mines (128 units) and fireballs
+(256 units) set fire to one player in sight, preferring those not yet
+burning (`fireball_laser`). Burning (`fire.rs`, after `fire.qc`) does its
+damage every frame, shows `EF_FLAME` with its light, is put out by water or
+slime, and spreads to the living players a burning one touches. Fire on
+you counts as your own shot (`g_balance_selfdamagepercent`), even when
+caught from someone else. Not ported: the expanding sphere of the
+fireball's blast, the charge's flashes and the sounds.
 The electro (key 5, to pick up on the map; `weapon/electro.qc`) uses cells.
 Left click (refire 0.6 s, 3 cells): a beam at 2000 units/s, drawn with
 `models/elaser.mdl` (a Quake 1 model), that explodes on any contact: 65
