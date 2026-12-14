@@ -25,7 +25,10 @@ fireballs and fire mines loop their fly sound as they go (silenced by
 `misc/null.wav` when they end), and grenades and electro balls sound
 when they bounce. The zapper's beam loops `zapper_fly` from where it
 ends, and its lightning crackles (`misc/arc1`, `arc2`; the shield,
-off by default, is not ported). Reloading a magazine sounds, a rocket sounds when its
+off by default, is not ported). The chainsaw runs
+(`chainsaw_active_1`) while it cuts and falls quiet once ready (its idle
+noise is off by default, `g_balance_chainsaw_noise 0`). Reloading a
+magazine sounds, a rocket sounds when its
 guiding starts, and with the strength each shot adds
 `weapons/strength_fire.wav`. Port-O-Launch balls sound as they open a portal
 (`porto/create`), bounce off slick walls, or fail (`porto/unsupported`),

@@ -806,6 +806,9 @@ pub struct Airshot {
     pub needs_alive: bool,
 }
 
+/// The chainsaw running, played on each attack (`chainsaw_active_1`).
+const CHAINSAW_ACTIVE: &str = "weapons/chainsaw_active_1.wav";
+
 /// `CHAN_PROJECTILE`: the channel of a projectile's own sounds.
 pub const CHAN_PROJECTILE: i32 = 4;
 
@@ -1788,6 +1791,7 @@ pub const SOUNDS: &[&str] = &[
     "weapons/zapper_fly.wav",
     "misc/arc1.wav",
     "misc/arc2.wav",
+    CHAINSAW_ACTIVE,
 ];
 
 const PRIORITY: [&str; 21] = [
@@ -2071,6 +2075,8 @@ pub struct Arsenal {
     uzi_stream: Option<f32>,
     /// When a held chainsaw next saws (`weapon_chainsaw_attack`).
     chainsaw_stream: Option<f32>,
+    /// When a chainsaw swing's `weapon_chainsaw_ready` silences it.
+    chainsaw_quiet_at: Option<f32>,
     /// `chainsaw_last_hit`: no chainsaw primary hit before then.
     chainsaw_last_hit: f32,
     /// Melee swings going on: they last beyond a weapon switch.
@@ -2183,6 +2189,7 @@ impl Arsenal {
             burst: None,
             uzi_stream: None,
             chainsaw_stream: None,
+            chainsaw_quiet_at: None,
             chainsaw_last_hit: 0.0,
             swings: Vec::new(),
             axe_swing: None,
@@ -2406,7 +2413,16 @@ impl Arsenal {
         // sounds").
         if self.lowering_at.is_some_and(|at| self.time >= at) {
             self.lowering_at = None;
+            // `weapon_chainsaw(WEAPON_REQUEST_CLEAR)`: its noise stops.
+            if self.current == "chainsaw" {
+                self.chainsaw_quiet_at = None;
+                self.sound(NULL_SOUND, CHAN_WEAPON);
+            }
             self.sound("weapons/weapon_switch.wav", CHAN_WEAPON2);
+        }
+        if self.chainsaw_quiet_at.is_some_and(|at| self.time >= at) {
+            self.chainsaw_quiet_at = None;
+            self.sound(NULL_SOUND, CHAN_WEAPON);
         }
         if let Some((name, at)) = self.switching.clone() {
             if self.time >= at {
@@ -2692,6 +2708,8 @@ impl Arsenal {
             self.chainsaw_stream = None;
             if !primary || self.current != "chainsaw" || self.switching.is_some() {
                 self.ready_at = self.time;
+                // `weapon_chainsaw_ready` with `g_balance_chainsaw_noise 0`.
+                self.sound(NULL_SOUND, CHAN_WEAPON);
                 return;
             }
             self.saw(at, aim, p, world, bodies, hits);
@@ -2940,10 +2958,14 @@ impl Arsenal {
             "chainsaw" => {
                 if primary {
                     if self.prepare_attack(0.0) {
+                        self.sound(CHAINSAW_ACTIVE, CHAN_WEAPON);
                         let now = self.time;
                         self.saw(now, aim, p, world, bodies, hits);
                     }
                 } else if (secondary || reload) && self.prepare_attack(p.melee.refire) {
+                    self.sound(CHAINSAW_ACTIVE, CHAN_WEAPON);
+                    // `weapon_thinkf(.., animtime, weapon_chainsaw_ready)`.
+                    self.chainsaw_quiet_at = Some(self.time + p.melee.animtime);
                     // `weapon_melee_attack(1, secondary_damage, "")`; the
                     // reload key does the same (`WEAPON_REQUEST_RELOAD`).
                     let m = &p.melee;
@@ -3272,6 +3294,8 @@ impl Arsenal {
             self.chainsaw_last_hit = self.time + c.refire;
             hits.push(Hit { target, damage: c.damage, force: dir * c.force, weapon: None });
         }
+        // `weapon_setup_shot(self, 0, "", ..)`: no sound but the strength's.
+        self.fire_sound("");
         self.chainsaw_stream = Some(at + CHAINSAW_STEP);
         self.ready_at = at + CHAINSAW_STEP;
     }
@@ -6526,6 +6550,23 @@ mod tests {
         run_with(&mut a, 1.0, true, false, &mut ammo, aim_x(), &open, &[]);
         let names: Vec<&str> = a.take_sounds().iter().filter(|s| s.projectile.is_none()).map(|s| s.name).collect();
         assert_eq!(names, ["weapons/rocket_fire.wav", "weapons/strength_fire.wav", "weapons/rocket_mode.wav"]);
+    }
+
+    #[test]
+    fn the_chainsaw_runs_while_held_and_falls_quiet_when_ready() {
+        let p = Params::default();
+        let mut a = Arsenal::new("chainsaw", &p);
+        let mut ammo = rockets(0.0);
+        let names = |a: &mut Arsenal| a.take_sounds().iter().map(|s| (s.name, s.channel)).collect::<Vec<_>>();
+        run_with(&mut a, 0.5, true, false, &mut ammo, aim_x(), &open, &[]);
+        assert_eq!(names(&mut a), [(CHAINSAW_ACTIVE, CHAN_WEAPON)]);
+        run_with(&mut a, 0.1, false, false, &mut ammo, aim_x(), &open, &[]);
+        assert_eq!(names(&mut a), [(NULL_SOUND, CHAN_WEAPON)]);
+        // The swing: running, then quiet after `animtime`.
+        run_with(&mut a, 0.008, false, true, &mut ammo, aim_x(), &open, &[]);
+        assert_eq!(names(&mut a), [(CHAINSAW_ACTIVE, CHAN_WEAPON)]);
+        run_with(&mut a, p.melee.animtime + 0.01, false, false, &mut ammo, aim_x(), &open, &[]);
+        assert_eq!(names(&mut a), [(NULL_SOUND, CHAN_WEAPON)]);
     }
 
     #[test]
