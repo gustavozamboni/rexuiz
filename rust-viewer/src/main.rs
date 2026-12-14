@@ -1170,7 +1170,7 @@ impl App {
                 let underwater = |p: Vec3| collision.point_contents(p.into()) & (CONTENTS_WATER | CONTENTS_SLIME) != 0;
                 for e in self.arsenal.take_effects() {
                     if let Some((particles, _)) = &mut self.particles {
-                        particles.effect(e.name, e.at, e.velocity, underwater(e.at));
+                        particles.effect_count(e.name, e.at, e.velocity, underwater(e.at), e.count);
                     }
                 }
                 // Your weapon's sounds come from you, the view entity: full

@@ -1053,7 +1053,10 @@ lightcolor 6 3 1
         }
         // The Port-O-Launch: the balls' trail, the way out's sparkles and
         // the teleport.
-        for name in ["nex_beam", "tr_bullet", "tr_rifle", "fireball_laser", "fireball_bfgdamage", "EF_FLAME", "smoke_ring", "grapple_muzzleflash", "TR_WIZSPIKE", "EF_STARDUST", "teleport"] {
+        for name in ["nex_beam", "tr_bullet", "tr_rifle", "fireball_laser", "fireball_bfgdamage", "EF_FLAME", "smoke_ring", "grapple_muzzleflash", "TR_WIZSPIKE", "EF_STARDUST", "teleport"]
+            .into_iter()
+            .chain(crate::weapons::WEAPON_EFFECTS.iter().copied())
+        {
             assert!(info.has(name), "{name}");
         }
         let mut p = Particles::new(info, font_tiles(None));

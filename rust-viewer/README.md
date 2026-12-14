@@ -241,7 +241,7 @@ button fires every 0.1 s: a first bullet (35 damage, force 50, spread
 0.015), then sustained ones (20 damage, force 27, spread 0.05). The right
 button fires single first bullets every 0.2 s. After any shot, a new press
 waits 0.2 s. A bullet hitting a wall produces `machinegun_impact`. Not
-ported: muzzle flashes and casings, as for the shotgun.
+ported: casings, as for the shotgun.
 The rifle (key 3 like the uzi, to pick up on the map;
 `weapon/campingrifle.qc`) fires bullets on nails, 5 per shot, from a
 magazine of 8 shots shown in the window title. An emptied magazine
@@ -253,7 +253,10 @@ head shot adds 100 or 15. Rifle bullets go through up to 56 (left) or 18
 the way out, with an impact where they enter and leave a wall. Not
 ported: zooming, which shoots from the eye, and the casings.
 Shotgun, uzi and rifle bullets draw their trails (`tr_bullet`,
-`tr_rifle`) over their first 8192 units.
+`tr_rifle`) over their first 8192 units. Each shot shows its weapon's
+muzzle flash (`<weapon>_muzzleflash`, from the shot tag 48 units ahead,
+`weapon_shotorg_visual`), and a rocket shows `rocket_guide` when its
+steering starts.
 The fireball (key 9 like the rocket launcher, to pick up on the map;
 `weapon/fireball.qc`) uses rockets; its projectiles have no model, only
 their `firemine` or `fireball` trail. Left click (every 0.5 s, 8 rockets):
@@ -293,16 +296,16 @@ second of charge and as much again at a full second. Right click (every
 touches into 18 slower pellets, mirrored off walls, or in all directions
 after 10 s. Pellets fall, bounce at half speed (once, twice for the
 bomb's), are drawn like the super shotgun's and do 18 damage; the bomb's
-can hit you. Not ported: the charge indicator, the recoil, the shell
-casings, the muzzle flashes and the sounds.
+can hit you. Not ported: the charge indicator, the recoil and the shell
+casings.
 The pry axe (key 1, to pick up on the map with `--rm --dlc rexdlc`;
 `weapon/pryaxe.qc`) needs no ammunition. Either click strikes 0.3 s later
 (once a second): 120 damage to the first player or corpse within 60 units,
 or `hagar_bounce` sparks on a wall. Keep the right button held past the
 strike and the axe is thrown instead, spinning, at 2000 units/s: it hurts
 the first player it touches the same way, then flies back through walls to
-your hand; until it is back you cannot strike. Not ported: the sounds and
-the empty hands while it is away (the viewer draws no weapon in hand).
+your hand; until it is back you cannot strike. Not ported: the empty
+hands while it is away.
 The chainsaw (key 1 like the laser, to pick up on the map;
 `weapon/chainsaw.qc`, a DLC) needs no ammunition. The game only places it
 with `g_balance_melee 1` and removes it otherwise, the default; the viewer
@@ -310,7 +313,7 @@ keeps it. Held, the left click saws the first player or corpse within 150
 units every 0.05 s, for 100 damage at most every 0.5 s. The right click,
 or R, swings (every 1.2 s): from 0.2 s on, 6 hits 0.1 s apart along your
 aim, 60 damage each (`weapon_melee_attack`: 300 damage over a `count` of
-5, which hits once more than its count). Not ported: its sounds.
+5, which hits once more than its count).
 The tuba (key 1 too, to pick up on the map; `weapon/tuba.qc`) needs no
 ammunition. Each note (either click, every 0.25 s) hurts everyone else
 within 200 units of you, walls or not: 25 damage, less with distance, and
