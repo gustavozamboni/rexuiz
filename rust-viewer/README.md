@@ -530,7 +530,14 @@ a second, at most 4 a frame, after a 0.25 s pause following each master
 reply, asks again after 4 s and gives up after 3 tries. The list stops
 after 8 s, or once no server is left to hear from. `--query` adds a
 server, as `net_slist_extra` does, and `--no-masters` skips the masters.
-Joining a server and the menus come next.
+`rexuiz-viewer --connect HOST:PORT` joins a server (`netchan.rs`):
+`getchallenge` once a second, at most 12 times, then `connect` with the
+challenge, then the message channel, which acknowledges each reliable
+fragment, puts the fragments back together and drops late unreliable
+messages. It listens for 5 s and prints the size and first bytes of each
+message the server sends. Encryption (`d0_blind_id`) and the old NetQuake
+connect request are not ported. Reading the messages, answering the
+sign-on and the menus come next.
 
 `cargo test -p rexuiz-viewer -- --ignored` (needs the game data installed)
 makes a player walk and jump from each spawn point of `accident`, tries

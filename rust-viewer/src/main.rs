@@ -56,6 +56,7 @@ mod fire;
 mod health;
 mod hud;
 mod movers;
+mod netchan;
 mod overlay;
 mod particles;
 mod pickups;
@@ -1900,6 +1901,18 @@ fn main() -> Result<()> {
                 extra_servers.push(std::net::ToSocketAddrs::to_socket_addrs(&a)?.next().context("--query: no address")?);
             }
             "--no-masters" => list_servers_masters = false,
+            "--connect" => {
+                let a = args.next().context("--connect needs HOST:PORT")?;
+                let server = std::net::ToSocketAddrs::to_socket_addrs(&a)?.next().context("--connect: no address")?;
+                // Join and list what the server sends first.
+                let probe = netchan::probe(server, 5.0)?;
+                println!("handshake: {:?}", probe.handshake);
+                for m in &probe.messages {
+                    let head: Vec<String> = m.iter().take(24).map(|b| format!("{b:02x}")).collect();
+                    println!("{:6} bytes: {}", m.len(), head.join(" "));
+                }
+                return Ok(());
+            }
             "--data" => dirs.push(PathBuf::from(args.next().context("--data needs a directory")?)),
             "--dlc" => dlc_dir = Some(PathBuf::from(args.next().context("--dlc needs a directory")?)),
             "--rm" => rm = true,
