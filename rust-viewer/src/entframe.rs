@@ -90,6 +90,9 @@ pub struct NetEntity {
     /// parent.
     pub skeleton: Option<(i32, Vec<[i16; 7]>)>,
     pub trail_effect: u32,
+    /// `time`: the server time of the frame that last updated it (the
+    /// clock's `mtime[0]` then), seconds.
+    pub time: f64,
 }
 
 impl Default for NetEntity {
@@ -120,6 +123,7 @@ impl Default for NetEntity {
             frame_blend: [FrameBlend::default(); 4],
             skeleton: None,
             trail_effect: 0,
+            time: 0.0,
         }
     }
 }
@@ -138,15 +142,20 @@ pub struct Frame {
     /// are in the [`Entities`] the frame was read into. A removed entity
     /// is there in the default, inactive state.
     pub changed: Vec<u32>,
+    /// The state each changed entity had before (`state_previous`), in
+    /// the same order.
+    pub previous: Vec<NetEntity>,
 }
 
-/// `EntityFrame5_CL_ReadFrame`: read a frame into `entities`. Returns
+/// `EntityFrame5_CL_ReadFrame`: read a frame into `entities`, stamping
+/// each changed state with `time` (the last server time read). Returns
 /// `None` on a complex animation of an unknown type, a host error in the
 /// engine; a bad read ends the list as it does there.
-pub fn read_frame(r: &mut Reader, p: Protocol, entities: &mut Entities) -> Option<Frame> {
+pub fn read_frame(r: &mut Reader, p: Protocol, entities: &mut Entities, time: f64) -> Option<Frame> {
     let number = r.long();
     let move_sequence = (p == Protocol::Dp7).then(|| r.long() as u32);
     let mut changed = Vec::new();
+    let mut previous = Vec::new();
     loop {
         let n = r.ushort();
         if n == 0x8000 || r.bad {
@@ -154,14 +163,16 @@ pub fn read_frame(r: &mut Reader, p: Protocol, entities: &mut Entities) -> Optio
         }
         let e = n & 0x7fff;
         let s = entities.entry(e).or_default();
+        previous.push(s.clone());
         if n & 0x8000 != 0 {
             *s = NetEntity::default();
         } else {
             read_update(r, s)?;
         }
+        s.time = time;
         changed.push(e);
     }
-    Some(Frame { number, move_sequence, changed })
+    Some(Frame { number, move_sequence, changed, previous })
 }
 
 /// `MSG_ReadAngle8i`: a signed byte in 256ths of a turn.
@@ -336,14 +347,15 @@ mod tests {
         let mut entities = Entities::new();
         entities.insert(9, NetEntity { active: true, model: 2, ..NetEntity::default() });
         let mut r = Reader::new(&w.0);
-        let f = read_frame(&mut r, Protocol::Dp7, &mut entities).unwrap();
+        let f = read_frame(&mut r, Protocol::Dp7, &mut entities, 0.0).unwrap();
         assert!(r.done() && !r.bad);
         assert_eq!((f.number, f.move_sequence, f.changed), (42, Some(7), vec![3, 3, 9]));
+        assert!(!f.previous[0].active && f.previous[1].active && f.previous[2].model == 2);
         let e = &entities[&3];
         assert!(e.active);
         assert_eq!((e.origin, e.angles), ([1.5, 2.5, 3.5], [90.0, -90.0, 0.0]));
         assert_eq!((e.model, e.effects, e.alpha, e.scale, e.glow_color), (5, 0x1234, 128, 16, 254));
-        assert_eq!(entities[&9], NetEntity::default());
+        assert!(!entities[&9].active && entities[&9].model == 0);
     }
 
     #[test]
@@ -367,7 +379,7 @@ mod tests {
         let mut entities = Entities::new();
         let mut r = Reader::new(&w.0);
         // DP6 sends no move sequence.
-        let f = read_frame(&mut r, Protocol::Dp6, &mut entities).unwrap();
+        let f = read_frame(&mut r, Protocol::Dp6, &mut entities, 0.0).unwrap();
         assert!(r.done() && f.move_sequence.is_none());
         let e = &entities[&4];
         assert_eq!(e.frame_blend[0], FrameBlend { frame: 10, age: 0.5, lerp: 1.0 });
@@ -375,6 +387,6 @@ mod tests {
         assert_eq!(e.trail_effect, 33);
         // An unknown animation type stops the reading.
         let mut r = Reader::new(&[0, 0, 0, 0, 1, 0, 0x81, 0x80, 0x80, 0x02, 9]);
-        assert_eq!(read_frame(&mut r, Protocol::Dp6, &mut Entities::new()), None);
+        assert_eq!(read_frame(&mut r, Protocol::Dp6, &mut Entities::new(), 0.0), None);
     }
 }

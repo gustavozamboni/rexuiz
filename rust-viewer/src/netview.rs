@@ -3,8 +3,8 @@
 //! entities take copies of their model, placed as `CL_UpdateNetworkEntity`
 //! places them.
 //!
-//! Approximations for now, against DarkPlacesRM: no interpolation
-//! between entity frames (as `cl_nolerp 1`), skin 0, no player colours,
+//! Entities are drawn at their smoothed places ([`crate::lerp`]).
+//! Approximations for now, against DarkPlacesRM: skin 0, no player colours,
 //! no blended or skeletal animation from `E5_COMPLEXANIMATION` (the
 //! entity's `frame` picks the scene), no sprites and no model effects.
 
@@ -142,12 +142,13 @@ impl NetModels {
     /// the rest. An entity past its model's pool is not drawn.
     pub fn place(
         &mut self,
-        entities: &Entities,
+        state: &crate::client::ParseState,
         view_entity: u32,
         map: &Map,
         clock: f32,
         mut update: impl FnMut(usize, &[Vec<Vertex>]),
     ) -> Vec<Placement> {
+        let entities = &state.entities;
         let mut used = vec![0usize; self.models.len()];
         let mut out = Vec::new();
         let mut numbers: Vec<u32> = entities.iter().filter(|(n, e)| **n != view_entity && drawn(e)).map(|(n, _)| *n).collect();
@@ -174,15 +175,16 @@ impl NetModels {
                     &posed
                 }
             };
-            let placed = place_entity(map, parts, e);
-            let mut lo = Vec3::from(e.origin);
+            let (origin, angles) = state.placed(n).unwrap_or((e.origin, e.angles));
+            let placed = place_entity(map, parts, e, origin, angles);
+            let mut lo = Vec3::from(origin);
             let mut hi = lo;
             for v in placed.iter().flatten() {
                 lo = lo.min(Vec3::from(v.position));
                 hi = hi.max(Vec3::from(v.position));
             }
             update(copy, &placed);
-            out.push((copy, Some((Vec3::from(e.origin), lo, hi))));
+            out.push((copy, Some((Vec3::from(origin), lo, hi))));
         }
         for (index, model) in self.models.iter().enumerate() {
             if let Some(model) = model {
@@ -202,9 +204,8 @@ fn drawn(e: &NetEntity) -> bool {
 }
 
 /// An entity's model vertices in the world: scaled (`scale` in 16ths),
-/// turned by its angles, moved to its origin and lit there, with its
-/// alpha.
-fn place_entity(map: &Map, parts: &[Vec<Vertex>], e: &NetEntity) -> Vec<Vec<Vertex>> {
+/// turned by `angles`, moved to `origin` and lit there, with its alpha.
+fn place_entity(map: &Map, parts: &[Vec<Vertex>], e: &NetEntity, origin: [f32; 3], angles: [f32; 3]) -> Vec<Vec<Vertex>> {
     let scale = e.scale as f32 / 16.0;
     let scaled: Vec<Vec<Vertex>>;
     let parts = if e.scale == 16 {
@@ -216,7 +217,7 @@ fn place_entity(map: &Map, parts: &[Vec<Vertex>], e: &NetEntity) -> Vec<Vec<Vert
             .collect();
         &scaled
     };
-    let mut placed = map.place_vertices_axes(parts.iter().map(Vec::as_slice), e.origin, axes(e.angles), e.origin);
+    let mut placed = map.place_vertices_axes(parts.iter().map(Vec::as_slice), origin, axes(angles), origin);
     if e.alpha < 255 {
         for v in placed.iter_mut().flatten() {
             v.color[3] = e.alpha as u8;

@@ -583,9 +583,13 @@ or the fifth mouse button hooks, F uses, the middle button zooms, the
 digits pick weapons (`impulse 1` to `9`, 0 `impulse 14`), R reloads, the
 wheel cycles weapons (`impulse 10` and `12`) and the fourth mouse button
 takes the last one (`impulse 11`). `--connect` holds the forward key
-once joined and reports how far your entity went. Not yet: prediction
-of your own movement, interpolation
-between frames, skins and player colours, blended animation, sprites,
+once joined and reports how far your entity went. Movement is smoothed
+between the server's frames as DarkPlacesRM does by default (`lerp.rs`):
+the client clock stays between the last two server times
+(`cl_nettimesyncboundmode 6`), and each entity, your view and the brush
+models slide from their previous place to their new one over the time
+between their two updates (0.1 s at most), and jump when teleported.
+Not yet: prediction of your own movement, skins and player colours, blended animation, sprites,
 the client QuakeC's drawing (projectiles, HUD, scores), sounds and
 static entities.
 

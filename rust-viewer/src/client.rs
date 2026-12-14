@@ -493,6 +493,25 @@ pub struct ParseState {
     pub csqc: crate::csqc::EntityState,
     /// The engine's entities (`cl.entities`).
     pub entities: crate::entframe::Entities,
+    /// The client clock, kept in step with each `svc_time`, and each
+    /// entity's smoothing between its updates.
+    pub clock: crate::lerp::Clock,
+    pub lerps: std::collections::HashMap<u32, crate::lerp::Lerp>,
+    /// An entity frame came: the sign-on is over and the clock smooths
+    /// (`cls.signon == SIGNONS`).
+    pub signed_on: bool,
+}
+
+impl ParseState {
+    /// Where entity `number` is drawn now: its smoothed origin and angles
+    /// at the clock's time, or its state's when it has no smoothing.
+    pub fn placed(&self, number: u32) -> Option<([f32; 3], [f32; 3])> {
+        let e = self.entities.get(&number)?;
+        Some(match self.lerps.get(&number) {
+            Some(l) => l.at(self.clock.time),
+            None => (e.origin, e.angles),
+        })
+    }
 }
 
 pub fn parse(data: &[u8], mut protocol: Option<Protocol>, state: &mut ParseState) -> (Vec<Message>, Option<Stop>) {
@@ -508,7 +527,13 @@ pub fn parse(data: &[u8], mut protocol: Option<Protocol>, state: &mut ParseState
         }
         let m = match cmd {
             svc::NOP => Message::Nop,
-            svc::TIME => Message::Time(r.float()),
+            svc::TIME => {
+                let t = r.float();
+                // `CL_NetworkTimeReceived`, also before the frames read
+                // after it in the message.
+                state.clock.received(t as f64, state.signed_on);
+                Message::Time(t)
+            }
             svc::CLIENTDATA => Message::ClientData(client_data(&mut r, p)),
             svc::VERSION => Message::Version(r.long()),
             svc::DISCONNECT => Message::Disconnect,
@@ -603,8 +628,19 @@ pub fn parse(data: &[u8], mut protocol: Option<Protocol>, state: &mut ParseState
             },
             // DP1 to DP4 send other entity frame formats, not ported.
             svc::ENTITIES if matches!(p, Protocol::Dp5 | Protocol::Dp6 | Protocol::Dp7) => {
-                match crate::entframe::read_frame(&mut r, p, &mut state.entities) {
-                    Some(f) => Message::Entities(f),
+                // The first frame ends the sign-on before it is read.
+                state.signed_on = true;
+                match crate::entframe::read_frame(&mut r, p, &mut state.entities, state.clock.mtime[0]) {
+                    Some(f) => {
+                        // `CL_MoveLerpEntityStates` for the active ones.
+                        for (n, previous) in f.changed.iter().zip(&f.previous) {
+                            let current = &state.entities[n];
+                            if current.active {
+                                state.lerps.entry(*n).or_default().update(previous, current, state.clock.mtime[1]);
+                            }
+                        }
+                        Message::Entities(f)
+                    }
                     None => return (out, Some(Stop::BadRead)),
                 }
             }

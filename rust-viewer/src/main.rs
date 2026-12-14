@@ -55,6 +55,7 @@ mod beams;
 mod client;
 mod csqc;
 mod entframe;
+mod lerp;
 mod fire;
 mod health;
 mod hud;
@@ -1049,12 +1050,13 @@ impl App {
         }
     }
 
-    /// A frame of a game on a server: read what came, send the view
-    /// angles, put the view at your entity's eyes (`V_CalcRefdef`, without
-    /// interpolation or bobbing) and the brush models where the server has
-    /// them.
-    fn update_net(&mut self) {
+    /// A frame of `dt` seconds of a game on a server: move the client
+    /// clock on, read what came, send the input, put the view at your
+    /// entity's eyes (`V_CalcRefdef`, without bobbing) and the brush models
+    /// where the server has them, both smoothed between frames.
+    fn update_net(&mut self, dt: f32) {
         let Some(net) = &mut self.net else { return };
+        net.connection.joined.session.state.clock.advance(dt as f64);
         if let Err(e) = net.connection.poll() {
             eprintln!("connection: {e}");
         }
@@ -1068,17 +1070,18 @@ impl App {
         let k = &self.keys;
         net.connection.keys = client::MoveKeys { forward: k.forward, back: k.back, left: k.left, right: k.right, ..client::MoveKeys::default() };
         net.connection.buttons = net_buttons(k, self.fire, net.held);
-        if let Some(e) = s.state.entities.get(&s.view_entity) {
+        if let Some((origin, _)) = s.state.placed(s.view_entity) {
             let height = s.client_data.and_then(|d| d.view_height).unwrap_or(DEFAULT_VIEWHEIGHT);
-            self.camera.position = Vec3::from(e.origin) + Vec3::Z * height as f32;
+            self.camera.position = Vec3::from(origin) + Vec3::Z * height as f32;
         }
         // Doors, platforms and other brush models (`*N`), on the server's
         // clock alone.
         let names = s.info.as_ref().map(|i| i.models.as_slice()).unwrap_or_default();
-        for e in s.state.entities.values().filter(|e| e.active && e.model != 0) {
+        for (number, e) in s.state.entities.iter().filter(|(_, e)| e.active && e.model != 0) {
             let Some(n) = names.get(e.model as usize - 1).and_then(|m| netview::brush_model(m)) else { continue };
+            let Some((origin, angles)) = s.state.placed(*number) else { continue };
             if let Some(m) = self.movers.movers.iter_mut().find(|m| m.model == n) {
-                m.set_transform(e.origin.into(), e.angles.into());
+                m.set_transform(origin.into(), angles.into());
             }
         }
     }
@@ -1091,7 +1094,7 @@ impl App {
         });
         // On a server, the server runs the game.
         if self.net.is_some() {
-            self.update_net();
+            self.update_net(dt);
             return;
         }
         // The standing players regenerate, die and come back.
@@ -1797,7 +1800,7 @@ impl ApplicationHandler for App {
                     let net_placed = match &mut self.net {
                         Some(net) => {
                             let s = &net.connection.joined.session;
-                            net.models.place(&s.state.entities, s.view_entity, &self.map, clock, |i, parts| renderer.update_instance(i, parts))
+                            net.models.place(&s.state, s.view_entity, &self.map, clock, |i, parts| renderer.update_instance(i, parts))
                         }
                         None => Vec::new(),
                     };
@@ -2075,6 +2078,7 @@ fn main() -> Result<()> {
                         c.keys.forward = true;
                     }
                     std::thread::sleep(std::time::Duration::from_millis(5));
+                    c.joined.session.state.clock.advance(0.005);
                 }
                 let s = &c.joined.session;
                 if let (Some(from), Some(e)) = (walk_start, s.state.entities.get(&s.view_entity)) {
@@ -2096,6 +2100,8 @@ fn main() -> Result<()> {
                 let active = s.state.entities.values().filter(|e| e.active).count();
                 let models = s.state.entities.values().filter(|e| e.active && e.model != 0).count();
                 println!("engine entities: {active} active, {models} with a model; server ran input {}", s.server_move_sequence);
+                let c = s.state.clock;
+                println!("client clock {:.3} s, last server times {:.3} and {:.3}, {} entities smoothed", c.time, c.mtime[1], c.mtime[0], s.state.lerps.len());
                 for text in s.console.iter().filter(|t| !t.starts_with("sendcvar") && !t.starts_with("curl")) {
                     print!("> {text}");
                     if !text.ends_with('\n') {
