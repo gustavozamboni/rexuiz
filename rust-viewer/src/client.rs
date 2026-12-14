@@ -1036,6 +1036,8 @@ pub struct Session {
     pub stats: Stats,
     /// The server's weapons (`weapon_info_read`): number and short name.
     pub weapon_list: Vec<(u32, String)>,
+    /// The projectiles in flight ([`crate::netproj`]).
+    pub projectiles: crate::netproj::Projectiles,
     /// The score labels of `score_info_read`, by field (empty: unused).
     pub score_labels: Vec<String>,
     /// The players' scores (`score_player_read`), by client QuakeC entity.
@@ -1231,12 +1233,14 @@ impl Session {
                     for m in list {
                         if let crate::csqc::EntityMessage::Remove(number) = m {
                             self.player_scores.remove(number);
+                            self.projectiles.remove(*number);
                         }
                         if let crate::csqc::EntityMessage::Update { number, new, entity } = m {
                             self.physics.absorb(entity);
                             match entity.kind_name() {
                                 "INIT" => self.weapon_list = weapon_list(entity),
                                 "SCORES_INFO" => self.score_labels = score_labels(entity),
+                                "PROJECTILE" => self.projectiles.absorb(*number, *new, entity, self.state.clock.time, &self.stats.0),
                                 "SCORES" => {
                                     let row = self.player_scores.entry(*number).or_default();
                                     if *new {

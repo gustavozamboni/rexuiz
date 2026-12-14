@@ -624,8 +624,15 @@ highlighted, as Rexuiz does; the best weapon column stays empty, other
 players' accuracy not being sent. `--connect` presses fire, which
 makes an observer spectate a player, and prints the HUD and the
 scoreboard.
+The projectiles (`netproj.rs`, as `client/projectile.qc`) fly with the
+single-player shots' models, trails and flight sounds: interpolated
+ones slide over a server tick, client-side ones are tossed or bounce
+under the server's gravity, through the world and its movers.
+`--connect` lists the projectile types it saw. Not ported there: the
+nadgets' and the RM mode's projectiles, bullet models (their trails
+show), the projectiles' collision sizes and the hook bomb's spin.
 Not yet: blended animation, sprites, the client QuakeC's drawing
-(projectiles, the timer while dead, the other HUD panels, ping and
+(the timer while dead, the other HUD panels, ping and
 packet loss, spectators and teams on the scoreboard), static entities, and the packages a server
 offers for download (`dlcache`): a server whose player model is in one
 (as Rexuiz's default `rexus.dpm`) shows no players.

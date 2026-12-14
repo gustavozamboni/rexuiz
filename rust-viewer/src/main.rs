@@ -62,6 +62,7 @@ mod hud;
 mod movers;
 mod netchan;
 mod nethud;
+mod netproj;
 mod netview;
 mod overlay;
 mod particles;
@@ -1011,6 +1012,15 @@ impl App {
             for b in self.portals.balls() {
                 lights.extend(particles.glows("TR_WIZSPIKE", b.origin, underwater(b.origin)));
             }
+            // A server's projectiles.
+            if let Some(net) = &self.net {
+                let s = &net.connection.joined.session;
+                for f in s.projectiles.flying(s.state.clock.time) {
+                    if let Some(trail) = f.kind.trail() {
+                        lights.extend(particles.glows(trail, f.origin, underwater(f.origin)));
+                    }
+                }
+            }
             for p in self.portals.portals().filter(|p| p.look == portals::Look::Out) {
                 lights.extend(particles.glows("EF_STARDUST", p.origin, underwater(p.origin)));
             }
@@ -1162,6 +1172,27 @@ impl App {
             let height = s.client_data.and_then(|d| d.view_height).unwrap_or(DEFAULT_VIEWHEIGHT);
             self.camera.position = Vec3::from(origin) + Vec3::Z * height as f32;
         }
+        // The projectiles fly, as `projectile_draw` moves them, through
+        // the world and its movers (`MOVE_WORLDONLY`), and leave trails.
+        let point_trace = |a: Vec3, b: Vec3| {
+            let t = movers.trace_mask(collision, a, b, Vec3::ZERO, Vec3::ZERO, CONTENTS_SOLID);
+            (t.fraction, Vec3::from(t.end), Vec3::from(t.normal), t.start_solid)
+        };
+        let s = &mut net.connection.joined.session;
+        let time = s.state.clock.time;
+        let trails = s.projectiles.update(time, &s.stats.0, &point_trace);
+        if let Some((particles, _)) = &mut self.particles {
+            let underwater = |p: Vec3| collision.point_contents(p.into()) & (CONTENTS_WATER | CONTENTS_SLIME) != 0;
+            for (effect, from, to, velocity) in trails {
+                particles.trail(effect, from, to, velocity, underwater(to));
+            }
+            let particle_trace = |a: Vec3, b: Vec3| {
+                let t = movers.trace_mask(collision, a, b, Vec3::ZERO, Vec3::ZERO, CONTENTS_SOLID);
+                (t.fraction, Vec3::from(t.end), Vec3::from(t.normal), t.start_solid)
+            };
+            let in_liquid = |p: Vec3| collision.point_contents(p.into()) & CONTENTS_LIQUID != 0;
+            particles.update(dt, &particle_trace, &in_liquid);
+        }
         self.net_sounds();
     }
 
@@ -1198,6 +1229,17 @@ impl App {
                 _ => {}
             }
         }
+        // The projectiles' flight sounds (`projectile_loopsound`), on
+        // their `CHAN_PROJECTILE`, until they go (`misc/null.wav`).
+        for number in std::mem::take(&mut s.projectiles.removed) {
+            self.sounds.stop(audio::PROJECTILES + number, netproj::CHANNEL);
+        }
+        for (number, p) in s.projectiles.list.iter_mut().filter(|(_, p)| !p.sounding && !p.silent) {
+            p.sounding = true;
+            if let Some(sound) = netproj::look(p.cnt).and_then(|l| l.sound) {
+                self.sounds.play(audio::PROJECTILES + number, netproj::CHANNEL, sound, p.origin, audio::VOL_BASE, audio::ATTN_NORM);
+            }
+        }
         // The sounds follow their entities.
         let origins: std::collections::HashMap<u32, Vec3> = s
             .state
@@ -1205,6 +1247,7 @@ impl App {
             .iter()
             .filter(|(n, e)| e.active && **n != view)
             .filter_map(|(n, _)| Some((NET_SOUNDS + n, Vec3::from(s.state.placed(*n)?.0))))
+            .chain(s.projectiles.list.iter().map(|(n, p)| (audio::PROJECTILES + n, p.origin)))
             .collect();
         self.sounds.move_entities(&origins);
         let forward = self.camera.forward();
@@ -1930,6 +1973,11 @@ impl ApplicationHandler for App {
                     }
                     let clock = self.started.elapsed().as_secs_f32();
                     // The server's entities on their model copies.
+                    // A server's projectiles, drawn with the shot pools.
+                    let net_flying = self.net.as_ref().map_or_else(Vec::new, |net| {
+                        let s = &net.connection.joined.session;
+                        s.projectiles.flying(s.state.clock.time)
+                    });
                     let net_placed = match &mut self.net {
                         Some(net) => {
                             let s = &net.connection.joined.session;
@@ -1988,7 +2036,7 @@ impl ApplicationHandler for App {
                         for (i, _) in net_placed.iter().filter(|(_, p)| p.is_none()) {
                             instances[*i] = false;
                         }
-                        place_shots(&self.shots, &self.arsenal, &self.portals, shots::View::looking(self.camera.forward()), renderer, &mut instances);
+                        place_shots(&self.shots, &self.arsenal, &self.portals, &net_flying, shots::View::looking(self.camera.forward()), renderer, &mut instances);
                         place_portals(&self.portal_copies, &self.portals, renderer, &mut instances);
                         place_debris(&self.debris_copies, &self.debris, &self.map, renderer, &mut instances);
                         place_particles(self.particles.as_ref(), shots::View::looking(self.camera.forward()), self.settings.overbright, renderer, &mut instances);
@@ -2012,7 +2060,7 @@ impl ApplicationHandler for App {
                         for (i, _) in net_placed.iter().filter(|(_, p)| p.is_none()) {
                             instances[*i] = false;
                         }
-                        place_shots(&self.shots, &self.arsenal, &self.portals, shots::View::looking(self.camera.forward()), renderer, &mut instances);
+                        place_shots(&self.shots, &self.arsenal, &self.portals, &net_flying, shots::View::looking(self.camera.forward()), renderer, &mut instances);
                         place_portals(&self.portal_copies, &self.portals, renderer, &mut instances);
                         place_debris(&self.debris_copies, &self.debris, &self.map, renderer, &mut instances);
                         place_particles(self.particles.as_ref(), shots::View::looking(self.camera.forward()), self.settings.overbright, renderer, &mut instances);
@@ -2208,8 +2256,21 @@ fn main() -> Result<()> {
                 let mut walk_start = None;
                 // What each player model entity looked like when seen.
                 let mut players: std::collections::BTreeMap<u32, String> = Default::default();
+                // Projectile types seen, with how many trails they left.
+                let mut projectiles: std::collections::BTreeMap<u8, (usize, usize)> = Default::default();
+                let open = |_: Vec3, b: Vec3| (1.0, b, Vec3::ZERO, false);
                 while !c.closed && c.elapsed() < 8.0 {
                     c.poll()?;
+                    let s = &mut c.joined.session;
+                    let trails = s.projectiles.update(s.state.clock.time, &s.stats.0, &open);
+                    for p in s.projectiles.list.values() {
+                        projectiles.entry(p.cnt).or_default().0 += 1;
+                    }
+                    for (effect, ..) in trails {
+                        if let Some(p) = s.projectiles.list.values().find(|p| netproj::look(p.cnt).and_then(|l| l.trail) == Some(effect)) {
+                            projectiles.entry(p.cnt).or_default().1 += 1;
+                        }
+                    }
                     let s = &c.joined.session;
                     let model_names = s.info.as_ref().map(|i| i.models.as_slice()).unwrap_or_default();
                     for (n, e) in s.state.entities.iter().filter(|(_, e)| e.active) {
@@ -2302,6 +2363,14 @@ fn main() -> Result<()> {
                         p.score.deaths,
                         p.score.suicides,
                         p.score.score
+                    );
+                }
+                for (cnt, (frames, trails)) in &projectiles {
+                    let look = netproj::look(*cnt);
+                    println!(
+                        "projectile type {cnt}: {:?}, trail {:?}, seen in {frames} entity-frames, {trails} trail segments",
+                        look.as_ref().and_then(|l| l.model),
+                        look.as_ref().and_then(|l| l.trail)
                     );
                 }
                 for (n, look) in &players {
@@ -3194,6 +3263,7 @@ fn place_shots(
     shots: &[(weapons::ImpactKind, shots::Shots)],
     arsenal: &weapons::Arsenal,
     portals: &portals::Portals,
+    net: &[weapons::Flying],
     view: shots::View,
     renderer: &mut Renderer,
     visible: &mut [bool],
@@ -3212,7 +3282,7 @@ fn place_shots(
         })
         .collect();
     for (kind, shots) in shots {
-        let mut flying = arsenal.projectiles().chain(balls.iter().copied()).filter(|f| f.kind == *kind);
+        let mut flying = arsenal.projectiles().chain(balls.iter().copied()).chain(net.iter().copied()).filter(|f| f.kind == *kind);
         for i in shots.first..shots.first + shots::POOL {
             let shown = match flying.next() {
                 Some(f) => {
