@@ -265,13 +265,14 @@
 //! Not ported: the other weapons (they can be carried and selected but
 //! do not fire), `g_shootfromeye` and `g_shootfromcenter` (modes only),
 //! recoil, the other magazines (`magazinecapacity 0` by default), the
-//! flak's charge indicator, headshots, the
-//! strength powerup, shell casings, muzzle flashes, bullet tracers
-//! (`tr_bullet`), and all sounds.
+//! flak's charge indicator, headshots, the strength powerup but for its
+//! fire sound, shell casings, muzzle flashes, bullet tracers
+//! (`tr_bullet`), the rocket's `rocket_guide` particles, and the Nex
+//! whoosh (heard only near other players' beams).
 
 use glam::Vec3;
 
-use crate::audio::{ATTN_NORM, CHAN_WEAPON, CHAN_WEAPON2, VOL_BASE};
+use crate::audio::{ATTN_NORM, CHAN_AUTO, CHAN_WEAPON, CHAN_WEAPON2, VOL_BASE};
 
 /// The cvars, with their `1vs1/cfg` defaults.
 #[derive(Debug, Clone, Copy)]
@@ -1757,6 +1758,9 @@ pub const SOUNDS: &[&str] = &[
     "porto/bounce.wav",
     "porto/unsupported.wav",
     "porto/expire.wav",
+    "weapons/campingrifle_reload.wav",
+    "weapons/rocket_mode.wav",
+    "weapons/strength_fire.wav",
 ];
 
 const PRIORITY: [&str; 21] = [
@@ -1903,6 +1907,8 @@ struct Projectile {
     id: u32,
     /// Bounced off a wall in the last step (`MOVETYPE_BOUNCE` touches).
     bounced: bool,
+    /// Rockets: steered once already (`count`), for the guide sound.
+    guided: bool,
 }
 
 impl Projectile {
@@ -1942,6 +1948,7 @@ impl Projectile {
             touch_normal: Vec3::ZERO,
             id: 0,
             bounced: false,
+            guided: false,
         }
     }
 }
@@ -1985,6 +1992,11 @@ pub struct Arsenal {
     pub current: String,
     /// The weapon being switched to and when it is in hand.
     switching: Option<(String, f32)>,
+    /// Whether the shooter has the strength powerup (`IT_STRENGTH`), set
+    /// each frame by the caller; only its fire sound is ported.
+    pub strength: bool,
+    /// `lastshot_time`: the last frame a shot sounded.
+    last_shot_time: f32,
     /// When the weapon in hand starts going down for a switch
     /// (`WEAPON_STATE_READY` to `_DROP`), which sounds.
     lowering_at: Option<f32>,
@@ -2131,6 +2143,8 @@ impl Arsenal {
             current: weapon.to_string(),
             switching: None,
             lowering_at: None,
+            strength: false,
+            last_shot_time: -1.0,
             previous: "laser".into(),
             attack_finished: 0.0,
             view_scene: (ViewScene::Idle, 0.0),
@@ -2429,6 +2443,8 @@ impl Arsenal {
         let reload_started = |before: Option<f32>, after: Option<f32>| after.is_some() && after != before;
         if reload_started(reloading_before.0, reloading.0) || reload_started(reloading_before.1, reloading.1) {
             self.view_scene = (ViewScene::Reload, self.time);
+            // `weapon_clip_reload`: every magazine sounds the rifle's.
+            self.sound("weapons/campingrifle_reload.wav", CHAN_WEAPON2);
         } else if self.ready_at != ready_before && self.ready_at > self.time {
             self.view_scene = (if secondary && !primary { ViewScene::Fire2 } else { ViewScene::Fire1 }, self.time);
         }
@@ -3568,9 +3584,18 @@ impl Arsenal {
         self.sounds.push(SoundEvent { name, channel: CHAN_PROJECTILE, at: Some(at), volume: VOL_BASE, attenuation: ATTN_NORM, projectile: Some(id) });
     }
 
-    /// `weapon_setup_shot`'s sound, on `CHAN_WEAPON`.
+    /// `weapon_setup_shot`'s sound, on `CHAN_WEAPON`, and with the
+    /// strength `strength_fire.wav` on `CHAN_AUTO`: once a frame
+    /// (`lastshot_time < time`).
     fn fire_sound(&mut self, name: &'static str) {
+        if self.last_shot_time >= self.time {
+            return;
+        }
+        self.last_shot_time = self.time;
         self.sound(name, CHAN_WEAPON);
+        if self.strength {
+            self.sound("weapons/strength_fire.wav", CHAN_AUTO);
+        }
     }
 
     /// The flak's charge, 0 to 1 (the HUD's charge indicator).
@@ -3927,6 +3952,7 @@ impl Arsenal {
         // The hits of the projectile moved last, to give its weapon.
         let mut moved: Option<(usize, Option<&'static str>)> = None;
         let mut bounce_sounds = Vec::new();
+        let mut guide_sound = false;
         while i < self.projectiles.len() {
             if let Some((first, weapon)) = moved.take() {
                 tag(&mut hits[first..], weapon);
@@ -4007,6 +4033,13 @@ impl Arsenal {
                         let turn = (r.guide_rate * f * dt).min(180.0);
                         let new_dir = steer_to(pr.velocity.normalize_or_zero(), (goal - pr.origin).normalize_or_zero(), turn);
                         pr.velocity = new_dir * speed;
+                        // The first steering step: `rocket_mode.wav` from
+                        // the shooter on `CHAN_WEAPON2` ("TODO add a better
+                        // sound here").
+                        if !pr.guided {
+                            pr.guided = true;
+                            guide_sound = true;
+                        }
                     }
                     if pr.detonate && last_flying && time >= pr.detonate_from {
                         explode_at = Some((pr.origin, None));
@@ -4169,6 +4202,9 @@ impl Arsenal {
         }
         if let Some((first, weapon)) = moved {
             tag(&mut hits[first..], weapon);
+        }
+        if guide_sound {
+            self.sound("weapons/rocket_mode.wav", CHAN_WEAPON2);
         }
         // `weapon_grenadelauncher_touch2`, `weapon_electro_touch`: a bounce
         // off a wall sounds (`sound_spam`: once a frame at most).
@@ -5541,9 +5577,12 @@ mod tests {
         let mut ammo = nails(100.0);
         run_with(&mut a, 0.3, false, true, &mut ammo, aim_x(), &open, &[]);
         assert_eq!(a.rifle_magazine(), (5.0, false));
+        a.take_sounds();
         a.request_reload();
         run_with(&mut a, 0.1, false, false, &mut ammo, aim_x(), &open, &[]);
         assert_eq!(a.rifle_magazine(), (-1.0, true));
+        let sounds: Vec<(&str, i32)> = a.take_sounds().iter().map(|s| (s.name, s.channel)).collect();
+        assert_eq!(sounds, [("weapons/campingrifle_reload.wav", CHAN_WEAPON2)]);
         run_with(&mut a, 2.0, false, false, &mut ammo, aim_x(), &open, &[]);
         assert_eq!(a.rifle_magazine(), (8.0, false));
         // With 12 nails: two shots, then the laser.
@@ -6387,6 +6426,17 @@ mod tests {
         let sounds: Vec<&str> = a.take_sounds().iter().map(|s| s.name).collect();
         assert_eq!(sounds, ["weapons/weapon_switch.wav"]);
         assert_eq!(a.current, "hagar");
+    }
+
+    #[test]
+    fn strength_adds_its_sound_to_each_shot_and_guiding_a_rocket_sounds_once() {
+        let mut a = Arsenal::new("rocketlauncher", &Params::default());
+        a.strength = true;
+        let mut ammo = rockets(10.0);
+        // Held: the rocket is guided from 0.2 s (`guidedelay`) on.
+        run_with(&mut a, 1.0, true, false, &mut ammo, aim_x(), &open, &[]);
+        let names: Vec<&str> = a.take_sounds().iter().filter(|s| s.projectile.is_none()).map(|s| s.name).collect();
+        assert_eq!(names, ["weapons/rocket_fire.wav", "weapons/strength_fire.wav", "weapons/rocket_mode.wav"]);
     }
 
     #[test]

@@ -1078,6 +1078,7 @@ impl App {
                     movers.trace_mask(collision, s, e, Vec3::ZERO, Vec3::ZERO, CONTENTS_SOLID).surface_flags & SURF_NOIMPACT != 0
                 };
                 self.arsenal.porto_flying = self.portals.flying();
+                self.arsenal.strength = self.inventory.powerups.iter().any(|&(name, left)| name == "strength" && left > 0.0);
                 let mut hits = self.arsenal.think(
                     step,
                     self.fire.0,
