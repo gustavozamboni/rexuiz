@@ -52,7 +52,9 @@ mod audio_out;
 mod beams;
 mod fire;
 mod health;
+mod hud;
 mod movers;
+mod overlay;
 mod particles;
 mod pickups;
 mod player;
@@ -388,6 +390,11 @@ struct App {
     fps_window: (Instant, u32),
     /// The sound output and the sounds loaded.
     sounds: audio::Sounds,
+    /// The HUD's pictures, decoded, until the renderer takes them.
+    hud_pictures: Vec<(String, rexuiz_assets::image::Image)>,
+    /// When the weapon bar was last shown (`sbar_weapons_time`), on the
+    /// clock of `started`.
+    weapon_list_at: f32,
     /// The player model's voice, its movement sounds and their settings.
     voices: player_sounds::Voices,
     move_sounds: player_sounds::MoveSounds,
@@ -395,6 +402,40 @@ struct App {
 }
 
 impl App {
+    /// The HUD at `time` on the clock of `started`, when playing.
+    fn hud(&self, time: f32, console_width: f32) -> Vec<hud::Pic> {
+        if self.player.is_none() {
+            return Vec::new();
+        }
+        let crosshair = self
+            .hud_pictures
+            .iter()
+            .find(|(n, _)| n == hud::CROSSHAIR)
+            .map(|(_, i)| glam::Vec2::new(i.width as f32, i.height as f32));
+        let inv = &self.inventory;
+        let current = self.arsenal.wanted();
+        let clip = match self.arsenal.current.as_str() {
+            "campingrifle" => Some(self.arsenal.rifle_magazine().0),
+            "flak" => Some(self.arsenal.flak_magazine().0),
+            _ => None,
+        };
+        let status = hud::Status {
+            health: self.health.health,
+            armor: self.health.armor,
+            ammo: [pickups::Ammo::Shells, pickups::Ammo::Nails, pickups::Ammo::Rockets, pickups::Ammo::Cells].map(|a| inv.ammo(a)),
+            ammo_type: pickups::weapon_ammo(current).map(|a| a as usize),
+            clip,
+            weapons: &inv.weapons,
+            current,
+            since_weapon_list: time - self.weapon_list_at,
+            powerups: &inv.powerups,
+            fuel: inv.jetpack.then(|| inv.ammo(pickups::Ammo::Fuel)),
+            elapsed: time,
+            crosshair,
+        };
+        hud::draw(&status, console_width)
+    }
+
     fn set_capture(&mut self, capture: bool) {
         let Some(window) = &self.window else { return };
         if capture {
@@ -452,6 +493,8 @@ impl App {
                     KeyCode::Digit8 => 8,
                     _ => 9,
                 };
+                // `weapon_switch` shows the weapon list, switching or not.
+                self.weapon_list_at = self.started.elapsed().as_secs_f32();
                 let current = self.arsenal.wanted().to_string();
                 if let Some(name) = weapons::weapon_on_impulse(wanted, &self.inventory.weapons, &current, &self.inventory.ammo, &self.weapon_params) {
                     self.arsenal.switch_to(&name);
@@ -863,6 +906,10 @@ impl App {
                 }
                 for taken in self.items.update(step, Some(player), &mut self.inventory, &mut self.health, &self.health_params) {
                     println!("picked up {}", taken.classname);
+                    // A weapon shows the weapon list (`weapon_give_to`).
+                    if taken.classname.starts_with("weapon_") {
+                        self.weapon_list_at = self.started.elapsed().as_secs_f32();
+                    }
                     self.sounds.play(audio::VIEW_ENTITY, audio::CHAN_AUTO, taken.sound, player.eye(), audio::VOL_BASE, audio::ATTN_NORM);
                 }
                 // Shots: through brushes and movers, at the standing
@@ -1174,8 +1221,9 @@ impl ApplicationHandler for App {
         };
         let mover_models: Vec<usize> = self.movers.movers.iter().map(|m| m.model).collect();
         match Renderer::new(window.clone(), &self.map, &self.models, self.vsync, self.quality, &mover_models) {
-            Ok(renderer) => {
+            Ok(mut renderer) => {
                 println!("GPU: {}, {} draw calls per frame", renderer.adapter_name, renderer.draw_count());
+                renderer.load_pictures(&self.hud_pictures);
                 self.renderer = Some(renderer);
             }
             Err(e) => {
@@ -1221,6 +1269,7 @@ impl ApplicationHandler for App {
                 if y != 0.0 && !self.health.is_dead() {
                     // Wheel up: next weapon (`weapnext`).
                     self.arsenal.cycle(&self.inventory.weapons, if y > 0.0 { 1 } else { -1 });
+                    self.weapon_list_at = self.started.elapsed().as_secs_f32();
                 }
             }
             WindowEvent::Focused(false) => {
@@ -1252,6 +1301,8 @@ impl ApplicationHandler for App {
                 }
                 let lights = self.dynamic_lights();
                 let beam_list = self.beams();
+                let console_width = hud::CONSOLE_HEIGHT * self.renderer.as_ref().map_or(4.0 / 3.0, Renderer::aspect);
+                let pics = self.hud(self.started.elapsed().as_secs_f32(), console_width);
                 if let Some(renderer) = &mut self.renderer {
                     for (i, mover) in self.movers.movers.iter().enumerate() {
                         let placed = Some(mover.transform());
@@ -1323,7 +1374,7 @@ impl ApplicationHandler for App {
                     }
                     self.culled_last_frame = Some(self.culling);
                     let time = self.started.elapsed().as_secs_f32();
-                    renderer.render(view_proj, self.camera.sky_view_proj(aspect), time, &self.settings, &lights);
+                    renderer.render(view_proj, self.camera.sky_view_proj(aspect), time, &self.settings, &lights, &pics, console_width);
                 }
                 let (start, frames) = &mut self.fps_window;
                 *frames += 1;
@@ -2006,6 +2057,12 @@ fn main() -> Result<()> {
         voices: player_sounds::Voices::load(&vfs, &player_model_path, 0),
         move_sounds: player_sounds::MoveSounds::default(),
         move_sound_settings,
+        // A file first, else the engine's own picture (`Draw_CachePic`).
+        hud_pictures: hud::pictures()
+            .into_iter()
+            .filter_map(|n| Some((n.clone(), rexuiz_assets::image::load(&vfs, &n).or_else(|| hud::embedded(&n))?)))
+            .collect(),
+        weapon_list_at: 0.0,
         sounds: audio::Sounds::open(vfs, &[weapons::SOUNDS, pickups::SOUNDS].concat()),
     };
     // The movers' sounds that play from the start.

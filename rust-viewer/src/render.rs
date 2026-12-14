@@ -201,6 +201,8 @@ pub struct Renderer {
     indirect: Option<wgpu::Buffer>,
     pub visible_triangles: usize,
     pub adapter_name: String,
+    /// The HUD's pictures.
+    overlay: crate::overlay::Overlay,
 }
 
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
@@ -718,7 +720,9 @@ impl Renderer {
                     mapped_at_creation: false,
                 })
             });
+        let overlay = crate::overlay::Overlay::new(&device, config.format);
         let mut renderer = Self {
+            overlay,
             window,
             surface,
             device,
@@ -875,7 +879,24 @@ impl Renderer {
     /// Draw a frame. `sky_view_proj` is the same camera without translation.
     /// `time` is in seconds and drives shader and model animation.
     /// `lights` beyond [`MAX_LIGHTS`] are left out.
-    pub fn render(&mut self, view_proj: glam::Mat4, sky_view_proj: glam::Mat4, time: f32, settings: &Settings, lights: &[DynamicLight]) {
+    /// Upload the HUD's pictures, decoded, by name.
+    pub fn load_pictures(&mut self, images: &[(String, Image)]) {
+        self.overlay.load(&self.device, &self.queue, images);
+    }
+
+    /// Draw the world, then `pics` over it on a console `console_width`
+    /// units wide.
+    #[allow(clippy::too_many_arguments)]
+    pub fn render(
+        &mut self,
+        view_proj: glam::Mat4,
+        sky_view_proj: glam::Mat4,
+        time: f32,
+        settings: &Settings,
+        lights: &[DynamicLight],
+        pics: &[crate::hud::Pic],
+        console_width: f32,
+    ) {
         let frame = match self.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(frame) | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => frame,
             wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
@@ -968,6 +989,7 @@ impl Renderer {
                 }
             }
         }
+        self.overlay.draw(&self.device, &mut encoder, &view, pics, console_width);
         self.queue.submit([encoder.finish()]);
         self.window.pre_present_notify();
         self.queue.present(frame);

@@ -36,6 +36,19 @@ they start and stop, buttons when pressed, and `func_rotating` and
 own ambient sounds (`target_speaker`, `ambient_*`) do not play yet. On Linux the
 sound needs ALSA's development files to build (`libasound2-dev`);
 `cargo build --no-default-features` builds without sound.
+
+The HUD is Rexuiz's classic status bar (`client/sbar.qc`, as drawn with
+`cl_rm_hud 0`), with the game's default positions on a console 600 units
+high: health and armour at the bottom with their colours (red below 20,
+white at 100, green above 200), every ammunition type held at the bottom
+right of the centre (the current one lit, red below 10) or, for the
+rifle and the flak, the current ammunition above the magazine; the weapon
+bar on the right for 2 s after a switch or a weapon pickup; the
+powerups' icons and seconds, blinking over the last 5; the elapsed time
+at the top right; and the red crosshair in the middle (the engine's own
+`gfx/crosshair1`, which Rexuiz's data does not have). Not drawn yet: the
+weapon numbers under the bar (they need the font), the scores and the
+scoreboard, and the RM mode's HUD.
 `--no-vsync` draws as many frames as possible to measure the FPS, which
 show in the window title with the number of triangles drawn.
 `--no-culling` starts without visibility culling.

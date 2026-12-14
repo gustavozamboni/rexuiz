@@ -55,7 +55,7 @@ const PICKUP_MAX: f32 = 999.0;
 
 /// Ammunition type of each weapon (`WEAPON_REGISTER` in
 /// `menu-server/weapon.qc`), by entity name.
-fn weapon_ammo(name: &str) -> Option<Ammo> {
+pub fn weapon_ammo(name: &str) -> Option<Ammo> {
     match name {
         "shotgun" | "supershotgun" | "flak" => Some(Ammo::Shells),
         "uzi" | "campingrifle" => Some(Ammo::Nails),

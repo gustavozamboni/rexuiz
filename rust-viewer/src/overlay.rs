@@ -1,0 +1,208 @@
+//! 2D pictures drawn over the world, as DarkPlacesRM's `drawpic`: the
+//! HUD's [`crate::hud::Pic`]s in console coordinates, each picture its own
+//! texture, alpha-blended or added, without depth.
+
+use std::collections::HashMap;
+
+use bytemuck::{Pod, Zeroable};
+use glam::Vec2;
+use rexuiz_assets::image::Image;
+use wgpu::util::DeviceExt;
+
+use crate::hud::{Pic, CONSOLE_HEIGHT};
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct Vertex {
+    position: [f32; 2],
+    texcoord: [f32; 2],
+    color: [f32; 4],
+}
+
+const SHADER: &str = r"
+struct In {
+    @location(0) position: vec2<f32>,
+    @location(1) texcoord: vec2<f32>,
+    @location(2) color: vec4<f32>,
+};
+struct Out {
+    @builtin(position) position: vec4<f32>,
+    @location(0) texcoord: vec2<f32>,
+    @location(1) color: vec4<f32>,
+};
+@group(0) @binding(0) var picture: texture_2d<f32>;
+@group(0) @binding(1) var picture_sampler: sampler;
+
+@vertex
+fn vs_main(v: In) -> Out {
+    return Out(vec4<f32>(v.position, 0.0, 1.0), v.texcoord, v.color);
+}
+
+@fragment
+fn fs_main(v: Out) -> @location(0) vec4<f32> {
+    return textureSample(picture, picture_sampler, v.texcoord) * v.color;
+}
+";
+
+/// A loaded picture: its texture's bind group.
+struct Picture {
+    group: wgpu::BindGroup,
+}
+
+pub struct Overlay {
+    blend: wgpu::RenderPipeline,
+    additive: wgpu::RenderPipeline,
+    layout: wgpu::BindGroupLayout,
+    sampler: wgpu::Sampler,
+    pictures: HashMap<String, Picture>,
+}
+
+impl Overlay {
+    pub fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("picture"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
+        });
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("overlay"), source: wgpu::ShaderSource::Wgsl(SHADER.into()) });
+        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("overlay"),
+            bind_group_layouts: &[Some(&layout)],
+            immediate_size: 0,
+        });
+        let attributes = wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2, 2 => Float32x4];
+        let pipeline = |blend: wgpu::BlendState| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("overlay"),
+                layout: Some(&pipeline_layout),
+                vertex: wgpu::VertexState {
+                    module: &module,
+                    entry_point: Some("vs_main"),
+                    compilation_options: Default::default(),
+                    buffers: &[Some(wgpu::VertexBufferLayout {
+                        array_stride: std::mem::size_of::<Vertex>() as u64,
+                        step_mode: wgpu::VertexStepMode::Vertex,
+                        attributes: &attributes,
+                    })],
+                },
+                primitive: Default::default(),
+                depth_stencil: None,
+                multisample: Default::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &module,
+                    entry_point: Some("fs_main"),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState { format, blend: Some(blend), write_mask: wgpu::ColorWrites::ALL })],
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let component = |src, dst| wgpu::BlendComponent { src_factor: src, dst_factor: dst, operation: wgpu::BlendOperation::Add };
+        use wgpu::BlendFactor as F;
+        // `DRAWFLAG_NORMAL` blends by alpha; `DRAWFLAG_ADDITIVE` adds the
+        // colour scaled by alpha.
+        let blend = pipeline(wgpu::BlendState::ALPHA_BLENDING);
+        let additive = pipeline(wgpu::BlendState { color: component(F::SrcAlpha, F::One), alpha: component(F::Zero, F::One) });
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("picture"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+        Self { blend, additive, layout, sampler, pictures: HashMap::new() }
+    }
+
+    /// Upload decoded pictures by name.
+    pub fn load(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, images: &[(String, Image)]) {
+        for (name, image) in images {
+            let texture = device.create_texture_with_data(
+                queue,
+                &wgpu::TextureDescriptor {
+                    label: Some(name),
+                    size: wgpu::Extent3d { width: image.width, height: image.height, depth_or_array_layers: 1 },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: wgpu::TextureFormat::Rgba8Unorm,
+                    usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                    view_formats: &[],
+                    texture_binding_view_dimension: None,
+                },
+                wgpu::util::TextureDataOrder::LayerMajor,
+                &image.rgba,
+            );
+            let view = texture.create_view(&Default::default());
+            let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some(name),
+                layout: &self.layout,
+                entries: &[
+                    wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&view) },
+                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.sampler) },
+                ],
+            });
+            self.pictures.insert(name.clone(), Picture { group });
+        }
+    }
+
+    /// The loaded picture for `name`: the first of its `|`-separated
+    /// alternatives that is loaded.
+    fn find(&self, name: &str) -> Option<&Picture> {
+        name.split('|').find_map(|n| self.pictures.get(n))
+    }
+
+    /// Draw `pics` over `view`, on a console `width` units wide.
+    pub fn draw(&self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, view: &wgpu::TextureView, pics: &[Pic], width: f32) {
+        let drawn: Vec<(&Pic, &Picture)> = pics.iter().filter_map(|p| Some((p, self.find(&p.name)?))).collect();
+        if drawn.is_empty() {
+            return;
+        }
+        let ndc = |p: Vec2| [p.x / width * 2.0 - 1.0, 1.0 - p.y / CONSOLE_HEIGHT * 2.0];
+        let mut vertices = Vec::with_capacity(drawn.len() * 6);
+        for (pic, _) in &drawn {
+            let color = [pic.color.x, pic.color.y, pic.color.z, pic.alpha];
+            let (a, b) = (pic.pos, pic.pos + pic.size);
+            let corner = |x: f32, y: f32, u: f32, v: f32| Vertex { position: ndc(Vec2::new(x, y)), texcoord: [u, v], color };
+            let (tl, tr, bl, br) = (corner(a.x, a.y, 0.0, 0.0), corner(b.x, a.y, 1.0, 0.0), corner(a.x, b.y, 0.0, 1.0), corner(b.x, b.y, 1.0, 1.0));
+            vertices.extend([tl, bl, tr, tr, bl, br]);
+        }
+        let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("overlay"),
+            contents: bytemuck::cast_slice(&vertices),
+            usage: wgpu::BufferUsages::VERTEX,
+        });
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("overlay"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
+            })],
+            ..Default::default()
+        });
+        pass.set_vertex_buffer(0, buffer.slice(..));
+        for (i, (pic, picture)) in drawn.iter().enumerate() {
+            pass.set_pipeline(if pic.additive { &self.additive } else { &self.blend });
+            pass.set_bind_group(0, &picture.group, &[]);
+            let first = i as u32 * 6;
+            pass.draw(first..first + 6, 0..1);
+        }
+    }
+}

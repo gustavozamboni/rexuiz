@@ -4,7 +4,11 @@
 //! and a later archive overrides an earlier one. Loose files in the directory
 //! override every archive of that directory. A directory mounted later (for
 //! example `~/.rexuiz/data` after the install's `data`) overrides earlier ones.
-//! Like DarkPlacesRM, names inside archives are matched without case.
+//! Like DarkPlacesRM, names inside archives are matched without case, and
+//! an archive's symbolic links (entries with a Unix symlink mode, whose
+//! data is a path relative to the link) are followed through every source,
+//! up to 16 levels (`FS_OpenReadFile`). Rexuiz uses them, for example
+//! `gfx/hud/inv_weapon10.tga` links to `inv_weapon6.tga`.
 
 use std::collections::HashMap;
 use std::fs::File;
@@ -55,6 +59,29 @@ fn find_loose(root: &Path, name: &str) -> Option<PathBuf> {
         };
     }
     path.is_file().then_some(path)
+}
+
+/// How many symbolic links a read follows (`FS_OpenReadFile`'s 16).
+const SYMLINK_LEVELS: u32 = 16;
+
+/// The path a symbolic link `name` holding `link` points to: `link` in
+/// the link's directory, each leading `../` going one directory up.
+/// `None` for a path DarkPlacesRM rejects (`FS_CheckNastyPath`: absolute,
+/// drive letters, backslashes, empty, `.` or `..` parts left inside).
+fn link_target(name: &str, link: &str) -> Option<String> {
+    let mut dir: Vec<&str> = name.split('/').collect();
+    dir.pop();
+    let mut rest = link;
+    while let Some(after) = rest.strip_prefix("../") {
+        rest = after;
+        dir.pop();
+    }
+    let target = if dir.is_empty() { rest.to_string() } else { format!("{}/{rest}", dir.join("/")) };
+    let nasty = link.starts_with('/')
+        || target.contains('\\')
+        || target.contains(':')
+        || target.split('/').any(|p| p.is_empty() || p == ".." || p == ".");
+    (!nasty && !target.is_empty()).then_some(target)
 }
 
 impl Vfs {
@@ -145,6 +172,11 @@ impl Vfs {
 
     /// Read a whole file, or `None` when no mounted source has it.
     pub fn read(&self, name: &str) -> Option<Vec<u8>> {
+        self.read_following(name, SYMLINK_LEVELS)
+    }
+
+    /// [`Vfs::read`] with `levels` symbolic links left to follow.
+    fn read_following(&self, name: &str, levels: u32) -> Option<Vec<u8>> {
         let name = name.trim_start_matches('/');
         let lower = name.to_ascii_lowercase();
         for source in self.sources.iter().rev() {
@@ -164,11 +196,26 @@ impl Vfs {
                             continue;
                         }
                     };
+                    // `(mode & 0120000) == 0120000`, as DarkPlacesRM tests.
+                    let symlink = entry.unix_mode().is_some_and(|m| m & 0o120000 == 0o120000);
                     let mut data = Vec::with_capacity(entry.size() as usize);
-                    match entry.read_to_end(&mut data) {
-                        Ok(_) => return Some(data),
-                        Err(e) => eprintln!("cannot read {name} in {}: {e}", path.display()),
+                    if let Err(e) = entry.read_to_end(&mut data) {
+                        eprintln!("cannot read {name} in {}: {e}", path.display());
+                        continue;
                     }
+                    if !symlink {
+                        return Some(data);
+                    }
+                    // The link is followed from the top, and a broken one
+                    // hides the file, as in DarkPlacesRM.
+                    drop(entry);
+                    drop(archive);
+                    if levels == 0 {
+                        eprintln!("symlink: {name}: too many levels of symbolic links");
+                        return None;
+                    }
+                    let target = link_target(name, &String::from_utf8_lossy(&data))?;
+                    return self.read_following(&target, levels - 1);
                 }
             }
         }
@@ -233,6 +280,33 @@ mod tests {
             zip.write_all(data).unwrap();
         }
         zip.finish().unwrap();
+    }
+
+    #[test]
+    fn links_join_the_links_directory_and_climb_up() {
+        assert_eq!(link_target("gfx/hud/inv_weapon10.tga", "inv_weapon6.tga").as_deref(), Some("gfx/hud/inv_weapon6.tga"));
+        assert_eq!(link_target("gfx/hud/a.tga", "../b.tga").as_deref(), Some("gfx/b.tga"));
+        assert_eq!(link_target("a.tga", "b.tga").as_deref(), Some("b.tga"));
+        assert_eq!(link_target("gfx/a.tga", "/etc/passwd"), None);
+        assert_eq!(link_target("gfx/a.tga", "x/../../b"), None);
+    }
+
+    #[test]
+    fn archive_symlinks_are_followed() {
+        let dir = std::env::temp_dir().join(format!("rexuiz-vfs-link-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("a.pk3");
+        let mut zip = zip::ZipWriter::new(File::create(&path).unwrap());
+        zip.start_file("gfx/real.tga", zip::write::SimpleFileOptions::default()).unwrap();
+        zip.write_all(b"data").unwrap();
+        zip.add_symlink("gfx/link.tga", "real.tga", zip::write::SimpleFileOptions::default()).unwrap();
+        zip.add_symlink("gfx/loop.tga", "loop.tga", zip::write::SimpleFileOptions::default()).unwrap();
+        zip.finish().unwrap();
+        let mut vfs = Vfs::new();
+        vfs.mount_pk3(&path).unwrap();
+        assert_eq!(vfs.read("gfx/link.tga").as_deref(), Some(&b"data"[..]));
+        assert_eq!(vfs.read("gfx/loop.tga"), None);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
