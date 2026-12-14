@@ -329,6 +329,34 @@ pub struct Sound {
     pub origin: [f32; 3],
 }
 
+/// `cl.stats`: `MAX_CL_STATS` 256 values, 0 until sent.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Stats(pub [i32; 256]);
+
+impl Default for Stats {
+    fn default() -> Self {
+        Self([0; 256])
+    }
+}
+
+/// The weapons of the INIT entity (`weapon_info_read`), in its order.
+fn weapon_list(e: &crate::csqc::Entity) -> Vec<(u32, String)> {
+    (0..)
+        .map_while(|i| {
+            let id = match e.get(&format!("weapon[{i}].id"))? {
+                // The list ends at weapon 0.
+                crate::csqc::Value::Int(n) if *n > 0 => *n as u32,
+                _ => return None,
+            };
+            let name = match e.get(&format!("weapon[{i}].netname")) {
+                Some(crate::csqc::Value::Text(t)) => t.clone(),
+                _ => String::new(),
+            };
+            Some((id, name))
+        })
+        .collect()
+}
+
 /// A player slot of the scoreboard (`scoreboard_t`).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Score {
@@ -965,6 +993,10 @@ pub struct Session {
     /// temporary entities, center prints and the like (see
     /// [`Session::receive`]).
     pub events: Vec<Message>,
+    /// `cl.stats`, by number (see [`crate::nethud`]).
+    pub stats: Stats,
+    /// The server's weapons (`weapon_info_read`): number and short name.
+    pub weapon_list: Vec<(u32, String)>,
     /// The players' slots (`cl.scores`), `max_clients` of them.
     pub scores: Vec<Score>,
     /// What the server's physics entity told, for prediction.
@@ -1120,6 +1152,7 @@ impl Session {
                 | Message::CsqcTemp(_)
                 | Message::CenterPrint(_) => self.events.push(m.clone()),
                 Message::Time(t) => self.server_time = *t,
+                Message::Stat(i, value) => self.stats.0[*i as usize] = *value,
                 Message::UpdateName(slot, name) => {
                     if let Some(p) = self.scores.get_mut(*slot as usize) {
                         p.name = name.clone();
@@ -1155,6 +1188,9 @@ impl Session {
                     for m in list {
                         if let crate::csqc::EntityMessage::Update { entity, .. } = m {
                             self.physics.absorb(entity);
+                            if entity.kind_name() == "INIT" {
+                                self.weapon_list = weapon_list(entity);
+                            }
                             *self.csqc_updates.entry(entity.kind_name()).or_default() += 1;
                         }
                     }
@@ -1742,6 +1778,22 @@ mod tests {
         assert!((b.angles[1] - 45.0).abs() < 0.01);
         let Message::ClientData(d) = &m[2] else { panic!() };
         assert_eq!((d.view_height, d.velocity, d.on_ground, d.items), (Some(35), [100.0, 0.0, 0.0], true, None));
+        // The INIT entity's weapons, to its 0; a stat update.
+        let init = crate::csqc::Entity {
+            kind: 1,
+            fields: [("weapon[0].id", crate::csqc::Value::Int(2)), ("weapon[0].netname", crate::csqc::Value::Text("shotgun".into())), ("weapon[1].id", crate::csqc::Value::Int(0))]
+                .into_iter()
+                .map(|(n, v)| (n.to_string(), v))
+                .collect(),
+        };
+        assert_eq!(weapon_list(&init), [(2, "shotgun".to_string())]);
+        let mut stat = Writer::default();
+        stat.byte(svc::UPDATESTAT);
+        stat.byte(33);
+        stat.long(6);
+        let mut session = Session::default();
+        session.receive(&stat.0);
+        assert_eq!(session.stats.0[33], 6);
         // A session keeps the sound for the game, and not the rest.
         let mut session = Session::default();
         session.receive(&w.0);

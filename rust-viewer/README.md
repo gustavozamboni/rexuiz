@@ -612,8 +612,14 @@ colours into textures, so such a model gets 8 sets of 2 copies, each in
 one look, retextured when a new look appears; past 8 looks at once, a
 copy wears another's. `--connect` lists the player models it saw with
 their skin and colours.
+The HUD shows what the server's stats say (`nethud.rs`, as
+`sbar_draw` reads them): health, armour, ammunition, the magazine, the
+weapons carried (by the weapon numbers of the INIT entity), the weapon
+switched to, powerup timers and the time since the game or the warmup
+started; nothing while dead or observing. `--connect` presses fire to
+join and prints it.
 Not yet: blended animation, sprites, the client QuakeC's drawing
-(projectiles, HUD, scores), static entities, and the packages a server
+(projectiles, scores, the timer while dead, the other HUD panels), static entities, and the packages a server
 offers for download (`dlcache`): a server whose player model is in one
 (as Rexuiz's default `rexus.dpm`) shows no players.
 

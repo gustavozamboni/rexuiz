@@ -61,6 +61,7 @@ mod health;
 mod hud;
 mod movers;
 mod netchan;
+mod nethud;
 mod netview;
 mod overlay;
 mod particles;
@@ -474,6 +475,9 @@ struct NetPlay {
     /// Buttons held other than the movement keys and the mouse's fire
     /// buttons: hook, use, zoom ([`client::buttons`]).
     held: u32,
+    /// The weapon bits and the weapon switched to when last seen, and
+    /// the clock then (`sbar_weapons_time`, for the weapon bar's fade).
+    weapons_seen: (i32, i32, i32, f32),
 }
 
 /// What a key does on a server, after Rexuiz's `default.cfg` binds by
@@ -604,6 +608,9 @@ impl App {
 
     /// The HUD at `time` on the clock of `started`, when playing.
     fn hud(&mut self, time: f32, console_width: f32) -> Vec<hud::Pic> {
+        if self.net.is_some() {
+            return self.net_hud(console_width);
+        }
         if self.player.is_none() {
             return Vec::new();
         }
@@ -652,6 +659,45 @@ impl App {
         };
         pics.extend(hud::draw(&status, console_width));
         pics
+    }
+
+    /// The HUD on a server, from its stats ([`nethud`]), on the client's
+    /// clock: nothing while dead or observing (health 0), as `sbar_draw`
+    /// shows only scores and the timer then. Not yet: the scoreboard,
+    /// the timer while dead, and the HUD's other panels.
+    fn net_hud(&mut self, console_width: f32) -> Vec<hud::Pic> {
+        let Some(net) = &mut self.net else { return Vec::new() };
+        let s = &net.connection.joined.session;
+        let time = s.state.clock.time as f32;
+        let n = nethud::status(&s.stats.0, &s.weapon_list, time);
+        if n.health <= 0.0 {
+            return Vec::new();
+        }
+        // The weapon bar shows for a while after the weapons change.
+        let seen = (s.stats.0[nethud::WEAPONS], s.stats.0[nethud::WEAPONS_EXTRA], s.stats.0[nethud::SWITCHWEAPON]);
+        if (seen.0, seen.1, seen.2) != (net.weapons_seen.0, net.weapons_seen.1, net.weapons_seen.2) {
+            net.weapons_seen = (seen.0, seen.1, seen.2, time);
+        }
+        let crosshair = self
+            .hud_pictures
+            .iter()
+            .find(|(name, _)| name == hud::CROSSHAIR)
+            .map(|(_, i)| glam::Vec2::new(i.width as f32, i.height as f32));
+        let status = hud::Status {
+            health: n.health,
+            armor: n.armor,
+            ammo: n.ammo,
+            ammo_type: pickups::weapon_ammo(&n.current).map(|a| a as usize),
+            clip: n.clip,
+            weapons: &n.weapons,
+            current: &n.current,
+            since_weapon_list: time - net.weapons_seen.3,
+            powerups: &n.powerups,
+            fuel: n.fuel,
+            elapsed: n.elapsed,
+            crosshair,
+        };
+        hud::draw(&status, console_width)
     }
 
     fn set_capture(&mut self, capture: bool) {
@@ -2169,6 +2215,10 @@ fn main() -> Result<()> {
                         walk_start = Some(e.origin);
                         c.keys.forward = true;
                     }
+                    // Fire a moment to join the game from observing, so
+                    // that the stats are a player's.
+                    let since = c.elapsed();
+                    c.buttons = if walk_start.is_some() && (2.0..2.3).contains(&since) { client::buttons::ATTACK } else { 0 };
                     std::thread::sleep(std::time::Duration::from_millis(5));
                     c.joined.session.state.clock.advance(0.005);
                 }
@@ -2218,6 +2268,9 @@ fn main() -> Result<()> {
                     let server_eye = start.origin + Vec3::Z * stand;
                     println!("predicted eye {eye:?}, {:.1} units ahead of the server's (flags {})", (eye - server_eye).length(), start.flags);
                 }
+                let hud = nethud::status(&s.stats.0, &s.weapon_list, s.state.clock.time as f32);
+                println!("server weapons: {:?}", s.weapon_list.iter().map(|(i, n)| format!("{i} {n}")).collect::<Vec<_>>());
+                println!("HUD: {hud:?}");
                 for (n, look) in &players {
                     println!("entity {n}: {look}");
                 }
@@ -2774,7 +2827,7 @@ fn main() -> Result<()> {
         if !looks.is_empty() {
             println!("with skins or colours: {}", looks.join(", "));
         }
-        NetPlay { connection, models, held: 0 }
+        NetPlay { connection, models, held: 0, weapons_seen: (0, 0, 0, f32::NEG_INFINITY) }
     });
     let instance_bounds: Vec<InstanceBounds> = models
         .iter()
