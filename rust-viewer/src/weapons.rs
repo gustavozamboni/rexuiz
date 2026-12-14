@@ -104,6 +104,23 @@
 //!   (`effect_impact_read`), and the rail draws `nex_beam` from the gun
 //!   to its end. No secondary fire.
 //!
+//! - `weapon_hagar` (`server/weapon/hagar.qc`), on rockets. The primary
+//!   (every 0.125 s, 1 rocket) fires a small missile flying straight at
+//!   4500 units/s that explodes on the first wall or player: 37 damage, 15
+//!   at the edge of 65 units, force 100; after 30 s it explodes in the
+//!   air. The secondary (`secondary_mode 1`, 2 rockets a shot) fires a
+//!   burst of 3 sticky mines, 0.2 s apart (the first books 1.2 s,
+//!   `secondary_animtime`), along the view without true aim: 3000 units/s
+//!   spread by 0.02, plus 100 upwards, falling with gravity
+//!   (`projectile_setup` turns `MOVETYPE_FLY` with a gravity into
+//!   `MOVETYPE_TOSS`). A mine explodes on a player, or in the air 0.5 s
+//!   after its shot; on a wall it sticks and explodes 1 s later, or as
+//!   soon as anyone who can take damage, its shooter included but not
+//!   corpses, comes within half its radius (`weapon_hagar_sticked_think`,
+//!   `findradius` to the nearest point of each box): 54 damage, 37 at the
+//!   edge of 120 units, force 150. A burst stops early when rockets run
+//!   out.
+//!
 //! Bullets never go through walls or players with the default cvars:
 //! `bullet_leave_solid` lets one through only when it could go deeper than
 //! `g_ballistics_mindistance` (16 units), and the uzi's bullets reach 13.1
@@ -170,6 +187,33 @@ pub struct Params {
     pub nex_shot_tag: Vec3,
     /// `g_balance_nex_*`.
     pub nex: Rail,
+    /// The `shot` tag of `models/weapons/h_hagar.dpm`.
+    pub hagar_shot_tag: Vec3,
+    /// `g_balance_hagar_primary_*` and `_secondary_*`.
+    pub hagar_primary: Hagar,
+    pub hagar_secondary: Hagar,
+}
+
+/// Hagar missiles or sticky mines.
+#[derive(Debug, Clone, Copy)]
+pub struct Hagar {
+    pub splash: Splash,
+    pub speed: f32,
+    pub spread: f32,
+    /// Added upwards to the velocity, units per second (secondary).
+    pub up: f32,
+    /// Seconds in flight before exploding.
+    pub lifetime: f32,
+    /// Seconds stuck to a wall before exploding (secondary).
+    pub sticked_lifetime: f32,
+    /// Primary: between shots. Secondary: between the shots of a burst.
+    pub refire: f32,
+    /// Secondary: the time a burst books (`weapon_prepareattack`).
+    pub animtime: f32,
+    /// Secondary: shots after the first in a burst (2 with
+    /// `secondary_burst 1`, 0 without).
+    pub burst: u32,
+    pub ammo: f32,
 }
 
 /// A hitscan rail through players, such as the nex.
@@ -436,6 +480,31 @@ impl Default for Params {
             },
             nex_shot_tag: Vec3::ZERO,
             nex: Rail { damage: 110.0, force: 600.0, refire: 1.5, animtime: 0.3, ammo: 10.0 },
+            hagar_shot_tag: Vec3::ZERO,
+            hagar_primary: Hagar {
+                splash: Splash { damage: 37.0, edge_damage: 15.0, radius: 65.0, force: 100.0 },
+                speed: 4500.0,
+                spread: 0.0,
+                up: 0.0,
+                lifetime: 30.0,
+                sticked_lifetime: 0.0,
+                refire: 0.125,
+                animtime: 0.0,
+                burst: 0,
+                ammo: 1.0,
+            },
+            hagar_secondary: Hagar {
+                splash: Splash { damage: 54.0, edge_damage: 37.0, radius: 120.0, force: 150.0 },
+                speed: 3000.0,
+                spread: 0.02,
+                up: 100.0,
+                lifetime: 0.5,
+                sticked_lifetime: 1.0,
+                refire: 0.2,
+                animtime: 1.2,
+                burst: 2,
+                ammo: 2.0,
+            },
         }
     }
 }
@@ -469,6 +538,9 @@ pub struct Body {
     /// Where splash force is aimed from: the eyes for the shooter, the
     /// box centre for others.
     pub center: Vec3,
+    /// A dead player's body (`SOLID_CORPSE`): it can be shot, but does not
+    /// set off hagar mines.
+    pub corpse: bool,
 }
 
 /// Damage and push for a target.
@@ -506,6 +578,10 @@ pub enum ImpactKind {
     CrylinkBig,
     /// The nex rail on a wall (`EFFECT_IMPACT_NEX`).
     Nex,
+    /// A hagar missile (`PROJECTILE_HAGAR`, `EFFECT_IMPACT_HAGAR`).
+    Hagar,
+    /// A hagar sticky mine (`PROJECTILE_HAGAR_STICK`), drawn larger.
+    HagarMine,
 }
 
 impl ImpactKind {
@@ -524,6 +600,7 @@ impl ImpactKind {
             ImpactKind::Crylink => ("crylink_impact", 2.0, false),
             ImpactKind::CrylinkBig => ("crylink_impactbig", 2.0, false),
             ImpactKind::Nex => ("nex_impact", 6.0, false),
+            ImpactKind::Hagar | ImpactKind::HagarMine => ("hagar_explode", 6.0, false),
         }
     }
 
@@ -541,6 +618,7 @@ impl ImpactKind {
             ImpactKind::Grenade => Some("TR_KNIGHTSPIKE"),
             ImpactKind::Plasma | ImpactKind::PlasmaBall | ImpactKind::PlasmaCombo => Some("TR_NEXUIZPLASMA"),
             ImpactKind::Crylink | ImpactKind::CrylinkBig => Some("TR_CRYLINKPLASMA"),
+            ImpactKind::Hagar | ImpactKind::HagarMine => Some("TR_GRENADE"),
             ImpactKind::Laser | ImpactKind::Pellet | ImpactKind::Bullet | ImpactKind::Nex => None,
         }
     }
@@ -566,7 +644,7 @@ pub struct Aim {
 
 /// Weapons this module can fire.
 fn fires(name: &str) -> bool {
-    matches!(name, "laser" | "shotgun" | "uzi" | "grenadelauncher" | "electro" | "crylink" | "nex" | "rocketlauncher")
+    matches!(name, "laser" | "shotgun" | "uzi" | "grenadelauncher" | "electro" | "crylink" | "nex" | "hagar" | "rocketlauncher")
 }
 
 /// Weapon slot keys (`i` in `WEAPON_REGISTER`): `1` laser, `2` shotgun,
@@ -625,6 +703,10 @@ struct Projectile {
     /// Crylink: when its velocity becomes the second value, unless it
     /// bounced first (`weapon_crylink_velocity_change`).
     straighten: Option<(f32, Vec3)>,
+    /// Hagar mines: stick to the first wall (`projectile_stick`), and
+    /// have stuck.
+    stick: bool,
+    stuck: bool,
     /// The direction it last moved in and when it was fired, for drawing.
     heading: Vec3,
     born: f32,
@@ -655,6 +737,8 @@ impl Projectile {
             bounce_splash: 0.0,
             hits_owner: false,
             straighten: None,
+            stick: false,
+            stuck: false,
             heading: velocity,
             born: 0.0,
         }
@@ -708,6 +792,8 @@ pub struct Arsenal {
     ready_at: f32,
     /// Shots left in a shotgun burst and when the next one fires.
     burst: Option<(u8, f32)>,
+    /// The same for a hagar burst (`weapon_hagar_burst_2`, `_3`).
+    hagar_burst: Option<(u32, f32)>,
     /// When a held uzi primary next fires or stops
     /// (`weapon_uzi_fire1_02`).
     uzi_stream: Option<f32>,
@@ -734,6 +820,7 @@ fn ammo_per_shot(name: &str, p: &Params, secondary: bool) -> Option<(usize, f32)
         "electro" => Some((Ammo::Cells as usize, if secondary { p.electro_balls.ammo } else { p.electro_beam.ammo })),
         "crylink" => Some((Ammo::Cells as usize, if secondary { p.crylink_secondary.ammo } else { p.crylink_primary.ammo })),
         "nex" => Some((Ammo::Cells as usize, p.nex.ammo)),
+        "hagar" => Some((Ammo::Rockets as usize, if secondary { p.hagar_secondary.ammo } else { p.hagar_primary.ammo })),
         "shotgun" => Some((Ammo::Shells as usize, p.shotgun_primary.ammo)),
         "uzi" => Some((Ammo::Nails as usize, p.uzi_first.ammo)),
         "rocketlauncher" => Some((Ammo::Rockets as usize, p.rocket.ammo)),
@@ -758,6 +845,7 @@ impl Arsenal {
             ready_at: 0.0,
             burst: None,
             uzi_stream: None,
+            hagar_burst: None,
             time: 0.0,
             last_think: 0.0,
             projectiles: Vec::new(),
@@ -800,6 +888,7 @@ impl Arsenal {
             return;
         }
         self.burst = None;
+        self.hagar_burst = None;
         let at = self.time.max(self.ready_at) + 2.0 * self.switch_delay;
         self.switching = Some((name.to_string(), at));
     }
@@ -876,6 +965,7 @@ impl Arsenal {
         } else {
             self.burst = None;
             self.uzi_stream = None;
+            self.hagar_burst = None;
         }
         self.move_projectiles(dt, aim, p, gravity, world, bodies, &mut hits);
         hits
@@ -904,6 +994,24 @@ impl Arsenal {
                     self.bullets(aim, &p.shotgun_secondary, p.shotgun_shot_tag, ImpactKind::Pellet, p, gravity, world, bodies, hits);
                 }
             }
+            return;
+        }
+        // A hagar burst goes on by itself, each shot scheduled from the
+        // last, and stops without rockets for the next (`weapon_ready`).
+        if let Some((left, at)) = self.hagar_burst {
+            if self.time < at {
+                return;
+            }
+            let m = &p.hagar_secondary;
+            if ammo[ROCKETS] < m.ammo {
+                self.hagar_burst = None;
+                self.ready_at = self.time;
+                return;
+            }
+            ammo[ROCKETS] -= m.ammo;
+            self.hagar_mine(aim, p, world);
+            self.hagar_burst = (left > 1).then_some((left - 1, at + m.refire));
+            self.ready_at = at + m.refire;
             return;
         }
         // A held uzi primary goes on every `sustained_refire`
@@ -956,7 +1064,7 @@ impl Arsenal {
         }
         // Out of ammunition: `weapon_prepareattack` switches to the best
         // weapon left, the laser.
-        let uses_ammo = primary || (secondary && matches!(self.current.as_str(), "shotgun" | "uzi" | "grenadelauncher" | "electro" | "crylink"));
+        let uses_ammo = primary || (secondary && matches!(self.current.as_str(), "shotgun" | "uzi" | "grenadelauncher" | "electro" | "crylink" | "hagar"));
         if let Some((kind, needed)) = ammo_per_shot(&self.current, p, !primary)
             && uses_ammo
             && ammo[kind] < needed
@@ -1108,6 +1216,23 @@ impl Arsenal {
                     }
                 }
             }
+            "hagar" => {
+                let h = &p.hagar_primary;
+                if primary && self.prepare_attack(h.refire) {
+                    self.ready_at = self.time + h.refire;
+                    ammo[ROCKETS] -= h.ammo;
+                    let (origin, dir) = shot_setup(aim, p.hagar_shot_tag, p, world);
+                    let velocity = newton_velocity(aim.velocity, (dir + self.random_vec() * h.spread) * h.speed);
+                    self.projectiles.push(Projectile::new(ImpactKind::Hagar, origin, velocity, self.time + h.lifetime, h.splash));
+                }
+                let m = &p.hagar_secondary;
+                if secondary && self.prepare_attack(m.animtime) {
+                    ammo[ROCKETS] -= m.ammo;
+                    self.hagar_mine(aim, p, world);
+                    self.ready_at = self.time + m.refire;
+                    self.hagar_burst = (m.burst > 0).then_some((m.burst, self.time + m.refire));
+                }
+            }
             "nex" => {
                 if !primary || !self.prepare_attack(p.nex.refire) {
                     return;
@@ -1125,6 +1250,19 @@ impl Arsenal {
         self.switching.is_none() && self.time >= self.ready_at && self.attack_finished <= self.time
     }
 
+
+    /// `weapon_hagar_attack2`: a sticky mine along the view, not the true
+    /// aim (`weapon_shotdir = v_forward`), thrown up a little.
+    fn hagar_mine(&mut self, aim: Aim, p: &Params, world: &WorldTrace) {
+        let m = &p.hagar_secondary;
+        let (origin, _) = shot_setup(aim, p.hagar_shot_tag, p, world);
+        let velocity = newton_velocity(aim.velocity, (aim.forward + self.random_vec() * m.spread) * m.speed + Vec3::Z * m.up);
+        self.projectiles.push(Projectile {
+            gravity: true,
+            stick: true,
+            ..Projectile::new(ImpactKind::HagarMine, origin, velocity, self.time + m.lifetime, m.splash)
+        });
+    }
 
     /// `bullet_railgun`: a line from the shot origin to the first wall, a
     /// unit into it (`end + dir`), through every other player on the way.
@@ -1229,6 +1367,15 @@ impl Arsenal {
             if pr.shot_down_at.is_some_and(|at| time > at) {
                 explode_at = Some((pr.origin, None));
             }
+            // `weapon_hagar_sticked_think`: anyone who can take damage
+            // within half the splash radius sets a stuck mine off, its
+            // shooter included.
+            if pr.stuck
+                && explode_at.is_none()
+                && bodies.iter().any(|b| !b.corpse && box_distance(pr.origin, b.mins, b.maxs) < pr.splash.radius / 2.0)
+            {
+                explode_at = Some((pr.origin, None));
+            }
             if let Some((at, velocity)) = pr.straighten
                 && time >= at
             {
@@ -1261,7 +1408,11 @@ impl Arsenal {
             }
             let mut bounced = Vec::new();
             if explode_at.is_none() && (pr.gravity || pr.reflect) {
+                let was_stuck = pr.stuck;
                 let (moved, hit, bounces) = toss(pr, dt, gravity, world, &others, bodies);
+                if pr.stuck && !was_stuck {
+                    pr.die_at = time + p.hagar_secondary.sticked_lifetime;
+                }
                 if let Some(trail) = pr.kind.trail()
                     && moved.0 != moved.1
                 {
@@ -1322,7 +1473,7 @@ impl Arsenal {
 fn blast_projectiles(projectiles: &mut [Projectile], at: Vec3, splash: &Splash, kind: ImpactKind, time: f32, p: &Params) {
     for other in projectiles.iter_mut().filter(|o| o.health > 0.0 && o.shot_down_at.is_none()) {
         let size = if other.kind == ImpactKind::Rocket { ROCKET_SIZE } else { Vec3::ZERO };
-        let body = Body { target: Target::Player, mins: other.origin - size, maxs: other.origin + size, center: other.origin };
+        let body = Body { target: Target::Player, mins: other.origin - size, maxs: other.origin + size, center: other.origin, corpse: false };
         for hit in radius_damage(at, splash, &[body], None) {
             other.velocity += hit.force * other.force_scale;
             if hit.force != Vec3::ZERO && other.force_scale != 0.0 {
@@ -1383,6 +1534,9 @@ fn toss(
 ) -> ((Vec3, Vec3), Option<(Vec3, Option<Target>)>, Vec<(Vec3, Vec3)>) {
     let from = pr.origin;
     let mut bounced = Vec::new();
+    if pr.stuck {
+        return ((from, from), None, bounced);
+    }
     if pr.on_ground {
         if pr.velocity.z < 1.0 / 32.0 {
             return ((from, from), None, bounced);
@@ -1424,6 +1578,12 @@ fn toss(
             // `ClipVelocity` with overbounce 1 + `bouncefactor` 1.
             pr.velocity -= normal * (pr.velocity.dot(normal) * 2.0);
             continue;
+        }
+        if pr.stick {
+            // `weapon_hagar_touch_stick`: held where it touched the world.
+            pr.velocity = Vec3::ZERO;
+            pr.stuck = true;
+            return ((from, wall), None, bounced);
         }
         if !pr.bounce {
             return ((from, wall), Some((wall, None)), bounced);
@@ -1492,6 +1652,12 @@ pub fn newton_velocity(shooter: Vec3, projectile: Vec3) -> Vec3 {
     let pspeed = shooter.length();
     let out = pcos + (speed * speed - pspeed * pspeed + pcos * pcos).max(0.0).sqrt();
     dir * out.clamp(speed, speed * 5.0)
+}
+
+/// Distance from `point` to the nearest point of a box, as `findradius`
+/// measures it.
+fn box_distance(point: Vec3, mins: Vec3, maxs: Vec3) -> f32 {
+    (point - point.clamp(mins, maxs)).length()
 }
 
 /// The first body the segment `from..to` enters, with its fraction.
@@ -1586,6 +1752,7 @@ mod tests {
             mins: origin + Vec3::new(-16.0, -16.0, -24.0),
             maxs: origin + Vec3::new(16.0, 16.0, 45.0),
             center: origin + Vec3::new(0.0, 0.0, 10.5),
+            corpse: false,
         }
     }
 
@@ -2240,6 +2407,104 @@ mod tests {
         run_with(&mut a, 0.5, true, false, &mut ammo, aim_x(), &open, &[]);
         assert_eq!(ammo[CELLS], 9.0);
         assert_eq!(a.current, "laser");
+    }
+
+    #[test]
+    fn hagar_missiles_fly_straight_every_eighth_of_a_second() {
+        let target = body(Target::Figure(0), Vec3::new(300.0, 0.0, 35.0));
+        let mut a = Arsenal::new("hagar", &Params::default());
+        let mut ammo = rockets(10.0);
+        // Shots at 0, 0.125, 0.25 and 0.375 s, the last arriving at 0.44.
+        let hits = run_with(&mut a, 0.45, true, false, &mut ammo, aim_x(), &open, &[target]);
+        assert_eq!(ammo[ROCKETS], 6.0);
+        let direct: Vec<_> = hits.iter().filter(|h| (h.damage - 37.0).abs() < 1e-3).collect();
+        assert_eq!(direct.len(), 4, "{hits:?}");
+        let impacts = a.take_impacts();
+        assert!(impacts.iter().all(|i| i.kind == ImpactKind::Hagar), "{impacts:?}");
+        // Into the open: no gravity, still flying long after.
+        let mut a = Arsenal::new("hagar", &Params::default());
+        run_with(&mut a, 2.0, true, false, &mut rockets(1.0), aim_x(), &open, &[]);
+        let missile = a.projectiles().next().unwrap();
+        assert_eq!(missile.kind, ImpactKind::Hagar);
+        assert!((missile.origin.z - 35.0).abs() < 1e-3 && missile.velocity == Vec3::X * 4500.0, "{missile:?}");
+    }
+
+    #[test]
+    fn a_hagar_burst_throws_three_mines_that_explode_in_the_air() {
+        let mut a = Arsenal::new("hagar", &Params::default());
+        let mut ammo = rockets(10.0);
+        let mut exploded = Vec::new();
+        for step in 0..125 {
+            run_with(&mut a, 0.008, false, step == 0, &mut ammo, aim_x(), &open, &[]);
+            if !a.take_impacts().is_empty() {
+                exploded.push(a.time);
+            }
+        }
+        assert_eq!(ammo[ROCKETS], 4.0);
+        // Shot at the first step and 0.2 s apart, each exploding 0.5 s
+        // later (to a step).
+        assert_eq!(exploded.len(), 3, "{exploded:?}");
+        for (t, expected) in exploded.iter().zip([0.508, 0.708, 0.908]) {
+            assert!((t - expected).abs() <= 0.0161, "{exploded:?}");
+        }
+        // Held, the next burst waits for the 1.2 s booked by the first.
+        let mut a = Arsenal::new("hagar", &Params::default());
+        let mut ammo = rockets(100.0);
+        run_with(&mut a, 1.19, false, true, &mut ammo, aim_x(), &open, &[]);
+        assert_eq!(ammo[ROCKETS], 94.0);
+        run_with(&mut a, 0.02, false, true, &mut ammo, aim_x(), &open, &[]);
+        assert_eq!(ammo[ROCKETS], 92.0);
+        // With 3 rockets, the burst stops after one mine.
+        let mut a = Arsenal::new("hagar", &Params::default());
+        let mut ammo = rockets(3.0);
+        run_with(&mut a, 0.5, false, true, &mut ammo, aim_x(), &open, &[]);
+        assert_eq!(ammo[ROCKETS], 1.0);
+    }
+
+    #[test]
+    fn hagar_mines_stick_to_walls_and_explode_a_second_later() {
+        let mut a = Arsenal::new("hagar", &Params::default());
+        let mut ammo = rockets(10.0);
+        run_with(&mut a, 0.6, false, true, &mut ammo, aim_x(), &wall_at(100.0), &[]);
+        // Past their 0.5 s of flight, held on the wall.
+        let mines: Vec<_> = a.projectiles().collect();
+        assert_eq!(mines.len(), 3);
+        assert!(mines.iter().all(|m| m.kind == ImpactKind::HagarMine && (m.origin.x - 100.0).abs() < 0.1 && m.velocity == Vec3::ZERO), "{mines:?}");
+        assert!(a.take_impacts().is_empty());
+        // Stuck at about 0.04, 0.24 and 0.44 s: gone 1 s after each.
+        run_with(&mut a, 0.4, false, false, &mut ammo, aim_x(), &wall_at(100.0), &[]);
+        assert_eq!(a.projectiles().count(), 3);
+        run_with(&mut a, 0.1, false, false, &mut ammo, aim_x(), &wall_at(100.0), &[]);
+        assert_eq!(a.projectiles().count(), 2);
+        run_with(&mut a, 0.4, false, false, &mut ammo, aim_x(), &wall_at(100.0), &[]);
+        assert_eq!(a.projectiles().count(), 0);
+        assert!(a.take_impacts().iter().all(|i| i.kind == ImpactKind::HagarMine));
+    }
+
+    #[test]
+    fn a_stuck_hagar_mine_goes_off_when_someone_comes_near() {
+        let p = Params::default();
+        let stuck_with = |bodies: &[Body]| {
+            let mut a = Arsenal::new("hagar", &p);
+            let mut ammo = rockets(2.0);
+            let hits = run_with(&mut a, 0.1, false, true, &mut ammo, aim_x(), &wall_at(100.0), bodies);
+            (a.projectiles().count(), hits)
+        };
+        // 34 units from a box: off at once, damaging it.
+        let near = body(Target::Figure(0), Vec3::new(150.0, 0.0, 35.0));
+        let (left, hits) = stuck_with(&[near]);
+        assert_eq!(left, 0);
+        assert!(hits.iter().any(|h| h.target == Target::Figure(0) && h.damage > 37.0), "{hits:?}");
+        // 84 units: it waits.
+        assert_eq!(stuck_with(&[body(Target::Figure(0), Vec3::new(200.0, 0.0, 35.0))]).0, 1);
+        // A corpse does not set it off.
+        assert_eq!(stuck_with(&[Body { corpse: true, ..near }]).0, 1);
+        // Its shooter does, 44 units away.
+        let me = body(Target::Player, Vec3::new(0.0, 0.0, 35.0));
+        let mut a = Arsenal::new("hagar", &p);
+        let hits = run_with(&mut a, 0.1, false, true, &mut rockets(2.0), aim_x(), &wall_at(60.0), &[me]);
+        assert_eq!(a.projectiles().count(), 0);
+        assert!(hits.iter().any(|h| h.target == Target::Player), "{hits:?}");
     }
 
     #[test]

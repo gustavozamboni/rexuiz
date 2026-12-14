@@ -679,7 +679,13 @@ impl App {
                     .map(|(i, f)| {
                         // Corpses can be shot too (`player_corpse_damage`).
                         let (mins, maxs) = figure_box(f.origin, self.figure_health[i].is_dead());
-                        weapons::Body { target: weapons::Target::Figure(i), mins, maxs, center: (mins + maxs) * 0.5 }
+                        weapons::Body {
+                            target: weapons::Target::Figure(i),
+                            mins,
+                            maxs,
+                            center: (mins + maxs) * 0.5,
+                            corpse: self.figure_health[i].is_dead(),
+                        }
                     })
                     .collect();
                 if !dead {
@@ -688,6 +694,7 @@ impl App {
                         mins: player.origin + player::STAND_MINS,
                         maxs: player.origin + player.maxs(),
                         center: player.eye(),
+                        corpse: false,
                     });
                 }
                 let aim = (!dead).then(|| weapons::Aim { eye: player.eye(), forward: self.camera.forward(), velocity: player.velocity });
@@ -1336,6 +1343,8 @@ fn main() -> Result<()> {
             (weapons::ImpactKind::PlasmaBall, shots::ELECTRO_BALL_MODEL, 0.0, 1.0),
             (weapons::ImpactKind::Crylink, shots::CRYLINK_MODEL, 0.0, 1.0),
             (weapons::ImpactKind::CrylinkBig, shots::CRYLINK_MODEL, 0.0, 1.0),
+            (weapons::ImpactKind::Hagar, shots::HAGAR_MODEL, 0.0, 0.4),
+            (weapons::ImpactKind::HagarMine, shots::HAGAR_MODEL, 0.0, 1.0),
         ]
     {
         match load_model(&vfs, &shaders, model) {
@@ -1458,6 +1467,7 @@ fn main() -> Result<()> {
         electro_shot_tag: shot_tag(&vfs, "electro"),
         crylink_shot_tag: shot_tag(&vfs, "crylink"),
         nex_shot_tag: shot_tag(&vfs, "nex"),
+        hagar_shot_tag: shot_tag(&vfs, "hagar"),
         ..weapons::Params::default()
     };
     let mut app = App {
@@ -1643,7 +1653,7 @@ mod tests {
         for dir in rexuiz_assets::default_game_dirs() {
             vfs.mount_game_dir(&dir).unwrap();
         }
-        for weapon in ["laser", "shotgun", "uzi", "grenadelauncher", "electro", "crylink", "nex", "rocketlauncher"] {
+        for weapon in ["laser", "shotgun", "uzi", "grenadelauncher", "electro", "crylink", "nex", "hagar", "rocketlauncher"] {
             let tag = shot_tag(&vfs, weapon);
             // Forward of the eyes, as `weapon_setup_shotdir` needs.
             assert!(tag.x > 0.0, "{weapon}: {tag}");

@@ -105,8 +105,8 @@ Firing (`weapons.rs`, after `server/weapon/laser.qc` and `shotgun.qc`): left
 click to fire, right click for the secondary fire (burst of 3 with the
 shotgun, back to the previous weapon with the laser), keys 1 to 9 (top row)
 and the mouse wheel to switch weapons. Only the laser, the shotgun, the
-uzi, the grenade launcher, the electro, the crylink, the nex and the
-rocket launcher fire. As in `weapon_setup_shotdir`, the shot leaves 14 units
+uzi, the grenade launcher, the electro, the crylink, the nex, the hagar and
+the rocket launcher fire. As in `weapon_setup_shotdir`, the shot leaves 14 units
 in front of the eyes, shifted right and down by the `shot` tag of
 `models/weapons/h_<weapon>.dpm`, and aims at the point under the crosshair.
 Laser projectiles are drawn with `models/laser.mdl` (an MD3 despite its
@@ -177,6 +177,18 @@ through every player on its way to the first wall: 110 damage each, force
 600 along the rail. The rail is drawn by the `nex_beam` particle trail and
 the wall shows `nex_impact`. A rail into the open sky can reach the
 viewer's limit of 2048 particles per blend, so only its first part shows.
+The hagar (key 8, to pick up on the map; `weapon/hagar.qc`) uses rockets
+and draws its projectiles with `models/hagarmissile.mdl` and the
+`TR_GRENADE` trail. Left click (every 0.125 s, 1 rocket): small missiles
+flying straight at 4500 units/s that explode on the first wall or player
+(`hagar_explode`; 37 damage, 15 at the edge of 65 units). Right click
+(2 rockets a shot): a burst of 3 sticky mines 0.2 s apart, thrown along the
+view and falling with gravity; the next burst comes 1.2 s after the first.
+A mine explodes on a player or 0.5 s after its shot. On a wall it sticks,
+and explodes 1 s later or as soon as anyone alive, you included, comes
+within 60 units (54 damage, 37 at the edge of 120 units). Unlike the game,
+a mine stuck to a moving platform stays where it stuck instead of riding
+along (`MOVETYPE_FOLLOW` is not ported).
 
 Effects come from the game's `effectinfo.txt` file, read by `particles.rs`
 with the rules of `cl_particles.c` (counters per block, trails spaced by
