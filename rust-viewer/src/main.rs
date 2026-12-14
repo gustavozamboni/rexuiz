@@ -2479,6 +2479,27 @@ fn main() -> Result<()> {
             s.signon,
             client::SIGNONS
         );
+        // The server's DLC packages: what it names after the sign-on
+        // (`dlc_read`), up to 3 seconds more. A package already mounted
+        // (its `rexdlc_<name>.serverpackage` found) or downloaded before
+        // to `dlcache` is used, as the client's `curl --pak` would load
+        // it; others are not fetched yet.
+        let waited = c.elapsed();
+        while !c.closed && c.joined.session.dlc.is_none() && c.elapsed() < waited + 3.0 {
+            c.poll()?;
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        for name in c.joined.session.dlc.clone().unwrap_or_default() {
+            if vfs.exists(&format!("rexdlc_{name}.serverpackage")) {
+                continue;
+            }
+            let pack = format!("zzz-rexdlc_{name}.pk3");
+            match vfs.mount_cached_pk3(&dirs, &pack) {
+                Some(path) => println!("DLC {name}: {}", path.display()),
+                None => println!("DLC {name}: {pack} is not in dlcache, not downloaded yet ({})", c.joined.session.dlc_repos.join(" ")),
+            }
+        }
+        let s = &c.joined.session;
         let world = s.info.as_ref().and_then(|i| i.models.first()).context("the server sent no map")?;
         map_name = Some(world.trim_start_matches("maps/").trim_end_matches(".bsp").to_string());
         show_players = false;

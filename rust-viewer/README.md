@@ -633,9 +633,15 @@ nadgets' and the RM mode's projectiles, bullet models (their trails
 show), the projectiles' collision sizes and the hook bomb's spin.
 Not yet: blended animation, sprites, the client QuakeC's drawing
 (the timer while dead, the other HUD panels, ping and
-packet loss, spectators and teams on the scoreboard), static entities, and the packages a server
-offers for download (`dlcache`): a server whose player model is in one
-(as Rexuiz's default `rexus.dpm`) shows no players.
+packet loss, spectators and teams on the scoreboard), static entities, and downloading the packages a server offers.
+
+The server names its DLC packages (`dlc_read`); `--play` waits up to
+3 s after the join for that list, and mounts each package not already
+there (no `rexdlc_<name>.serverpackage`) from `dlcache/zzz-rexdlc_<name>.pk3`
+when the engine downloaded it before, as `curl --pak` loads it. A
+package never downloaded is reported with the server's repositories,
+not fetched yet; a server whose player model is in one (as Rexuiz's
+default `rexus.dpm`) then shows no players.
 
 Encryption (`d0_blind_id`), downloads, the old NetQuake connect request
 and the QuakeWorld protocol are not ported.

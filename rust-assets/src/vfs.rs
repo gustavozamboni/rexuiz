@@ -151,6 +151,21 @@ impl Vfs {
         None
     }
 
+    /// Mount `dlcache/<file>` (a pack the engine downloaded from a server,
+    /// kept under the name it was asked for) from the last game directory
+    /// that has it, above everything mounted so far. Returns the archive
+    /// mounted, or `None` when no game directory has it or it cannot be
+    /// read.
+    pub fn mount_cached_pk3(&mut self, game_dirs: &[PathBuf], file: &str) -> Option<PathBuf> {
+        // A bare file name: nothing to climb out of `dlcache` with.
+        if file.contains(['/', '\\']) || file.starts_with('.') {
+            return None;
+        }
+        let path = game_dirs.iter().rev().map(|d| d.join("dlcache").join(file)).find(|p| p.is_file())?;
+        self.mount_pk3(&path).ok()?;
+        Some(path)
+    }
+
     /// Mount a single archive with the highest priority so far.
     pub fn mount_pk3(&mut self, path: &Path) -> Result<()> {
         let source = Self::open_pk3(path)?;
@@ -341,6 +356,12 @@ mod tests {
         // Already mounted: nothing to do.
         assert_eq!(vfs.mount_cached_map(&dirs, "base"), None);
         assert_eq!(vfs.mount_cached_map(&dirs, "cached"), Some(dir.join("dlcache/zz-2.pk3")));
+        // A pack by its name; nothing outside `dlcache`.
+        let mut named = Vfs::new();
+        assert_eq!(named.mount_cached_pk3(&dirs, "other-1.pk3"), Some(dir.join("dlcache/other-1.pk3")));
+        assert_eq!(named.read("textures/t.tga").as_deref(), Some(&b"other"[..]));
+        assert_eq!(named.mount_cached_pk3(&dirs, "missing.pk3"), None);
+        assert_eq!(named.mount_cached_pk3(&dirs, "../dlcache/zz-2.pk3"), None);
         assert_eq!(vfs.read("maps/cached.bsp").as_deref(), Some(&b"cached"[..]));
         // The map's pack overrides the data, other cached packs stay out.
         assert_eq!(vfs.read("textures/t.tga").as_deref(), Some(&b"cached"[..]));

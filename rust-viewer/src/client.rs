@@ -1036,6 +1036,11 @@ pub struct Session {
     pub stats: Stats,
     /// The server's weapons (`weapon_info_read`): number and short name.
     pub weapon_list: Vec<(u32, String)>,
+    /// The server's DLC packages by name (`dlc_read`), once it sent them:
+    /// each is `zzz-rexdlc_<name>.pk3`, holding `rexdlc_<name>.serverpackage`.
+    pub dlc: Option<Vec<String>>,
+    /// Where they can be downloaded (`sv_dlc_repository`), in order.
+    pub dlc_repos: Vec<String>,
     /// The projectiles in flight ([`crate::netproj`]).
     pub projectiles: crate::netproj::Projectiles,
     /// The score labels of `score_info_read`, by field (empty: unused).
@@ -1240,6 +1245,18 @@ impl Session {
                             match entity.kind_name() {
                                 "INIT" => self.weapon_list = weapon_list(entity),
                                 "SCORES_INFO" => self.score_labels = score_labels(entity),
+                                "DLC_LIST" => {
+                                    let words = |name: &str| match entity.get(name) {
+                                        Some(crate::csqc::Value::Text(t)) => Some(t.split_whitespace().map(String::from).collect()),
+                                        _ => None,
+                                    };
+                                    if let Some(repos) = words("dlc_repos") {
+                                        self.dlc_repos = repos;
+                                    }
+                                    if let Some(list) = words("dlc_list") {
+                                        self.dlc = Some(list);
+                                    }
+                                }
                                 "PROJECTILE" => self.projectiles.absorb(*number, *new, entity, self.state.clock.time, &self.stats.0),
                                 "SCORES" => {
                                     let row = self.player_scores.entry(*number).or_default();
