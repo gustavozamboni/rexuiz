@@ -11,9 +11,9 @@
 //! servers use DP7) send coordinates as floats and angles in 16 bits.
 //!
 //! Not ported yet: the entity frames (`svc_entities`), the client-side
-//! QuakeC's entities (`svc_csqcentities`) and temporary entities (types
-//! 100 to 134 of `svc_temp_entity`, which Rexuiz's `CSQC_Parse_TempEntity`
-//! reads before the engine), downloads and the QuakeWorld protocol. [`parse`]
+//! QuakeC's entities (`svc_csqcentities`), downloads and the QuakeWorld
+//! protocol. Rexuiz's own temporary entities (types 100 to 134) are read
+//! by `csqc.rs`. [`parse`]
 //! stops at such a message and says which: the rest of that message is
 //! skipped, as nothing tells its length.
 
@@ -345,8 +345,7 @@ pub struct TempEntity {
 
 /// `CL_ParseTempEntity`; `None` for a type the engine does not know
 /// ("bad type", a host error).
-fn temp_entity(r: &mut Reader, p: Protocol) -> Option<TempEntity> {
-    let kind = r.byte();
+fn temp_entity(kind: i32, r: &mut Reader, p: Protocol) -> Option<TempEntity> {
     let mut t = TempEntity { kind, ..TempEntity::default() };
     // How many vectors, then which numbers: b byte, c char, s ushort,
     // o coordinate.
@@ -461,6 +460,8 @@ pub enum Message {
     ShowLmp(String, String, i32, i32),
     HideLmp(String),
     TempEntity(TempEntity),
+    /// A temporary entity of Rexuiz's client QuakeC.
+    CsqcTemp(crate::csqc::TempEvent),
     /// `svc_killedmonster`, `svc_foundsecret`, `svc_sellscreen`.
     Other(i32),
 }
@@ -560,10 +561,22 @@ pub fn parse(data: &[u8], mut protocol: Option<Protocol>) -> (Vec<Message>, Opti
             }
             svc::SPAWNSTATIC | svc::SPAWNSTATIC2 => Message::SpawnStatic(baseline(&mut r, p, cmd == svc::SPAWNSTATIC2)),
             svc::SETPAUSE => Message::SetPause(r.byte() != 0),
-            svc::TEMP_ENTITY => match temp_entity(&mut r, p) {
-                Some(t) => Message::TempEntity(t),
-                None => return (out, Some(Stop::BadRead)),
-            },
+            // `CL_ParseTempEntity` lets the client QuakeC read the types
+            // it knows first (`CL_VM_Parse_TempEntity`).
+            svc::TEMP_ENTITY => {
+                let kind = r.byte();
+                if (crate::csqc::FIRST..crate::csqc::LAST_PLUS_ONE).contains(&kind) {
+                    match crate::csqc::read_temp(kind, &mut r, p) {
+                        Some(e) => Message::CsqcTemp(e),
+                        None => return (out, Some(Stop::BadRead)),
+                    }
+                } else {
+                    match temp_entity(kind, &mut r, p) {
+                        Some(t) => Message::TempEntity(t),
+                        None => return (out, Some(Stop::BadRead)),
+                    }
+                }
+            }
             svc::SIGNONNUM => Message::SignonNum(r.byte()),
             svc::KILLEDMONSTER | svc::FOUNDSECRET | svc::SELLSCREEN => Message::Other(cmd),
             svc::UPDATESTAT => {
@@ -1167,6 +1180,9 @@ mod tests {
         assert_eq!(spark.numbers, [-1.0, 2.0, 3.0, 40.0]);
         // An unknown type stops the parse.
         assert_eq!(parse(&[svc::TEMP_ENTITY as u8, 99], Some(Protocol::Dp7)).1, Some(Stop::BadRead));
+        // Types 100 and up go to the client QuakeC's readers.
+        let (m, stop) = parse(&[svc::TEMP_ENTITY as u8, 118], Some(Protocol::Dp7));
+        assert_eq!((m, stop), (vec![Message::CsqcTemp(crate::csqc::TempEvent::Hit)], None));
     }
 
     #[test]

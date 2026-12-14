@@ -53,6 +53,7 @@ mod audio;
 mod audio_out;
 mod beams;
 mod client;
+mod csqc;
 mod fire;
 mod health;
 mod hud;

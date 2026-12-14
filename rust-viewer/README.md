@@ -545,9 +545,13 @@ runs as far as the connection needs: `sendcvar` gets its `sentcvar`
 answer (Rexuiz drops a client that does not send `_cl_id`), `set` and
 `seta` store a value, `rate` is stored and passed on; other commands are
 listed. Set `REXUIZ_NET_DEBUG` to print each message's size and where its
-reading stopped. Against a Rexuiz server the join reaches stage 2: the
-rest is held up by the temporary entities only Rexuiz's client QuakeC
-reads (types 100 to 134), which come next, then the entity frames.
+reading stopped. Rexuiz's own temporary entities (types 100 to 134 of
+`svc_temp_entity`: prints, notifications, impacts, casings, gibs, race
+times, menus...) are read by `csqc.rs`, a port of the readers of the
+client QuakeC (`client/net.qc` and the files it calls); they are decoded,
+not yet shown. Against a Rexuiz server the join now reaches stage 3 and
+receives the frames; each frame stops at `svc_csqcentities`, the client
+QuakeC's entities, which come next, then the engine's entity frames.
 Encryption (`d0_blind_id`), downloads, the old NetQuake connect request
 and the QuakeWorld protocol are not ported.
 
