@@ -13,6 +13,7 @@ pub mod md3;
 pub mod mdl;
 pub mod shader;
 pub mod skeletal;
+pub mod sound;
 pub mod vfs;
 
 pub use map::{attach, load_animated_model, load_model, AnimatedModel, AnimatedPart, EntityModel, Map, Material, ModelPart};

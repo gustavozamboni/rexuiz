@@ -271,6 +271,8 @@
 
 use glam::Vec3;
 
+use crate::audio::{ATTN_NORM, CHAN_WEAPON, CHAN_WEAPON2, VOL_BASE};
+
 /// The cvars, with their `1vs1/cfg` defaults.
 #[derive(Debug, Clone, Copy)]
 pub struct Params {
@@ -765,6 +767,18 @@ const AXE_SPIN: f32 = 1000.0;
 /// `sys_ticrate` (`cfg/engine.in`): the returning axe is caught within
 /// `speed * sys_ticrate` units of its thrower's centre.
 const SYS_TICRATE: f32 = 0.032;
+
+/// A sound the game plays (`sound` or `pointsound`), for
+/// [`crate::audio::Mixer::start`]: from the shooter (`at` is `None`, the
+/// view entity) on `channel`, or at a point.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SoundEvent {
+    pub name: &'static str,
+    pub channel: i32,
+    pub at: Option<Vec3>,
+    pub volume: f32,
+    pub attenuation: f32,
+}
 
 /// A Port-O-Launch ball thrown, for [`crate::portals::Portals::throw`].
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -1500,6 +1514,42 @@ impl ImpactKind {
         }
     }
 
+    /// `effect_impact_read`'s sound and its attenuation, played with
+    /// `VOL_BASE` 2 units off the wall; `r` is its `prandom()`, 0 to 1.
+    /// Pellets and bullets ricochet only one time in five. The grapple
+    /// latching plays `hook_impact` (`hook_stop`).
+    pub fn sound(self, r: f32) -> Option<(&'static str, f32)> {
+        let name = match self {
+            ImpactKind::Laser | ImpactKind::Hlac => "weapons/laserimpact.wav",
+            ImpactKind::Pellet | ImpactKind::BigPellet | ImpactKind::Bullet => match r {
+                r if r < 0.05 => "weapons/ric1.wav",
+                r if r < 0.1 => "weapons/ric2.wav",
+                r if r < 0.2 => "weapons/ric3.wav",
+                _ => return None,
+            },
+            ImpactKind::Grenade => "weapons/grenade_impact.wav",
+            ImpactKind::Plasma | ImpactKind::PlasmaBall => "weapons/electro_impact.wav",
+            ImpactKind::PlasmaCombo => "weapons/electro_impact_combo.wav",
+            ImpactKind::Crylink => "weapons/crylink_impact2.wav",
+            ImpactKind::CrylinkBig => "weapons/crylink_impact.wav",
+            ImpactKind::Nex => "weapons/neximpact.wav",
+            ImpactKind::Hagar | ImpactKind::HagarMine => match r {
+                r if r < 0.15 => "weapons/hagexp1.wav",
+                r if r < 0.7 => "weapons/hagexp2.wav",
+                _ => "weapons/hagexp3.wav",
+            },
+            ImpactKind::Rocket => "weapons/rocket_impact.wav",
+            ImpactKind::HookBomb => "weapons/hookbomb_impact.wav",
+            // "long range boom".
+            ImpactKind::Fireball => return Some(("weapons/fireball_impact2.wav", ATTN_NORM * 0.25)),
+            // `floor(random() * 3) + 1`.
+            ImpactKind::PryAxe => ["weapons/pryaxe_impact1.wav", "weapons/pryaxe_impact2.wav", "weapons/pryaxe_impact3.wav"][((r * 3.0) as usize).min(2)],
+            ImpactKind::Hook => "weapons/hook_impact.wav",
+            ImpactKind::FireMine | ImpactKind::PortoRed | ImpactKind::PortoBlue | ImpactKind::FlakBomb => return None,
+        };
+        Some((name, ATTN_NORM))
+    }
+
     /// The effect's count (`pointparticles`' last argument).
     pub fn count(self) -> f32 {
         if self == ImpactKind::PryAxe { 5.0 } else { 1.0 }
@@ -1577,6 +1627,53 @@ pub fn slot(name: &str) -> u8 {
 /// The default `cl_weaponpriority` ("11 9 16 7 4 18 13 17 8 6 15 3 5 14
 /// 2 1 12 10 19"), by entity name: the flak and the pry axe share their
 /// numbers with the super shotgun and the chainsaw.
+/// Every sound the weapons and their impacts play (their
+/// `WEAPON_REQUEST_PRECACHE` and `effect_impact`'s), to load with the map.
+pub const SOUNDS: &[&str] = &[
+    "weapons/lasergun_fire.wav",
+    "weapons/shotgun_fire.wav",
+    "weapons/uzi_fire.wav",
+    "weapons/campingrifle_fire.wav",
+    "weapons/campingrifle_fire2.wav",
+    "weapons/grenade_fire.wav",
+    "weapons/electro_fire.wav",
+    "weapons/electro_fire2.wav",
+    "weapons/crylink_fire.wav",
+    "weapons/crylink_fire2.wav",
+    "weapons/nexfire.wav",
+    "weapons/hagar_fire.wav",
+    "weapons/rocket_fire.wav",
+    "weapons/rocket_det.wav",
+    "weapons/fireball_fire.wav",
+    "weapons/fireball_fire2.wav",
+    "weapons/fireball_prefire2.wav",
+    "weapons/hookbomb_fire.wav",
+    "weapons/hook_fire.wav",
+    "weapons/zapper_fire.wav",
+    "porto/fire.wav",
+    "weapons/swing.wav",
+    "weapons/laserimpact.wav",
+    "weapons/ric1.wav",
+    "weapons/ric2.wav",
+    "weapons/ric3.wav",
+    "weapons/grenade_impact.wav",
+    "weapons/electro_impact.wav",
+    "weapons/electro_impact_combo.wav",
+    "weapons/crylink_impact.wav",
+    "weapons/crylink_impact2.wav",
+    "weapons/neximpact.wav",
+    "weapons/hagexp1.wav",
+    "weapons/hagexp2.wav",
+    "weapons/hagexp3.wav",
+    "weapons/rocket_impact.wav",
+    "weapons/hookbomb_impact.wav",
+    "weapons/fireball_impact2.wav",
+    "weapons/pryaxe_impact1.wav",
+    "weapons/pryaxe_impact2.wav",
+    "weapons/pryaxe_impact3.wav",
+    "weapons/hook_impact.wav",
+];
+
 const PRIORITY: [&str; 21] = [
     "minstanex",
     "rocketlauncher",
@@ -1810,6 +1907,8 @@ pub struct Arsenal {
     /// (`pryaxe_throwed`).
     axe_swing: Option<(f32, bool)>,
     axe: Option<ThrownAxe>,
+    /// Sounds played since [`Arsenal::take_sounds`].
+    sounds: Vec<SoundEvent>,
     /// The grapple out, if any (`self.hook`).
     grapple: Option<Grapple>,
     /// `HOOK_WAITING_FOR_RELEASE`: no new grapple until the button is
@@ -1902,6 +2001,7 @@ impl Arsenal {
             swings: Vec::new(),
             axe_swing: None,
             axe: None,
+            sounds: Vec::new(),
             grapple: None,
             hook_waiting: false,
             hook_fuel_from: 0.0,
@@ -2194,6 +2294,7 @@ impl Arsenal {
                 self.ready_at = self.time + p.shotgun_secondary.animtime;
                 if ammo[SHELLS] >= p.shotgun_secondary.ammo {
                     ammo[SHELLS] -= p.shotgun_secondary.ammo;
+                    self.fire_sound("weapons/shotgun_fire.wav");
                     self.bullets(aim, &p.shotgun_secondary, p.shotgun_shot_tag, ImpactKind::Pellet, p, gravity, world, bodies, hits);
                 }
             }
@@ -2231,6 +2332,7 @@ impl Arsenal {
                 return;
             }
             self.fireball_charge = None;
+            self.fire_sound("weapons/fireball_fire2.wav");
             let (origin, dir) = shot_setup(aim, p.fireball_shot_tag, p, world);
             let velocity = newton_velocity(aim.velocity, dir * f.speed);
             self.projectiles.push(Projectile {
@@ -2334,6 +2436,7 @@ impl Arsenal {
             self.attack_finished = self.time + p.uzi_first.refire;
             self.uzi_stream = Some(at + s.refire);
             self.ready_at = at + s.refire;
+            self.fire_sound("weapons/uzi_fire.wav");
             self.bullets(aim, s, p.uzi_shot_tag, ImpactKind::Bullet, p, gravity, world, bodies, hits);
             return;
         }
@@ -2344,8 +2447,14 @@ impl Arsenal {
         // (`WEAPON_REQUEST_THINK`), and its primary fires once per press.
         if self.current == "rocketlauncher" {
             if secondary {
-                for r in self.projectiles.iter_mut().filter(|r| r.kind == ImpactKind::Rocket) {
+                // `rocket_det` when a rocket was not asked to yet.
+                let mut found = false;
+                for r in self.projectiles.iter_mut().filter(|r| r.kind == ImpactKind::Rocket && !r.detonate) {
                     r.detonate = true;
+                    found = true;
+                }
+                if found {
+                    self.sound("weapons/rocket_det.wav", CHAN_WEAPON2);
                 }
             }
             if !primary {
@@ -2372,6 +2481,7 @@ impl Arsenal {
             "laser" => {
                 if primary && self.prepare_attack(p.laser_refire) {
                     self.ready_at = self.time + p.laser_animtime;
+                    self.fire_sound("weapons/lasergun_fire.wav");
                     let (origin, dir) = shot_setup(aim, p.laser_shot_tag, p, world);
                     let velocity = newton_velocity(aim.velocity, dir * p.laser_speed);
                     self.projectiles.push(Projectile::new(ImpactKind::Laser, origin, velocity, self.time + p.laser_lifetime, p.laser));
@@ -2384,10 +2494,12 @@ impl Arsenal {
                 if primary && self.prepare_attack(p.shotgun_primary.refire) {
                     self.ready_at = self.time + p.shotgun_primary.animtime;
                     ammo[SHELLS] -= p.shotgun_primary.ammo;
+                    self.fire_sound("weapons/shotgun_fire.wav");
                     self.bullets(aim, &p.shotgun_primary, p.shotgun_shot_tag, ImpactKind::Pellet, p, gravity, world, bodies, hits);
                 } else if secondary && self.prepare_attack(p.shotgun_secondary.refire) {
                     self.ready_at = self.time + p.shotgun_secondary.animtime;
                     ammo[SHELLS] -= p.shotgun_secondary.ammo;
+                    self.fire_sound("weapons/shotgun_fire.wav");
                     self.bullets(aim, &p.shotgun_secondary, p.shotgun_shot_tag, ImpactKind::Pellet, p, gravity, world, bodies, hits);
                     self.burst = Some((BURST_EXTRA, self.time + p.shotgun_secondary.animtime));
                 }
@@ -2406,6 +2518,7 @@ impl Arsenal {
                     } else {
                         self.ready_at = self.time + first.animtime;
                     }
+                    self.fire_sound("weapons/uzi_fire.wav");
                     self.bullets(aim, first, p.uzi_shot_tag, ImpactKind::Bullet, p, gravity, world, bodies, hits);
                 }
             }
@@ -2415,6 +2528,7 @@ impl Arsenal {
                     self.ready_at = self.time + r.animtime;
                     self.rl_release = false;
                     ammo[ROCKETS] -= r.ammo;
+                    self.fire_sound("weapons/rocket_fire.wav");
                     // `weapon_rocketlauncher_attack`: 3 units back so that
                     // it hits a close wall at the right point.
                     let (origin, dir) = shot_setup(aim, p.rocket_shot_tag, p, world);
@@ -2438,6 +2552,7 @@ impl Arsenal {
                 if (primary || secondary) && self.prepare_attack(g.refire) {
                     self.ready_at = self.time + g.animtime;
                     ammo[ROCKETS] -= g.ammo;
+                    self.fire_sound("weapons/grenade_fire.wav");
                     // `weapon_grenadelauncher_attack`: "no TrueAim for
                     // grenades", the throw follows the view.
                     let (origin, _) = shot_setup(aim, p.grenade_shot_tag, p, world);
@@ -2460,6 +2575,7 @@ impl Arsenal {
                     // `weapon_electro_attack`: aimed at the crosshair.
                     self.ready_at = self.time + beam.animtime;
                     ammo[CELLS] -= beam.ammo;
+                    self.fire_sound("weapons/electro_fire.wav");
                     let (origin, dir) = shot_setup(aim, p.electro_shot_tag, p, world);
                     let velocity = newton_velocity(aim.velocity, dir * beam.speed);
                     self.projectiles.push(Projectile::new(ImpactKind::Plasma, origin, velocity, self.time + beam.lifetime, beam.splash));
@@ -2468,6 +2584,7 @@ impl Arsenal {
                     // along the view with some spread.
                     self.ready_at = self.time + balls.animtime;
                     ammo[CELLS] -= balls.ammo;
+                    self.fire_sound("weapons/electro_fire2.wav");
                     let (origin, _) = shot_setup(aim, p.electro_shot_tag, p, world);
                     let right = aim.forward.cross(Vec3::Z).try_normalize().unwrap_or(Vec3::NEG_Y);
                     let up = right.cross(aim.forward);
@@ -2488,6 +2605,7 @@ impl Arsenal {
                 if (primary || secondary) && self.prepare_attack(c.refire) {
                     self.ready_at = self.time + c.animtime;
                     ammo[CELLS] -= c.ammo;
+                    self.fire_sound(if primary { "weapons/crylink_fire.wav" } else { "weapons/crylink_fire2.wav" });
                     let (origin, dir) = shot_setup(aim, p.crylink_shot_tag, p, world);
                     let right = aim.forward.cross(Vec3::Z).try_normalize().unwrap_or(Vec3::NEG_Y);
                     let up = right.cross(aim.forward);
@@ -2515,6 +2633,7 @@ impl Arsenal {
                 if primary && self.prepare_attack(h.refire) {
                     self.ready_at = self.time + h.refire;
                     ammo[ROCKETS] -= h.ammo;
+                    self.fire_sound("weapons/hagar_fire.wav");
                     let (origin, dir) = shot_setup(aim, p.hagar_shot_tag, p, world);
                     let velocity = newton_velocity(aim.velocity, (dir + self.random_vec() * h.spread) * h.speed);
                     self.projectiles.push(Projectile::new(ImpactKind::Hagar, origin, velocity, self.time + h.lifetime, h.splash));
@@ -2563,6 +2682,7 @@ impl Arsenal {
                 if secondary && self.prepare_attack(h.bomb_refire) {
                     ammo[CELLS] -= h.bomb_ammo;
                     self.ready_at = self.time + h.bomb_animtime;
+                    self.fire_sound("weapons/hookbomb_fire.wav");
                     let (origin, _) = shot_setup(aim, p.hook_shot_tag, p, world);
                     // `secondary_speed 0`: it only keeps the thrower's
                     // speed.
@@ -2602,7 +2722,9 @@ impl Arsenal {
                     }
                 }
                 if throw {
-                    // `hook_fire`.
+                    // `hook_fire`, on `CHAN_WEAPON2` "so it can't cut off
+                    // fire sounds".
+                    self.sound("weapons/hook_fire.wav", CHAN_WEAPON2);
                     let (origin, dir) = shot_setup(aim, p.hook_shot_tag, p, world);
                     let velocity = newton_velocity(aim.velocity, dir * h.speed);
                     self.effects.push(PointEffect { name: "grapple_muzzleflash", at: origin, velocity: Vec3::ZERO });
@@ -2620,6 +2742,7 @@ impl Arsenal {
                     if ready {
                         if self.zapper_beam.is_none() {
                             // `weapon_zapper_attack1`: the first tick at once.
+                            self.fire_sound("weapons/zapper_fire.wav");
                             self.zapper_beam = Some((self.time - z.refire, Vec3::ZERO));
                         }
                         self.ready_at = self.time + z.secondary_animtime;
@@ -2653,6 +2776,7 @@ impl Arsenal {
                     let (setup, _) = shot_setup(aim, p.porto_shot_tag, p, world);
                     let origin = aim.eye + aim.forward * (setup - aim.eye).dot(aim.forward);
                     let velocity = newton_velocity(aim.velocity, aim.forward * o.speed);
+                    self.fire_sound("porto/fire.wav");
                     self.porto_shots.push(PortoShot { origin, velocity, out });
                     self.ready_at = self.time + o.animtime;
                 }
@@ -2683,6 +2807,7 @@ impl Arsenal {
                 if primary && self.prepare_attack(m.refire) {
                     ammo[ROCKETS] -= m.ammo;
                     self.ready_at = self.time + m.animtime;
+                    self.fire_sound("weapons/fireball_fire.wav");
                     let (origin, dir) = shot_setup(aim, p.fireball_shot_tag, p, world);
                     let (right, up) = view_axes(aim.forward);
                     let (along_up, along_right) = FIRE_MINE_OFFSETS[(self.fire_mine_count % 4) as usize];
@@ -2701,6 +2826,8 @@ impl Arsenal {
                 let f = &p.fireball;
                 if secondary && self.prepare_attack(f.refire) {
                     ammo[ROCKETS] -= f.ammo;
+                    // `weapon_fireball_attack2_frame0`.
+                    self.fire_sound("weapons/fireball_prefire2.wav");
                     self.fireball_charge = Some((1, self.time + f.animtime));
                     self.ready_at = self.time + f.animtime;
                 }
@@ -2713,6 +2840,7 @@ impl Arsenal {
                 }
                 for (held, fire, second) in [(primary, &p.pryaxe_primary, false), (secondary, &p.pryaxe_secondary, true)] {
                     if held && self.prepare_attack(fire.refire) {
+                        self.fire_sound("weapons/swing.wav");
                         self.axe_swing = Some((self.time + fire.delay, second));
                         self.ready_at = self.time + fire.animtime;
                     }
@@ -2787,6 +2915,8 @@ impl Arsenal {
                     for (held, s) in [(primary, &p.rifle_primary), (secondary, &p.rifle_secondary)] {
                         if held && self.prepare_attack(s.refire) {
                             ammo[NAILS] -= s.ammo;
+                            let secondary = std::ptr::eq(s, &p.rifle_secondary);
+                            self.fire_sound(if secondary { "weapons/campingrifle_fire2.wav" } else { "weapons/campingrifle_fire.wav" });
                             self.bullets(aim, s, p.rifle_shot_tag, ImpactKind::Bullet, p, gravity, world, bodies, hits);
                             self.rifle_clip.shots -= 1.0;
                             self.rifle_clip.check_max(&p.rifle, ammo[NAILS], rifle_per_shot(p));
@@ -2817,6 +2947,7 @@ impl Arsenal {
                 }
                 self.ready_at = self.time + p.nex.animtime;
                 ammo[CELLS] -= p.nex.ammo;
+                self.fire_sound("weapons/nexfire.wav");
                 self.rail(aim, &p.nex, p.nex_shot_tag, p, world, bodies, hits);
             }
             _ => {}
@@ -3030,6 +3161,7 @@ impl Arsenal {
     /// `weapon_supershotgun_attack` with `ballistic 0`: a barrel's pellets
     /// (`weapon_supershotgun_pellet`).
     fn scatter(&mut self, aim: Aim, s: &Scatter, barrels: Barrels, p: &Params, world: &WorldTrace) {
+        self.fire_sound("weapons/shotgun_fire.wav");
         let (origin, dir) = shot_setup(aim, p.supershotgun_shot_tag, p, world);
         let (right, _) = view_axes(aim.forward);
         let (across, shift) = match barrels {
@@ -3141,6 +3273,21 @@ impl Arsenal {
         (self.flak_clip.shots, self.flak_clip.reload_until.is_some())
     }
 
+    /// The sounds played since the last call.
+    pub fn take_sounds(&mut self) -> Vec<SoundEvent> {
+        std::mem::take(&mut self.sounds)
+    }
+
+    /// `sound(self, channel, name, VOL_BASE, ATTN_NORM)`, from the shooter.
+    fn sound(&mut self, name: &'static str, channel: i32) {
+        self.sounds.push(SoundEvent { name, channel, at: None, volume: VOL_BASE, attenuation: ATTN_NORM });
+    }
+
+    /// `weapon_setup_shot`'s sound, on `CHAN_WEAPON`.
+    fn fire_sound(&mut self, name: &'static str) {
+        self.sound(name, CHAN_WEAPON);
+    }
+
     /// The flak's charge, 0 to 1 (the HUD's charge indicator).
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn flak_charge(&self) -> f32 {
@@ -3245,6 +3392,7 @@ impl Arsenal {
     fn flak_attack(&mut self, aim: Aim, ammo: &mut [f32], p: &Params, world: &WorldTrace) {
         let f = &p.flak;
         self.flak_clip.shots -= 1.0;
+        self.fire_sound("weapons/shotgun_fire.wav");
         let mut pellets = f.primary;
         if f.charge > 0.0 {
             let c = self.flak_charge.clamp(0.0, 1.0);
@@ -3265,6 +3413,7 @@ impl Arsenal {
         let f = &p.flak;
         ammo[SHELLS] -= f.secondary_ammo;
         self.flak_clip.shots -= 1.0;
+        self.fire_sound("weapons/grenade_fire.wav");
         let (origin, dir) = shot_setup(aim, p.flak_shot_tag, p, world);
         let (_, up) = view_axes(aim.forward);
         let velocity = newton_velocity(aim.velocity, dir * f.bomb_speed + up * f.bomb_speed_up);
@@ -3312,6 +3461,7 @@ impl Arsenal {
     /// `weapon_hlac_attack` or `_attack2`: `shots` bolts, spread by
     /// `spread + spread_add * counter`, up to `spread_max`.
     fn hlac_bolts(&mut self, aim: Aim, h: &Hlac, counter: u32, p: &Params, world: &WorldTrace) {
+        self.fire_sound("weapons/lasergun_fire.wav");
         let spread = hlac_spread(h, counter, aim.crouching);
         let (origin, dir) = shot_setup(aim, p.hlac_shot_tag, p, world);
         for _ in 0..h.shots {
@@ -3323,6 +3473,7 @@ impl Arsenal {
     /// `weapon_hagar_attack2`: a sticky mine along the view, not the true
     /// aim (`weapon_shotdir = v_forward`), thrown up a little.
     fn hagar_mine(&mut self, aim: Aim, p: &Params, world: &WorldTrace) {
+        self.fire_sound("weapons/hagar_fire.wav");
         let m = &p.hagar_secondary;
         let (origin, _) = shot_setup(aim, p.hagar_shot_tag, p, world);
         let velocity = newton_velocity(aim.velocity, (aim.forward + self.random_vec() * m.spread) * m.speed + Vec3::Z * m.up);
@@ -5583,6 +5734,76 @@ mod tests {
             a.think(0.008, false, true, Some(aim_x()), &mut ammo, &p, 800.0, &corridor, &[], &|_| false, &|_, _| sky);
             assert_eq!(a.take_lightning().len(), segments, "sky {sky}");
         }
+    }
+
+    #[test]
+    fn every_weapon_fires_with_its_sound_and_all_sounds_are_precached() {
+        let p = Params::default();
+        let mut ammo = [500.0; 5];
+        let me = body(Target::Player, Vec3::new(0.0, 0.0, 11.0));
+        let expected = [
+            ("laser", true, "weapons/lasergun_fire.wav"),
+            ("shotgun", true, "weapons/shotgun_fire.wav"),
+            ("uzi", true, "weapons/uzi_fire.wav"),
+            ("campingrifle", true, "weapons/campingrifle_fire.wav"),
+            ("campingrifle", false, "weapons/campingrifle_fire2.wav"),
+            ("grenadelauncher", true, "weapons/grenade_fire.wav"),
+            ("electro", false, "weapons/electro_fire2.wav"),
+            ("crylink", true, "weapons/crylink_fire.wav"),
+            ("nex", true, "weapons/nexfire.wav"),
+            ("hagar", false, "weapons/hagar_fire.wav"),
+            ("rocketlauncher", true, "weapons/rocket_fire.wav"),
+            ("fireball", false, "weapons/fireball_prefire2.wav"),
+            ("hlac", true, "weapons/lasergun_fire.wav"),
+            ("supershotgun", true, "weapons/shotgun_fire.wav"),
+            ("hook", true, "weapons/hook_fire.wav"),
+            ("hook", false, "weapons/hookbomb_fire.wav"),
+            ("zapper", true, "weapons/zapper_fire.wav"),
+            ("porto", true, "porto/fire.wav"),
+            ("pryaxe", true, "weapons/swing.wav"),
+            ("flak", false, "weapons/grenade_fire.wav"),
+        ];
+        for (weapon, primary, sound) in expected {
+            let mut a = Arsenal::new(weapon, &p);
+            run_with(&mut a, 1.5, primary, !primary, &mut ammo, aim_x(), &floor, &[me]);
+            // Released, for the fireball's launch and the flak's charge.
+            run_with(&mut a, 1.0, false, false, &mut ammo, aim_x(), &floor, &[me]);
+            let sounds = a.take_sounds();
+            assert!(sounds.iter().any(|s| s.name == sound), "{weapon}: {sounds:?}");
+            for s in sounds {
+                assert!(SOUNDS.contains(&s.name), "{weapon}: {} is not precached", s.name);
+                assert_eq!((s.at, s.volume, s.attenuation), (None, VOL_BASE, ATTN_NORM));
+            }
+        }
+        for kind in [
+            ImpactKind::Laser,
+            ImpactKind::Pellet,
+            ImpactKind::Bullet,
+            ImpactKind::Grenade,
+            ImpactKind::Plasma,
+            ImpactKind::PlasmaBall,
+            ImpactKind::PlasmaCombo,
+            ImpactKind::Crylink,
+            ImpactKind::CrylinkBig,
+            ImpactKind::Nex,
+            ImpactKind::Hagar,
+            ImpactKind::Hlac,
+            ImpactKind::Fireball,
+            ImpactKind::BigPellet,
+            ImpactKind::Hook,
+            ImpactKind::HookBomb,
+            ImpactKind::PryAxe,
+            ImpactKind::Rocket,
+        ] {
+            for r in [0.0, 0.07, 0.15, 0.5, 0.99] {
+                if let Some((name, _)) = kind.sound(r) {
+                    assert!(SOUNDS.contains(&name), "{kind:?}: {name}");
+                }
+            }
+        }
+        // Ricochets one time in five; the fireball's boom carries far.
+        assert_eq!(ImpactKind::Bullet.sound(0.5), None);
+        assert_eq!(ImpactKind::Fireball.sound(0.5), Some(("weapons/fireball_impact2.wav", ATTN_NORM * 0.25)));
     }
 
     #[test]

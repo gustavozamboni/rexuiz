@@ -14,6 +14,16 @@ flak are not in the game data, the game downloads them.
 the flak where a map puts the super shotgun, and the pry axe where it puts
 the chainsaw. The rest of the RM mode (its menus,
 skins and buffs) is not ported.
+Sound plays on the system's default output device, mixed as DarkPlacesRM
+does with Rexuiz's settings (`volume 0.5`, `snd_soundradius 1200`): a
+sound fades linearly with distance (a weapon's over 2400 units), is shared
+between the ears by its direction, and is halved when its origin is out
+of the view's PVS. Your own weapon sounds play at full volume. The game's
+sounds are Ogg Vorbis files asked for by their `.wav` names, as the engine
+allows. The weapons' fire and impact sounds play; the player's, the
+items', the movers' and the map's ambient sounds do not yet. On Linux the
+sound needs ALSA's development files to build (`libasound2-dev`);
+`cargo build --no-default-features` builds without sound.
 `--no-vsync` draws as many frames as possible to measure the FPS, which
 show in the window title with the number of triangles drawn.
 `--no-culling` starts without visibility culling.

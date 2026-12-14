@@ -47,6 +47,8 @@
 //! factor, L shows the lighting alone, V turns visibility culling off and on.
 
 mod decals;
+mod audio;
+mod audio_out;
 mod beams;
 mod fire;
 mod health;
@@ -383,6 +385,8 @@ struct App {
     /// Start of the animation clock.
     started: Instant,
     fps_window: (Instant, u32),
+    /// The sound output and the sounds loaded.
+    sounds: audio::Sounds,
 }
 
 impl App {
@@ -942,6 +946,14 @@ impl App {
                         particles.effect(e.name, e.at, e.velocity, underwater(e.at));
                     }
                 }
+                // Your weapon's sounds come from you, the view entity: full
+                // volume, not spatialised.
+                for s in self.arsenal.take_sounds() {
+                    match s.at {
+                        None => self.sounds.play(audio::VIEW_ENTITY, s.channel, s.name, player.eye(), s.volume, s.attenuation),
+                        Some(at) => self.sounds.play(audio::WORLD, audio::CHAN_AUTO, s.name, at, s.volume, s.attenuation),
+                    }
+                }
                 // `EF_FLAME` on whoever burns: its count is per second.
                 if let Some((particles, _)) = &mut self.particles {
                     for at in burning_origins(player, dead, self.player_fire, &self.figures, &self.figure_fire) {
@@ -957,6 +969,10 @@ impl App {
                     let (effect, offset, moving) = impact.kind.effect();
                     let origin = impact.at + backoff * offset;
                     let velocity = if moving { backoff * 1000.0 } else { Vec3::ZERO };
+                    // `vm_pointsound(sorg, ...)`, 2 units off the wall.
+                    if let Some((name, attenuation)) = impact.kind.sound(random(&mut self.rng)) {
+                        self.sounds.play(audio::WORLD, audio::CHAN_AUTO, name, impact.at + backoff * 2.0, audio::VOL_BASE, attenuation);
+                    }
                     if let Some((particles, _)) = &mut self.particles {
                         let spawned = particles.effect_count(effect, origin, velocity, underwater(origin), impact.kind.count());
                         if let Some((decals, _)) = &mut self.decals {
@@ -1052,6 +1068,18 @@ impl App {
                 let t = self.movers.trace(collision, eye, back, -small, small);
                 self.camera.position = Vec3::from(t.end);
             }
+            // Sounds are heard from the view (`S_Update` with
+            // `r_refdef.view.matrix`), halved out of its PVS.
+            let forward = self.camera.forward();
+            let right = forward.cross(Vec3::Z).try_normalize().unwrap_or(Vec3::NEG_Y);
+            let listener = audio::Listener { origin: self.camera.position, right };
+            let bsp = &self.map.bsp;
+            let here = bsp.cluster_at(listener.origin.into());
+            let audible = |p: Vec3| {
+                let there = bsp.cluster_at(p.into());
+                here < 0 || there < 0 || bsp.visibility.bits.is_empty() || bsp.visibility.can_see(here, there)
+            };
+            self.sounds.update(listener, &audible);
             // The body animation follows the keys and the ground.
             if let Some(f) = self.own_figure.and_then(|i| self.figures.get_mut(i)) {
                 let scene = if self.health.is_dead() {
@@ -1918,6 +1946,7 @@ fn main() -> Result<()> {
         last_frame: Instant::now(),
         started: Instant::now(),
         fps_window: (Instant::now(), 0),
+        sounds: audio::Sounds::open(vfs, weapons::SOUNDS),
     };
     EventLoop::new()?.run_app(&mut app)?;
     Ok(())
