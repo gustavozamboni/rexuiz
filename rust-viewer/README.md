@@ -637,9 +637,23 @@ under the server's gravity, through the world and its movers.
 `--connect` lists the projectile types it saw. Not ported there: the
 nadgets' and the RM mode's projectiles, bullet models (their trails
 show), the projectiles' collision sizes and the hook bomb's spin.
-Not yet: blended animation, sprites, the client QuakeC's drawing
-(the timer while dead, the other HUD panels, ping and
-packet loss, spectators and teams on the scoreboard), static entities.
+Sprite models (`.spr`, `.spr32`, Half-Life `.spr`; `sprite.rs` in
+rexuiz-assets) draw as DarkPlacesRM's `R_Model_Sprite_Draw` does: a
+quad of the current frame facing the view as the sprite's type says,
+one unit nearer to the view, full bright, blended (additive for a
+Half-Life additive sprite), its scenes played from when the entity's
+frame began. In Rexuiz these are the chat bubble and the kill
+countdown digits, which hang from the player: like your own body, what
+hangs from the view entity shows only to others (`RENDER_EXTERIORMODEL`).
+Not ported: the label and overhead sprite types (drawn facing the
+view), lit sprites (`!` in the name), and sprite frame blending.
+Static entities (`svc_spawnstatic`) are kept but not drawn yet; none of
+the maps tried has any. `--connect HOST:PORT [COMMAND...]` sends the
+commands at 2.5 s instead of pressing fire (`join kill` with a kill
+delay shows the countdown) and lists the sprite entities it saw.
+Not yet: blended animation, the client QuakeC's drawing (the timer
+while dead, the other HUD panels, ping and packet loss, spectators and
+teams on the scoreboard), drawing static entities.
 
 The server names its DLC packages (`dlc_read`); `--play` waits up to
 3 s after the join for that list. A package already mounted (its

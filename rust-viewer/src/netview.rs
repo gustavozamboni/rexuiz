@@ -11,7 +11,7 @@
 //! wear is needed: more looks than that at once draw with another's.
 //! Approximations for now, against DarkPlacesRM: no blended or skeletal
 //! animation from `E5_COMPLEXANIMATION` (the entity's `frame` picks the
-//! scene), no sprites and no model effects.
+//! scene), no MD3 tags and no model effects.
 
 use crate::client::Score;
 use crate::entframe::{Entities, NetEntity};
@@ -19,6 +19,8 @@ use glam::{Affine3A, Mat3, Vec3};
 use rexuiz_assets::bsp::Vertex;
 use rexuiz_assets::colormap::{self, Colormap};
 use rexuiz_assets::image::Image;
+use rexuiz_assets::map::Material;
+use rexuiz_assets::shader::{Blend, ShaderInfo};
 use rexuiz_assets::{load_animated_model_skin, load_model_skin, skin_count, AnimatedModel, Map, ModelPart, ShaderLibrary, Vfs};
 use std::collections::HashMap;
 
@@ -98,6 +100,116 @@ enum Shape {
     Static(Vec<Vec<Vertex>>),
     /// A skeletal model (ZYM, DPM), posed by scene.
     Animated(Box<AnimatedModel>),
+    /// A sprite: one part per frame, placed facing the view each frame.
+    Sprite(SpriteShape),
+}
+
+/// A sprite's frames and scenes (`mspriteframe_t`, `animscene_t`).
+struct SpriteShape {
+    /// `SPR_*`.
+    orientation: i32,
+    /// Each frame's `left`, `right`, `down` and `up` in units.
+    frames: Vec<[f32; 4]>,
+    /// Each scene's first frame, frame count and seconds per frame.
+    scenes: Vec<(usize, usize, f32)>,
+}
+
+/// The view: the entity it is from (`cl.viewentity`, not drawn) and
+/// where it is with its axes, for sprites.
+#[derive(Debug, Clone, Copy)]
+pub struct View {
+    pub entity: u32,
+    pub origin: Vec3,
+    pub forward: Vec3,
+    pub left: Vec3,
+    pub up: Vec3,
+}
+
+impl View {
+    /// The view from `entity` at `origin` looking along `pitch` (radians,
+    /// up positive) and `yaw` (radians), with no roll.
+    pub fn new(entity: u32, origin: Vec3, pitch: f32, yaw: f32) -> Self {
+        let forward = Vec3::new(yaw.cos() * pitch.cos(), yaw.sin() * pitch.cos(), pitch.sin());
+        let left = Vec3::new(-yaw.sin(), yaw.cos(), 0.0);
+        Self { entity, origin, forward, left, up: forward.cross(left) }
+    }
+}
+
+/// `spritetexcoord2f` for the corners `R_CalcSprite_Vertex3f` makes.
+const SPRITE_TEXCOORDS: [[f32; 2]; 4] = [[0.0, 1.0], [0.0, 0.0], [1.0, 0.0], [1.0, 1.0]];
+
+/// A sprite file as a model: one part per frame, a quad with the frame's
+/// image, blended (or additive for a Half-Life additive sprite) and
+/// full bright.
+fn load_sprite(vfs: &Vfs, name: &str) -> Result<(SpriteShape, Vec<ModelPart>), String> {
+    let data = vfs.read(name).ok_or_else(|| format!("{name}: not found"))?;
+    let palette = rexuiz_assets::mdl::palette(vfs.read("gfx/palette.lmp").as_deref());
+    let sprite = rexuiz_assets::sprite::parse(&data, &palette).ok_or_else(|| format!("{name}: not a sprite"))?;
+    let blend = if sprite.additive { Blend::Additive } else { Blend::Alpha };
+    let mut frames = Vec::new();
+    let mut parts = Vec::new();
+    let mut scenes = Vec::new();
+    for scene in &sprite.scenes {
+        scenes.push((frames.len(), scene.frames.len(), scene.interval));
+        for f in &scene.frames {
+            let (x, y) = (f.origin[0] as f32, f.origin[1] as f32);
+            frames.push([x, x + f.image.width as f32, y - f.image.height as f32, y]);
+            let info = ShaderInfo { name: format!("{name}_{}", parts.len()), blend, two_sided: true, ..Default::default() };
+            let vertices = SPRITE_TEXCOORDS
+                .iter()
+                .map(|&texcoord| Vertex { position: [0.0; 3], texcoord, lightmap_coord: [0.0; 2], normal: [0.0, 0.0, 1.0], color: [255; 4] })
+                .collect();
+            parts.push(ModelPart {
+                material: Material { name: info.name.clone(), info: Some(info), image: Some(f.image.clone()), frames: Vec::new() },
+                vertices,
+                indices: vec![0, 1, 2, 0, 2, 3],
+            });
+        }
+    }
+    Ok((SpriteShape { orientation: sprite.orientation, frames, scenes }, parts))
+}
+
+impl SpriteShape {
+    /// `R_Model_Sprite_Draw_TransparentCallback`'s quad for an entity at
+    /// `m` seen from `view`, `t` seconds into scene `scene`: only that
+    /// frame's part has area, the others collapse to the origin. The
+    /// origin is nudged one unit toward the view; `alpha` is 0..=255.
+    /// Not ported: the label and overhead kinds (drawn as
+    /// `SPR_VP_PARALLEL`) and lit sprites (`!` in the name).
+    fn place(&self, m: Affine3A, scale: f32, view: &View, scene: usize, t: f32, alpha: u8) -> Vec<Vec<Vertex>> {
+        let org = Vec3::from(m.translation) - view.forward;
+        let (left, up) = match self.orientation {
+            rexuiz_assets::sprite::VP_PARALLEL_UPRIGHT => (Vec3::new(-view.forward.y, view.forward.x, 0.0) * scale, Vec3::Z * scale),
+            rexuiz_assets::sprite::FACING_UPRIGHT => (Vec3::new(org.y - view.origin.y, -(org.x - view.origin.x), 0.0).normalize_or_zero() * scale, Vec3::Z * scale),
+            rexuiz_assets::sprite::ORIENTED => (Vec3::from(m.matrix3.y_axis), Vec3::from(m.matrix3.z_axis)),
+            rexuiz_assets::sprite::VP_PARALLEL_ORIENTED => {
+                let (l, u) = (Vec3::from(m.matrix3.y_axis), Vec3::from(m.matrix3.z_axis));
+                (view.forward * l.x + view.left * l.y + view.up * l.z, view.forward * u.x + view.left * u.y + view.up * u.z)
+            }
+            _ => (view.left * scale, view.up * scale),
+        };
+        // `CL_UpdateNetworkEntity`: a frame past the last shows scene 0.
+        let (first, count, interval) = self.scenes.get(scene).copied().unwrap_or(self.scenes[0]);
+        let current = first + ((t.max(0.0) / interval) as usize) % count.max(1);
+        (0..self.frames.len())
+            .map(|i| {
+                let [l, r, d, u] = self.frames[i];
+                // `R_CalcSprite_Vertex3f`'s corners.
+                let corners = [(r, d), (r, u), (l, u), (l, d)];
+                corners
+                    .iter()
+                    .zip(SPRITE_TEXCOORDS)
+                    .map(|(&(x, y), texcoord)| Vertex {
+                        position: if i == current { (org + left * x + up * y).into() } else { org.into() },
+                        texcoord,
+                        lightmap_coord: [0.0; 2],
+                        normal: (-view.forward).into(),
+                        color: [255, 255, 255, alpha],
+                    })
+                    .collect()
+            })
+            .collect()
+    }
 }
 
 struct NetModel {
@@ -204,8 +316,20 @@ impl NetModels {
         for (i, name) in names.iter().enumerate() {
             let index = i as u32 + 1;
             let lower = name.to_ascii_lowercase();
-            let loaded = if name.starts_with('*') || lower.ends_with(".bsp") || lower.ends_with(".spr") || lower.ends_with(".spr32") || name.is_empty() {
+            let loaded = if name.starts_with('*') || lower.ends_with(".bsp") || name.is_empty() {
                 None
+            } else if lower.ends_with(".spr") || lower.ends_with(".spr32") {
+                match load_sprite(vfs, name) {
+                    Ok((shape, parts)) => {
+                        let base: Vec<Vec<Vertex>> = parts.iter().map(|p| p.vertices.clone()).collect();
+                        let skins = vec![parts.iter().map(|p| SkinPart { image: p.material.image.clone(), shirt: None, pants: None }).collect()];
+                        Some((Shape::Sprite(shape), parts, base, skins))
+                    }
+                    Err(e) => {
+                        eprintln!("{e}");
+                        None
+                    }
+                }
             } else if lower.ends_with(".zym") || lower.ends_with(".dpm") {
                 match load_animated_model_skin(vfs, shaders, name, 0) {
                     Ok(m) => {
@@ -310,7 +434,7 @@ impl NetModels {
     /// Where entity `n` stands in the world ([`Self::world`], without
     /// bones).
     pub fn world_origin(&self, n: u32, state: &crate::client::ParseState) -> Option<Vec3> {
-        self.world(n, state, &HashMap::new(), RECURSION_LIMIT).map(|(m, _)| Vec3::from(m.translation))
+        self.world(n, state, 0, &HashMap::new(), RECURSION_LIMIT).map(|(m, _)| Vec3::from(m.translation))
     }
 
     /// How many models loaded.
@@ -328,12 +452,13 @@ impl NetModels {
         &mut self,
         state: &crate::client::ParseState,
         scores: &[Score],
-        view_entity: u32,
+        view: &View,
         map: &Map,
         clock: f32,
         mut update: impl FnMut(usize, &[Vec<Vertex>]),
     ) -> (Vec<Placement>, Vec<Retexture>) {
         let entities = &state.entities;
+        let view_entity = view.entity;
         let mut out = Vec::new();
         self.started.retain(|n, _| entities.get(n).is_some_and(|e| e.active));
         let candidates: Vec<u32> = entities.iter().filter(|(n, e)| **n != view_entity && drawn(e)).map(|(n, _)| *n).collect();
@@ -358,7 +483,7 @@ impl NetModels {
         let mut matrices: HashMap<u32, Affine3A> = HashMap::new();
         let mut numbers = Vec::new();
         for &n in &candidates {
-            let Some((m, flags)) = self.world(n, state, &poses, RECURSION_LIMIT) else { continue };
+            let Some((m, flags)) = self.world(n, state, view_entity, &poses, RECURSION_LIMIT) else { continue };
             if flags & (RENDER_VIEWMODEL | RENDER_EXTERIORMODEL) == 0 {
                 matrices.insert(n, m);
                 numbers.push(n);
@@ -373,13 +498,19 @@ impl NetModels {
             let e = &entities[&n];
             let Some(Some(model)) = self.models.get(index) else { continue };
             let copy = model.variants[v].first + slot;
-            let parts: &[Vec<Vertex>] = match (&model.shape, poses.get(&n)) {
-                (_, Some(posed)) => &posed.parts,
-                (Shape::Static(base), None) => base,
-                (Shape::Animated(_), None) => continue,
-            };
             let m = matrices[&n];
-            let placed = place_entity(map, parts, e, m);
+            let placed = match (&model.shape, poses.get(&n)) {
+                (_, Some(posed)) => place_entity(map, &posed.parts, e, m),
+                (Shape::Static(base), None) => place_entity(map, base, e, m),
+                (Shape::Animated(_), None) => continue,
+                (Shape::Sprite(sprite), None) => {
+                    let start = self.started.entry(n).or_insert((e.frame, clock));
+                    if start.0 != e.frame {
+                        *start = (e.frame, clock);
+                    }
+                    sprite.place(m, e.scale as f32 / 16.0, view, e.frame as usize, clock - start.1, e.alpha.clamp(0, 255) as u8)
+                }
+            };
             let origin = Vec3::from(m.translation);
             let mut lo = origin;
             let mut hi = lo;
@@ -420,26 +551,30 @@ impl NetModels {
     /// flags: its own origin, angles (an alias model's pitch reversed)
     /// and scale, after its parent's matrix and the parent's bone
     /// `tagindex - 1` when attached (`tagentity`), the parent's
-    /// `RENDER_VIEWMODEL` and `RENDER_EXTERIORMODEL` carrying over.
+    /// `RENDER_VIEWMODEL` and `RENDER_EXTERIORMODEL` carrying over. The
+    /// view entity is `RENDER_EXTERIORMODEL` (your own model, and what
+    /// hangs from it, shows only in chase view).
     /// `None` when it or a parent is inactive, or the chain is deeper
     /// than `depth`. Not ported: MD3 tags (the parent's origin is used).
-    fn world(&self, n: u32, state: &crate::client::ParseState, poses: &HashMap<u32, Posed>, depth: usize) -> Option<(Affine3A, i32)> {
+    fn world(&self, n: u32, state: &crate::client::ParseState, view_entity: u32, poses: &HashMap<u32, Posed>, depth: usize) -> Option<(Affine3A, i32)> {
         if depth == 0 {
             return None;
         }
         let e = state.entities.get(&n).filter(|e| e.active)?;
         let (origin, angles) = state.placed(n).unwrap_or((e.origin, e.angles));
-        let alias = matches!(self.models.get(e.model as usize), Some(Some(_)));
+        // Every model loaded is an alias model but sprites.
+        let alias = matches!(self.models.get(e.model as usize), Some(Some(m)) if !matches!(m.shape, Shape::Sprite(_)));
         let local = local_matrix(origin, angles, e.scale, alias);
+        let own = if n == view_entity { e.flags | RENDER_EXTERIORMODEL } else { e.flags };
         if e.tag_entity == 0 {
-            return Some((local, e.flags));
+            return Some((local, own));
         }
-        let (parent, parent_flags) = self.world(e.tag_entity, state, poses, depth - 1)?;
+        let (parent, parent_flags) = self.world(e.tag_entity, state, view_entity, poses, depth - 1)?;
         let tag = (e.tag_index >= 1)
             .then(|| poses.get(&e.tag_entity)?.bones.get(e.tag_index as usize - 1).map(bone_matrix))
             .flatten()
             .unwrap_or(Affine3A::IDENTITY);
-        Some((parent * tag * local, e.flags | (parent_flags & (RENDER_VIEWMODEL | RENDER_EXTERIORMODEL))))
+        Some((parent * tag * local, own | (parent_flags & (RENDER_VIEWMODEL | RENDER_EXTERIORMODEL))))
     }
 
     /// Which copy each entity of `numbers` takes: its model index, set and
@@ -635,24 +770,69 @@ mod tests {
         let mut bone = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 5.0];
         let mut poses = HashMap::new();
         poses.insert(2, Posed { parts: Vec::new(), bones: vec![[0.0; 12], bone] });
-        let (m, _) = models.world(2, &state, &poses, RECURSION_LIMIT).unwrap();
+        let (m, _) = models.world(2, &state, 0, &poses, RECURSION_LIMIT).unwrap();
         assert!((Vec3::from(m.translation) - Vec3::new(100.0, 10.0, 0.0)).length() < 1e-4, "{m:?}");
-        let (m, _) = models.world(3, &state, &poses, RECURSION_LIMIT).unwrap();
+        let (m, _) = models.world(3, &state, 0, &poses, RECURSION_LIMIT).unwrap();
         assert!((Vec3::from(m.translation) - Vec3::new(100.0, 10.0, 5.0)).length() < 1e-4, "{m:?}");
         // A bone past the last: the parent's own place.
         bone[11] = 0.0;
         state.entities.get_mut(&3).unwrap().tag_index = 9;
-        let (m, _) = models.world(3, &state, &poses, RECURSION_LIMIT).unwrap();
+        let (m, _) = models.world(3, &state, 0, &poses, RECURSION_LIMIT).unwrap();
         assert!((Vec3::from(m.translation) - Vec3::new(100.0, 10.0, 0.0)).length() < 1e-4);
         // The view model's flag carries over; an inactive parent hides.
         state.entities.get_mut(&1).unwrap().flags = RENDER_VIEWMODEL;
-        assert_eq!(models.world(3, &state, &poses, RECURSION_LIMIT).unwrap().1 & RENDER_VIEWMODEL, RENDER_VIEWMODEL);
+        assert_eq!(models.world(3, &state, 0, &poses, RECURSION_LIMIT).unwrap().1 & RENDER_VIEWMODEL, RENDER_VIEWMODEL);
         state.entities.get_mut(&1).unwrap().active = false;
-        assert!(models.world(3, &state, &poses, RECURSION_LIMIT).is_none());
+        assert!(models.world(3, &state, 0, &poses, RECURSION_LIMIT).is_none());
+        // What hangs from the view entity is your own: hidden.
+        state.entities.get_mut(&1).unwrap().active = true;
+        state.entities.get_mut(&1).unwrap().flags = 0;
+        assert_eq!(models.world(3, &state, 1, &poses, RECURSION_LIMIT).unwrap().1, RENDER_EXTERIORMODEL);
+        assert_eq!(models.world(3, &state, 0, &poses, RECURSION_LIMIT).unwrap().1, 0);
         // A loop ends at the recursion limit.
         state.entities.insert(4, NetEntity { tag_entity: 5, ..at([0.0; 3], 0.0) });
         state.entities.insert(5, NetEntity { tag_entity: 4, ..at([0.0; 3], 0.0) });
-        assert!(models.world(4, &state, &poses, RECURSION_LIMIT).is_none());
+        assert!(models.world(4, &state, 0, &poses, RECURSION_LIMIT).is_none());
+    }
+
+    #[test]
+    fn sprites_face_the_view_and_play_their_scenes() {
+        // A 16 by 16 frame centred left-right, its top 8 up; then a scene
+        // of two frames, 0.5 s each.
+        let sprite = SpriteShape {
+            orientation: rexuiz_assets::sprite::VP_PARALLEL,
+            frames: vec![[-8.0, 8.0, -8.0, 8.0], [0.0, 1.0, 0.0, 1.0], [0.0, 2.0, 0.0, 2.0]],
+            scenes: vec![(0, 1, 0.1), (1, 2, 0.5)],
+        };
+        // Looking along +x from 100 units back: left is +y, up is +z.
+        let view = View::new(0, Vec3::new(-100.0, 0.0, 0.0), 0.0, 0.0);
+        let m = Affine3A::from_translation(Vec3::new(0.0, 0.0, 50.0));
+        let quads = sprite.place(m, 1.0, &view, 0, 0.0, 255);
+        let corners: Vec<[f32; 3]> = quads[0].iter().map(|v| v.position).collect();
+        // Nudged one unit toward the view; u 0 on the view's left.
+        assert_eq!(corners, [[-1.0, 8.0, 42.0], [-1.0, 8.0, 58.0], [-1.0, -8.0, 58.0], [-1.0, -8.0, 42.0]]);
+        assert_eq!(quads[0][1].texcoord, [0.0, 0.0]);
+        assert!(quads[1].iter().all(|v| v.position == [-1.0, 0.0, 50.0]));
+        // Scene 1 plays its frames in turn and loops; a scene past the
+        // last shows scene 0.
+        let shown = |scene, t| sprite.place(m, 1.0, &view, scene, t, 255).iter().position(|q| q[0].position != q[2].position);
+        assert_eq!([shown(1, 0.2), shown(1, 0.7), shown(1, 1.2), shown(9, 0.0)], [Some(1), Some(2), Some(1), Some(0)]);
+        // Scaled by the entity's scale, faded by its alpha.
+        let big = sprite.place(m, 2.0, &view, 0, 0.0, 128);
+        assert_eq!((big[0][0].position, big[0][0].color[3]), ([-1.0, 16.0, 34.0], 128));
+    }
+
+    #[test]
+    #[ignore = "needs ~/Rexuiz/data"]
+    fn the_games_sprites_load_as_models() {
+        let mut vfs = Vfs::new();
+        vfs.mount_game_dir(&std::path::PathBuf::from(std::env::var("HOME").unwrap()).join("Rexuiz/data")).unwrap();
+        for name in ["models/misc/chatbubble.spr", "models/sprites/10.spr32"] {
+            let (shape, parts) = load_sprite(&vfs, name).unwrap();
+            assert_eq!((shape.frames.len(), parts.len(), shape.scenes.len()), (1, 1, 1));
+            assert!(parts[0].material.image.as_ref().is_some_and(|i| i.rgba.chunks(4).any(|p| p[3] == 255)));
+            println!("{name}: {:?}", shape.frames[0]);
+        }
     }
 
     #[test]

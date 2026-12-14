@@ -1982,8 +1982,9 @@ impl ApplicationHandler for App {
                     let net_placed = match &mut self.net {
                         Some(net) => {
                             let s = &net.connection.joined.session;
+                            let view = netview::View::new(s.view_entity, self.camera.position, self.camera.pitch, self.camera.yaw);
                             let (placed, retextures) =
-                                net.models.place(&s.state, &s.scores, s.view_entity, &self.map, clock, |i, parts| renderer.update_instance(i, parts));
+                                net.models.place(&s.state, &s.scores, &view, &self.map, clock, |i, parts| renderer.update_instance(i, parts));
                             // Copies that changed skins or colours.
                             for (model, part, image) in &retextures {
                                 renderer.set_part_image(*model, *part, image);
@@ -2253,8 +2254,14 @@ fn main() -> Result<()> {
                 // Join, go through the sign-on, then hold the forward key
                 // for the rest of the 8 seconds and report how far your
                 // entity went.
+                // Console commands after the address, sent once at 2.5 s
+                // (with them, fire is not pressed).
+                let commands: Vec<String> = args.by_ref().collect();
+                let mut sent = false;
                 let mut c = client::Connection::open(server, client::PlayerInfo::default())?;
                 let mut walk_start = None;
+                // Sprite entities seen: model, frame and attachment.
+                let mut sprites: std::collections::BTreeSet<String> = Default::default();
                 // What each player model entity looked like when seen.
                 let mut players: std::collections::BTreeMap<u32, String> = Default::default();
                 // Projectile types seen, with how many trails they left.
@@ -2274,6 +2281,11 @@ fn main() -> Result<()> {
                     }
                     let s = &c.joined.session;
                     let model_names = s.info.as_ref().map(|i| i.models.as_slice()).unwrap_or_default();
+                    for e in s.state.entities.values().filter(|e| e.active) {
+                        if let Some(name) = model_names.get((e.model as usize).wrapping_sub(1)).filter(|m| m.contains(".spr")) {
+                            sprites.insert(format!("{name} frame {} on {} effects {:#x}", e.frame, e.tag_entity, e.effects));
+                        }
+                    }
                     for (n, e) in s.state.entities.iter().filter(|(_, e)| e.active) {
                         let Some(name) = model_names.get((e.model as usize).wrapping_sub(1)).filter(|m| m.contains("player/")) else { continue };
                         let slot = usize::try_from(e.colormap).ok().and_then(|c| s.scores.get(c.wrapping_sub(1)));
@@ -2298,7 +2310,13 @@ fn main() -> Result<()> {
                     // Fire a moment: an observer then spectates a player,
                     // whose stats and scoreboard row become yours to see.
                     let since = c.elapsed();
-                    c.buttons = if walk_start.is_some() && (2.0..2.3).contains(&since) { client::buttons::ATTACK } else { 0 };
+                    c.buttons = if commands.is_empty() && walk_start.is_some() && (2.0..2.3).contains(&since) { client::buttons::ATTACK } else { 0 };
+                    if !sent && walk_start.is_some() && since >= 2.5 {
+                        for command in &commands {
+                            c.joined.session.command(command);
+                        }
+                        sent = true;
+                    }
                     std::thread::sleep(std::time::Duration::from_millis(5));
                     c.joined.session.state.clock.advance(0.005);
                 }
@@ -2373,6 +2391,7 @@ fn main() -> Result<()> {
                 for t in tagged.iter().take(12) {
                     println!("  {t}");
                 }
+                println!("sprite entities seen: {sprites:?}");
                 println!("static entities: {} ({})", s.statics.len(), static_models.join(", "));
                 let sprites: Vec<&String> = model_names.iter().filter(|m| m.to_ascii_lowercase().contains(".spr")).collect();
                 println!("sprite models: {sprites:?}");
