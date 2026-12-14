@@ -830,6 +830,17 @@ pub fn strengthen(hits: &mut [Hit], p: &Params) {
     }
 }
 
+/// `rm_flak_charge_indicator_draw`: the two lines' yaw from the view, in
+/// degrees either side: the spread across goes from `spread_side` to
+/// `spread_side * charge_spreadmod_side` as the charge goes from 0 to 1
+/// (so the lines cross when the mod is negative), seen as `asin` of it.
+pub fn flak_indicator_angle(f: &Flak, charge: f32) -> f32 {
+    let c = charge.clamp(0.0, 1.0);
+    let side = f.primary.spread_side;
+    let spread = side * (1.0 - c) + f.charge_spreadmod_side * side * c;
+    spread.clamp(-1.0, 1.0).asin().to_degrees()
+}
+
 /// The point effects of the weapons: muzzle flashes and the rocket's guide.
 #[cfg_attr(not(test), allow(dead_code))]
 pub const WEAPON_EFFECTS: &[&str] = &[
@@ -2278,6 +2289,13 @@ impl Arsenal {
     /// call, for the impact effects.
     pub fn take_impacts(&mut self) -> Vec<Impact> {
         std::mem::take(&mut self.impacts)
+    }
+
+    /// The flak's charge while it charges, unbounded
+    /// (`weapon_flak_charge_indicator_customize`: shown while `flak_charge`
+    /// is not 0).
+    pub fn flak_indicator(&self) -> Option<f32> {
+        (self.current == "flak" && self.flak_charge != 0.0).then_some(self.flak_charge)
     }
 
     /// Where the zapper's beam ends while it is on.
@@ -6685,6 +6703,15 @@ mod tests {
         // Right is -Y, up +Z: the tag's -5 left is 5 right.
         assert_eq!(flash.at, Vec3::new(14.0 + 48.0, -5.0, 35.0 - 3.0));
         assert_eq!((flash.velocity.length().round(), flash.count), (1000.0, 1.0));
+    }
+
+    #[test]
+    fn the_flak_indicator_closes_then_crosses_as_it_charges() {
+        let f = Params::default().flak;
+        let open = flak_indicator_angle(&f, 0.0);
+        assert!((open - 0.34f32.asin().to_degrees()).abs() < 1e-4);
+        assert!(flak_indicator_angle(&f, 0.5).abs() < 1e-4);
+        assert!((flak_indicator_angle(&f, 2.0) + open).abs() < 1e-4);
     }
 
     #[test]

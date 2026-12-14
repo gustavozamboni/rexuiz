@@ -296,8 +296,10 @@ second of charge and as much again at a full second. Right click (every
 touches into 18 slower pellets, mirrored off walls, or in all directions
 after 10 s. Pellets fall, bounce at half speed (once, twice for the
 bomb's), are drawn like the super shotgun's and do 18 damage; the bomb's
-can hit you. Not ported: the charge indicator, the recoil and the shell
-casings.
+can hit you. While it charges, two yellow guide lines from the gun show
+the pellets' spread across, closing and then crossing as the charge
+grows (`rm_flak_charge_indicator_draw`, `particles/guideline`). Not
+ported: the recoil and the shell casings.
 The pry axe (key 1, to pick up on the map with `--rm --dlc rexdlc`;
 `weapon/pryaxe.qc`) needs no ammunition. Either click strikes 0.3 s later
 (once a second): 120 damage to the first player or corpse within 60 units,

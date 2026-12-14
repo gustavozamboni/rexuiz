@@ -882,6 +882,27 @@ impl App {
                 shift += 0.03 * (from - to).length() / width;
             }
         }
+        // `rm_flak_charge_indicator_draw`: while the flak charges, two
+        // additive yellow guide lines 5 units wide from the gun's shot tag,
+        // turned from the view by the spread either side, to the first
+        // wall; the texture moves along by one repeat a second.
+        if let Some(charge) = self.arsenal.flak_indicator() {
+            let angle = weapons::flak_indicator_angle(&self.weapon_params.flak, charge).to_radians();
+            let tag = self.weapon_params.flak_shot_tag;
+            let tag = if tag.x > 0.0 { tag } else { Vec3::ZERO };
+            // The tag's Y points left.
+            let [_, left, up] = viewmodel::view_axes(aim.forward);
+            let from = aim.eye + aim.forward * tag.x + left * tag.y + up * tag.z;
+            let shift = self.started.elapsed().as_secs_f32().fract();
+            for yaw in [angle, -angle] {
+                let (sin, cos) = yaw.sin_cos();
+                let f = aim.forward;
+                let dir = Vec3::new(f.x * cos - f.y * sin, f.x * sin + f.y * cos, f.z);
+                let t = self.map.collision.trace(from.into(), (from + dir * 10000.0).into(), [0.0; 3], [0.0; 3], CONTENTS_SOLID);
+                let line = beams::Beam { from, to: Vec3::from(t.end), thickness: 5.0, aspect: 0.05, shift, rgb: Vec3::new(1.0, 1.0, 0.35), alpha: 1.0 };
+                out.push((FLAK_GUIDE_TEXTURE, beams::Blend::Add, line));
+            }
+        }
         // The lightning: 5 lines 25 units wide, narrowing as it fades.
         for &(from, to, alpha) in &self.arcs {
             for _ in 0..5 {
@@ -2404,8 +2425,14 @@ const PORTAL_MODEL: &str = "models/portal.md3";
 /// Copies of each portal skin: two portals and those fading out.
 const PORTAL_POOL: usize = 4;
 
-const BEAM_TEXTURES: [(&str, beams::Blend); 3] =
-    [(HOOK_ROPE_TEXTURE, beams::Blend::Alpha), (HOOK_ROPE_TEXTURE, beams::Blend::Add), (ZAPPER_TEXTURE, beams::Blend::Add)];
+const BEAM_TEXTURES: [(&str, beams::Blend); 4] = [
+    (HOOK_ROPE_TEXTURE, beams::Blend::Alpha),
+    (HOOK_ROPE_TEXTURE, beams::Blend::Add),
+    (ZAPPER_TEXTURE, beams::Blend::Add),
+    (FLAK_GUIDE_TEXTURE, beams::Blend::Add),
+];
+/// The flak's charge indicator lines, from the `flak` DLC.
+const FLAK_GUIDE_TEXTURE: &str = "particles/guideline";
 /// The zapper's beam, from the `rm_effects_v2` and `zapper_v2` DLCs.
 const ZAPPER_TEXTURE: &str = "particles/zapper";
 /// The rope of a player without a team (`hook_draw`).
@@ -2621,6 +2648,9 @@ mod tests {
             }
             let tag = shot_tag(&dlc, weapon);
             assert!(tag.x > 0.0, "{weapon}: {tag}");
+            if weapon == "flak" {
+                assert!(rexuiz_assets::image::load(&dlc, FLAK_GUIDE_TEXTURE).is_some());
+            }
             if weapon == "zapper" {
                 // Its beam's texture, and the effects of `rm_effects_v2`'s
                 // `effectinfo.txt`, which replaces the game's.
