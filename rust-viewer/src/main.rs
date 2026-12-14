@@ -108,6 +108,7 @@ const BACK_SPEED: f32 = 400.0;
 const SIDE_SPEED: f32 = 350.0;
 const MOUSE_SENSITIVITY: f32 = 0.0025;
 
+#[derive(Clone, Copy)]
 struct Camera {
     position: Vec3,
     /// Radians: yaw around Z (0 looks along +X), pitch up positive.
@@ -1540,7 +1541,11 @@ impl ApplicationHandler for App {
                         }
                     }
                     let aspect = renderer.aspect();
-                    let view_proj = self.camera.view_proj(aspect);
+                    // `V_CalcRefdef`: the recoil's `punchangle` is added to
+                    // the drawn view's angles only (Quake pitch is positive
+                    // downwards, ours upwards).
+                    let drawn = Camera { pitch: (self.camera.pitch - self.arsenal.punch().to_radians()).clamp(-1.55, 1.55), ..self.camera };
+                    let view_proj = drawn.view_proj(aspect);
                     // Cluster visibility and the view frustum change with every
                     // camera move, so the visible set is rebuilt each frame.
                     if self.culling {
@@ -1596,7 +1601,7 @@ impl ApplicationHandler for App {
                     }
                     self.culled_last_frame = Some(self.culling);
                     let time = self.started.elapsed().as_secs_f32();
-                    renderer.render(view_proj, self.camera.sky_view_proj(aspect), time, &self.settings, &lights, &pics, console_width);
+                    renderer.render(view_proj, drawn.sky_view_proj(aspect), time, &self.settings, &lights, &pics, console_width);
                 }
                 let (start, frames) = &mut self.fps_window;
                 *frames += 1;

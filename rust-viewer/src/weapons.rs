@@ -830,6 +830,19 @@ pub fn strengthen(hits: &mut [Hit], p: &Params) {
     }
 }
 
+/// The `recoil` each weapon gives `weapon_setup_shot` (`cfg/weapons.in`;
+/// both fires share it): melee weapons, the uzi and the grapple none.
+/// The fireball's prefire and the zapper's beam pass 0 themselves.
+fn recoil(weapon: &str) -> f32 {
+    match weapon {
+        "shotgun" | "nex" | "rocketlauncher" | "zapper" | "supershotgun" | "flak" => 5.0,
+        "grenadelauncher" | "porto" | "hook" => 4.0,
+        "laser" | "hlac" => 3.0,
+        "campingrifle" | "electro" | "crylink" | "hagar" | "fireball" | "tuba" => 2.0,
+        _ => 0.0,
+    }
+}
+
 /// `rm_flak_charge_indicator_draw`: the two lines' yaw from the view, in
 /// degrees either side: the spread across goes from `spread_side` to
 /// `spread_side * charge_spreadmod_side` as the charge goes from 0 to 1
@@ -2082,6 +2095,8 @@ pub struct Arsenal {
     pub strength: bool,
     /// `lastshot_time`: the last frame a shot sounded.
     last_shot_time: f32,
+    /// `punchangle_x`, degrees (negative looks up): see [`Arsenal::punch`].
+    punch: f32,
     /// When the weapon in hand starts going down for a switch
     /// (`WEAPON_STATE_READY` to `_DROP`), which sounds.
     lowering_at: Option<f32>,
@@ -2236,6 +2251,7 @@ impl Arsenal {
             lowering_at: None,
             strength: false,
             last_shot_time: -1.0,
+            punch: 0.0,
             previous: "laser".into(),
             attack_finished: 0.0,
             view_scene: (ViewScene::Idle, 0.0),
@@ -2289,6 +2305,12 @@ impl Arsenal {
     /// call, for the impact effects.
     pub fn take_impacts(&mut self) -> Vec<Impact> {
         std::mem::take(&mut self.impacts)
+    }
+
+    /// `punchangle_x`, in degrees: the shots' recoil, added to the drawn
+    /// view's pitch only (negative looks up); the aim does not move.
+    pub fn punch(&self) -> f32 {
+        self.punch
     }
 
     /// The flak's charge while it charges, unbounded
@@ -2466,6 +2488,8 @@ impl Arsenal {
     ) -> Vec<Hit> {
         self.last_think = self.time;
         self.time += dt;
+        // `SV_PlayerPhysics`: the punch shrinks by 10 degrees a second.
+        self.punch = (self.punch + 10.0 * dt).min(0.0);
         let mut hits = Vec::new();
         let ready_before = self.ready_at;
         let reloading_before = (self.rifle_clip.reload_until, self.flak_clip.reload_until);
@@ -3128,7 +3152,8 @@ impl Arsenal {
                     if ready {
                         if self.zapper_beam.is_none() {
                             // `weapon_zapper_attack1`: the first tick at once.
-                            self.fire_sound("weapons/zapper_fire.wav");
+                            // `weapon_zapper_attack1`: a plain sound.
+                            self.sound("weapons/zapper_fire.wav", CHAN_WEAPON);
                             self.zapper_beam = Some((self.time - z.refire, Vec3::ZERO));
                         }
                         self.ready_at = self.time + z.secondary_animtime;
@@ -3214,7 +3239,8 @@ impl Arsenal {
                 if secondary && self.prepare_attack(f.refire) {
                     ammo[ROCKETS] -= f.ammo;
                     // `weapon_fireball_attack2_frame0`.
-                    self.fire_sound("weapons/fireball_prefire2.wav");
+                    // `weapon_setup_shot(self, 0, "", 0)`: no recoil.
+                    self.shot("weapons/fireball_prefire2.wav", 0.0);
                     self.muzzle("fireball_preattack_muzzleflash", aim, p.fireball_shot_tag, p, world, 1000.0, 1.0);
                     self.fireball_charge = Some((1, self.time + f.animtime));
                     self.ready_at = self.time + f.animtime;
@@ -3418,6 +3444,9 @@ impl Arsenal {
             None => (wall, None),
         };
         let mut dt = self.time - last_damage;
+        // `weapon_zapper_beam_think`: `weapon_setup_shot(self.enemy, 0, "",
+        // 0)` each frame, for the strength's sound.
+        self.shot("", 0.0);
         while dt >= z.refire {
             self.count_fired(Some("zapper"), 1.0);
             if let Some(target) = target {
@@ -3553,6 +3582,8 @@ impl Arsenal {
     /// player's origin, rising at 100 units/s.
     fn tuba_note(&mut self, aim: Aim, p: &Params, bodies: &[Body], hits: &mut Vec<Hit>) {
         self.count_fired(Some("tuba"), 1.0);
+        // `weapon_setup_shot(self, 2, "", 1)`.
+        self.fire_sound("");
         let me = bodies.iter().find(|b| b.target == Target::Player);
         let blast = me.map_or(aim.eye, |b| (b.mins + b.maxs) * 0.5);
         let others: Vec<Body> = bodies.iter().copied().filter(|b| b.target != Target::Player).collect();
@@ -3763,6 +3794,14 @@ impl Arsenal {
     /// strength `strength_fire.wav` on `CHAN_AUTO`: once a frame
     /// (`lastshot_time < time`).
     fn fire_sound(&mut self, name: &'static str) {
+        self.shot(name, recoil(&self.current));
+    }
+
+    /// `weapon_setup_shot` with its `recoil`: with `g_norecoil 0` and
+    /// `g_recoil_extra 0`, the view kicks up to at least `recoil` degrees
+    /// (`punchangle_x = min(punchangle_x, -recoil)`); then the sound.
+    fn shot(&mut self, name: &'static str, recoil: f32) {
+        self.punch = self.punch.min(-recoil);
         if self.last_shot_time >= self.time {
             return;
         }
@@ -6703,6 +6742,22 @@ mod tests {
         // Right is -Y, up +Z: the tag's -5 left is 5 right.
         assert_eq!(flash.at, Vec3::new(14.0 + 48.0, -5.0, 35.0 - 3.0));
         assert_eq!((flash.velocity.length().round(), flash.count), (1000.0, 1.0));
+    }
+
+    #[test]
+    fn a_shot_kicks_the_view_up_and_it_settles_at_10_degrees_a_second() {
+        let p = Params::default();
+        let mut a = Arsenal::new("laser", &p);
+        let mut ammo = [0.0; 5];
+        a.think(0.008, true, false, Some(aim_x()), &mut ammo, &p, 800.0, &open, &[], &|_| false, &|_, _| false);
+        // `g_balance_laser_recoil 3`, less this frame's 0.08 settling.
+        assert!((a.punch() + 3.0).abs() < 0.1, "{}", a.punch());
+        let kicked = a.punch();
+        a.think(0.1, false, false, Some(aim_x()), &mut ammo, &p, 800.0, &open, &[], &|_| false, &|_, _| false);
+        assert!((a.punch() - (kicked + 1.0)).abs() < 1e-4, "{}", a.punch());
+        a.think(1.0, false, false, Some(aim_x()), &mut ammo, &p, 800.0, &open, &[], &|_| false, &|_, _| false);
+        assert_eq!(a.punch(), 0.0);
+        assert_eq!(recoil("uzi"), 0.0);
     }
 
     #[test]

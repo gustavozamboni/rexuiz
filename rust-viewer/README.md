@@ -256,7 +256,10 @@ Shotgun, uzi and rifle bullets draw their trails (`tr_bullet`,
 `tr_rifle`) over their first 8192 units. Each shot shows its weapon's
 muzzle flash (`<weapon>_muzzleflash`, from the shot tag 48 units ahead,
 `weapon_shotorg_visual`), and a rocket shows `rocket_guide` when its
-steering starts.
+steering starts. Each shot kicks the drawn view up by its weapon's
+`recoil` (`punchangle`, from 2 to 5 degrees; none for the uzi, melee
+weapons and the grapple), which settles at 10 degrees a second; the aim
+does not move (`g_norecoil 0`, `g_recoil_extra 0`).
 The fireball (key 9 like the rocket launcher, to pick up on the map;
 `weapon/fireball.qc`) uses rockets; its projectiles have no model, only
 their `firemine` or `fireball` trail. Left click (every 0.5 s, 8 rockets):
@@ -299,7 +302,7 @@ bomb's), are drawn like the super shotgun's and do 18 damage; the bomb's
 can hit you. While it charges, two yellow guide lines from the gun show
 the pellets' spread across, closing and then crossing as the charge
 grows (`rm_flak_charge_indicator_draw`, `particles/guideline`). Not
-ported: the recoil and the shell casings.
+ported: the shell casings.
 The pry axe (key 1, to pick up on the map with `--rm --dlc rexdlc`;
 `weapon/pryaxe.qc`) needs no ammunition. Either click strikes 0.3 s later
 (once a second): 120 damage to the first player or corpse within 60 units,
@@ -375,7 +378,7 @@ fading in 1/3 s, with `RM_LIGHTNING_TEAM2`, `electro_muzzleflash` and
 `RM_HG_PLASMA_SHARD_EXPLODE_TEAM2`. Settings left at their defaults and not
 ported: the shield, charging, arcs, heat and damage falloff
 (`g_balance_zapper_secondary_shield`, `_accumulate`, `_arc`, `_heatup`,
-`_damagefalloff_*`), the spinning barrel, the recoil and the sounds. A
+`_damagefalloff_*`) and the spinning barrel. A
 third-person beam starts where a first-person one does, not at the
 outside model's barrel.
 The electro (key 5, to pick up on the map; `weapon/electro.qc`) uses cells.
