@@ -49,6 +49,14 @@ at the top right; and the red crosshair in the middle (the engine's own
 `gfx/crosshair1`, which Rexuiz's data does not have). Not drawn yet: the
 weapon numbers under the bar (they need the font), the scores and the
 scoreboard, and the RM mode's HUD.
+
+In first person you hold the weapon in hand: its `h_<name>.dpm` plays the
+fire, idle and reload scenes of its framegroups, with the `v_<name>.md3`
+gun on its `weapon` bone, at the eye along the view. It turns down and the
+next one comes up while switching (`-90·f²` degrees of pitch), sways with
+DarkPlacesRM's gun bob (`cl_bobmodel`) and is drawn in front of the world,
+so it never pokes into walls. It is hidden in third person and once dead.
+
 `--no-vsync` draws as many frames as possible to measure the FPS, which
 show in the window title with the number of triangles drawn.
 `--no-culling` starts without visibility culling.

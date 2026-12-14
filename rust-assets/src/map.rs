@@ -430,8 +430,21 @@ impl Map {
         yaw_degrees: f32,
     ) -> Vec<Vec<Vertex>> {
         let (sin, cos) = yaw_degrees.to_radians().sin_cos();
-        let rotate = |v: [f32; 3]| [v[0] * cos - v[1] * sin, v[0] * sin + v[1] * cos, v[2]];
-        let light = self.bsp.light_at(origin, self.grid_size());
+        self.place_vertices_axes(parts, origin, [[cos, sin, 0.0], [-sin, cos, 0.0], [0.0, 0.0, 1.0]], origin)
+    }
+
+    /// [`Map::place_vertices`] with any orientation: `axes` are where the
+    /// model's x (forward), y (left) and z (up) go, lit by the light grid
+    /// at `lit_at`.
+    pub fn place_vertices_axes<'a>(
+        &self,
+        parts: impl IntoIterator<Item = &'a [Vertex]>,
+        origin: [f32; 3],
+        axes: [[f32; 3]; 3],
+        lit_at: [f32; 3],
+    ) -> Vec<Vec<Vertex>> {
+        let rotate = |v: [f32; 3]| std::array::from_fn(|k| axes[0][k] * v[0] + axes[1][k] * v[1] + axes[2][k] * v[2]);
+        let light = self.bsp.light_at(lit_at, self.grid_size());
         parts
             .into_iter()
             .map(|part| {

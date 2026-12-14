@@ -1589,6 +1589,32 @@ pub struct Impact {
 }
 
 /// Where the shooter is and looks.
+/// The first-person animation scene of the weapon in hand
+/// (`weapon_thinkf`'s frame): an index into its `h_*.dpm.framegroups`
+/// with the default `anim_*` of `weapon_register` (no `.animinfo` file
+/// exists).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ViewScene {
+    Fire1 = 0,
+    Fire2 = 1,
+    Idle = 2,
+    Reload = 3,
+}
+
+/// What the first-person weapon shows (`weapon_model_think`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct WeaponView {
+    /// The weapon drawn: the old one while it goes down, the new one as
+    /// it comes up.
+    pub weapon: String,
+    pub scene: ViewScene,
+    /// Seconds into the scene.
+    pub seconds: f32,
+    /// How far down it is turned, 0 to 1: its pitch is `-90 * f * f`
+    /// degrees (`WEAPON_STATE_DROP` and `_RAISE`).
+    pub lowered: f32,
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct Aim {
     pub eye: Vec3,
@@ -1861,6 +1887,9 @@ pub struct Arsenal {
     previous: String,
     /// `WEAPON_ATTACK_FINISHED`.
     attack_finished: f32,
+    /// The last first-person scene set by an attack or a reload, and
+    /// when (`anim_set` in `weapon_thinkf`).
+    view_scene: (ViewScene, f32),
     /// End of the current firing animation (`weapon_thinkf`).
     ready_at: f32,
     /// Shots left in a shotgun burst and when the next one fires.
@@ -1993,6 +2022,7 @@ impl Arsenal {
             switching: None,
             previous: "laser".into(),
             attack_finished: 0.0,
+            view_scene: (ViewScene::Idle, 0.0),
             ready_at: 0.0,
             burst: None,
             uzi_stream: None,
@@ -2202,6 +2232,8 @@ impl Arsenal {
         self.last_think = self.time;
         self.time += dt;
         let mut hits = Vec::new();
+        let ready_before = self.ready_at;
+        let reloading_before = (self.rifle_clip.reload_until, self.flak_clip.reload_until);
         if let Some((name, at)) = self.switching.clone() {
             if self.time >= at {
                 self.previous = std::mem::replace(&mut self.current, name);
@@ -2250,11 +2282,61 @@ impl Arsenal {
             self.fireball_charge = None;
             self.second_barrel = None;
         }
+        // `weapon_thinkf` with a fire or reload frame restarts that
+        // scene: an attack or a reload delays the weapon's readiness.
+        let reloading = (self.rifle_clip.reload_until, self.flak_clip.reload_until);
+        let reload_started = |before: Option<f32>, after: Option<f32>| after.is_some() && after != before;
+        if reload_started(reloading_before.0, reloading.0) || reload_started(reloading_before.1, reloading.1) {
+            self.view_scene = (ViewScene::Reload, self.time);
+        } else if self.ready_at != ready_before && self.ready_at > self.time {
+            self.view_scene = (if secondary && !primary { ViewScene::Fire2 } else { ViewScene::Fire1 }, self.time);
+        }
         self.move_projectiles(dt, aim, p, gravity, world, bodies, liquid, &mut hits);
         self.move_grapple(dt, world, bodies);
         self.move_axe(dt, world, bodies, sky, &mut hits);
         self.gravity_pulls(p, bodies, &mut hits);
         hits
+    }
+
+    /// The first-person weapon now. A switch takes two `switch_delay`s
+    /// once the weapon is ready: the old weapon turns down
+    /// (`f = 1 - left / delay`), then the new one comes up (`f = left /
+    /// delay`), idle. Otherwise an attack's or reload's scene plays until
+    /// the weapon is ready, then the looping idle (`weapon_ready`).
+    pub fn view(&self) -> WeaponView {
+        let delay = self.switch_delay.max(1e-6);
+        if let Some((name, at)) = &self.switching {
+            let left = at - self.time;
+            if left <= delay {
+                return WeaponView { weapon: name.clone(), scene: ViewScene::Idle, seconds: delay - left, lowered: (left / delay).clamp(0.0, 1.0) };
+            }
+            if left <= 2.0 * delay {
+                let (scene, seconds) = self.scene_now();
+                return WeaponView { weapon: self.current.clone(), scene, seconds, lowered: (1.0 - (left - delay) / delay).clamp(0.0, 1.0) };
+            }
+        }
+        let (scene, seconds) = self.scene_now();
+        WeaponView { weapon: self.current.clone(), scene, seconds, lowered: 0.0 }
+    }
+
+    /// The scene of the weapon in hand and the seconds into it.
+    fn scene_now(&self) -> (ViewScene, f32) {
+        let (scene, since) = self.view_scene;
+        let busy = self.time < self.ready_at || matches!(scene, ViewScene::Reload) && self.reloading();
+        if scene != ViewScene::Idle && busy {
+            (scene, self.time - since)
+        } else {
+            (ViewScene::Idle, self.time - self.ready_at.max(since))
+        }
+    }
+
+    /// The weapon in hand is reloading its magazine.
+    fn reloading(&self) -> bool {
+        match self.current.as_str() {
+            "campingrifle" => self.rifle_clip.reload_until.is_some(),
+            "flak" => self.flak_clip.reload_until.is_some(),
+            _ => false,
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -6022,6 +6104,37 @@ mod tests {
         a.cycle(&carried, 1);
         run(&mut a, 0.4, false, false, &mut shells, &[]);
         assert_eq!(a.current, "nex");
+    }
+
+    #[test]
+    fn the_first_person_weapon_fires_goes_down_and_comes_up() {
+        let p = Params::default();
+        let mut a = Arsenal::new("shotgun", &p);
+        let mut shells = 40.0;
+        run(&mut a, 0.1, false, false, &mut shells, &[]);
+        assert_eq!(a.view().scene, ViewScene::Idle);
+        // A shot plays the fire scene from its start until the weapon is
+        // ready, then the idle loop.
+        run(&mut a, 0.008, true, false, &mut shells, &[]);
+        let v = a.view();
+        assert_eq!((v.scene, v.lowered), (ViewScene::Fire1, 0.0));
+        assert!(v.seconds < 0.01);
+        run(&mut a, p.shotgun_primary.animtime + 0.05, false, false, &mut shells, &[]);
+        assert_eq!(a.view().scene, ViewScene::Idle);
+        // A switch: the shotgun turns down for one delay, then the laser
+        // comes up for the next.
+        a.switch_to("laser");
+        let d = p.switch_delay;
+        run(&mut a, d * 0.5, false, false, &mut shells, &[]);
+        let v = a.view();
+        assert_eq!(v.weapon, "shotgun");
+        assert!((v.lowered - 0.5).abs() < 0.06, "{v:?}");
+        run(&mut a, d * 0.75, false, false, &mut shells, &[]);
+        let v = a.view();
+        assert_eq!((v.weapon.as_str(), v.scene), ("laser", ViewScene::Idle));
+        assert!((v.lowered - 0.75).abs() < 0.06, "{v:?}");
+        run(&mut a, d, false, false, &mut shells, &[]);
+        assert_eq!(a.view().lowered, 0.0);
     }
 
     #[test]

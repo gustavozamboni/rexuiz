@@ -103,6 +103,9 @@ struct DrawBatch {
     runs: Vec<std::ops::Range<u32>>,
     /// Position of this batch's runs in the indirect buffer, in draws.
     first_indirect: u32,
+    /// Part of the first-person weapon: drawn in the front sixteenth of
+    /// the depth range (`GL_DepthRange(0, 0.0625)` for `RENDER_VIEWMODEL`).
+    view_model: bool,
 }
 
 /// What a range of indices belongs to, for culling.
@@ -512,7 +515,7 @@ impl Renderer {
                 let pass = pass_for(map.materials.get(b.shader)?)?;
                 let lightmap = usize::try_from(b.lightmap).ok().filter(|&l| l < map_lightmaps.len()).unwrap_or(white_lightmap);
                 let parts = faces.iter().map(|&f| (map.world.face_ranges[f as usize].clone(), Cull::Face(f))).collect();
-                Some(DrawBatch { pass, material: b.shader, lightmap, parts, runs: Vec::new(), first_indirect: 0 })
+                Some(DrawBatch { pass, material: b.shader, lightmap, parts, runs: Vec::new(), first_indirect: 0, view_model: false })
             })
             .collect();
 
@@ -536,7 +539,7 @@ impl Renderer {
                     parts.push((start..all_indices.len() as u32, Cull::Instance(first_instance + n as u32)));
                     instance_parts[first_instance as usize + n].push(base);
                 }
-                batches.push(DrawBatch { pass, material, lightmap: white_lightmap, parts, runs: Vec::new(), first_indirect: 0 });
+                batches.push(DrawBatch { pass, material, lightmap: white_lightmap, parts, runs: Vec::new(), first_indirect: 0, view_model: false });
             }
             first_instance += model.instances.len() as u32;
         }
@@ -879,6 +882,14 @@ impl Renderer {
     /// Draw a frame. `sky_view_proj` is the same camera without translation.
     /// `time` is in seconds and drives shader and model animation.
     /// `lights` beyond [`MAX_LIGHTS`] are left out.
+    /// Draw the model copies `instances` as the first-person weapon, in
+    /// front of the world.
+    pub fn mark_view_model(&mut self, instances: &[usize]) {
+        for batch in &mut self.batches {
+            batch.view_model = batch.parts.iter().any(|(_, cull)| matches!(cull, Cull::Instance(i) if instances.contains(&(*i as usize))));
+        }
+    }
+
     /// Upload the HUD's pictures, decoded, by name.
     pub fn load_pictures(&mut self, images: &[(String, Image)]) {
         self.overlay.load(&self.device, &self.queue, images);
@@ -964,7 +975,13 @@ impl Renderer {
             pass.set_vertex_buffer(0, self.vertex_buffer.slice(..));
             pass.set_index_buffer(self.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
             let mut current = None;
+            let (width, height) = (self.config.width as f32, self.config.height as f32);
+            let mut front = false;
             for batch in self.batches.iter().filter(|b| !b.runs.is_empty()) {
+                if batch.view_model != front {
+                    front = batch.view_model;
+                    pass.set_viewport(0.0, 0.0, width, height, 0.0, if front { 0.0625 } else { 1.0 });
+                }
                 if current != Some(batch.pass) {
                     let pipeline = &self.pipelines.iter().find(|(p, _)| *p == batch.pass).unwrap().1;
                     pass.set_pipeline(pipeline);

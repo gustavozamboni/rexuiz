@@ -63,6 +63,7 @@ mod portals;
 mod render;
 mod shots;
 mod triggers;
+mod viewmodel;
 mod weapons;
 
 use std::path::PathBuf;
@@ -340,6 +341,10 @@ struct App {
     particles: Option<(particles::Particles, [usize; 2])>,
     /// A copy for each beam texture and blend, by [`BEAM_TEXTURES`].
     beam_copies: Vec<(&'static str, beams::Blend, usize)>,
+    /// Each weapon's first-person models and their copies: the hand's
+    /// and the gun's.
+    view_weapons: Vec<(viewmodel::WeaponModel, usize, Option<usize>)>,
+    gun_bob: viewmodel::GunBob,
     /// Varies the rope's texture offset every frame (`random()`).
     beam_seed: u32,
     /// The zapper's lightning on screen: from, to and its fading alpha
@@ -401,7 +406,54 @@ struct App {
     move_sound_settings: player_sounds::Settings,
 }
 
+/// Hide every first-person weapon copy but the posed ones, which take
+/// their vertices.
+fn show_view_weapon(
+    copies: &[(viewmodel::WeaponModel, usize, Option<usize>)],
+    posed: &[(usize, Vec<Vec<rexuiz_assets::bsp::Vertex>>)],
+    renderer: &mut Renderer,
+    visible: &mut [bool],
+) {
+    for (_, hand, gun) in copies {
+        for i in std::iter::once(*hand).chain(*gun) {
+            visible[i] = false;
+        }
+    }
+    for (instance, parts) in posed {
+        renderer.update_instance(*instance, parts);
+        visible[*instance] = true;
+    }
+}
+
+/// The weapons whose first-person models are loaded, when they exist.
+const VIEW_WEAPONS: [&str; 21] = [
+    "laser", "shotgun", "uzi", "grenadelauncher", "electro", "crylink", "nex", "hagar", "rocketlauncher", "porto", "minstanex", "hook", "hlac", "tuba",
+    "campingrifle", "fireball", "supershotgun", "zapper", "chainsaw", "flak", "pryaxe",
+];
+
 impl App {
+    /// The weapon in hand in first person, alive (`r_drawviewmodel 1`),
+    /// posed at the eye with the gun bob: its copies and their vertices.
+    fn pose_view_weapon(&mut self, clock: f32) -> Vec<(usize, Vec<Vec<rexuiz_assets::bsp::Vertex>>)> {
+        let Some(player) = &self.player else { return Vec::new() };
+        if self.third_person || self.health.is_dead() {
+            return Vec::new();
+        }
+        let view = self.arsenal.view();
+        let Some((model, hand, gun)) = self.view_weapons.iter().find(|(m, _, _)| m.name == view.weapon) else { return Vec::new() };
+        let forward = self.camera.forward();
+        let [_, left, up] = viewmodel::view_axes(forward);
+        let eye = self.camera.position;
+        let bob = self.gun_bob.offset(clock, player.on_ground, player.velocity.truncate().length(), -left, up);
+        let axes = viewmodel::model_axes(forward, view.lowered);
+        let (hand_parts, gun_parts) = model.pose(&view);
+        let mut posed = vec![(*hand, viewmodel::place(&self.map, &hand_parts, eye + bob, axes, eye))];
+        if let Some(gun) = gun {
+            posed.push((*gun, viewmodel::place(&self.map, &gun_parts, eye + bob, axes, eye)));
+        }
+        posed
+    }
+
     /// The HUD at `time` on the clock of `started`, when playing.
     fn hud(&self, time: f32, console_width: f32) -> Vec<hud::Pic> {
         if self.player.is_none() {
@@ -1223,6 +1275,8 @@ impl ApplicationHandler for App {
         match Renderer::new(window.clone(), &self.map, &self.models, self.vsync, self.quality, &mover_models) {
             Ok(mut renderer) => {
                 println!("GPU: {}, {} draw calls per frame", renderer.adapter_name, renderer.draw_count());
+                let view_copies: Vec<usize> = self.view_weapons.iter().flat_map(|(_, hand, gun)| std::iter::once(*hand).chain(*gun)).collect();
+                renderer.mark_view_model(&view_copies);
                 renderer.load_pictures(&self.hud_pictures);
                 self.renderer = Some(renderer);
             }
@@ -1303,6 +1357,7 @@ impl ApplicationHandler for App {
                 let beam_list = self.beams();
                 let console_width = hud::CONSOLE_HEIGHT * self.renderer.as_ref().map_or(4.0 / 3.0, Renderer::aspect);
                 let pics = self.hud(self.started.elapsed().as_secs_f32(), console_width);
+                let view_weapon = self.pose_view_weapon(self.started.elapsed().as_secs_f32());
                 if let Some(renderer) = &mut self.renderer {
                     for (i, mover) in self.movers.movers.iter().enumerate() {
                         let placed = Some(mover.transform());
@@ -1350,6 +1405,7 @@ impl ApplicationHandler for App {
                         place_particles(self.particles.as_ref(), shots::View::looking(self.camera.forward()), self.settings.overbright, renderer, &mut instances);
                         place_beams(&self.beam_copies, &beam_list, self.camera.position, self.settings.overbright, renderer, &mut instances);
                         place_decals(self.decals.as_mut(), renderer, &mut instances);
+                        show_view_weapon(&self.view_weapons, &view_weapon, renderer, &mut instances);
                         renderer.set_visible(Some(&faces), Some(&instances));
                         animate(&mut self.figures, &self.map, self.player_model.as_ref(), self.player_weapon.as_ref(), renderer, clock, &instances);
                     } else {
@@ -1369,6 +1425,7 @@ impl ApplicationHandler for App {
                         place_particles(self.particles.as_ref(), shots::View::looking(self.camera.forward()), self.settings.overbright, renderer, &mut instances);
                         place_beams(&self.beam_copies, &beam_list, self.camera.position, self.settings.overbright, renderer, &mut instances);
                         place_decals(self.decals.as_mut(), renderer, &mut instances);
+                        show_view_weapon(&self.view_weapons, &view_weapon, renderer, &mut instances);
                         renderer.set_visible(None, Some(&instances));
                         animate(&mut self.figures, &self.map, self.player_model.as_ref(), self.player_weapon.as_ref(), renderer, clock, &instances);
                     }
@@ -1933,6 +1990,25 @@ fn main() -> Result<()> {
         });
         beam_copies.push((texture, blend, instance));
     }
+    // The first-person weapons, one copy each, posed every frame.
+    let mut view_weapons = Vec::new();
+    if show_players && !benchmark {
+        for name in VIEW_WEAPONS {
+            let Some(model) = viewmodel::WeaponModel::load(&vfs, &shaders, name) else { continue };
+            let still = weapons::WeaponView { weapon: name.to_string(), scene: weapons::ViewScene::Idle, seconds: 0.0, lowered: 0.0 };
+            let (hand, gun) = model.pose(&still);
+            let mut copy = |parts: Vec<ModelPart>, vertices: Vec<Vec<rexuiz_assets::bsp::Vertex>>| {
+                let instance = models.iter().map(|m| m.instances.len()).sum::<usize>();
+                models.push(PlacedModel { parts, instances: vec![Instance { origin: [0.0; 3], spins: false, parts: vertices }] });
+                instance
+            };
+            let hand_parts =
+                model.hand.parts.iter().zip(&hand).map(|(p, v)| ModelPart { material: p.material.clone(), vertices: v.clone(), indices: p.indices.clone() }).collect();
+            let hand_copy = copy(hand_parts, hand);
+            let gun_copy = model.gun.as_ref().map(|(parts, _)| copy(parts.clone(), gun));
+            view_weapons.push((model, hand_copy, gun_copy));
+        }
+    }
     // Bounds of each copy, in the order the renderer numbers them. A
     // spinning copy covers every angle around its origin.
     let instance_bounds: Vec<InstanceBounds> = models
@@ -2019,6 +2095,8 @@ fn main() -> Result<()> {
         portal_copies,
         particles,
         beam_copies,
+        view_weapons,
+        gun_bob: viewmodel::GunBob::default(),
         beam_seed: 0x2545_f491,
         arcs: Vec::new(),
         decals,
