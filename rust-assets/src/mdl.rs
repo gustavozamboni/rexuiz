@@ -42,10 +42,18 @@ pub struct MdlSkin {
 /// A Quake 1 model's first pose and first skin.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Mdl {
+    /// The vertices in the first pose.
     pub vertices: Vec<MdlVertex>,
     pub triangles: Vec<[u32; 3]>,
     /// `None` for a model without skins.
     pub skin: Option<MdlSkin>,
+    /// Every pose's vertex positions and normals, in the order of
+    /// `vertices` (`Mod_MDL_LoadFrames`).
+    pub poses: Vec<Vec<([f32; 3], [f32; 3])>>,
+    /// One scene per frame: a single pose, or a group's poses played at
+    /// one over its first interval (an interval under 0.01 s is 0.1 s).
+    /// All loop.
+    pub scenes: Vec<crate::skeletal::Scene>,
 }
 
 /// Whether `data` starts like a Quake 1 model.
@@ -161,30 +169,44 @@ impl Mdl {
         }
         let triangles = elements.iter().map(|t| t.map(|i| remap[i])).collect();
 
-        // The first pose: a single frame, or the first of a group.
+        // The frames: single poses, or groups of poses.
         ensure!(frame_count > 0, "MDL model without frames");
-        if r.i32()? != 0 {
-            let n = r.count()?;
-            ensure!(n > 0, "empty MDL frame group");
-            // Bounding box, then the intervals.
-            r.bytes(8 + 4 * n)?;
+        let mut poses = Vec::new();
+        let mut scenes = Vec::with_capacity(frame_count);
+        for _ in 0..frame_count {
+            let (count, interval) = if r.i32()? == 0 {
+                (1, 0.1)
+            } else {
+                let n = r.count()?;
+                ensure!(n > 0, "empty MDL frame group");
+                // Bounding box, then the intervals.
+                r.bytes(8)?;
+                let first = r.f32()?;
+                r.bytes(4 * (n - 1))?;
+                (n, if first < 0.01 { 0.1 } else { first })
+            };
+            scenes.push(crate::skeletal::Scene { first: poses.len(), count, fps: 1.0 / interval, looped: true });
+            for _ in 0..count {
+                // Bounding box and name.
+                r.bytes(24)?;
+                let pose = r.bytes(4 * vertex_count)?;
+                poses.push(
+                    kept.iter()
+                        .map(|&i| {
+                            let v = &pose[(i % vertex_count) * 4..][..4];
+                            let normal = *BYTE_NORMALS.get(v[3] as usize).unwrap_or(&[0.0, 0.0, 1.0]);
+                            (std::array::from_fn(|k| translate[k] + f32::from(v[k]) * scale[k]), normal)
+                        })
+                        .collect::<Vec<_>>(),
+                );
+            }
         }
-        // Bounding box and name.
-        r.bytes(24)?;
-        let pose = r.bytes(4 * vertex_count)?;
         let vertices = kept
             .iter()
-            .map(|&i| {
-                let v = &pose[(i % vertex_count) * 4..][..4];
-                let normal = *BYTE_NORMALS.get(v[3] as usize).unwrap_or(&[0.0, 0.0, 1.0]);
-                MdlVertex {
-                    position: std::array::from_fn(|k| translate[k] + f32::from(v[k]) * scale[k]),
-                    normal,
-                    texcoord: st[i],
-                }
-            })
+            .zip(&poses[0])
+            .map(|(&i, &(position, normal))| MdlVertex { position, normal, texcoord: st[i] })
             .collect();
-        Ok(Self { vertices, triangles, skin })
+        Ok(Self { vertices, triangles, skin, poses, scenes })
     }
 }
 
@@ -368,6 +390,36 @@ mod tests {
         d.extend_from_slice(&[0; 24]);
         d.extend_from_slice(&[0, 0, 0, 5, 10, 0, 0, 5, 0, 10, 0, 0]);
         d
+    }
+
+    /// [`tiny`] with 2 frames, the second a group of 2 poses at 0.25 s.
+    fn animated() -> Vec<u8> {
+        let mut d = tiny();
+        // The frame count, after the 12 header numbers.
+        d[68..72].copy_from_slice(&2i32.to_le_bytes());
+        d.extend_from_slice(&1i32.to_le_bytes());
+        d.extend_from_slice(&2i32.to_le_bytes());
+        d.extend_from_slice(&[0; 8]);
+        for interval in [0.25f32, 0.5] {
+            d.extend_from_slice(&interval.to_le_bytes());
+        }
+        for x in [1, 2] {
+            d.extend_from_slice(&[0; 24]);
+            d.extend_from_slice(&[x, 0, 0, 5, 10, 0, 0, 5, 0, 10, 0, 0]);
+        }
+        d
+    }
+
+    #[test]
+    fn frames_and_groups_become_poses_and_scenes() {
+        let m = Mdl::parse(&animated()).unwrap();
+        assert_eq!(m.poses.len(), 3);
+        assert_eq!(m.poses[2][0].0, [-6.0, 0.0, 5.0]);
+        assert_eq!(m.vertices[0].position, [-10.0, 0.0, 5.0]);
+        let scenes: Vec<(usize, usize, f32)> = m.scenes.iter().map(|s| (s.first, s.count, s.fps)).collect();
+        assert_eq!(scenes, [(0, 1, 10.0), (1, 2, 4.0)]);
+        let data = animated();
+        assert!(Mdl::parse(&data[..data.len() - 1]).is_err());
     }
 
     #[test]

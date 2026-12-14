@@ -658,9 +658,17 @@ the change before, at most 0.1 s (`cl_lerpanim_maxdelta_server`) but at
 least one network frame, while the old one keeps playing; the bone
 matrices of the poses are summed by weight. A new entity starts on its
 frame without a blend (DarkPlacesRM blends from frame 0). `--connect`
-counts the players' body frame changes. Not ported: frames sent with
-`E5_COMPLEXANIMATION` (their four groups and skeletons) and MD3 and MDL
-vertex animation (the first frame is drawn).
+counts the players' body frame changes. MD3 and MDL models animate the
+same way, their poses' vertices and normals summed by weight
+(`Mod_MD3_AnimateVertices`): an MD3 frame is a scene of one pose at
+10 fps, an MDL frame or frame group a scene at one over its first
+interval, unless a `<model>.framegroups` file gives the scenes. That
+file reads as `Mod_FrameGroupify` does: optional fps (20) and loop
+(on), and scenes bounded to the model's poses (the turret
+`ewheel-base2.md3` names groups past its last). `--connect` lists the
+MD3 and MDL models whose frames changed (on a CTF map: the flags).
+Not ported: frames sent with `E5_COMPLEXANIMATION` (their four groups
+and skeletons).
 Not yet: the client QuakeC's drawing (the timer
 while dead, the other HUD panels, ping and packet loss, spectators and
 teams on the scoreboard), drawing static entities.

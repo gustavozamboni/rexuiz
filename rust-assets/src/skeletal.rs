@@ -370,21 +370,37 @@ fn concat(parent: &[f32; 12], child: &[f32; 12]) -> [f32; 12] {
     })
 }
 
-/// Parse a `.framegroups` file: one `first count fps loop` per group,
-/// anything after `//` is a comment.
-pub fn parse_framegroups(text: &str) -> Vec<Scene> {
-    let words: Vec<&str> = text.lines().flat_map(|l| l.split("//").next().unwrap_or("").split_whitespace()).collect();
-    words
-        .chunks_exact(4)
-        .filter_map(|w| {
-            Some(Scene {
-                first: w[0].parse().ok()?,
-                count: w[1].parse().ok()?,
-                fps: w[2].parse().ok()?,
-                looped: w[3].parse::<f32>().ok()? != 0.0,
-            })
+/// Parse a `.framegroups` file as `Mod_FrameGroupify` does, for a model
+/// of `pose_count` poses: one `first count [fps [loop [name]]]` scene per
+/// line, anything after `//` a comment, fps 20 and looping when left
+/// out, a line without a count skipped. Numbers read as `atoi` and
+/// `atof` do (a leading number, else 0). Each scene is bounded to the
+/// poses: its first in `0..pose_count`, its count at least 1 and not
+/// past the last pose, its fps at least 1. Empty when no scene is found,
+/// which keeps the model's own scenes.
+pub fn parse_framegroups(text: &str, pose_count: usize) -> Vec<Scene> {
+    let last = pose_count.max(1) as i64 - 1;
+    text.lines()
+        .filter_map(|line| {
+            let words: Vec<&str> = line.split("//").next().unwrap_or("").split_whitespace().collect();
+            let (start, count) = (atoi(words.first()?), atoi(words.get(1)?));
+            let fps = words.get(2).map_or(20.0, |w| atof(w));
+            let looped = words.get(3).is_none_or(|w| atoi(w) != 0);
+            let first = start.clamp(0, last);
+            Some(Scene { first: first as usize, count: count.clamp(1, (last + 1 - first).max(1)) as usize, fps: fps.max(1.0), looped })
         })
         .collect()
+}
+
+/// C's `atoi`: the leading integer of `word`, else 0.
+fn atoi(word: &str) -> i64 {
+    let end = word.char_indices().find(|&(i, c)| !(c.is_ascii_digit() || (i == 0 && (c == '-' || c == '+')))).map_or(word.len(), |(i, _)| i);
+    word[..end].parse().unwrap_or(0)
+}
+
+/// C's `atof`: the leading number of `word`, else 0.
+fn atof(word: &str) -> f32 {
+    (1..=word.len()).rev().filter(|&n| word.is_char_boundary(n)).find_map(|n| word[..n].parse().ok()).unwrap_or(0.0)
 }
 
 /// `VM_FrameBlendFromFrameGroupBlend`: the poses and weights of scenes
@@ -561,8 +577,18 @@ mod tests {
     }
 
     #[test]
+    fn framegroups_read_like_darkplaces() {
+        // The turret's file: groups past its 61 poses are cut to them;
+        // optional fields default; a line without a count is skipped.
+        let groups = parse_framegroups("1 1 1 0 // stop\n30 59 15 1 // back\n\n// note\n5\n70 3\n2 0 0.5 1 name extra\n-4 2 12x 7\n", 61);
+        let read: Vec<(usize, usize, f32, bool)> = groups.iter().map(|g| (g.first, g.count, g.fps, g.looped)).collect();
+        assert_eq!(read, [(1, 1, 1.0, false), (30, 31, 15.0, true), (60, 1, 20.0, true), (2, 1, 1.0, true), (0, 2, 12.0, true)]);
+        assert!(parse_framegroups("// nothing\n", 10).is_empty());
+    }
+
+    #[test]
     fn framegroups_and_scene_timing() {
-        let groups = parse_framegroups("1 36 10.000000 0 // anim1\n37 20 10 1 // anim2\n");
+        let groups = parse_framegroups("1 36 10.000000 0 // anim1\n37 20 10 1 // anim2\n", 57);
         assert_eq!(groups, [Scene { first: 1, count: 36, fps: 10.0, looped: false }, Scene { first: 37, count: 20, fps: 10.0, looped: true }]);
         // Looping wraps; non-looping holds the last pose.
         let (a, b, lerp) = scene_frame(&groups[1], 2.05);

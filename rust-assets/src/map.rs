@@ -1,6 +1,6 @@
 //! A map loaded with everything a viewer needs, independent of any renderer.
 
-use anyhow::{Context, Result};
+use anyhow::{ensure, Context, Result};
 
 use crate::bsp::{Bsp, Vertex, World, CONTENTS_SOLID, DEFAULT_GRID_SIZE};
 use crate::collision::Collision;
@@ -167,6 +167,88 @@ fn load_mdl(vfs: &Vfs, shaders: &ShaderLibrary, path: &str, data: &[u8]) -> Resu
     Ok(vec![ModelPart { material, vertices, indices }])
 }
 
+/// One pose of a vertex-animated part: each vertex's position and
+/// normal.
+pub type Pose = Vec<([f32; 3], [f32; 3])>;
+
+/// An MD3 or MDL model with all its poses, for vertex animation
+/// (`Mod_MD3_AnimateVertices`, `Mod_MDL_AnimateVertices`).
+pub struct VertexModel {
+    /// The parts in the first pose, with their materials.
+    pub parts: Vec<ModelPart>,
+    /// `poses[part][pose]`: each vertex's position and normal.
+    pub poses: Vec<Vec<Pose>>,
+    /// Animations: the `<model>.framegroups` file when present
+    /// (`Mod_FrameGroupify`), else the model's own: one scene per MD3
+    /// frame at 10 fps, or an MDL's frames and groups. All loop.
+    pub scenes: Vec<Scene>,
+}
+
+/// [`load_model_skin`] with every pose and scene, for animation.
+pub fn load_vertex_model_skin(vfs: &Vfs, shaders: &ShaderLibrary, path: &str, skin: usize) -> Result<VertexModel> {
+    let parts = load_model_skin(vfs, shaders, path, skin)?;
+    let data = vfs.read(path).with_context(|| format!("{path} not found"))?;
+    let (poses, own): (Vec<Vec<Pose>>, Vec<Scene>) = if crate::mdl::is_mdl(&data) {
+        let model = crate::mdl::Mdl::parse(&data).with_context(|| format!("cannot parse {path}"))?;
+        (vec![model.poses], model.scenes)
+    } else {
+        let model = Md3::parse(&data).with_context(|| format!("cannot parse {path}"))?;
+        // The surfaces [`load_model_frame`] keeps: those with poses.
+        let poses = model
+            .surfaces
+            .iter()
+            .filter(|s| !s.positions.is_empty() && !s.normals.is_empty())
+            .map(|s| s.positions.iter().zip(&s.normals).map(|(p, n)| p.iter().copied().zip(n.iter().copied()).collect()).collect())
+            .collect();
+        let scenes = (0..model.frame_count).map(|i| Scene { first: i, count: 1, fps: 10.0, looped: true }).collect();
+        (poses, scenes)
+    };
+    ensure!(poses.len() == parts.len(), "{path}: parts and poses differ");
+    let pose_count = poses.iter().map(Vec::len).min().unwrap_or(0);
+    let scenes = vfs
+        .read(&format!("{path}.framegroups"))
+        .map(|d| skeletal::parse_framegroups(&String::from_utf8_lossy(&d), pose_count))
+        .filter(|groups| !groups.is_empty())
+        .unwrap_or(own);
+    Ok(VertexModel { parts, poses, scenes })
+}
+
+impl VertexModel {
+    /// Each part's vertices for scenes blended by weight, `(scene,
+    /// seconds played, weight)` (see [`skeletal::blend_scenes`]): the
+    /// poses' positions and normals summed by weight, the normals made
+    /// unit again (DarkPlacesRM's shaders normalize them).
+    pub fn blend(&self, groups: &[(usize, f32, f32)]) -> Vec<Vec<Vertex>> {
+        let mut blend = skeletal::blend_scenes(&self.scenes, groups);
+        if blend.is_empty() {
+            blend.push((0, 1.0));
+        }
+        self.parts
+            .iter()
+            .zip(&self.poses)
+            .map(|(part, poses)| {
+                let last = poses.len().saturating_sub(1);
+                part.vertices
+                    .iter()
+                    .enumerate()
+                    .map(|(i, v)| {
+                        let (mut p, mut n) = ([0.0f32; 3], [0.0f32; 3]);
+                        for &(pose, weight) in &blend {
+                            let Some(&(pp, pn)) = poses.get(pose.min(last)).and_then(|pose| pose.get(i)) else { continue };
+                            for k in 0..3 {
+                                p[k] += pp[k] * weight;
+                                n[k] += pn[k] * weight;
+                            }
+                        }
+                        let length = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+                        Vertex { position: p, normal: if length > 0.0 { n.map(|x| x / length) } else { v.normal }, ..*v }
+                    })
+                    .collect()
+            })
+            .collect()
+    }
+}
+
 /// A skeletal (ZYM or DPM) model ready to pose, with one part per surface.
 pub struct AnimatedModel {
     pub skeleton: SkeletalModel,
@@ -208,8 +290,8 @@ pub fn load_animated_model_skin(vfs: &Vfs, shaders: &ShaderLibrary, path: &str, 
     let skin = vfs.read(&format!("{path}_{skin}.skin")).map(|d| md3::parse_skin(&String::from_utf8_lossy(&d))).unwrap_or_default();
     let scenes = vfs
         .read(&format!("{path}.framegroups"))
-        .map(|d| skeletal::parse_framegroups(&String::from_utf8_lossy(&d)))
-        .filter(|groups| !groups.is_empty() && groups.iter().all(|g| g.first + g.count <= skeleton.pose_count))
+        .map(|d| skeletal::parse_framegroups(&String::from_utf8_lossy(&d), skeleton.pose_count))
+        .filter(|groups| !groups.is_empty())
         .unwrap_or_else(|| skeleton.scenes.clone());
     let parts = skeleton
         .surfaces
@@ -519,6 +601,45 @@ impl Map {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn vertex_models_blend_their_poses() {
+        let material = Material { name: "m".into(), info: None, image: None, frames: Vec::new() };
+        let vertex = Vertex { texcoord: [0.25, 0.5], ..Default::default() };
+        let part = ModelPart { material, vertices: vec![vertex], indices: vec![0, 0, 0] };
+        let pose = |x: f32, n: [f32; 3]| vec![([x, 0.0, 0.0], n)];
+        let model = VertexModel {
+            parts: vec![part],
+            poses: vec![vec![pose(0.0, [1.0, 0.0, 0.0]), pose(10.0, [0.0, 1.0, 0.0]), pose(20.0, [0.0, 0.0, 1.0])]],
+            scenes: vec![Scene { first: 0, count: 1, fps: 10.0, looped: true }, Scene { first: 1, count: 2, fps: 10.0, looped: true }],
+        };
+        // Scene 1 a quarter into its first pose, at half weight with
+        // scene 0: 0.5 * 0 + 0.375 * 10 + 0.125 * 20.
+        let v = &model.blend(&[(1, 0.025, 0.5), (0, 0.0, 0.5)])[0][0];
+        assert!((v.position[0] - 6.25).abs() < 1e-5, "{v:?}");
+        let l = (0.25f32 + 0.140625 + 0.015625).sqrt();
+        assert!((v.normal[0] - 0.5 / l).abs() < 1e-5 && (v.normal[2] - 0.125 / l).abs() < 1e-5, "{v:?}");
+        assert_eq!(v.texcoord, [0.25, 0.5]);
+        // No weight: the first pose.
+        assert_eq!(model.blend(&[])[0][0].position, [0.0; 3]);
+    }
+
+    #[test]
+    #[ignore = "needs ~/Rexuiz/data"]
+    fn the_games_animated_models_load() {
+        let mut vfs = Vfs::new();
+        vfs.mount_game_dir(&std::path::PathBuf::from(std::env::var("HOME").unwrap()).join("Rexuiz/data")).unwrap();
+        let shaders = ShaderLibrary::load(&vfs);
+        for (name, scenes) in [("models/ctf/flag_blue.md3", 121), ("models/turrets/ewheel-base2.md3", 5), ("models/runematch/curse.mdl", 2)] {
+            let m = load_vertex_model_skin(&vfs, &shaders, name, 0).unwrap();
+            println!("{name}: {} parts, {} poses, {} scenes", m.parts.len(), m.poses[0].len(), m.scenes.len());
+            if scenes > 0 {
+                assert_eq!(m.scenes.len(), scenes);
+            }
+            let moved = m.blend(&[(m.scenes.len() / 2, 0.05, 1.0)]);
+            assert!(moved.iter().flatten().zip(m.parts.iter().flat_map(|p| &p.vertices)).any(|(a, b)| a.position != b.position));
+        }
+    }
 
     #[test]
     fn attach_moves_a_part_into_the_bone() {

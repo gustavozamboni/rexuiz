@@ -2262,6 +2262,8 @@ fn main() -> Result<()> {
                 let mut walk_start = None;
                 // Sprite entities seen: model, frame and attachment.
                 let mut sprites: std::collections::BTreeSet<String> = Default::default();
+                // MD3 and MDL models seen, with the frames they showed.
+                let mut vertex_frames: std::collections::BTreeMap<String, std::collections::BTreeSet<u32>> = Default::default();
                 // Player bodies' frames: entity to (frame, when it began,
                 // changes, frames seen, shortest gap between changes).
                 let mut frames: std::collections::BTreeMap<u32, (u32, f64, usize, std::collections::BTreeSet<u32>, f64)> = Default::default();
@@ -2285,6 +2287,9 @@ fn main() -> Result<()> {
                     let s = &c.joined.session;
                     let model_names = s.info.as_ref().map(|i| i.models.as_slice()).unwrap_or_default();
                     for e in s.state.entities.values().filter(|e| e.active) {
+                        if let Some(name) = model_names.get((e.model as usize).wrapping_sub(1)).filter(|m| m.ends_with(".md3") || m.ends_with(".mdl")) {
+                            vertex_frames.entry(name.clone()).or_default().insert(e.frame);
+                        }
                         if let Some(name) = model_names.get((e.model as usize).wrapping_sub(1)).filter(|m| m.contains(".spr")) {
                             sprites.insert(format!("{name} frame {} on {} effects {:#x}", e.frame, e.tag_entity, e.effects));
                         }
@@ -2402,6 +2407,9 @@ fn main() -> Result<()> {
                     println!("  {t}");
                 }
                 println!("sprite entities seen: {sprites:?}");
+                for (name, seen) in vertex_frames.iter().filter(|(_, f)| f.len() > 1 || f.first() != Some(&0)) {
+                    println!("animated {name}: frames {seen:?}");
+                }
                 for (n, (_, _, changes, seen, gap)) in &frames {
                     println!("body {n}: {changes} frame changes, frames {seen:?}, shortest gap {gap:.3} s");
                 }

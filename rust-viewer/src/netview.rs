@@ -10,8 +10,7 @@
 //! wearing one look at a time and retextured when a look it does not
 //! wear is needed: more looks than that at once draw with another's.
 //! Approximations for now, against DarkPlacesRM: no animation from
-//! `E5_COMPLEXANIMATION`, no MD3 or MDL vertex animation, no MD3 tags and
-//! no model effects.
+//! `E5_COMPLEXANIMATION`, no MD3 tags and no model effects.
 
 use crate::client::Score;
 use crate::entframe::{Entities, NetEntity};
@@ -21,7 +20,7 @@ use rexuiz_assets::colormap::{self, Colormap};
 use rexuiz_assets::image::Image;
 use rexuiz_assets::map::Material;
 use rexuiz_assets::shader::{Blend, ShaderInfo};
-use rexuiz_assets::{load_animated_model_skin, load_model_skin, skin_count, AnimatedModel, Map, ModelPart, ShaderLibrary, Vfs};
+use rexuiz_assets::{load_animated_model_skin, load_model_skin, load_vertex_model_skin, skin_count, AnimatedModel, Map, ModelPart, ShaderLibrary, VertexModel, Vfs};
 use std::collections::HashMap;
 
 /// Copies per model at least, and at most.
@@ -143,6 +142,8 @@ struct Variant {
 enum Shape {
     /// A model with one pose (MD3, MDL), in model space.
     Static(Vec<Vec<Vertex>>),
+    /// An MD3 or MDL with several poses, blended by scene.
+    Vertex(Box<VertexModel>),
     /// A skeletal model (ZYM, DPM), posed by scene.
     Animated(Box<AnimatedModel>),
     /// A sprite: one part per frame, placed facing the view each frame.
@@ -406,8 +407,9 @@ impl NetModels {
                     }
                 }
             } else {
-                match load_model_skin(vfs, shaders, name, 0) {
-                    Ok(parts) => {
+                match load_vertex_model_skin(vfs, shaders, name, 0) {
+                    Ok(model) => {
+                        let parts = model.parts.clone();
                         let base: Vec<Vec<Vertex>> = parts.iter().map(|p| p.vertices.clone()).collect();
                         let skin = |parts: &[ModelPart]| {
                             parts
@@ -425,7 +427,9 @@ impl NetModels {
                                 _ => break,
                             }
                         }
-                        Some((Shape::Static(base.clone()), parts, base, skins))
+                        let animated = model.poses.iter().any(|p| p.len() > 1);
+                        let shape = if animated { Shape::Vertex(Box::new(model)) } else { Shape::Static(base.clone()) };
+                        Some((shape, parts, base, skins))
                     }
                     Err(e) => {
                         eprintln!("{e:#}");
@@ -548,6 +552,11 @@ impl NetModels {
             let placed = match (&model.shape, poses.get(&n)) {
                 (_, Some(posed)) => place_entity(map, &posed.parts, e, m),
                 (Shape::Static(base), None) => place_entity(map, base, e, m),
+                (Shape::Vertex(vertex), None) => {
+                    let groups = self.started.entry(n).or_insert(FrameGroups::new(e.frame, time));
+                    groups.see(e.frame, time);
+                    place_entity(map, &vertex.blend(&groups.blend(time, interval)), e, m)
+                }
                 (Shape::Animated(_), None) => continue,
                 (Shape::Sprite(sprite), None) => {
                     let groups = self.started.entry(n).or_insert(FrameGroups::new(e.frame, time));
