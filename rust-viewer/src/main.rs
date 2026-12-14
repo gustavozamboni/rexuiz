@@ -64,6 +64,7 @@ mod player_sounds;
 mod portals;
 mod render;
 mod scoreboard;
+mod serverlist;
 mod shots;
 mod speakers;
 mod triggers;
@@ -1887,9 +1888,18 @@ fn main() -> Result<()> {
     let mut laser_trace = shots::TRACE;
     let mut player_model_path = PLAYER_MODEL.to_string();
     let mut weapon_name = PLAYER_WEAPON.to_string();
+    let mut list_servers = false;
+    let mut list_servers_masters = true;
+    let mut extra_servers = Vec::new();
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
+            "--serverlist" => list_servers = true,
+            "--query" => {
+                let a = args.next().context("--query needs HOST:PORT")?;
+                extra_servers.push(std::net::ToSocketAddrs::to_socket_addrs(&a)?.next().context("--query: no address")?);
+            }
+            "--no-masters" => list_servers_masters = false,
             "--data" => dirs.push(PathBuf::from(args.next().context("--data needs a directory")?)),
             "--dlc" => dlc_dir = Some(PathBuf::from(args.next().context("--dlc needs a directory")?)),
             "--rm" => rm = true,
@@ -1926,11 +1936,23 @@ fn main() -> Result<()> {
                 camera_start = Some(values);
             }
             "-h" | "--help" => {
-                println!("usage: rexuiz-viewer [MAP] [--data DIR]... [--no-vsync] [--no-culling] [--camera X Y Z YAW PITCH] [--benchmark] [--picmip N] [--picmip-world N] [--no-lightmaps] [--no-sky] [--low] [--anisotropy N] [--no-players] [--player-model PATH] [--player-weapon NAME] [--laser-trace UNITS] [--jump-grunt] [--footsteps] [--doublejump] [--walljump] [--dodging] [--dlc DIR] [--rm]");
+                println!("usage: rexuiz-viewer [MAP] [--data DIR]... [--no-vsync] [--no-culling] [--camera X Y Z YAW PITCH] [--benchmark] [--picmip N] [--picmip-world N] [--no-lightmaps] [--no-sky] [--low] [--anisotropy N] [--no-players] [--player-model PATH] [--player-weapon NAME] [--laser-trace UNITS] [--jump-grunt] [--footsteps] [--doublejump] [--walljump] [--dodging] [--dlc DIR] [--rm]\n       rexuiz-viewer --serverlist [--no-masters] [--query HOST:PORT]...");
                 return Ok(());
             }
             _ => map_name = Some(arg),
         }
+    }
+    if list_servers {
+        // `net_slist`: ask the masters and the extra servers, print the
+        // answers, lowest ping first.
+        let masters: &[&str] = if list_servers_masters { &serverlist::MASTERS } else { &[] };
+        let list = serverlist::browse(masters, &extra_servers, 8.0, &serverlist::Params::default())?;
+        for e in list.answered() {
+            println!("{}", serverlist::describe(e));
+        }
+        let answered = list.answered().len();
+        println!("{answered} servers answered, {} did not", list.entries.len() - answered);
+        return Ok(());
     }
     if dirs.is_empty() {
         dirs = rexuiz_assets::default_game_dirs();

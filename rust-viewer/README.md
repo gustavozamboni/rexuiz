@@ -518,6 +518,20 @@ jumps a `smoke_ring`. Not ported yet: `g_q2doublejump`,
 shield (`g_spawnshieldtime 0`), buttons and doors opened by shooting, keys,
 `func_train`, `func_water` (no map uses it), secret doors and trigger
 teams.
+Server list (`serverlist.rs`, after DarkPlacesRM's `netconn.c`):
+`rexuiz-viewer --serverlist [--no-masters] [--query HOST:PORT]...` does
+what the game's browser and the `net_slist` console command do and prints
+the servers that answer, lowest ping first. It asks the default masters
+(`dpmaster.deathmask.net` and `dpmaster.tchr.no`, port 27950) for the
+servers of game `Nexuiz` (Rexuiz keeps Nexuiz's network name) and
+protocol 3, over IPv6 with both address families when the first master
+has an IPv6 address. It then sends each server `getstatus` at 20 queries
+a second, at most 4 a frame, after a 0.25 s pause following each master
+reply, asks again after 4 s and gives up after 3 tries. The list stops
+after 8 s, or once no server is left to hear from. `--query` adds a
+server, as `net_slist_extra` does, and `--no-masters` skips the masters.
+Joining a server and the menus come next.
+
 `cargo test -p rexuiz-viewer -- --ignored` (needs the game data installed)
 makes a player walk and jump from each spawn point of `accident`, tries
 each teleporter of `accident` and each jump pad of `silvercity`, makes a
