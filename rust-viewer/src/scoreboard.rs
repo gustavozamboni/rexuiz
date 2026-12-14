@@ -10,8 +10,10 @@
 //! 1` and no country flags (`sv_ip2country 0`): `ping pl cv name |
 //! kills deaths suicides bestwep score`.
 //!
-//! Not ported: the accuracy behind `bestwep` (the column stays empty),
-//! the time, frag and lead limits line (the viewer has none), the server's
+//! `bestwep` follows your accuracy (`server/weapon/score.qc`): the weapon
+//! that dealt the most damage, with its hits per 100 shots.
+//!
+//! Not ported: the time, frag and lead limits line (the viewer has none), the server's
 //! message of the day, spectators, teams and the RM mode's fading.
 
 use glam::{Vec2, Vec3};
@@ -50,6 +52,70 @@ pub struct Score {
     pub score: i32,
 }
 
+/// A player's accuracy by weapon (`bullets_fired`, `bullets_hit`,
+/// `actual_damage`) and the best weapon it makes (`WEAPON_SCORE`).
+#[derive(Debug, Clone, Default)]
+pub struct Accuracy {
+    weapons: Vec<(&'static str, Tally)>,
+    /// The best weapon and its rounded hits per 100 shots.
+    pub best: Option<(&'static str, f32)>,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct Tally {
+    fired: f32,
+    hits: f32,
+    damage: f32,
+}
+
+impl Accuracy {
+    fn tally(&mut self, weapon: &'static str) -> &mut Tally {
+        let i = match self.weapons.iter().position(|(w, _)| *w == weapon) {
+            Some(i) => i,
+            None => {
+                self.weapons.push((weapon, Tally::default()));
+                self.weapons.len() - 1
+            }
+        };
+        &mut self.weapons[i].1
+    }
+
+    /// `rint(hits * 100 / fired)`; 0 before any shot counts (QuakeC would
+    /// divide by zero).
+    fn percent(t: &Tally) -> f32 {
+        if t.fired > 0.0 { (t.hits * 100.0 / t.fired + 0.5).floor() } else { 0.0 }
+    }
+
+    /// `weapon_score_fires`: `shots` more (the shot's `maxhits`); the best
+    /// weapon's figure follows.
+    pub fn fires(&mut self, weapon: &'static str, shots: f32) {
+        let t = *{
+            let t = self.tally(weapon);
+            t.fired += shots;
+            t
+        };
+        if self.best.map(|(w, _)| w) == Some(weapon) {
+            self.best = Some((weapon, Self::percent(&t)));
+        }
+    }
+
+    /// `weapon_score_hits`: one more hit of `damage` on a living player
+    /// other than oneself. The weapon becomes the best one once it has
+    /// dealt at least as much damage as the best one so far.
+    pub fn hits(&mut self, weapon: &'static str, damage: f32) {
+        let t = *{
+            let t = self.tally(weapon);
+            t.hits += 1.0;
+            t.damage += damage;
+            t
+        };
+        let best_damage = self.best.map_or(0.0, |(w, _)| self.weapons.iter().find(|(n, _)| *n == w).map_or(0.0, |(_, t)| t.damage));
+        if best_damage <= t.damage {
+            self.best = Some((weapon, Self::percent(&t)));
+        }
+    }
+}
+
 /// A player on the scoreboard.
 #[derive(Debug, Clone)]
 pub struct Player {
@@ -60,6 +126,7 @@ pub struct Player {
     /// Shown as a bot in the `cv` column, else as a Rexuiz client.
     pub bot: bool,
     pub score: Score,
+    pub accuracy: Accuracy,
 }
 
 /// Everyone's scores, you first (entity #1).
@@ -272,10 +339,12 @@ struct Cell {
     color: Vec3,
     /// The name's colour icons: picture and colour.
     icons: Vec<(&'static str, Vec3)>,
+    /// The best weapon's icon, "named|numbered" as the HUD draws it.
+    weapon: Option<String>,
 }
 
 fn cell(field: Field, player: &Player, number: usize, time: f32) -> Cell {
-    let plain = |text: String, color: Vec3| Cell { text, color, icons: Vec::new() };
+    let plain = |text: String, color: Vec3| Cell { text, color, icons: Vec::new(), weapon: None };
     let s = &player.score;
     match field {
         // A local game's players and bots have a ping and a packet loss
@@ -292,13 +361,20 @@ fn cell(field: Field, player: &Player, number: usize, time: f32) -> Cell {
                 (ICONS[1], palette_color(player.colors >> 4, false, time)),
                 (ICONS[2], palette_color(player.colors & 15, true, time)),
             ],
+            weapon: None,
         },
         Field::Separator => plain(String::new(), Vec3::ONE),
         Field::Kills => plain(s.kills.to_string(), Vec3::ONE),
         Field::Deaths => plain(s.deaths.to_string(), Vec3::ONE),
         Field::Suicides => plain(s.suicides.to_string(), Vec3::ONE),
-        // No accuracy kept: `score_string(0, 0)`, which draws nothing.
-        Field::BestWeapon => plain("0".into(), Vec3::ONE),
+        // The weapon's icon and "N%"; nothing before a hit.
+        Field::BestWeapon => match player.accuracy.best {
+            Some((weapon, percent)) => {
+                let [named, numbered] = crate::hud::weapon_icons(weapon);
+                Cell { text: format!("{percent}%"), color: Vec3::ONE, icons: Vec::new(), weapon: Some(format!("{named}|{numbered}")) }
+            }
+            None => plain(String::new(), Vec3::ONE),
+        },
         // The primary score in yellow.
         Field::Score => plain(s.score.to_string(), Vec3::new(1.0, 1.0, 0.0)),
     }
@@ -562,8 +638,14 @@ impl Scoreboard {
                         pen.pic(name, pos - Vec2::new(x, 0.0), Vec2::new(fs.x * icon, fs.y), *color, 1.0, Region::Whole);
                     }
                 }
-                // Nothing for a best weapon of 0.
-                Field::BestWeapon => {}
+                // The icon 2 by 1 cells, then the figure 2 cells on.
+                Field::BestWeapon => {
+                    if let Some(icon) = &c.weapon {
+                        let x = len * fs.x + lead;
+                        pen.pic(icon, pos - Vec2::new(x, 0.0), Vec2::new(2.0, 1.0) * fs.x, Vec3::ONE, 1.0, Region::Whole);
+                        pen.text(pos - Vec2::new(x - 2.0 * fs.x, 0.0), &text, c.color, 1.0, false);
+                    }
+                }
                 _ => pen.text(pos - Vec2::new(len * fs.x + lead, 0.0), &text, c.color, 1.0, false),
             }
             size
@@ -606,7 +688,7 @@ mod tests {
 
     fn players(n: usize) -> Scores {
         Scores {
-            players: (0..n).map(|i| Player { name: ["Ann", "Bob", "Cid"][i].into(), colors: 102, bot: i > 0, score: Score::default() }).collect(),
+            players: (0..n).map(|i| Player { name: ["Ann", "Bob", "Cid"][i].into(), colors: 102, bot: i > 0, score: Score::default(), accuracy: Accuracy::default() }).collect(),
         }
     }
 
@@ -698,5 +780,27 @@ mod tests {
         assert_eq!((font.widths[usize::from(b' ')], font.widths[usize::from(b'm')]), (0.40625, 0.953125));
         let bots = bot_names(&String::from_utf8_lossy(&vfs.read("bots.txt").unwrap()));
         assert_eq!(bots.first().map(String::as_str), Some("Hellfire"));
+    }
+
+    #[test]
+    fn the_best_weapon_is_the_one_that_dealt_the_most_damage() {
+        let mut a = Accuracy::default();
+        a.fires("shotgun", 12.0);
+        assert_eq!(a.best, None);
+        a.hits("shotgun", 4.0);
+        a.hits("shotgun", 4.0);
+        // 2 of 12: 16.67 rounds to 17.
+        assert_eq!(a.best, Some(("shotgun", 17.0)));
+        // More shots lower the best weapon's figure.
+        a.fires("shotgun", 4.0);
+        assert_eq!(a.best, Some(("shotgun", 13.0)));
+        // A rocket's 80 damage outweighs the shotgun's 8.
+        a.fires("rocketlauncher", 1.0);
+        assert_eq!(a.best, Some(("shotgun", 13.0)));
+        a.hits("rocketlauncher", 80.0);
+        assert_eq!(a.best, Some(("rocketlauncher", 100.0)));
+        // Another weapon's shots leave the figure as it is.
+        a.fires("shotgun", 10.0);
+        assert_eq!(a.best, Some(("rocketlauncher", 100.0)));
     }
 }

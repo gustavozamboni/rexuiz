@@ -1423,6 +1423,14 @@ pub struct Hit {
     pub damage: f32,
     /// Force before `damageforcescale`.
     pub force: Vec3,
+    /// The weapon that dealt it, for the accuracy (`DEATH_WEAPONOF`);
+    /// `None` for damage no weapon accounts for.
+    pub weapon: Option<&'static str>,
+}
+
+/// A weapon's name as a static string, if it is one.
+pub fn weapon_name(name: &str) -> Option<&'static str> {
+    PRIORITY.iter().copied().find(|w| *w == name)
 }
 
 /// Line of sight through the world only (brushes and movers):
@@ -1750,6 +1758,8 @@ pub fn weapon_on_impulse(slot_key: u8, carried: &[String], current: &str, ammo: 
 #[derive(Debug, Clone)]
 struct Projectile {
     kind: ImpactKind,
+    /// The weapon that fired it, for the accuracy.
+    weapon: Option<&'static str>,
     /// Where it was fired from, for drawing its trace.
     start: Vec3,
     origin: Vec3,
@@ -1810,6 +1820,7 @@ impl Projectile {
     /// A projectile without the rocket's guiding, detonation and health.
     fn new(kind: ImpactKind, origin: Vec3, velocity: Vec3, die_at: f32, splash: Splash) -> Self {
         Self {
+            weapon: None,
             kind,
             start: origin,
             origin,
@@ -1938,6 +1949,8 @@ pub struct Arsenal {
     axe: Option<ThrownAxe>,
     /// Sounds played since [`Arsenal::take_sounds`].
     sounds: Vec<SoundEvent>,
+    /// Shots fired by weapon (`weapon_score_fires`' `maxhits`).
+    fired: Vec<(&'static str, f32)>,
     /// The grapple out, if any (`self.hook`).
     grapple: Option<Grapple>,
     /// `HOOK_WAITING_FOR_RELEASE`: no new grapple until the button is
@@ -2032,6 +2045,7 @@ impl Arsenal {
             axe_swing: None,
             axe: None,
             sounds: Vec::new(),
+            fired: Vec::new(),
             grapple: None,
             hook_waiting: false,
             hook_fuel_from: 0.0,
@@ -2270,7 +2284,21 @@ impl Arsenal {
             self.zapper_beam = None;
         }
         if let Some(aim) = aim {
+            let (first_hit, first_projectile) = (hits.len(), self.projectiles.len());
             self.fire(primary, secondary, aim, ammo, p, gravity, world, bodies, sky, &mut hits);
+            // What the weapon in hand fired and hit this step. Each
+            // projectile counts as a shot (`maxhits`), but the grapple and
+            // the gravity bomb (0).
+            let weapon = weapon_name(&self.current);
+            tag(&mut hits[first_hit..], weapon);
+            let mut shots = 0.0;
+            for pr in &mut self.projectiles[first_projectile..] {
+                pr.weapon = pr.weapon.or(weapon);
+                if !matches!(pr.kind, ImpactKind::Hook | ImpactKind::HookBomb) {
+                    shots += 1.0;
+                }
+            }
+            self.count_fired(weapon, shots);
         } else {
             self.burst = None;
             self.uzi_stream = None;
@@ -2293,9 +2321,27 @@ impl Arsenal {
         }
         self.move_projectiles(dt, aim, p, gravity, world, bodies, liquid, &mut hits);
         self.move_grapple(dt, world, bodies);
+        let first_hit = hits.len();
         self.move_axe(dt, world, bodies, sky, &mut hits);
+        tag(&mut hits[first_hit..], Some("pryaxe"));
+        let first_hit = hits.len();
         self.gravity_pulls(p, bodies, &mut hits);
+        tag(&mut hits[first_hit..], Some("hook"));
         hits
+    }
+
+    /// `weapon_score_fires`: `shots` more for `weapon`.
+    fn count_fired(&mut self, weapon: Option<&'static str>, shots: f32) {
+        if let Some(weapon) = weapon
+            && shots > 0.0
+        {
+            self.fired.push((weapon, shots));
+        }
+    }
+
+    /// The shots fired since the last call, by weapon.
+    pub fn take_fired(&mut self) -> Vec<(&'static str, f32)> {
+        std::mem::take(&mut self.fired)
     }
 
     /// The first-person weapon now. A switch takes two `switch_delay`s
@@ -3061,7 +3107,7 @@ impl Arsenal {
             && self.chainsaw_last_hit <= self.time
         {
             self.chainsaw_last_hit = self.time + c.refire;
-            hits.push(Hit { target, damage: c.damage, force: dir * c.force });
+            hits.push(Hit { target, damage: c.damage, force: dir * c.force, weapon: None });
         }
         self.chainsaw_stream = Some(at + CHAINSAW_STEP);
         self.ready_at = at + CHAINSAW_STEP;
@@ -3077,7 +3123,7 @@ impl Arsenal {
             while s.left >= 0 && self.time >= s.at {
                 s.left -= 1;
                 if let Some((target, dir)) = Self::melee_target(aim, p.chainsaw_shot_tag, p, world, bodies) {
-                    hits.push(Hit { target, damage: s.damage / s.count, force: dir * m.force / s.count });
+                    hits.push(Hit { target, damage: s.damage / s.count, force: dir * m.force / s.count, weapon: None });
                 }
                 s.at += m.ticrate;
             }
@@ -3109,8 +3155,9 @@ impl Arsenal {
         };
         let mut dt = self.time - last_damage;
         while dt >= z.refire {
+            self.count_fired(Some("zapper"), 1.0);
             if let Some(target) = target {
-                hits.push(Hit { target, damage: z.damage, force: dir * z.force });
+                hits.push(Hit { target, damage: z.damage, force: dir * z.force, weapon: None });
             }
             ammo[CELLS] -= z.ammo;
             last_damage += z.refire;
@@ -3126,6 +3173,7 @@ impl Arsenal {
     /// spares you.
     #[allow(clippy::too_many_arguments)]
     fn zapper_lightning(&mut self, aim: Aim, p: &Params, world: &WorldTrace, bodies: &[Body], sky: &dyn Fn(Vec3, Vec3) -> bool, hits: &mut Vec<Hit>) {
+        self.count_fired(Some("zapper"), 1.0);
         let z = &p.zapper;
         let (mut from, dir) = shot_setup(aim, p.zapper_shot_tag, p, world);
         let mut to = from + dir * z.secondary_range;
@@ -3142,7 +3190,7 @@ impl Arsenal {
             };
             fraction += (1.0 - fraction) * segment;
             if let Some(target) = target {
-                hits.push(Hit { target, damage: z.secondary_damage, force: dir * z.secondary_force });
+                hits.push(Hit { target, damage: z.secondary_damage, force: dir * z.secondary_force, weapon: None });
             }
             // `zapper_lightning_read`.
             self.lightning.push((from, end));
@@ -3208,6 +3256,7 @@ impl Arsenal {
         let h = &p.hook;
         let others: Vec<Body> = bodies.iter().copied().filter(|b| b.target != Target::Player).collect();
         let time = self.time;
+        let mut fired = 0.0;
         self.pulls.retain_mut(|pull| {
             if time < pull.next {
                 return true;
@@ -3216,6 +3265,8 @@ impl Arsenal {
             let left = (1.0 - t / h.bomb_duration).clamp(0.0, 1.0).powf(h.bomb_power);
             let f = pull.left - left;
             pull.left = left;
+            // `weapon_hook_explode_think`: each step counts as a shot.
+            fired += 1.0;
             // `damage_radius` hurts only with damage or a positive force.
             if f > 0.0 {
                 let share = Splash { damage: h.bomb.damage * f, edge_damage: h.bomb.edge_damage * f, radius: h.bomb.radius, force: h.bomb.force * f };
@@ -3224,6 +3275,7 @@ impl Arsenal {
             pull.next = time + GRAVITY_BOMB_STEP;
             t < h.bomb_duration
         });
+        self.count_fired(Some("hook"), fired);
     }
 
     /// `weapon_tuba_attack`: a blast from the centre of the player's box
@@ -3231,6 +3283,7 @@ impl Arsenal {
     /// and a smoke ring 45 units above the instrument, taken to be at the
     /// player's origin, rising at 100 units/s.
     fn tuba_note(&mut self, aim: Aim, p: &Params, bodies: &[Body], hits: &mut Vec<Hit>) {
+        self.count_fired(Some("tuba"), 1.0);
         let me = bodies.iter().find(|b| b.target == Target::Player);
         let blast = me.map_or(aim.eye, |b| (b.mins + b.maxs) * 0.5);
         let others: Vec<Body> = bodies.iter().copied().filter(|b| b.target != Target::Player).collect();
@@ -3333,7 +3386,7 @@ impl Arsenal {
                 continue;
             }
             let dir = (center - o).normalize_or_zero();
-            hits.push(Hit { target: b.target, damage: f.bfg_damage * points, force: dir * f.bfg_force });
+            hits.push(Hit { target: b.target, damage: f.bfg_damage * points, force: dir * f.bfg_force, weapon: None });
             self.effects.push(PointEffect { name: "fireball_bfgdamage", at: center, velocity: -dir });
         }
     }
@@ -3381,12 +3434,13 @@ impl Arsenal {
     /// in front of any wall, takes the fire's damage, pushed along the
     /// aim; a wall shows the axe's impact.
     fn axe_strike(&mut self, aim: Aim, fire: &AxeFire, p: &Params, world: &WorldTrace, bodies: &[Body], hits: &mut Vec<Hit>) {
+        self.count_fired(Some("pryaxe"), 1.0);
         let (origin, dir) = shot_setup(aim, p.pryaxe_shot_tag, p, world);
         let from = origin - dir * 10.0;
         let (fraction, wall, _) = world(from, origin + dir * p.pryaxe_primary.range);
         let others: Vec<Body> = bodies.iter().copied().filter(|b| b.target != Target::Player).collect();
         if let Some((_, body)) = first_body(from, wall, &others) {
-            hits.push(Hit { target: body.target, damage: fire.damage, force: dir * fire.force });
+            hits.push(Hit { target: body.target, damage: fire.damage, force: dir * fire.force, weapon: None });
         } else if fraction < 1.0 {
             self.impacts.push(Impact { at: wall, backoff: -dir, kind: ImpactKind::PryAxe });
         }
@@ -3395,6 +3449,7 @@ impl Arsenal {
     /// `weapon_pryaxe_throw`: the axe leaves the shot origin along the
     /// shot, its speed gaining the thrower's.
     fn axe_throw(&mut self, aim: Aim, fire: &AxeFire, p: &Params, world: &WorldTrace) {
+        self.count_fired(Some("pryaxe"), 1.0);
         let (origin, dir) = shot_setup(aim, p.pryaxe_shot_tag, p, world);
         self.axe = Some(ThrownAxe {
             origin,
@@ -3448,7 +3503,7 @@ impl Arsenal {
         if let Some((t, body)) = first_body(axe.origin, wall, &others) {
             axe.origin += (wall - axe.origin) * t;
             axe.returning = true;
-            hits.push(Hit { target: body.target, damage: axe.damage, force: dir * axe.force });
+            hits.push(Hit { target: body.target, damage: axe.damage, force: dir * axe.force, weapon: None });
         } else if fraction < 1.0 {
             let from = axe.origin;
             axe.origin = wall;
@@ -3528,6 +3583,9 @@ impl Arsenal {
             bounce: f.bounces > 0,
             wall_bounces: f.bounces,
             hits_owner,
+            // A bomb's pellets are the flak's too (counted as the super
+            // shotgun's number, which the flak takes).
+            weapon: Some("flak"),
             ..Projectile::new(ImpactKind::BigPellet, origin, velocity, self.time + SCATTER_LIFETIME, hit)
         });
     }
@@ -3570,11 +3628,12 @@ impl Arsenal {
     /// unit into it (`end + dir`), through every other player on the way.
     #[allow(clippy::too_many_arguments)]
     fn rail(&mut self, aim: Aim, r: &Rail, tag: Vec3, p: &Params, world: &WorldTrace, bodies: &[Body], hits: &mut Vec<Hit>) {
+        self.count_fired(weapon_name(&self.current), 1.0);
         let (start, dir) = shot_setup(aim, tag, p, world);
         let (fraction, end, _) = world(start, start + dir * (MAX_SHOT_DISTANCE + 1.0));
         for b in bodies.iter().filter(|b| b.target != Target::Player) {
             if segment_box(start, end, b.mins, b.maxs).is_some() {
-                hits.push(Hit { target: b.target, damage: r.damage, force: dir * r.force });
+                hits.push(Hit { target: b.target, damage: r.damage, force: dir * r.force, weapon: None });
             }
         }
         // "flash and burn the wall", with the force along the rail.
@@ -3607,6 +3666,7 @@ impl Arsenal {
         // `dmg_radius`: `g_ballistics_materialconstant / bulletconstant`.
         let constant = p.material_constant / s.bullet_constant;
         let step = PELLET_LIFETIME / PELLET_SEGMENTS as f32;
+        self.count_fired(weapon_name(&self.current), s.count as f32);
         for _ in 0..s.count {
             let dir = forward + self.random_vec() * s.spread;
             let launch = newton_velocity(aim.velocity, dir * s.speed);
@@ -3631,7 +3691,7 @@ impl Arsenal {
                         // line 0.1 s either side of the hit.
                         let head = !body.corpse && head_hit(&body, at - velocity * 0.1, at + velocity * 0.1);
                         let damage = s.damage * f * if head { 1.0 + s.headshot_bonus } else { 1.0 };
-                        hits.push(Hit { target: body.target, damage, force: velocity.normalize_or_zero() * s.force * f });
+                        hits.push(Hit { target: body.target, damage, force: velocity.normalize_or_zero() * s.force * f, weapon: None });
                         enemy = Some(body.target);
                         if body.armored {
                             break 'checks;
@@ -3714,7 +3774,13 @@ impl Arsenal {
         let living_others: Vec<Body> = others.iter().copied().filter(|b| !b.corpse).collect();
         let shooter_center = bodies.iter().find(|b| b.target == Target::Player).map(|b| (b.mins + b.maxs) * 0.5);
         let mut i = 0;
+        // The hits of the projectile moved last, to give its weapon.
+        let mut moved: Option<(usize, Option<&'static str>)> = None;
         while i < self.projectiles.len() {
+            if let Some((first, weapon)) = moved.take() {
+                tag(&mut hits[first..], weapon);
+            }
+            moved = Some((hits.len(), self.projectiles[i].weapon));
             let pr = &mut self.projectiles[i];
             let mut explode_at = None;
             if time >= pr.die_at {
@@ -3907,7 +3973,7 @@ impl Arsenal {
             {
                 let dir = pr.velocity.normalize_or_zero();
                 match target {
-                    Some(target) => hits.push(Hit { target, damage: pr.splash.damage, force: dir * pr.splash.force }),
+                    Some(target) => hits.push(Hit { target, damage: pr.splash.damage, force: dir * pr.splash.force, weapon: None }),
                     None => self.impacts.push(Impact { at, backoff: -dir, kind: ImpactKind::BigPellet }),
                 }
                 self.projectiles.swap_remove(i);
@@ -3944,6 +4010,9 @@ impl Arsenal {
                 continue;
             }
             i += 1;
+        }
+        if let Some((first, weapon)) = moved {
+            tag(&mut hits[first..], weapon);
         }
     }
 }
@@ -4280,12 +4349,19 @@ pub fn segment_box(from: Vec3, to: Vec3, mins: Vec3, maxs: Vec3) -> Option<f32> 
 /// nearest point is within the radius takes damage falling off from the
 /// centre value to the edge value, pushed away from the blast; the body
 /// touched directly takes the full damage.
+/// Give `weapon` to the hits that have none.
+fn tag(hits: &mut [Hit], weapon: Option<&'static str>) {
+    for hit in hits.iter_mut().filter(|h| h.weapon.is_none()) {
+        hit.weapon = weapon;
+    }
+}
+
 pub fn radius_damage(blast: Vec3, s: &Splash, bodies: &[Body], direct: Option<Target>) -> Vec<Hit> {
     let mut hits = Vec::new();
     for b in bodies {
         if Some(b.target) == direct {
             let center = (b.mins + b.maxs) * 0.5;
-            hits.push(Hit { target: b.target, damage: s.damage, force: (center - blast).normalize_or_zero() * s.force });
+            hits.push(Hit { target: b.target, damage: s.damage, force: (center - blast).normalize_or_zero() * s.force, weapon: None });
             continue;
         }
         let nearest = blast.clamp(b.mins, b.maxs);
@@ -4297,7 +4373,7 @@ pub fn radius_damage(blast: Vec3, s: &Splash, bodies: &[Body], direct: Option<Ta
         let damage = s.damage * power + s.edge_damage * (1.0 - power);
         let scale = if s.damage != 0.0 { damage / s.damage } else { 1.0 };
         let force = (b.center - blast).normalize_or_zero() * scale * s.force;
-        hits.push(Hit { target: b.target, damage, force });
+        hits.push(Hit { target: b.target, damage, force, weapon: None });
     }
     hits
 }
@@ -5753,7 +5829,7 @@ mod tests {
         // The first tick at once, then every 1/16 s.
         let hits = run_with(&mut a, 1.0, true, false, &mut ammo, aim_x(), &open, &[target, far]);
         assert_eq!(hits.len(), 16, "{hits:?}");
-        assert!(hits.iter().all(|h| *h == Hit { target: Target::Figure(0), damage: 13.0, force: Vec3::new(65.0, 0.0, 0.0) }));
+        assert!(hits.iter().all(|h| *h == Hit { target: Target::Figure(0), damage: 13.0, force: Vec3::new(65.0, 0.0, 0.0), weapon: Some("zapper") }));
         assert_eq!(ammo[CELLS], 84.0);
         let end = a.zapper_end().unwrap();
         assert!((end.x - 284.0).abs() < 1e-3, "{end}");
@@ -5779,7 +5855,7 @@ mod tests {
         // Off the wall 100 units ahead and back into you: only its first
         // segment spares you.
         let hits = run_with(&mut a, 0.5, false, true, &mut ammo, aim_x(), &wall_at(100.0), &[me]);
-        assert_eq!(hits, [Hit { target: Target::Player, damage: 80.0, force: Vec3::new(-200.0, 0.0, 0.0) }]);
+        assert_eq!(hits, [Hit { target: Target::Player, damage: 80.0, force: Vec3::new(-200.0, 0.0, 0.0), weapon: Some("zapper") }]);
         assert_eq!(ammo[CELLS], 93.0);
         let segments = a.take_lightning();
         assert_eq!(segments.len(), 2, "{segments:?}");
@@ -5793,7 +5869,7 @@ mod tests {
         let front = body(Target::Figure(0), Vec3::new(60.0, 0.0, 24.0));
         let mut a = Arsenal::new("zapper", &p);
         let hits = run_with(&mut a, 0.1, false, true, &mut ammo, aim_x(), &wall_at(100.0), &[me, front]);
-        assert_eq!(hits, [Hit { target: Target::Figure(0), damage: 80.0, force: Vec3::new(200.0, 0.0, 0.0) }]);
+        assert_eq!(hits, [Hit { target: Target::Figure(0), damage: 80.0, force: Vec3::new(200.0, 0.0, 0.0), weapon: Some("zapper") }]);
         assert_eq!(a.take_lightning().len(), 1);
     }
 
@@ -6135,6 +6211,28 @@ mod tests {
         assert!((v.lowered - 0.75).abs() < 0.06, "{v:?}");
         run(&mut a, d, false, false, &mut shells, &[]);
         assert_eq!(a.view().lowered, 0.0);
+    }
+
+    #[test]
+    fn shots_and_hits_are_counted_for_the_weapon_that_made_them() {
+        let p = Params::default();
+        let target = body(Target::Figure(0), Vec3::new(300.0, 0.0, 20.0));
+        // The shotgun: its pellets count as shots, its hits are its own.
+        let mut a = Arsenal::new("shotgun", &p);
+        let mut shells = 40.0;
+        let hits = run(&mut a, 0.008, true, false, &mut shells, &[target]);
+        assert_eq!(a.take_fired(), [("shotgun", p.shotgun_primary.count as f32)]);
+        assert!(!hits.is_empty() && hits.iter().all(|h| h.weapon == Some("shotgun")), "{hits:?}");
+        // A rocket: one shot, and its blast is the launcher's even after a
+        // switch to another weapon.
+        let mut a = Arsenal::new("rocketlauncher", &p);
+        let mut ammo = rockets(8.0);
+        run_with(&mut a, 0.008, true, false, &mut ammo, aim_x(), &open, &[target]);
+        assert_eq!(a.take_fired(), [("rocketlauncher", 1.0)]);
+        a.switch_to("laser");
+        let hits = run_with(&mut a, 1.0, false, false, &mut ammo, aim_x(), &open, &[target]);
+        assert!(!hits.is_empty() && hits.iter().all(|h| h.weapon == Some("rocketlauncher")), "{hits:?}");
+        assert!(a.take_fired().is_empty());
     }
 
     #[test]

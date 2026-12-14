@@ -990,7 +990,7 @@ impl App {
                             }
                             let (mins, maxs) = figure_box(f.origin, false);
                             if (mins - Vec3::ONE).cmple(hi).all() && (maxs + Vec3::ONE).cmpge(lo).all() {
-                                telefrags.push(weapons::Hit { target: weapons::Target::Figure(i), damage: portals::TELEFRAG_DAMAGE, force: Vec3::ZERO });
+                                telefrags.push(weapons::Hit { target: weapons::Target::Figure(i), damage: portals::TELEFRAG_DAMAGE, force: Vec3::ZERO, weapon: None });
                                 println!("player at spawn point {i} telefragged");
                             }
                         }
@@ -1071,6 +1071,10 @@ impl App {
                     &sky,
                 );
                 hits.extend(telefrags);
+                // `weapon_score_fires`, before the hits they make.
+                for (weapon, shots) in self.arsenal.take_fired() {
+                    self.scores.players[0].accuracy.fires(weapon, shots);
+                }
                 // The zapper's lightning fades from the screen in 1/3 s.
                 self.arcs.extend(self.arsenal.take_lightning().into_iter().map(|(from, to)| (from, to, 1.0)));
                 // `zapper_draw`'s particles where the beam ends and leaves,
@@ -1210,6 +1214,14 @@ impl App {
                         weapons::Target::Figure(i) => {
                             let h = &mut self.figure_health[i];
                             let was_dead = h.is_dead();
+                            // `weapon_score_hits`: a living player hit by
+                            // one of your weapons.
+                            if let Some(weapon) = hit.weapon
+                                && !was_dead
+                                && i + 1 < self.scores.players.len()
+                            {
+                                self.scores.players[0].accuracy.hits(weapon, hit.damage);
+                            }
                             if was_dead {
                                 // A gibbed corpse vanishes at the next
                                 // figure update.
@@ -1604,7 +1616,7 @@ fn burn(
     for (target, fire) in fires {
         let damage = fire.tick(dt);
         if damage > 0.0 {
-            hits.push(weapons::Hit { target, damage, force: Vec3::ZERO });
+            hits.push(weapons::Hit { target, damage, force: Vec3::ZERO, weapon: None });
         }
     }
     hits
@@ -1777,7 +1789,7 @@ fn main() -> Result<()> {
     // `_cl_name Player` and `_cl_color 102`, then the figures, named
     // after the bots of `bots.txt`.
     let mut score_players =
-        vec![scoreboard::Player { name: "Player".into(), colors: DEFAULT_COLORMAP, bot: false, score: scoreboard::Score::default() }];
+        vec![scoreboard::Player { name: "Player".into(), colors: DEFAULT_COLORMAP, bot: false, score: scoreboard::Score::default(), accuracy: scoreboard::Accuracy::default() }];
     let bot_names = vfs.read("bots.txt").map(|d| scoreboard::bot_names(&String::from_utf8_lossy(&d))).unwrap_or_default();
     let player_model = if show_players && !benchmark {
         match load_animated_model(&vfs, &shaders, &player_model_path) {
@@ -1843,7 +1855,7 @@ fn main() -> Result<()> {
         let own = places.len() - 1;
         for (n, place) in places[..own].iter().enumerate() {
             let name = bot_names.get(n).cloned().unwrap_or_else(|| format!("Bot{}", n + 1));
-            score_players.push(scoreboard::Player { name, colors: place.2, bot: true, score: scoreboard::Score::default() });
+            score_players.push(scoreboard::Player { name, colors: place.2, bot: true, score: scoreboard::Score::default(), accuracy: scoreboard::Accuracy::default() });
         }
         let places: Vec<(Vec3, f32, u8)> = places.iter().chain(&places[..own]).copied().collect();
         for n in 0..places.len() {
