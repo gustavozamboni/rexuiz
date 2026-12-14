@@ -30,6 +30,11 @@ guiding starts, and with the strength each shot adds
 `weapons/strength_fire.wav`. Port-O-Launch balls sound as they open a portal
 (`porto/create`), bounce off slick walls, or fail (`porto/unsupported`),
 and portals as they expire or give way to new ones (`porto/expire`). A
+The announcer speaks to you
+alone, at most once every 0.8 s: kill sprees of 3, 5, 10, 15, 20, 25
+and 30 frags, `botlike` when your suicides bring your score to -5, and
+airshots (a rocket, grenade or electro direct hit on a player in the
+air; the extra lines and printed messages are off by default). A
 weapon switch sounds as the weapon in hand goes
 down, and a slot key complains (`weapons/unavailable.wav`) about the
 slot's weapon you lack or have no ammunition for, by turns among those

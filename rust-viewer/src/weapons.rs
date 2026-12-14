@@ -795,6 +795,17 @@ const GRENADE_BOUNCES: [&str; 6] = [
     "weapons/grenade_bounce6.wav",
 ];
 
+/// A projectile's direct hit on another player: an airshot for the
+/// shooter if that player is flying (`physics_is_flying`: neither on the
+/// ground nor in water), and alive when `needs_alive`. The caller judges
+/// it before the hit's damage and push.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Airshot {
+    pub target: Target,
+    pub sound: &'static str,
+    pub needs_alive: bool,
+}
+
 /// `CHAN_PROJECTILE`: the channel of a projectile's own sounds.
 pub const CHAN_PROJECTILE: i32 = 4;
 
@@ -1518,6 +1529,19 @@ pub enum ImpactKind {
 }
 
 impl ImpactKind {
+    /// The announcer line of a direct hit on a player in the air, and
+    /// whether the player must be alive (`deadflag == DEAD_NO`; the
+    /// rocket does not check it): `weapon_rocketlauncher_explode`,
+    /// `weapon_grenadelauncher_explode`, `weapon_electro_explode`.
+    pub fn airshot(self) -> Option<(&'static str, bool)> {
+        match self {
+            ImpactKind::Rocket => Some(("announcer/male/airshot.wav", false)),
+            ImpactKind::Grenade => Some(("announcer/male/airshot.wav", true)),
+            ImpactKind::Plasma | ImpactKind::PlasmaBall => Some(("announcer/male/electrobitch.wav", true)),
+            _ => None,
+        }
+    }
+
     /// The sound the client loops on a flying projectile
     /// (`projectile_read`), if any.
     pub fn fly_sound(self) -> Option<&'static str> {
@@ -2063,6 +2087,8 @@ pub struct Arsenal {
     looping: Vec<u32>,
     /// The id the zapper's beam sounds from while on.
     zapper_sound: Option<u32>,
+    /// Direct hits since [`Arsenal::take_airshots`].
+    airshots: Vec<Airshot>,
     /// Shots fired by weapon (`weapon_score_fires`' `maxhits`).
     fired: Vec<(&'static str, f32)>,
     /// The grapple out, if any (`self.hook`).
@@ -2165,6 +2191,7 @@ impl Arsenal {
             projectile_id: 0,
             looping: Vec::new(),
             zapper_sound: None,
+            airshots: Vec::new(),
             fired: Vec::new(),
             grapple: None,
             hook_waiting: false,
@@ -3549,6 +3576,11 @@ impl Arsenal {
         (self.flak_clip.shots, self.flak_clip.reload_until.is_some())
     }
 
+    /// The possible airshots since the last call, see [`Airshot`].
+    pub fn take_airshots(&mut self) -> Vec<Airshot> {
+        std::mem::take(&mut self.airshots)
+    }
+
     /// The sounds played since the last call.
     pub fn take_sounds(&mut self) -> Vec<SoundEvent> {
         std::mem::take(&mut self.sounds)
@@ -4210,6 +4242,13 @@ impl Arsenal {
             }
             if let Some((at, direct)) = explode_at {
                 let (splash, kind) = (pr.splash, pr.kind);
+                // The explode functions, before the damage: a direct hit
+                // may be an airshot, for the caller to judge.
+                if let Some(target @ Target::Figure(_)) = direct
+                    && let Some((sound, needs_alive)) = kind.airshot()
+                {
+                    self.airshots.push(Airshot { target, sound, needs_alive });
+                }
                 // `damage_radius`: the blast faces along the velocity, or
                 // down for a projectile at rest.
                 let backoff = -pr.velocity.try_normalize().unwrap_or(Vec3::NEG_Z);
@@ -4708,6 +4747,8 @@ mod tests {
         assert_eq!(impacts.len(), 1);
         assert_eq!(impacts[0].kind, ImpactKind::Rocket);
         assert!(!a.take_trails().is_empty());
+        // A direct hit: maybe an airshot, even on a dead player.
+        assert_eq!(a.take_airshots(), [Airshot { target: Target::Figure(1), sound: "announcer/male/airshot.wav", needs_alive: false }]);
         // Released, then pressed again: a second rocket.
         run_with(&mut a, 0.1, false, false, &mut ammo, aim_x(), &open, &[]);
         run_with(&mut a, 0.1, true, false, &mut ammo, aim_x(), &open, &[]);

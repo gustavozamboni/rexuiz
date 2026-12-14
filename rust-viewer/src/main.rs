@@ -47,6 +47,7 @@
 //! factor, L shows the lighting alone, V turns visibility culling off and on.
 
 mod decals;
+mod announcer;
 mod audio;
 mod audio_out;
 mod beams;
@@ -251,6 +252,14 @@ fn body_animation(on_ground: bool, crouched: bool, forward: f32, side: f32) -> u
 }
 
 /// One animated player model on screen.
+/// `sound_play2` of an announcer line, if one is said: to you alone,
+/// heard everywhere, from `at` (the listener).
+fn say(sounds: &mut audio::Sounds, at: Vec3, line: Option<&'static str>) {
+    if let Some(line) = line {
+        sounds.play(audio::WORLD, audio::CHAN_AUTO, line, at, audio::VOL_BASE, audio::ATTN_NONE);
+    }
+}
+
 struct Figure {
     /// Index in the renderer's instance order.
     instance: usize,
@@ -407,6 +416,8 @@ struct App {
     /// `weaponcomplainindex`: which of a slot's weapons a key complains
     /// about next.
     complain_index: u32,
+    /// The announcer's state for you.
+    announcer: announcer::Announcer,
     /// Everyone's frags: you first, then the standing figures in order.
     scores: scoreboard::Scores,
     scoreboard: scoreboard::Scoreboard,
@@ -1227,6 +1238,16 @@ impl App {
                 }
                 self.flashes.retain_mut(|f| f.update(step));
                 let clock = self.started.elapsed().as_secs_f32();
+                // Airshots, judged before the hits push anyone.
+                for shot in self.arsenal.take_airshots() {
+                    let weapons::Target::Figure(i) = shot.target else { continue };
+                    let f = &self.figures[i];
+                    let flying = !f.body.on_ground && f.body.water_level == 0;
+                    if flying && !f.is_corpse && !(shot.needs_alive && self.figure_health[i].is_dead()) {
+                        let line = self.announcer.announce(clock, shot.sound);
+                        say(&mut self.sounds, self.camera.position, line);
+                    }
+                }
                 for hit in hits {
                     match hit.target {
                         weapons::Target::Player => {
@@ -1273,6 +1294,8 @@ impl App {
                                 if i + 1 < self.scores.players.len() {
                                     self.scores.frag(0, i + 1);
                                 }
+                                let line = self.announcer.frag(clock);
+                                say(&mut self.sounds, self.camera.position, line);
                                 f.start_dying(clock, coin);
                             } else if !h.is_dead() && clock > f.pain_until {
                                 // pain1 or pain2 for half a second, not
@@ -1457,6 +1480,9 @@ impl ApplicationHandler for App {
                 // shoots.
                 if self.health.is_dead() && !self.death_scored && self.player.is_some() {
                     self.scores.suicide(0);
+                    let score = self.scores.players[0].score.score;
+                    let line = self.announcer.died(self.started.elapsed().as_secs_f32(), true, score);
+                    say(&mut self.sounds, self.camera.position, line);
                 }
                 self.death_scored = self.health.is_dead();
                 let pics = self.hud(self.started.elapsed().as_secs_f32(), console_width);
@@ -2257,6 +2283,7 @@ fn main() -> Result<()> {
         weapon_list_at: 0.0,
         speakers,
         complain_index: 0,
+        announcer: announcer::Announcer::default(),
         scores: scoreboard::Scores { players: score_players },
         scoreboard: scoreboard::Scoreboard::default(),
         score_font: vfs
@@ -2267,7 +2294,7 @@ fn main() -> Result<()> {
         death_scored: false,
         map_short_name: map_name.rsplit('/').next().unwrap_or(&map_name).trim_end_matches(".bsp").to_string(),
         map_description: map_description(&vfs, &map_name),
-        sounds: audio::Sounds::open(vfs, &[weapons::SOUNDS, pickups::SOUNDS].concat()),
+        sounds: audio::Sounds::open(vfs, &[weapons::SOUNDS, pickups::SOUNDS, announcer::SOUNDS].concat()),
     };
     // The movers' sounds that play from the start.
     // The speakers nobody targets loop from the start (`ambientsound`).
