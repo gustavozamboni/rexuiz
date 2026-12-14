@@ -93,7 +93,8 @@ enum Kind {
     /// `pos1` is the top, `pos2` the bottom. `dmg` as for doors; `kills`
     /// (spawnflags 4) crushes whatever is in the way and keeps trying.
     Plat { pos1: Vec3, pos2: Vec3, speed: f32, field: Option<(Vec3, Vec3)>, field_wait: f32, delay: f32, dmg: f32, kills: bool },
-    Button { pos1: Vec3, pos2: Vec3, speed: f32, wait: f32, movedir: Vec3, target: String, touch: bool },
+    /// `delay`: seconds before its targets are used.
+    Button { pos1: Vec3, pos2: Vec3, speed: f32, wait: f32, movedir: Vec3, target: String, touch: bool, delay: f32 },
     /// Degrees per second around (pitch, yaw, roll).
     Rotating { avelocity: Vec3 },
     /// Moves `offset * sin(time * cnt + phase)` around `center`.
@@ -161,6 +162,8 @@ struct TouchTrigger {
     /// Seconds between uses; negative fires once.
     wait: f32,
     ready_at: f32,
+    /// Seconds from a touch to the use of its targets.
+    delay: f32,
 }
 
 pub struct Movers {
@@ -170,6 +173,11 @@ pub struct Movers {
     door_fields: Vec<(Vec3, Vec3, usize)>,
     time: f32,
     sounds: Vec<MoverSound>,
+    /// Target names used since the last call to [`Movers::take_used`],
+    /// for the other entities they name (speakers).
+    used: Vec<String>,
+    /// Uses waiting for their time (`DelayedUse` entities).
+    delayed: Vec<(f32, String)>,
 }
 
 /// Rotation of Quake angles (pitch, yaw, roll in degrees) for brush
@@ -380,6 +388,7 @@ impl Movers {
                         target: e.get("target").unwrap_or("").to_string(),
                         // Buttons with health are shot, which needs weapons.
                         touch: e.float("health").unwrap_or(0.0) == 0.0,
+                        delay: e.float("delay").unwrap_or(0.0),
                     }
                 }
                 "func_rotating" => {
@@ -407,6 +416,7 @@ impl Movers {
                             target: target.to_string(),
                             wait,
                             ready_at: 0.0,
+                            delay: e.float("delay").unwrap_or(0.0),
                         });
                     }
                     continue;
@@ -431,7 +441,7 @@ impl Movers {
             });
         }
         let door_fields = link_doors(&mut movers);
-        Self { movers, triggers, door_fields, time: 0.0, sounds: Vec::new() }
+        Self { movers, triggers, door_fields, time: 0.0, sounds: Vec::new(), used: Vec::new(), delayed: Vec::new() }
     }
 
     /// The sounds that start with the map: `func_rotating`'s
@@ -453,6 +463,11 @@ impl Movers {
     /// The sounds since the last call.
     pub fn take_sounds(&mut self) -> Vec<MoverSound> {
         std::mem::take(&mut self.sounds)
+    }
+
+    /// The target names used since the last call, in order.
+    pub fn take_used(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.used)
     }
 
     /// Queue mover `i`'s sound for starting (`stop` false) or stopping.
@@ -486,6 +501,13 @@ impl Movers {
     /// player's touches. Returns the damage blocked crushers dealt the player.
     pub fn update(&mut self, dt: f32, player: Option<&mut Player>, world: &Collision) -> f32 {
         self.time += dt;
+        // `trigger_delay_think`: the delayed uses now due, in order.
+        let now = self.time;
+        let (due, later): (Vec<_>, Vec<_>) = std::mem::take(&mut self.delayed).into_iter().partition(|(at, _)| *at <= now);
+        self.delayed = later;
+        for (_, target) in due {
+            self.use_targets(&target);
+        }
         let mut damage = 0.0;
         let mut player = player;
         for i in 0..self.movers.len() {
@@ -609,16 +631,29 @@ impl Movers {
                 && t.brushes.touches(player.origin.into(), STAND_MINS.into(), player.maxs().into())
             {
                 t.ready_at = if t.wait < 0.0 { -1.0 } else { self.time + t.wait };
-                fired.push(t.target.clone());
+                fired.push((t.target.clone(), t.delay));
             }
         }
-        for target in fired {
-            self.use_targets(&target);
+        for (target, delay) in fired {
+            self.use_targets_after(&target, delay);
+        }
+    }
+
+    /// `trigger_use_targets_ex`: with a `delay`, the use waits that long
+    /// (a `DelayedUse` entity); else it happens now.
+    fn use_targets_after(&mut self, target: &str, delay: f32) {
+        if delay != 0.0 {
+            self.delayed.push((self.time + delay, target.to_string()));
+        } else {
+            self.use_targets(target);
         }
     }
 
     /// `trigger_use_targets` for the movers named `target`.
     fn use_targets(&mut self, target: &str) {
+        if !target.is_empty() {
+            self.used.push(target.to_string());
+        }
         let named: Vec<usize> =
             (0..self.movers.len()).filter(|&i| self.movers[i].targetname.as_deref() == Some(target)).collect();
         for i in named {
@@ -726,12 +761,12 @@ impl Movers {
                 m.calc_move(pos2, angles, speed, Step::PlatBottom);
             }
             (Step::PlatBottom, _) => m.state = State::Bottom,
-            (Step::ButtonTop, Kind::Button { wait, target, .. }) => {
+            (Step::ButtonTop, Kind::Button { wait, target, delay, .. }) => {
                 m.state = State::Top;
                 if wait >= 0.0 {
                     m.timer = Some((now + wait, Step::ButtonReturn));
                 }
-                self.use_targets(&target);
+                self.use_targets_after(&target, delay);
             }
             (Step::ButtonReturn, Kind::Button { pos1, speed, .. }) => {
                 m.state = State::Down;
@@ -938,6 +973,29 @@ mod real_map {
             }
             movers.update(0.008, Some(player), &map.collision);
         }
+    }
+
+    #[test]
+    #[ignore = "needs the Rexuiz game data"]
+    fn a_trigger_uses_its_target_after_its_delay() {
+        // desertfactory's radio: a trigger_multiple with `delay 0.5` and
+        // `wait 16` using the `radiomessage` speakers.
+        let map = load("desertfactory");
+        let mut movers = Movers::new(&map);
+        let t = movers.triggers.iter().find(|t| t.target == "radiomessage").expect("no radio trigger");
+        assert_eq!((t.delay, t.wait), (0.5, 16.0));
+        let mut player = Player::new((t.mins + t.maxs) * 0.5);
+        movers.update(0.008, Some(&mut player), &map.collision);
+        assert!(movers.take_used().is_empty());
+        let mut used = Vec::new();
+        let mut waited = 0.0f32;
+        while used.is_empty() && waited < 1.0 {
+            movers.update(0.008, None, &map.collision);
+            waited += 0.008;
+            used = movers.take_used();
+        }
+        assert_eq!(used, ["radiomessage"]);
+        assert!((waited - 0.5).abs() < 0.02, "{waited}");
     }
 
     #[test]

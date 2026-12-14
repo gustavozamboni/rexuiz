@@ -63,6 +63,7 @@ mod portals;
 mod render;
 mod scoreboard;
 mod shots;
+mod speakers;
 mod triggers;
 mod viewmodel;
 mod weapons;
@@ -401,6 +402,8 @@ struct App {
     /// When the weapon bar was last shown (`sbar_weapons_time`), on the
     /// clock of `started`.
     weapon_list_at: f32,
+    /// The map's `target_speaker`s.
+    speakers: Vec<speakers::Speaker>,
     /// Everyone's frags: you first, then the standing figures in order.
     scores: scoreboard::Scores,
     scoreboard: scoreboard::Scoreboard,
@@ -1284,6 +1287,15 @@ impl App {
                 let at = self.movers.movers[s.mover].sound_origin();
                 self.sounds.play(audio::MOVERS + s.mover as u32, audio::CHAN_TRIGGER, &s.name, at, audio::VOL_BASE, audio::ATTN_NORM);
             }
+            // `target_speaker_use`: the speakers a button or a trigger
+            // named.
+            for name in self.movers.take_used() {
+                for (i, sp) in self.speakers.iter().enumerate().filter(|(_, sp)| sp.targetname.as_deref() == Some(name.as_str())) {
+                    if let Some((volume, attenuation)) = speakers::dynamic_sound(sp.volume, sp.attenuation) {
+                        self.sounds.play(audio::SPEAKERS + i as u32, audio::CHAN_TRIGGER, &sp.noise, sp.origin, volume, attenuation);
+                    }
+                }
+            }
             let origins: std::collections::HashMap<u32, Vec3> =
                 self.movers.movers.iter().enumerate().map(|(i, m)| (audio::MOVERS + i as u32, m.sound_origin())).collect();
             self.sounds.move_entities(&origins);
@@ -2154,6 +2166,7 @@ fn main() -> Result<()> {
         rifle_shot_tag: shot_tag(&vfs, "campingrifle"),
         ..weapons::Params::default()
     };
+    let speakers = speakers::speakers(&map);
     let mut app = App {
         map,
         player_model,
@@ -2216,6 +2229,7 @@ fn main() -> Result<()> {
             .filter_map(|n| Some((n.clone(), rexuiz_assets::image::load(&vfs, &n).or_else(|| hud::embedded(&n))?)))
             .collect(),
         weapon_list_at: 0.0,
+        speakers,
         scores: scoreboard::Scores { players: score_players },
         scoreboard: scoreboard::Scoreboard::default(),
         score_font: vfs
@@ -2229,6 +2243,10 @@ fn main() -> Result<()> {
         sounds: audio::Sounds::open(vfs, &[weapons::SOUNDS, pickups::SOUNDS].concat()),
     };
     // The movers' sounds that play from the start.
+    // The speakers nobody targets loop from the start (`ambientsound`).
+    for sp in app.speakers.iter().filter(|sp| sp.targetname.is_none()) {
+        app.sounds.play_static(&sp.noise, sp.origin, sp.volume, sp.attenuation);
+    }
     for ambient in app.movers.ambients() {
         match ambient {
             movers::Ambient::Static { name, at } => app.sounds.play_static(&name, at, audio::VOL_BASE, audio::ATTN_IDLE),

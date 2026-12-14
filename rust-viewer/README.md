@@ -33,7 +33,10 @@ when taken and when back; powerups beep for their last 10 s away and
 tick over the last seconds of their effect. Doors and lifts sound as
 they start and stop, buttons when pressed, and `func_rotating` and
 `func_bobbing` play their `noise`, from the mover's centre. The map's
-own ambient sounds (`target_speaker`, `ambient_*`) do not play yet. On Linux the
+`target_speaker`s loop their `noise` where they stand, or play it once
+each time a button or a trigger names them (after the trigger's `delay`),
+with the volume and attenuation the engine sends (`ambientsound` bytes
+wrap: a volume over 1 plays quieter). On Linux the
 sound needs ALSA's development files to build (`libasound2-dev`);
 `cargo build --no-default-features` builds without sound.
 

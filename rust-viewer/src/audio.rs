@@ -46,6 +46,8 @@ pub const ITEMS: u32 = 1 << 16;
 /// The movers' entity numbers (`MOVERS + index`): their sounds follow
 /// them.
 pub const MOVERS: u32 = 2 << 16;
+/// The speakers' entity numbers (`SPEAKERS + index`).
+pub const SPEAKERS: u32 = 3 << 16;
 
 /// `CHAN_*` of `client-server/sound.qh` used so far: 0 (auto) never
 /// replaces a sound; 1 to 127 replace the entity's sound on the same
@@ -365,6 +367,17 @@ pub struct Sounds {
     _output: Option<crate::audio_out::Output>,
 }
 
+/// `ambientsound`'s message (`svc_spawnstaticsound`): the volume as a
+/// byte of `volume * 255` and the attenuation as one of `attenuation * 64`,
+/// both truncated and wrapping past 255 (a volume of 1.4 plays at 0.4).
+/// The client turns them back into `byte / 255` and, through
+/// `S_StaticSound`'s `distfade = byte / (64 * snd_soundradius)`, `byte /
+/// 64`.
+pub fn ambient_bytes(volume: f32, attenuation: f32) -> (f32, f32) {
+    let byte = |v: f32| (v as i32 & 255) as f32;
+    (byte(volume * 255.0) / 255.0, byte(attenuation * 64.0) / 64.0)
+}
+
 impl Sounds {
     /// Opens the output and loads `precache` (`S_PrecacheSound` at map
     /// load), so that the first shot does not wait for its sound.
@@ -393,8 +406,10 @@ impl Sounds {
         }
     }
 
-    /// `ambientsound`: see [`Mixer::start_static`].
+    /// `ambientsound`: see [`Mixer::start_static`], with the volume and
+    /// attenuation as [`ambient_bytes`] sends them.
     pub fn play_static(&mut self, name: &str, origin: Vec3, volume: f32, attenuation: f32) {
+        let (volume, attenuation) = ambient_bytes(volume, attenuation);
         let Some(mixer) = &self.mixer else { return };
         let Some(sound) = self.cache.get(&self.vfs, name) else { return };
         if let Ok(mut m) = mixer.lock() {
@@ -479,6 +494,15 @@ mod tests {
         assert_eq!(m.dynamic.len(), 3);
         m.stop(VIEW_ENTITY, CHAN_WEAPON);
         assert!(!m.playing(VIEW_ENTITY, CHAN_WEAPON));
+    }
+
+    #[test]
+    fn ambient_sounds_send_bytes_that_wrap() {
+        assert_eq!(ambient_bytes(0.7, ATTN_STATIC), (178.0 / 255.0, 3.0));
+        // `target_speaker` rain at `volume 2`: 357 wraps to 101.
+        assert_eq!(ambient_bytes(1.4, 0.5).0, 101.0 / 255.0);
+        // `atten 3.9`: 249.6 truncates to 249.
+        assert_eq!(ambient_bytes(0.7, 3.9).1, 249.0 / 64.0);
     }
 
     #[test]
