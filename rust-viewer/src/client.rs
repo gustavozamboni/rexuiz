@@ -905,6 +905,14 @@ pub struct Session {
     frames_position: usize,
     /// Why the last message's reading stopped early, if it did.
     pub stop: Option<Stop>,
+    /// `cl.viewentity`: the entity the view follows (`svc_setview`; the
+    /// player's own entity, slot + 1).
+    pub view_entity: u32,
+    /// The last `svc_clientdata`.
+    pub client_data: Option<ClientData>,
+    /// View angles the server set (`svc_setangle`, at a spawn or a
+    /// teleport), degrees, until the caller takes them.
+    pub set_angles: Option<[f32; 3]>,
     /// How many client QuakeC entity updates came, by type name.
     pub csqc_updates: std::collections::BTreeMap<&'static str, usize>,
 }
@@ -1012,6 +1020,9 @@ impl Session {
                     self.signon_reply();
                 }
                 Message::Time(t) => self.server_time = *t,
+                Message::SetView(e) => self.view_entity = *e,
+                Message::SetAngle(a) => self.set_angles = Some(*a),
+                Message::ClientData(d) => self.client_data = Some(*d),
                 Message::Entities(frame) => {
                     // The first frame is the last sign-on stage.
                     if self.signon == SIGNONS - 1 {
@@ -1101,57 +1112,96 @@ pub struct Joined {
     pub unported: Vec<i32>,
 }
 
-/// Join `server` over UDP for `seconds`: the handshake, then the
-/// sign-on, sending an input packet with no input `cl_netfps` (72) times
-/// a second as `CL_SendMove` does. Stops early on a refusal, a failed
-/// handshake or `svc_disconnect`.
-pub fn join(server: std::net::SocketAddr, player: PlayerInfo, seconds: f64) -> std::io::Result<Joined> {
-    use crate::netchan::{Channel, Connect, Handshake, NET_HEADERSIZE, NET_MAXMESSAGE};
-    use std::net::UdpSocket;
-    use std::time::{Duration, Instant};
-    const NET_FPS: f64 = 72.0;
-    let socket = UdpSocket::bind(if server.is_ipv6() { "[::]:0" } else { "0.0.0.0:0" })?;
-    socket.set_nonblocking(true)?;
-    let start = Instant::now();
-    let mut connect = Connect::new("");
-    let mut channel: Option<Channel> = None;
-    let mut out = Joined { session: Session::new(player), ..Joined::default() };
-    let mut buffer = vec![0u8; NET_HEADERSIZE + NET_MAXMESSAGE];
-    let mut last_packet = 0.0;
-    loop {
-        let now = start.elapsed().as_secs_f64();
-        if now >= seconds {
-            return Ok(out);
+/// A connection to a server over UDP: the handshake, then the message
+/// channel and the session on top of it. [`Connection::poll`] does one
+/// round of the work without waiting, so a game loop can call it each
+/// frame; [`join`] calls it in a loop.
+pub struct Connection {
+    socket: std::net::UdpSocket,
+    server: std::net::SocketAddr,
+    start: std::time::Instant,
+    connect: crate::netchan::Connect,
+    channel: Option<crate::netchan::Channel>,
+    buffer: Vec<u8>,
+    last_packet: f64,
+    /// What came so far.
+    pub joined: Joined,
+    /// The view angles to send, degrees (`cl.viewangles`: pitch down
+    /// positive, yaw, roll).
+    pub angles: [f32; 3],
+    /// Set once the server refused, the handshake failed or the server
+    /// disconnected: nothing more comes.
+    pub closed: bool,
+}
+
+impl Connection {
+    /// Open a socket for `server` (nothing is sent before the first
+    /// [`Self::poll`]).
+    pub fn open(server: std::net::SocketAddr, player: PlayerInfo) -> std::io::Result<Self> {
+        use crate::netchan::{NET_HEADERSIZE, NET_MAXMESSAGE};
+        let socket = std::net::UdpSocket::bind(if server.is_ipv6() { "[::]:0" } else { "0.0.0.0:0" })?;
+        socket.set_nonblocking(true)?;
+        Ok(Self {
+            socket,
+            server,
+            start: std::time::Instant::now(),
+            connect: crate::netchan::Connect::new(""),
+            channel: None,
+            buffer: vec![0u8; NET_HEADERSIZE + NET_MAXMESSAGE],
+            last_packet: 0.0,
+            joined: Joined { session: Session::new(player), ..Joined::default() },
+            angles: [0.0; 3],
+            closed: false,
+        })
+    }
+
+    /// Seconds since [`Self::open`].
+    pub fn elapsed(&self) -> f64 {
+        self.start.elapsed().as_secs_f64()
+    }
+
+    /// Read every packet waiting, then send what is due: a handshake
+    /// packet, or an input packet at most `cl_netfps` (72) times a second
+    /// as `CL_SendMove` does, the reliable commands riding along. Does
+    /// nothing once [`Self::closed`].
+    pub fn poll(&mut self) -> std::io::Result<()> {
+        use crate::netchan::{Channel, Handshake};
+        const NET_FPS: f64 = 72.0;
+        if self.closed {
+            return Ok(());
         }
+        let now = self.elapsed();
+        let out = &mut self.joined;
         loop {
-            let n = match socket.recv_from(&mut buffer) {
-                Ok((n, from)) if from == server => n,
+            let n = match self.socket.recv_from(&mut self.buffer) {
+                Ok((n, from)) if from == self.server => n,
                 Ok(_) => continue,
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
                 Err(e) if e.kind() == std::io::ErrorKind::ConnectionRefused => continue,
                 Err(e) => return Err(e),
             };
-            let packet = &buffer[..n];
+            let packet = &self.buffer[..n];
             if packet.starts_with(&crate::serverlist::CONNECTIONLESS) {
-                match connect.receive(packet) {
+                match self.connect.receive(packet) {
                     Some(Handshake::Send(p)) => {
-                        socket.send_to(&p, server)?;
+                        self.socket.send_to(&p, self.server)?;
                     }
                     Some(Handshake::Accepted) => {
-                        channel = Some(Channel::new(now));
+                        self.channel = Some(Channel::new(now));
                         out.handshake = Some(Handshake::Accepted);
                     }
                     Some(h) => {
                         out.handshake = Some(h);
-                        return Ok(out);
+                        self.closed = true;
+                        return Ok(());
                     }
                     None => {}
                 }
-            } else if let Some(c) = &mut channel {
+            } else if let Some(c) = &mut self.channel {
                 out.session.move_sequence = c.unreliable_sequence();
                 let r = c.receive(now, packet);
                 for p in r.send {
-                    socket.send_to(&p, server)?;
+                    self.socket.send_to(&p, self.server)?;
                 }
                 if let Some(message) = r.message {
                     out.messages += 1;
@@ -1173,37 +1223,49 @@ pub fn join(server: std::net::SocketAddr, player: PlayerInfo, seconds: f64) -> s
                         out.unported.push(cmd);
                     }
                     if decoded.contains(&Message::Disconnect) {
-                        return Ok(out);
+                        self.closed = true;
+                        return Ok(());
                     }
                 }
             }
         }
-        match &mut channel {
-            None => match connect.frame(now) {
+        match &mut self.channel {
+            None => match self.connect.frame(now) {
                 Some(Handshake::Send(p)) => {
-                    socket.send_to(&p, server)?;
+                    self.socket.send_to(&p, self.server)?;
                 }
                 Some(h) => {
                     out.handshake = Some(h);
-                    return Ok(out);
+                    self.closed = true;
                 }
                 None => {}
             },
-            // `CL_SendMove`: at most `cl_netfps` packets a second, the
-            // reliable commands riding along.
-            Some(c) if now >= last_packet + 1.0 / NET_FPS => {
-                last_packet = (now * NET_FPS).floor() / NET_FPS;
+            Some(c) if now >= self.last_packet + 1.0 / NET_FPS => {
+                self.last_packet = (now * NET_FPS).floor() / NET_FPS;
                 c.reliable.append(&mut out.session.reliable.0);
                 out.session.move_sequence = c.unreliable_sequence();
-                let unreliable = out.session.idle_move([0.0; 3]);
+                let unreliable = out.session.idle_move(self.angles);
                 for p in c.send(now, &unreliable, false).unwrap_or_default() {
-                    socket.send_to(&p, server)?;
+                    self.socket.send_to(&p, self.server)?;
                 }
             }
             Some(_) => {}
         }
-        std::thread::sleep(Duration::from_millis(5));
+        Ok(())
     }
+}
+
+/// Join `server` over UDP for `seconds`: the handshake, then the
+/// sign-on, sending an input packet with no input `cl_netfps` (72) times
+/// a second as `CL_SendMove` does. Stops early on a refusal, a failed
+/// handshake or `svc_disconnect`.
+pub fn join(server: std::net::SocketAddr, player: PlayerInfo, seconds: f64) -> std::io::Result<Joined> {
+    let mut c = Connection::open(server, player)?;
+    while !c.closed && c.elapsed() < seconds {
+        c.poll()?;
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    Ok(c.joined)
 }
 
 #[cfg(test)]

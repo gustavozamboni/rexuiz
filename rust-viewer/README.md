@@ -563,6 +563,21 @@ packet then acknowledges the frames received since the last two packets
 changed. Against a Rexuiz server the join reaches sign-on stage 4 of 4
 and every message reads to its end; nothing received is drawn yet. The
 entity frames of DP1 to DP4 are not ported.
+
+`--play HOST:PORT` joins the server, waits for the end of the sign-on
+(20 s at most), then opens the server's map with the server running the
+game: the map's own items and standing players are left out, each model
+of the server's list gets copies (twice the entities using it at the
+join, 4 to 64), and every frame the server's entities are drawn on them,
+placed as `CL_UpdateNetworkEntity` places them (scale, angles with the
+pitch of alias models reversed, alpha; `EF_NODRAW` hidden). The view
+stands at your entity's eyes (its origin plus `STAT_VIEWHEIGHT`, 22 by
+default), turns with the mouse and takes the angles the server sets;
+the angles go back in each input packet. Doors and platforms (`*N`) move
+where the server puts them. Not yet: movement and buttons, interpolation
+between frames, skins and player colours, blended animation, sprites,
+the client QuakeC's drawing (projectiles, HUD, scores), sounds and
+static entities.
 Encryption (`d0_blind_id`), downloads, the old NetQuake connect request
 and the QuakeWorld protocol are not ported.
 

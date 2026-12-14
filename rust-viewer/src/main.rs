@@ -60,6 +60,7 @@ mod health;
 mod hud;
 mod movers;
 mod netchan;
+mod netview;
 mod overlay;
 mod particles;
 mod pickups;
@@ -99,6 +100,11 @@ use render::{Instance, PlacedModel, Quality, Renderer, Settings};
 
 /// Eye height above a spawn point, in Quake units.
 const EYE_HEIGHT: f32 = 40.0;
+/// `DEFAULT_VIEWHEIGHT`: the eye height over a server entity's origin
+/// when `svc_clientdata` does not send `SU_VIEWHEIGHT`.
+const DEFAULT_VIEWHEIGHT: i32 = 22;
+/// `--play`: seconds to wait for the join's last sign-on stage.
+const JOIN_TIMEOUT: f64 = 20.0;
 /// Flying speed, in units per second.
 const SPEED: f32 = 320.0;
 /// Longest physics step, in seconds. Longer frames are split so a slow
@@ -451,6 +457,16 @@ struct App {
     voices: player_sounds::Voices,
     move_sounds: player_sounds::MoveSounds,
     move_sound_settings: player_sounds::Settings,
+    /// The game joined with `--play`: the connection and the copies of
+    /// the server's models.
+    net: Option<NetPlay>,
+}
+
+/// A game on a server: the view follows your entity there and the
+/// server's entities are drawn in place of the map's own.
+struct NetPlay {
+    connection: client::Connection,
+    models: netview::NetModels,
 }
 
 /// Hide every first-person weapon copy but the posed ones, which take
@@ -979,12 +995,48 @@ impl App {
         }
     }
 
+    /// A frame of a game on a server: read what came, send the view
+    /// angles, put the view at your entity's eyes (`V_CalcRefdef`, without
+    /// interpolation or bobbing) and the brush models where the server has
+    /// them.
+    fn update_net(&mut self) {
+        let Some(net) = &mut self.net else { return };
+        if let Err(e) = net.connection.poll() {
+            eprintln!("connection: {e}");
+        }
+        let s = &mut net.connection.joined.session;
+        // The server's view angles: pitch down positive, ours up.
+        if let Some(a) = s.set_angles.take() {
+            self.camera.pitch = (-a[0]).to_radians();
+            self.camera.yaw = a[1].to_radians();
+        }
+        net.connection.angles = [-self.camera.pitch.to_degrees(), self.camera.yaw.to_degrees(), 0.0];
+        if let Some(e) = s.state.entities.get(&s.view_entity) {
+            let height = s.client_data.and_then(|d| d.view_height).unwrap_or(DEFAULT_VIEWHEIGHT);
+            self.camera.position = Vec3::from(e.origin) + Vec3::Z * height as f32;
+        }
+        // Doors, platforms and other brush models (`*N`), on the server's
+        // clock alone.
+        let names = s.info.as_ref().map(|i| i.models.as_slice()).unwrap_or_default();
+        for e in s.state.entities.values().filter(|e| e.active && e.model != 0) {
+            let Some(n) = names.get(e.model as usize - 1).and_then(|m| netview::brush_model(m)) else { continue };
+            if let Some(m) = self.movers.movers.iter_mut().find(|m| m.model == n) {
+                m.set_transform(e.origin.into(), e.angles.into());
+            }
+        }
+    }
+
     fn update(&mut self, dt: f32) {
         // `zapper_lightning_arc_draw`: alpha down by 3 a second.
         self.arcs.retain_mut(|a| {
             a.2 -= dt * 3.0;
             a.2 >= 0.0
         });
+        // On a server, the server runs the game.
+        if self.net.is_some() {
+            self.update_net();
+            return;
+        }
         // The standing players regenerate, die and come back.
         self.update_figures(dt);
         self.update_debris(dt);
@@ -1665,6 +1717,19 @@ impl ApplicationHandler for App {
                         }
                     }
                     let clock = self.started.elapsed().as_secs_f32();
+                    // The server's entities on their model copies.
+                    let net_placed = match &mut self.net {
+                        Some(net) => {
+                            let s = &net.connection.joined.session;
+                            net.models.place(&s.state.entities, s.view_entity, &self.map, clock, |i, parts| renderer.update_instance(i, parts))
+                        }
+                        None => Vec::new(),
+                    };
+                    for (i, placed) in &net_placed {
+                        if let (Some((origin, mins, maxs)), Some(b)) = (placed, self.instance_bounds.get_mut(*i)) {
+                            *b = InstanceBounds { cluster: self.map.bsp.cluster_at((*origin).into()), mins: *mins, maxs: *maxs };
+                        }
+                    }
                     let own_shown = self.third_person && self.player.is_some();
                     if let Some(own) = self.own_figure.and_then(|i| self.figures.get(i)) {
                         let bounds = figure_bounds(&self.map, own.origin);
@@ -1702,6 +1767,9 @@ impl ApplicationHandler for App {
                         for i in self.items.hidden().chain(self.figures.iter().filter(|f| f.hidden).flat_map(Figure::instances)) {
                             instances[i] = false;
                         }
+                        for (i, _) in net_placed.iter().filter(|(_, p)| p.is_none()) {
+                            instances[*i] = false;
+                        }
                         place_shots(&self.shots, &self.arsenal, &self.portals, shots::View::looking(self.camera.forward()), renderer, &mut instances);
                         place_portals(&self.portal_copies, &self.portals, renderer, &mut instances);
                         place_debris(&self.debris_copies, &self.debris, &self.map, renderer, &mut instances);
@@ -1722,6 +1790,9 @@ impl ApplicationHandler for App {
                         }
                         for i in self.items.hidden().chain(self.figures.iter().filter(|f| f.hidden).flat_map(Figure::instances)) {
                             instances[i] = false;
+                        }
+                        for (i, _) in net_placed.iter().filter(|(_, p)| p.is_none()) {
+                            instances[*i] = false;
                         }
                         place_shots(&self.shots, &self.arsenal, &self.portals, shots::View::looking(self.camera.forward()), renderer, &mut instances);
                         place_portals(&self.portal_copies, &self.portals, renderer, &mut instances);
@@ -1893,6 +1964,7 @@ fn main() -> Result<()> {
     let mut player_model_path = PLAYER_MODEL.to_string();
     let mut weapon_name = PLAYER_WEAPON.to_string();
     let mut list_servers = false;
+    let mut play: Option<std::net::SocketAddr> = None;
     let mut list_servers_masters = true;
     let mut extra_servers = Vec::new();
     let mut args = std::env::args().skip(1);
@@ -1904,6 +1976,10 @@ fn main() -> Result<()> {
                 extra_servers.push(std::net::ToSocketAddrs::to_socket_addrs(&a)?.next().context("--query: no address")?);
             }
             "--no-masters" => list_servers_masters = false,
+            "--play" => {
+                let a = args.next().context("--play needs HOST:PORT")?;
+                play = Some(std::net::ToSocketAddrs::to_socket_addrs(&a)?.next().context("--play: no address")?);
+            }
             "--connect" => {
                 let a = args.next().context("--connect needs HOST:PORT")?;
                 let server = std::net::ToSocketAddrs::to_socket_addrs(&a)?.next().context("--connect: no address")?;
@@ -1994,6 +2070,29 @@ fn main() -> Result<()> {
     for dir in &dirs {
         vfs.mount_game_dir(dir)?;
     }
+    // `--play`: join the server and take its map; the server's entities
+    // stand in for the map's items and players.
+    let mut connection = None;
+    if let Some(server) = play {
+        let mut c = client::Connection::open(server, client::PlayerInfo::default())?;
+        println!("joining {server}");
+        while !c.closed && c.joined.session.signon < client::SIGNONS && c.elapsed() < JOIN_TIMEOUT {
+            c.poll()?;
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let s = &c.joined.session;
+        anyhow::ensure!(
+            s.signon == client::SIGNONS,
+            "{server}: the join did not finish (handshake {:?}, sign-on stage {} of {})",
+            c.joined.handshake,
+            s.signon,
+            client::SIGNONS
+        );
+        let world = s.info.as_ref().and_then(|i| i.models.first()).context("the server sent no map")?;
+        map_name = Some(world.trim_start_matches("maps/").trim_end_matches(".bsp").to_string());
+        show_players = false;
+        connection = Some(c);
+    }
     // A map downloaded from a server lives only in the download cache: mount
     // its pack before the shader scripts are read, since it may carry some.
     if let Some(name) = &map_name {
@@ -2043,6 +2142,9 @@ fn main() -> Result<()> {
     // (entity, origin, model, copy of that model) for the pickups.
     let mut placed_entities: Vec<(usize, [f32; 3], usize, usize)> = Vec::new();
     for entity in map.entity_models() {
+        if connection.is_some() {
+            break;
+        }
         let path = entity.path;
         let index = match by_path.get(&path) {
             Some(&i) => i,
@@ -2427,6 +2529,13 @@ fn main() -> Result<()> {
     }
     // Bounds of each copy, in the order the renderer numbers them. A
     // spinning copy covers every angle around its origin.
+    let net = connection.map(|connection| {
+        let s = &connection.joined.session;
+        let names = s.info.as_ref().map(|i| i.models.as_slice()).unwrap_or_default();
+        let models = netview::NetModels::load(&vfs, &shaders, names, &s.state.entities, &mut models);
+        println!("{}: {} of the server's {} models loaded", map_name, models.loaded(), names.len());
+        NetPlay { connection, models }
+    });
     let instance_bounds: Vec<InstanceBounds> = models
         .iter()
         .flat_map(|m| &m.instances)
@@ -2564,6 +2673,7 @@ fn main() -> Result<()> {
         voices: player_sounds::Voices::load(&vfs, &player_model_path, 0),
         move_sounds: player_sounds::MoveSounds::default(),
         move_sound_settings,
+        net,
         // A file first, else the engine's own picture (`Draw_CachePic`).
         hud_pictures: hud::pictures()
             .into_iter()

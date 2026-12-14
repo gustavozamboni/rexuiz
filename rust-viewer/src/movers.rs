@@ -200,6 +200,13 @@ fn entity_angles(e: &Entity) -> Vec3 {
 
 impl Mover {
     /// World-space transform: `origin + rotation * local`.
+    /// Put it where a server has it: `origin` and `angles` (pitch, yaw,
+    /// roll, degrees) as the entity's, in the convention of the fields.
+    pub fn set_transform(&mut self, origin: Vec3, angles: Vec3) {
+        self.origin = origin;
+        self.angles = angles;
+    }
+
     pub fn transform(&self) -> (Vec3, Mat3) {
         (self.origin, rotation(self.angles))
     }
