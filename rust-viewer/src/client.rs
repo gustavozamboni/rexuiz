@@ -952,6 +952,10 @@ pub struct Session {
     /// View angles the server set (`svc_setangle`, at a spawn or a
     /// teleport), degrees, until the caller takes them.
     pub set_angles: Option<[f32; 3]>,
+    /// What a game needs to act on, in order, until it takes them: sounds,
+    /// temporary entities, center prints and the like (see
+    /// [`Session::receive`]).
+    pub events: Vec<Message>,
     /// What the server's physics entity told, for prediction.
     pub physics: crate::predict::NetPhysics,
     /// How many client QuakeC entity updates came, by type name.
@@ -1097,6 +1101,12 @@ impl Session {
                     self.signon = *i;
                     self.signon_reply();
                 }
+                Message::Sound(_)
+                | Message::StopSound(_)
+                | Message::StaticSound(..)
+                | Message::TempEntity(_)
+                | Message::CsqcTemp(_)
+                | Message::CenterPrint(_) => self.events.push(m.clone()),
                 Message::Time(t) => self.server_time = *t,
                 Message::SetView(e) => self.view_entity = *e,
                 Message::SetAngle(a) => self.set_angles = Some(*a),
@@ -1705,6 +1715,10 @@ mod tests {
         assert!((b.angles[1] - 45.0).abs() < 0.01);
         let Message::ClientData(d) = &m[2] else { panic!() };
         assert_eq!((d.view_height, d.velocity, d.on_ground, d.items), (Some(35), [100.0, 0.0, 0.0], true, None));
+        // A session keeps the sound for the game, and not the rest.
+        let mut session = Session::default();
+        session.receive(&w.0);
+        assert_eq!(session.events, [m[0].clone()]);
         // Cut short: a bad read.
         assert_eq!(parse(&w.0[..w.0.len() - 2], Some(Protocol::Dp7), &mut Default::default()).1, Some(Stop::BadRead));
         // DP7 precache: models under 32768, sounds above.

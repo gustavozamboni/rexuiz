@@ -52,6 +52,8 @@ pub const SPEAKERS: u32 = 3 << 16;
 pub const PROJECTILES: u32 = 4 << 16;
 /// The other players (`FIGURES + index`), for their impact sounds.
 pub const FIGURES: u32 = 5 << 16;
+/// A server's entities (`NET + number`, numbers below 32768).
+pub const NET: u32 = 6 << 16;
 
 /// `CHAN_*` of `client-server/sound.qh` used so far: 0 (auto) never
 /// replaces a sound; 1 to 127 replace the entity's sound on the same
@@ -418,6 +420,25 @@ impl Sounds {
         let Some(sound) = self.cache.get(&self.vfs, name) else { return };
         if let Ok(mut m) = mixer.lock() {
             m.start_static(sound, origin, volume, attenuation);
+        }
+    }
+
+    /// [`Self::play_static`] with the volume and attenuation as given,
+    /// already rounded as a server sends them.
+    pub fn play_static_exact(&mut self, name: &str, origin: Vec3, volume: f32, attenuation: f32) {
+        let Some(mixer) = &self.mixer else { return };
+        let Some(sound) = self.cache.get(&self.vfs, name) else { return };
+        if let Ok(mut m) = mixer.lock() {
+            m.start_static(sound, origin, volume, attenuation);
+        }
+    }
+
+    /// [`Mixer::stop`].
+    pub fn stop(&mut self, entity: u32, channel: i32) {
+        if let Some(mixer) = &self.mixer
+            && let Ok(mut m) = mixer.lock()
+        {
+            m.stop(entity, channel);
         }
     }
 

@@ -599,9 +599,14 @@ once. Observers move as the server moves them, through walls (noclip).
 Not ported in the prediction: moving grounds, ladders, skimming, the
 CPMA double jump, vehicles, stair smoothing, `g_physics_fixed` and the
 settings the viewer's physics lacks (air control and the like).
+The server's sounds play through the viewer's mixer: each follows its
+entity, yours play unspatialised, the static ones (`svc_spawnstaticsound`)
+loop from the join, and the map's own ambient sounds are left to the
+server; not yet their playback speed. `--connect` lists the sounds it
+heard.
 Not yet: skins and player colours, blended animation, sprites,
-the client QuakeC's drawing (projectiles, HUD, scores), sounds and
-static entities.
+the client QuakeC's drawing (projectiles, HUD, scores) and static
+entities.
 
 Encryption (`d0_blind_id`), downloads, the old NetQuake connect request
 and the QuakeWorld protocol are not ported.

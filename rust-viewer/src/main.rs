@@ -105,6 +105,8 @@ const EYE_HEIGHT: f32 = 40.0;
 /// `DEFAULT_VIEWHEIGHT`: the eye height over a server entity's origin
 /// when `svc_clientdata` does not send `SU_VIEWHEIGHT`.
 const DEFAULT_VIEWHEIGHT: i32 = 22;
+/// The server's entities in the mixer: this plus their number.
+const NET_SOUNDS: u32 = audio::NET;
 /// `--play`: seconds to wait for the join's last sign-on stage.
 const JOIN_TIMEOUT: f64 = 20.0;
 /// Flying speed, in units per second.
@@ -1096,6 +1098,61 @@ impl App {
             let height = s.client_data.and_then(|d| d.view_height).unwrap_or(DEFAULT_VIEWHEIGHT);
             self.camera.position = Vec3::from(origin) + Vec3::Z * height as f32;
         }
+        self.net_sounds();
+    }
+
+    /// The server's sounds (`CL_ParseStartSoundPacket`, `svc_stopsound`,
+    /// `CL_ParseStaticSound`): an entity's sounds follow it, your own
+    /// play unspatialised (as the view entity's), and all are heard from
+    /// the view, halved out of its PVS. Not yet: the playback speed.
+    fn net_sounds(&mut self) {
+        let Some(net) = &mut self.net else { return };
+        let s = &mut net.connection.joined.session;
+        let events = std::mem::take(&mut s.events);
+        let names = s.info.as_ref().map(|i| i.sounds.as_slice()).unwrap_or_default();
+        let name = |index: u32| index.checked_sub(1).and_then(|i| names.get(i as usize));
+        let view = s.view_entity;
+        let entity = |n: u32| if n == view { audio::VIEW_ENTITY } else { NET_SOUNDS + n };
+        for event in events {
+            match event {
+                client::Message::Sound(snd) => {
+                    if let Some(n) = name(snd.sound) {
+                        let at = s.state.placed(snd.entity).map_or(Vec3::from(snd.origin), |(o, _)| Vec3::from(o));
+                        let at = if snd.entity == 0 { Vec3::from(snd.origin) } else { at };
+                        let e = if snd.entity == 0 { audio::WORLD } else { entity(snd.entity) };
+                        self.sounds.play(e, snd.channel, n, at, snd.volume as f32 / 255.0, snd.attenuation);
+                    }
+                }
+                client::Message::StopSound(v) => self.sounds.stop(entity(v >> 3), (v & 7) as i32),
+                client::Message::StaticSound(origin, sound, volume, attenuation) => {
+                    if let Some(n) = name(sound) {
+                        // The byte the server sent, then `distfade` from it
+                        // as `S_StaticSound` takes it.
+                        self.sounds.play_static_exact(n, origin.into(), volume as f32 / 255.0, attenuation as f32 / 64.0);
+                    }
+                }
+                _ => {}
+            }
+        }
+        // The sounds follow their entities.
+        let origins: std::collections::HashMap<u32, Vec3> = s
+            .state
+            .entities
+            .iter()
+            .filter(|(n, e)| e.active && **n != view)
+            .filter_map(|(n, _)| Some((NET_SOUNDS + n, Vec3::from(s.state.placed(*n)?.0))))
+            .collect();
+        self.sounds.move_entities(&origins);
+        let forward = self.camera.forward();
+        let right = forward.cross(Vec3::Z).try_normalize().unwrap_or(Vec3::NEG_Y);
+        let listener = audio::Listener { origin: self.camera.position, right };
+        let bsp = &self.map.bsp;
+        let here = bsp.cluster_at(listener.origin.into());
+        let audible = |p: Vec3| {
+            let there = bsp.cluster_at(p.into());
+            here < 0 || there < 0 || bsp.visibility.bits.is_empty() || bsp.visibility.can_see(here, there)
+        };
+        self.sounds.update(listener, &audible);
     }
 
     fn update(&mut self, dt: f32) {
@@ -2138,6 +2195,18 @@ fn main() -> Result<()> {
                     let server_eye = start.origin + Vec3::Z * stand;
                     println!("predicted eye {eye:?}, {:.1} units ahead of the server's (flags {})", (eye - server_eye).length(), start.flags);
                 }
+                let names = s.info.as_ref().map(|i| i.sounds.as_slice()).unwrap_or_default();
+                let mut heard: Vec<String> = s
+                    .events
+                    .iter()
+                    .filter_map(|e| match e {
+                        client::Message::Sound(snd) => names.get(snd.sound as usize - 1).map(|n| format!("{n} (entity {})", snd.entity)),
+                        client::Message::StaticSound(_, n, ..) => names.get(*n as usize - 1).map(|n| format!("{n} (static)")),
+                        _ => None,
+                    })
+                    .collect();
+                heard.dedup();
+                println!("sounds: {}", heard.join(", "));
                 let c = s.state.clock;
                 println!("client clock {:.3} s, last server times {:.3} and {:.3}, {} entities smoothed", c.time, c.mtime[1], c.mtime[0], s.state.lerps.len());
                 for text in s.console.iter().filter(|t| !t.starts_with("sendcvar") && !t.starts_with("curl")) {
@@ -2838,11 +2907,12 @@ fn main() -> Result<()> {
         sounds: audio::Sounds::open(vfs, &[weapons::SOUNDS, pickups::SOUNDS, announcer::SOUNDS, debris::SOUNDS].concat()),
     };
     // The movers' sounds that play from the start.
-    // The speakers nobody targets loop from the start (`ambientsound`).
-    for sp in app.speakers.iter().filter(|sp| sp.targetname.is_none()) {
+    // The speakers nobody targets loop from the start (`ambientsound`);
+    // on a server, the server sends them.
+    for sp in app.speakers.iter().filter(|sp| sp.targetname.is_none() && app.net.is_none()) {
         app.sounds.play_static(&sp.noise, sp.origin, sp.volume, sp.attenuation);
     }
-    for ambient in app.movers.ambients() {
+    for ambient in app.movers.ambients().into_iter().filter(|_| app.net.is_none()) {
         match ambient {
             movers::Ambient::Static { name, at } => app.sounds.play_static(&name, at, audio::VOL_BASE, audio::ATTN_IDLE),
             movers::Ambient::Mover { mover, name } => {
