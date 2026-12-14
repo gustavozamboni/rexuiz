@@ -820,7 +820,7 @@ mod tests {
         state.entities.insert(2, NetEntity { tag_entity: 1, ..at([10.0, 0.0, 0.0], 0.0) });
         // A grandchild on the child's bone 1 (tag 2), which is 5 up.
         state.entities.insert(3, NetEntity { tag_entity: 2, tag_index: 2, ..at([0.0; 3], 0.0) });
-        let mut bone = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 5.0];
+        let bone = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 5.0];
         let mut poses = HashMap::new();
         poses.insert(2, Posed { parts: Vec::new(), bones: vec![[0.0; 12], bone] });
         let (m, _) = models.world(2, &state, 0, &poses, RECURSION_LIMIT).unwrap();
@@ -828,7 +828,6 @@ mod tests {
         let (m, _) = models.world(3, &state, 0, &poses, RECURSION_LIMIT).unwrap();
         assert!((Vec3::from(m.translation) - Vec3::new(100.0, 10.0, 5.0)).length() < 1e-4, "{m:?}");
         // A bone past the last: the parent's own place.
-        bone[11] = 0.0;
         state.entities.get_mut(&3).unwrap().tag_index = 9;
         let (m, _) = models.world(3, &state, 0, &poses, RECURSION_LIMIT).unwrap();
         assert!((Vec3::from(m.translation) - Vec3::new(100.0, 10.0, 0.0)).length() < 1e-4);

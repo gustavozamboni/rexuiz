@@ -403,6 +403,11 @@ pub struct Score {
     pub frags: i32,
     /// Shirt × 16 + pants, the colormap's numbers (`_cl_color`).
     pub colors: u8,
+    /// `qw_ping` in milliseconds, `qw_packetloss` and `qw_movementloss`
+    /// in percent, from the last `pingplreport` (0 until one comes).
+    pub ping: i32,
+    pub packet_loss: i32,
+    pub movement_loss: i32,
 }
 
 /// A `svc_temp_entity` (`CL_ParseTempEntity` for protocols other than
@@ -1023,6 +1028,9 @@ pub struct Session {
     /// `cl.viewentity`: the entity the view follows (`svc_setview`; the
     /// player's own entity, slot + 1).
     pub view_entity: u32,
+    /// `cl.realplayerentity`: your own entity (slot + 1), the first
+    /// `svc_setview` of the game; 0 before it.
+    pub own_entity: u32,
     /// The last `svc_clientdata`.
     pub client_data: Option<ClientData>,
     /// View angles the server set (`svc_setangle`, at a spawn or a
@@ -1099,6 +1107,19 @@ impl Session {
                 }
                 "set" | "seta" if words.len() >= 3 => {
                     self.cvars.insert(words[1].clone(), words[2].clone());
+                }
+                // `Host_PingPLReport_f`, the answer to `pings`: a ping and
+                // `loss,movementloss` for each slot. The engine reads as
+                // many pairs as the command has words, the name counted.
+                "pingplreport" => {
+                    let arg = |i: usize| words.get(i).map_or("", String::as_str);
+                    for i in 0..words.len().min(self.scores.len()) {
+                        let (loss, movement) = arg(2 + i * 2).split_once(',').unwrap_or((arg(2 + i * 2), ""));
+                        let slot = &mut self.scores[i];
+                        slot.ping = atoi(arg(1 + i * 2));
+                        slot.packet_loss = atoi(loss);
+                        slot.movement_loss = if arg(2 + i * 2).contains(',') { atoi(movement) } else { 0 };
+                    }
                 }
                 "rate" if words.len() == 2 => {
                     let rate = atoi(&words[1]).max(1000);
@@ -1190,6 +1211,7 @@ impl Session {
                     self.physics = crate::predict::NetPhysics::default();
                     self.scores = vec![Score::default(); info.max_clients.max(0) as usize];
                     self.statics.clear();
+                    self.own_entity = 0;
                     self.signon = 0;
                 }
                 Message::SignonNum(i) => {
@@ -1223,7 +1245,12 @@ impl Session {
                         p.colors = *colors;
                     }
                 }
-                Message::SetView(e) => self.view_entity = *e,
+                Message::SetView(e) => {
+                    self.view_entity = *e;
+                    if self.own_entity == 0 {
+                        self.own_entity = *e;
+                    }
+                }
                 Message::SetAngle(a) => self.set_angles = Some(*a),
                 Message::ClientData(d) => self.client_data = Some(*d),
                 Message::Entities(frame) => {
@@ -1665,6 +1692,19 @@ mod tests {
         assert_eq!(sent, ["sentcvar cl_netfps \"72\"", "sentcvar _cl_id", "sentcvar _cl_id \"2612141200001A2B\"", "rate \"1000\""]);
         assert_eq!(s.cvar("_cl_rate"), Some("1000"));
         assert_eq!(s.ignored, ["curl --clear_autodownload"]);
+    }
+
+    #[test]
+    fn ping_reports_fill_the_slots() {
+        let mut s = Session::new(PlayerInfo::default());
+        s.scores = vec![Score::default(); 3];
+        s.stuff("pingplreport 12 0,0 340 5,2 0 7\n");
+        let got: Vec<(i32, i32, i32)> = s.scores.iter().map(|p| (p.ping, p.packet_loss, p.movement_loss)).collect();
+        assert_eq!(got, [(12, 0, 0), (340, 5, 2), (0, 7, 0)]);
+        // Fewer pairs than slots: the rest read as 0.
+        s.stuff("pingplreport 50 1,1\n");
+        assert_eq!((s.scores[0].ping, s.scores[1].ping, s.scores[2].packet_loss), (50, 0, 0));
+        assert!(s.ignored.is_empty());
     }
 
     #[test]

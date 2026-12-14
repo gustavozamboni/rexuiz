@@ -127,6 +127,21 @@ pub struct Player {
     pub bot: bool,
     pub score: Score,
     pub accuracy: Accuracy,
+    /// Ping in milliseconds, 0 unknown (`N/A`); `None` for a player
+    /// without scores yet (`gotscores`), shown as `>>>`.
+    pub ping: Option<i32>,
+    /// Packet loss in percent, 0 shown as nothing.
+    pub packet_loss: i32,
+    /// Listed under the table as a spectator (`TEAM_COLOR_SPECTATOR`):
+    /// only the name, ping and client version show.
+    pub spectator: bool,
+}
+
+impl Player {
+    /// A player of a local game: no ping, no loss, playing.
+    pub fn local(name: String, colors: u8, bot: bool) -> Self {
+        Self { name, colors, bot, score: Score::default(), accuracy: Accuracy::default(), ping: Some(0), packet_loss: 0, spectator: false }
+    }
 }
 
 /// Everyone's scores, you first (entity #1) in a local game.
@@ -352,10 +367,27 @@ fn cell(field: Field, player: &Player, number: usize, time: f32) -> Cell {
     let plain = |text: String, color: Vec3| Cell { text, color, icons: Vec::new(), weapon: None };
     let s = &player.score;
     match field {
-        // A local game's players and bots have a ping and a packet loss
-        // of 0: "N/A" and nothing.
-        Field::Ping => plain("N/A".into(), Vec3::ONE),
-        Field::PacketLoss => plain(String::new(), Vec3::ONE),
+        // No scores yet: `\x8D\x8D\x8D`, arrows in the game's font, drawn
+        // here as ">>>". An unknown ping (a local game's, a bot's) is
+        // "N/A"; a ping goes from white at 80 ms to red at 300.
+        Field::Ping => match player.ping {
+            None => plain(">>>".into(), Vec3::ONE),
+            Some(0) => plain("N/A".into(), Vec3::ONE),
+            Some(ping) => {
+                let t = (ping as f32 - 80.0).clamp(0.0, 220.0) / 220.0;
+                plain(ping.to_string(), Vec3::ONE - Vec3::new(0.0, 1.0, 1.0) * t)
+            }
+        },
+        // No scores yet: "N/A"; no loss: nothing; else from pink to red
+        // at 20%.
+        Field::PacketLoss => match (player.ping, player.packet_loss) {
+            (None, _) => plain("N/A".into(), Vec3::ONE),
+            (_, 0) => plain(String::new(), Vec3::ONE),
+            (_, loss) => {
+                let t = (loss as f32).clamp(0.0, 20.0) / 20.0;
+                plain(loss.to_string(), Vec3::new(1.0, 0.5, 0.5) - Vec3::new(0.0, 0.5, 0.5) * t)
+            }
+        },
         Field::Version if player.bot => plain("B".into(), Vec3::new(0.5, 0.5, 1.0)),
         Field::Version => plain("R+".into(), Vec3::new(0.25, 1.0, 0.25)),
         Field::Name => Cell {
@@ -514,18 +546,33 @@ impl Scoreboard {
         }
         pos.y += fs.y;
         let tile = (v.picture_size)(TABLE_BACKGROUND).unwrap_or(Vec2::ZERO);
-        self.table(&mut pen, pos, scores, v, width, (xmin, xmax), tile);
+        let mut pos = self.table(&mut pen, pos, scores, v, width, (xmin, xmax), tile);
+        // The spectators under the table, their title above them.
+        let title = pos + Vec2::new(0.0, 0.75 * fs.y);
+        pos.y += 2.0 * fs.y;
+        let mut specs = 0;
+        for &p in self.order.clone().iter().filter(|&&p| scores.players[p].spectator) {
+            let number = scores.numbers.get(p).copied().unwrap_or(p + 1);
+            self.row(&mut pen, pos, &scores.players[p], number, p == scores.own, specs, v, width, xmax);
+            pos.y += 1.25 * fs.y;
+            specs += 1;
+        }
+        if specs > 0 {
+            pen.text(title, "Spectators", Vec3::ONE, 1.0, false);
+        }
         pen.pics
     }
 
-    /// `sbar_scoreboard_table_draw` for the players, in the dark green
-    /// of `sbar_color_bg`.
+    /// `sbar_scoreboard_table_draw` for the players but the spectators,
+    /// in the dark green of `sbar_color_bg`. Returns where the table ends,
+    /// an empty row below it.
     #[allow(clippy::too_many_arguments)]
-    fn table(&mut self, pen: &mut Pen, mut pos: Vec2, scores: &Scores, v: &View, width: f32, (xmin, xmax): (f32, f32), tile: Vec2) {
+    fn table(&mut self, pen: &mut Pen, mut pos: Vec2, scores: &Scores, v: &View, width: f32, (xmin, xmax): (f32, f32), tile: Vec2) -> Vec2 {
         let fs = FONT_SIZE;
         let rgb = COLOR_BG;
         let row = 1.25 * fs.y;
-        let body = row * scores.players.len().max(1) as f32;
+        let playing = scores.players.iter().filter(|p| !p.spectator).count();
+        let body = row * playing.max(1) as f32;
         pos -= Vec2::ONE;
         let mut dim = Vec2::new(width + 2.0, row);
         pen.pic(TABLE_HEADER, pos, dim, Vec3::splat(0.5), ALPHA_BG, Region::Whole);
@@ -561,11 +608,16 @@ impl Scoreboard {
             pos.x -= fs.x;
         }
         pos = Vec2::new(xmin, pos.y + row + BORDER);
-        for (n, &p) in self.order.clone().iter().enumerate() {
+        for (n, &p) in self.order.clone().iter().filter(|&&p| !scores.players[p].spectator).enumerate() {
             let number = scores.numbers.get(p).copied().unwrap_or(p + 1);
             self.row(pen, pos, &scores.players[p], number, p == scores.own, n, v, width, xmax);
             pos.y += row;
         }
+        if playing == 0 {
+            pos.y += row;
+        }
+        pos.y += row;
+        pos
     }
 
     /// `sbar_scoreboard_columns_width_fix`: the text to draw, its width,
@@ -635,6 +687,12 @@ impl Scoreboard {
             // Left columns: `pos` is past the column; right ones: at its
             // right edge.
             let lead = if right { 0.0 } else { fs.x };
+            // A spectator shows only its name, ping and client version
+            // (on the right of the separator, name and ping).
+            let shown = matches!(field, Field::Name | Field::Ping) || (!right && field == Field::Version);
+            if player.spectator && !shown {
+                return size;
+            }
             match field {
                 Field::Name => {
                     let x = if right { fs.x * len } else { fs.x * (size - icon - margin) + fs.x };
@@ -696,7 +754,7 @@ mod tests {
         Scores {
             own: 0,
             numbers: Vec::new(),
-            players: (0..n).map(|i| Player { name: ["Ann", "Bob", "Cid"][i].into(), colors: 102, bot: i > 0, score: Score::default(), accuracy: Accuracy::default() }).collect(),
+            players: (0..n).map(|i| Player::local(["Ann", "Bob", "Cid"][i].into(), 102, i > 0)).collect(),
         }
     }
 
@@ -770,6 +828,43 @@ mod tests {
         let header = pics.iter().find(|p| p.name == TABLE_HEADER).unwrap();
         assert!(header.size.x >= 402.0);
         assert!(pics.iter().any(|p| p.name == TABLE_BACKGROUND && matches!(p.region, Region::Corner(_))));
+    }
+
+    #[test]
+    fn spectators_go_under_the_table_and_pings_are_coloured() {
+        let mut s = players(3);
+        s.players[1].spectator = true;
+        s.players[1].ping = None;
+        s.players[2].ping = Some(300);
+        s.players[2].packet_loss = 20;
+        let font = Font::default();
+        let size = |_: &str| None;
+        let view = View { font: &font, picture_size: &size, map: "dance", description: "", width: 800.0, time: 0.0 };
+        // The second frame, its width settled.
+        let mut board = Scoreboard::default();
+        board.draw(&s, &view);
+        let pics = board.draw(&s, &view);
+        let glyphs = |text: &str| -> Vec<&Pic> {
+            let bytes = text.as_bytes();
+            pics.windows(bytes.len())
+                .find(|w| w.iter().zip(bytes).all(|(p, b)| matches!(p.region, Region::Glyph { ch, .. } if ch == *b)))
+                .map(|w| w.iter().collect())
+                .unwrap_or_default()
+        };
+        // The title sits under the table, the spectator's row below it,
+        // its scores left out but its ">>>" ping shown.
+        let title = glyphs("Spectators");
+        let bob = glyphs("Bob");
+        let cid = glyphs("Cid");
+        let text: String = pics.iter().filter_map(|p| match p.region { Region::Glyph { ch, .. } => Some(ch as char), _ => None }).collect();
+        assert!(!title.is_empty() && !bob.is_empty() && !cid.is_empty(), "{text}");
+        assert!(cid[0].pos.y < title[0].pos.y && title[0].pos.y < bob[0].pos.y);
+        assert!(glyphs(">>>").iter().all(|p| p.pos.y == bob[0].pos.y));
+        let score_zeros = pics.iter().filter(|p| p.pos.y == bob[0].pos.y && matches!(p.region, Region::Glyph { ch: b'0', .. })).count();
+        assert_eq!(score_zeros, 0);
+        // 300 ms is red; 20% loss is red too.
+        assert!(glyphs("300").iter().all(|p| p.color == Vec3::new(1.0, 0.0, 0.0)));
+        assert!(glyphs("20").iter().any(|p| p.color == Vec3::new(1.0, 0.0, 0.0)));
     }
 
     #[test]

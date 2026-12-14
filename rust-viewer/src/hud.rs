@@ -12,7 +12,7 @@
 //! Drawn: armour and health with their colours, every ammunition type
 //! (`sbar_showcurrentammo 0`) or the current one with its magazine, the
 //! weapon bar for 2 s after a switch or a weapon pickup, the powerups'
-//! timers, the elapsed time (no `timelimit`), and the red crosshair 1.
+//! timers, the timer, and the red crosshair 1.
 //! Each slot's key is written on its first weapon in the default font.
 //! Not drawn: the scores, the scoreboard, team colours and backgrounds (only drawn
 //! in team games), nadgets, runes and keys.
@@ -70,11 +70,37 @@ pub struct Status<'a> {
     pub powerups: &'a [(&'static str, f32)],
     /// Jetpack fuel, when carrying one.
     pub fuel: Option<f32>,
-    /// Seconds since the game started, for the timer.
-    pub elapsed: f32,
+    /// What the timer shows.
+    pub timer: Timer,
     /// Size of the crosshair image (`drawgetimagesize`), or `None` when
     /// it is missing.
     pub crosshair: Option<Vec2>,
+}
+
+/// What `sbar_timer` shows: minutes (hidden in the last minute of a
+/// time limit), seconds and colour.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Timer {
+    pub minutes: f32,
+    pub seconds: f32,
+    pub hide_minutes: bool,
+    pub color: Vec3,
+}
+
+impl Default for Timer {
+    fn default() -> Self {
+        Self::elapsed(0.0)
+    }
+}
+
+impl Timer {
+    /// Elapsed seconds, in white (`sbar_increment_maptime 1`, or no time
+    /// limit).
+    pub fn elapsed(seconds: f32) -> Self {
+        let elapsed = seconds.max(0.0).floor();
+        let minutes = (elapsed / 60.0).floor();
+        Self { minutes, seconds: elapsed - minutes * 60.0, hide_minutes: false, color: Vec3::ONE }
+    }
 }
 
 /// `sbar_alpha_fg`.
@@ -421,17 +447,16 @@ fn ammo(c: &mut Canvas, s: &Status) {
     }
 }
 
-/// `sbar_timer` without a time limit: the elapsed minutes and seconds,
-/// white, top right.
+/// `sbar_timer`: minutes, a colon and seconds, top right; in the last
+/// minute of a time limit only the seconds.
 fn timer(c: &mut Canvas, s: &Status) {
-    let elapsed = s.elapsed.max(0.0).floor();
-    let minutes = (elapsed / 60.0).floor();
-    let seconds = elapsed - minutes * 60.0;
+    let t = s.timer;
     let pos = c.position(TIMER_POSITION, Vec2::new(103.0, 20.0));
-    let white = Vec3::ONE;
-    c.num(pos, minutes, 3, 18.0, white, ALPHA_FG);
-    c.pic("gfx/hud/num_colon", pos + Vec2::new(50.0, 0.0), Vec2::splat(18.0), white, ALPHA_FG);
-    c.num(pos + Vec2::new(64.0, 0.0), seconds, -2, 18.0, white, ALPHA_FG);
+    if !t.hide_minutes {
+        c.num(pos, t.minutes, 3, 18.0, t.color, ALPHA_FG);
+        c.pic("gfx/hud/num_colon", pos + Vec2::new(50.0, 0.0), Vec2::splat(18.0), t.color, ALPHA_FG);
+    }
+    c.num(pos + Vec2::new(64.0, 0.0), t.seconds, -2, 18.0, t.color, ALPHA_FG);
 }
 
 /// `sbar_powerups_draw`: each powerup's icon and seconds, upwards from
@@ -538,7 +563,7 @@ mod tests {
             weapons: &weapons,
             current: "shotgun",
             crosshair: Some(Vec2::splat(32.0)),
-            elapsed: 75.0,
+            timer: Timer::elapsed(75.0),
             ..Default::default()
         };
         let pics = draw(&s, 800.0);

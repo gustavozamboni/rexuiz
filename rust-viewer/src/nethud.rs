@@ -21,7 +21,10 @@ pub const INVISIBILITY_FINISHED: usize = 39;
 pub const FUEL: usize = 43;
 pub const BULLETS_LOADED: usize = 46;
 pub const AKIMBO_FINISHED: usize = 74;
+pub const SPECSTATUS: usize = 82;
 pub const WEAPONS_EXTRA: usize = 83;
+/// `STAT_TIMELIMIT` (DarkPlacesRM): the time limit in minutes, a float.
+pub const TIMELIMIT: usize = 236;
 
 /// `IT_POWERUPS`: `IT_AKIMBO | IT_FUEL | IT_INVISIBILITY | IT_INVINCIBLE
 /// | IT_STRENGTH | IT_SPEED`.
@@ -69,10 +72,57 @@ pub struct NetStatus {
     pub powerups: Vec<(&'static str, f32)>,
     /// `STAT_FUEL` when a powerup bit is set.
     pub fuel: Option<f32>,
-    /// Seconds since the game started (`time - sbar_starttime`); in a
-    /// warmup, which the server marks with a negative start time, the
-    /// seconds of warmup.
-    pub elapsed: f32,
+    /// The timer ([`clock`]).
+    pub timer: crate::hud::Timer,
+    /// Seconds left (`sbar_timeleft`) and the time limit in minutes
+    /// (`sbar_timelimit`, 0: none).
+    pub time_left: f32,
+    pub time_limit: f32,
+}
+
+/// `sbar_draw`'s clock and `sbar_timer` (`sbar_increment_maptime 0`, the
+/// game's default) from `STAT_GAMESTARTTIME` and `STAT_TIMELIMIT` at
+/// `time`: the timer, the seconds left and the time limit. A negative
+/// start time is a warmup that ends at its opposite (-999999: no end,
+/// no limit). Without a limit the timer counts up from the start, 00:00
+/// before it; with one it counts down, yellow under 5 minutes, red under
+/// 1, without minutes in the last one, and once over counts the seconds
+/// past it (`-1 - left`).
+pub fn clock(stats: &[i32], time: f32) -> (crate::hud::Timer, f32, f32) {
+    let mut start = float(stats, GAMESTARTTIME);
+    let mut limit = float(stats, TIMELIMIT);
+    let left = if start < 0.0 {
+        let left = -start - time;
+        limit = if start == ENDLESS_WARMUP { 0.0 } else { -start };
+        start = 0.0;
+        left
+    } else {
+        limit * 60.0 + start - time
+    };
+    let color = if left >= 300.0 || limit == 0.0 {
+        glam::Vec3::ONE
+    } else if left >= 60.0 {
+        glam::Vec3::new(1.0, 1.0, 0.0)
+    } else {
+        glam::Vec3::new(1.0, 0.0, 0.0)
+    };
+    let timer = if limit == 0.0 {
+        let mut t = crate::hud::Timer::elapsed(if time < start { 0.0 } else { time - start });
+        t.color = color;
+        t
+    } else {
+        let mut shown = left;
+        let mut hide_minutes = false;
+        if shown < 0.0 {
+            shown = (-1.0 - shown).max(0.0);
+        } else if shown <= 59.0 {
+            hide_minutes = true;
+        }
+        let shown = shown.ceil();
+        let minutes = (shown / 60.0).floor();
+        crate::hud::Timer { minutes, seconds: shown - minutes * 60.0, hide_minutes, color }
+    };
+    (timer, left, limit)
 }
 
 pub fn status(stats: &[i32], weapon_list: &[(u32, String)], time: f32) -> NetStatus {
@@ -95,14 +145,7 @@ pub fn status(stats: &[i32], weapon_list: &[(u32, String)], time: f32) -> NetSta
         }
         fuel = Some(int(stats, FUEL) as f32);
     }
-    let start = float(stats, GAMESTARTTIME);
-    let elapsed = if start < 0.0 {
-        // `sbar_timeleft = -sbar_starttime - time` counts down to the end
-        // of a warmup; the viewer's timer counts up.
-        if start == ENDLESS_WARMUP { time } else { time + start }
-    } else {
-        time - start
-    };
+    let (timer, time_left, time_limit) = clock(stats, time);
     let clip = int(stats, BULLETS_LOADED);
     NetStatus {
         health: int(stats, HEALTH) as f32,
@@ -113,7 +156,9 @@ pub fn status(stats: &[i32], weapon_list: &[(u32, String)], time: f32) -> NetSta
         clip: (clip != 0).then_some(clip.max(0) as f32),
         powerups,
         fuel,
-        elapsed,
+        timer,
+        time_left,
+        time_limit,
     }
 }
 
@@ -131,12 +176,23 @@ pub fn scoreboard(
     slots: &[crate::client::Score],
     own_slot: usize,
 ) -> crate::scoreboard::Scores {
-    let mut players: Vec<(usize, &crate::client::PlayerScores)> = rows.values().filter_map(|r| Some((r.slot?, r))).collect();
+    let mut players: Vec<(usize, Option<&crate::client::PlayerScores>)> = rows.values().filter_map(|r| Some((r.slot?, Some(r)))).collect();
+    // `sbar_scoreboard_draw`'s check for downloaders: a named slot without
+    // scores is listed as a spectator.
+    for (slot, info) in slots.iter().enumerate() {
+        if !info.name.is_empty() && !players.iter().any(|(s, _)| *s == slot) {
+            players.push((slot, None));
+        }
+    }
     players.sort_by_key(|(slot, _)| *slot);
     // Nobody highlighted until your row is found (connecting).
     let mut scores = crate::scoreboard::Scores { own: usize::MAX, ..crate::scoreboard::Scores::default() };
-    for (slot, r) in players {
+    let empty = crate::client::PlayerScores::default();
+    for (slot, row) in players {
         let info = slots.get(slot);
+        let r = row.unwrap_or(&empty);
+        // `score_player_read`: a negative team is a spectator.
+        let team = labels.iter().any(|l| l == "team").then(|| r.get(labels, "team"));
         if slot == own_slot {
             scores.own = scores.players.len();
         }
@@ -152,6 +208,9 @@ pub fn scoreboard(
                 score: r.get(labels, "score"),
             },
             accuracy: crate::scoreboard::Accuracy::default(),
+            ping: row.map(|_| info.map_or(0, |i| i.ping)),
+            packet_loss: info.map_or(0, |i| i.packet_loss),
+            spectator: row.is_none() || team.is_some_and(|t| t < 0),
         });
     }
     scores
@@ -183,6 +242,7 @@ mod tests {
             ("STAT_FUEL", FUEL),
             ("STAT_BULLETS_LOADED", BULLETS_LOADED),
             ("STAT_AKIMBO_FINISHED", AKIMBO_FINISHED),
+            ("STAT_SPECSTATUS", SPECSTATUS),
             ("STAT_WEAPONS_EXTRA", WEAPONS_EXTRA),
         ] {
             assert_eq!(number(name), n, "{name}");
@@ -195,7 +255,7 @@ mod tests {
         let labels: Vec<String> = ["team", "kills", "deaths", "suicides", "score", "cv"].map(String::from).into();
         let row = |slot: usize, fields: &[(usize, i32)]| PlayerScores { slot: Some(slot), fields: fields.iter().copied().collect() };
         let rows = [(300, row(2, &[(1, 4), (2, 1), (4, 3), (5, 7)])), (301, row(0, &[(4, -1)])), (302, PlayerScores::default())].into_iter().collect();
-        let slots = vec![Score { name: "You".into(), colors: 0x11, frags: 0 }, Score::default(), Score { name: "[BOT]Eve".into(), colors: 0x22, frags: 0 }];
+        let slots = vec![Score { name: "You".into(), colors: 0x11, ..Score::default() }, Score::default(), Score { name: "[BOT]Eve".into(), colors: 0x22, ..Score::default() }];
         let s = scoreboard(&labels, &rows, &slots, 0);
         assert_eq!((s.players.len(), s.own, s.numbers.clone()), (2, 0, vec![1, 3]));
         let eve = &s.players[1];
@@ -203,6 +263,22 @@ mod tests {
         assert_eq!((eve.score.kills, eve.score.deaths, eve.score.suicides, eve.score.score), (4, 1, 0, 3));
         assert!(!s.players[0].bot);
         assert_eq!(scoreboard(&labels, &rows, &slots, 5).own, usize::MAX);
+    }
+
+    #[test]
+    fn spectators_and_pings_join_the_rows() {
+        use crate::client::{PlayerScores, Score};
+        let labels: Vec<String> = ["team", "kills", "score"].map(String::from).into();
+        let row = |slot: usize, fields: &[(usize, i32)]| PlayerScores { slot: Some(slot), fields: fields.iter().copied().collect() };
+        // Slot 0 plays, slot 1 has team -1, slot 2 has no scores yet,
+        // slot 3 is empty.
+        let rows = [(300, row(0, &[(2, 5)])), (301, row(1, &[(0, -1)]))].into_iter().collect();
+        let named = |name: &str, ping: i32, loss: i32| Score { name: name.into(), ping, packet_loss: loss, ..Score::default() };
+        let slots = vec![named("A", 42, 3), named("B", 0, 0), named("C", 99, 0), Score::default()];
+        let s = scoreboard(&labels, &rows, &slots, 2);
+        let got: Vec<(&str, Option<i32>, i32, bool)> = s.players.iter().map(|p| (p.name.as_str(), p.ping, p.packet_loss, p.spectator)).collect();
+        assert_eq!(got, [("A", Some(42), 3, false), ("B", Some(0), 0, true), ("C", None, 0, true)]);
+        assert_eq!((s.own, s.numbers.clone()), (2, vec![1, 2, 3]));
     }
 
     #[test]
@@ -223,12 +299,42 @@ mod tests {
         let s = status(&stats, &list, 30.0);
         assert_eq!((s.health, s.armor, s.ammo), (150.0, 25.0, [10.0, 20.0, 30.0, 40.0]));
         assert_eq!((s.weapons, s.current.as_str()), (vec!["laser".to_string(), "shotgun".into(), "extra".into()], "shotgun"));
-        assert_eq!((s.powerups, s.fuel, s.elapsed, s.clip), (vec![("strength", 10.0)], Some(0.0), 25.0, Some(0.0)));
-        // Without the powerup bits, no timers; a warmup counts from its start.
+        assert_eq!((s.powerups, s.fuel, s.timer, s.clip), (vec![("strength", 10.0)], Some(0.0), crate::hud::Timer::elapsed(25.0), Some(0.0)));
+        // Without the powerup bits, no timers.
         stats[ITEMS] = 0;
         stats[GAMESTARTTIME] = (-20.0f32).to_bits() as i32;
         stats[BULLETS_LOADED] = 0;
         let s = status(&stats, &list, 30.0);
-        assert_eq!((s.powerups.len(), s.fuel, s.elapsed, s.clip), (0, None, 10.0, None));
+        assert_eq!((s.powerups.len(), s.fuel, s.clip), (0, None, None));
+    }
+
+    #[test]
+    fn the_timer_counts_down_a_time_limit() {
+        use crate::hud::Timer;
+        use glam::Vec3;
+        let mut stats = vec![0i32; 256];
+        let set = |stats: &mut Vec<i32>, start: f32, limit: f32| {
+            stats[GAMESTARTTIME] = start.to_bits() as i32;
+            stats[TIMELIMIT] = limit.to_bits() as i32;
+        };
+        let (yellow, red) = (Vec3::new(1.0, 1.0, 0.0), Vec3::new(1.0, 0.0, 0.0));
+        // 10 minutes from 100 s: 7:00 left in white, 3:20 in yellow, the
+        // last 30 s in red without minutes, then the seconds past it.
+        set(&mut stats, 100.0, 10.0);
+        let at = |stats: &Vec<i32>, t: f32| clock(stats, t);
+        assert_eq!(at(&stats, 280.0), (Timer { minutes: 7.0, seconds: 0.0, hide_minutes: false, color: Vec3::ONE }, 420.0, 10.0));
+        assert_eq!(at(&stats, 500.0).0, Timer { minutes: 3.0, seconds: 20.0, hide_minutes: false, color: yellow });
+        assert_eq!(at(&stats, 670.5).0, Timer { minutes: 0.0, seconds: 30.0, hide_minutes: true, color: red });
+        assert_eq!(at(&stats, 705.0).0, Timer { minutes: 0.0, seconds: 4.0, hide_minutes: false, color: red });
+        // No limit: the time since the start, 00:00 before it.
+        set(&mut stats, 100.0, 0.0);
+        assert_eq!(at(&stats, 175.0).0, Timer::elapsed(75.0));
+        assert_eq!(at(&stats, 50.0).0, Timer::elapsed(0.0));
+        // An endless warmup counts up from 0; a warmup ending at 60 s
+        // counts down to it.
+        set(&mut stats, -999_999.0, 10.0);
+        assert_eq!(at(&stats, 42.0), (Timer::elapsed(42.0), 999_957.0, 0.0));
+        set(&mut stats, -60.0, 10.0);
+        assert_eq!(at(&stats, 30.0).0, Timer { minutes: 0.0, seconds: 30.0, hide_minutes: true, color: red });
     }
 }

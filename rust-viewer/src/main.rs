@@ -480,6 +480,9 @@ struct NetPlay {
     /// The weapon bits and the weapon switched to when last seen, and
     /// the clock then (`sbar_weapons_time`, for the weapon bar's fade).
     weapons_seen: (i32, i32, i32, f32),
+    /// When `pings` was last sent (`sbar_lastpingstime`), on the client's
+    /// clock.
+    pinged: f32,
 }
 
 /// What a key does on a server, after Rexuiz's `default.cfg` binds by
@@ -656,7 +659,7 @@ impl App {
             since_weapon_list: time - self.weapon_list_at,
             powerups: &inv.powerups,
             fuel: inv.jetpack.then(|| inv.ammo(pickups::Ammo::Fuel)),
-            elapsed: time,
+            timer: hud::Timer::elapsed(time),
             crosshair: crosshair.filter(|_| !scores_shown),
         };
         pics.extend(hud::draw(&status, console_width));
@@ -668,14 +671,31 @@ impl App {
     /// (`cl_deathscoreboard 1`); only the scoreboard while dead or
     /// observing (health 0), as `sbar_draw`. Not yet: the timer while
     /// dead and the HUD's other panels.
+    /// `sbar_draw` for a server: the scoreboard while Tab is held (or
+    /// dead, `cl_deathscoreboard 1`), only it on the map vote screen
+    /// (time over with a limit), only the timer while dead or observing,
+    /// else the status bar. Nothing but the scoreboard until the server
+    /// says whom you view (`STAT_SPECSTATUS` 0: `sbar_hidescores`).
     fn net_hud(&mut self, console_width: f32) -> Vec<hud::Pic> {
         let Some(net) = &mut self.net else { return Vec::new() };
         let s = &net.connection.joined.session;
         let time = s.state.clock.time as f32;
         let n = nethud::status(&s.stats.0, &s.weapon_list, time);
+        let spec = s.stats.0[nethud::SPECSTATUS];
+        let hide_scores = spec == 0;
+        // `view_observer_status`: viewing yourself as an observer.
+        let observer = !hide_scores && (spec & 255) as u32 == s.own_entity && spec & 512 != 0;
+        let dead = n.health <= 0.0;
+        let voting = n.time_left < 0.0 && n.time_limit != 0.0;
+        let scores_shown = if !voting && (dead || observer) { self.show_scores || (dead && !hide_scores) } else { self.show_scores };
         let mut pics = Vec::new();
-        let scores_shown = self.show_scores || n.health <= 0.0;
         if scores_shown {
+            // `sbar_scoreboard_draw` asks for the pings every 10 s.
+            if time > net.pinged + 10.0 {
+                net.connection.joined.session.command("pings");
+                net.pinged = time;
+            }
+            let s = &net.connection.joined.session;
             let scores = nethud::scoreboard(&s.score_labels, &s.player_scores, &s.scores, (s.view_entity as usize).wrapping_sub(1));
             let pictures = &self.hud_pictures;
             let size = |name: &str| pictures.iter().find(|(p, _)| p == name).map(|(_, i)| glam::Vec2::new(i.width as f32, i.height as f32));
@@ -689,7 +709,14 @@ impl App {
             };
             pics = self.scoreboard.draw(&scores, &view);
         }
-        if n.health <= 0.0 {
+        if voting || (!scores_shown && hide_scores) {
+            return pics;
+        }
+        let s = &net.connection.joined.session;
+        if dead || observer {
+            // The timer alone (the score and game panels are not ported).
+            let status = hud::Status { health: 0.0, timer: n.timer, ..Default::default() };
+            pics.extend(hud::draw(&status, console_width));
             return pics;
         }
         // The weapon bar shows for a while after the weapons change.
@@ -713,7 +740,7 @@ impl App {
             since_weapon_list: time - net.weapons_seen.3,
             powerups: &n.powerups,
             fuel: n.fuel,
-            elapsed: n.elapsed,
+            timer: n.timer,
             crosshair: crosshair.filter(|_| !scores_shown),
         };
         pics.extend(hud::draw(&status, console_width));
@@ -2420,7 +2447,7 @@ fn main() -> Result<()> {
                 let board = nethud::scoreboard(&s.score_labels, &s.player_scores, &s.scores, (s.view_entity as usize).wrapping_sub(1));
                 for (i, p) in board.players.iter().enumerate() {
                     println!(
-                        "scoreboard #{}{}: {} bot {} kills {} deaths {} suicides {} score {}",
+                        "scoreboard #{}{}: {} bot {} kills {} deaths {} suicides {} score {} ping {:?} pl {}{}",
                         board.numbers[i],
                         if i == board.own { " (you)" } else { "" },
                         p.name,
@@ -2428,9 +2455,18 @@ fn main() -> Result<()> {
                         p.score.kills,
                         p.score.deaths,
                         p.score.suicides,
-                        p.score.score
+                        p.score.score,
+                        p.ping,
+                        p.packet_loss,
+                        if p.spectator { " (spectator)" } else { "" }
                     );
                 }
+                let spec = s.stats.0[nethud::SPECSTATUS];
+                let n = nethud::status(&s.stats.0, &s.weapon_list, s.state.clock.time as f32);
+                println!(
+                    "spectatee status {spec:#x} (own entity {}, view entity {}), timer {:?}, {:.0} s left of {} min",
+                    s.own_entity, s.view_entity, n.timer, n.time_left, n.time_limit
+                );
                 for (cnt, (frames, trails)) in &projectiles {
                     let look = netproj::look(*cnt);
                     println!(
@@ -2695,7 +2731,7 @@ fn main() -> Result<()> {
     // `_cl_name Player` and `_cl_color 102`, then the figures, named
     // after the bots of `bots.txt`.
     let mut score_players =
-        vec![scoreboard::Player { name: "Player".into(), colors: DEFAULT_COLORMAP, bot: false, score: scoreboard::Score::default(), accuracy: scoreboard::Accuracy::default() }];
+        vec![scoreboard::Player::local("Player".into(), DEFAULT_COLORMAP, false)];
     let bot_names = vfs.read("bots.txt").map(|d| scoreboard::bot_names(&String::from_utf8_lossy(&d))).unwrap_or_default();
     let player_model = if show_players && !benchmark {
         match load_animated_model(&vfs, &shaders, &player_model_path) {
@@ -2761,7 +2797,7 @@ fn main() -> Result<()> {
         let own = places.len() - 1;
         for (n, place) in places[..own].iter().enumerate() {
             let name = bot_names.get(n).cloned().unwrap_or_else(|| format!("Bot{}", n + 1));
-            score_players.push(scoreboard::Player { name, colors: place.2, bot: true, score: scoreboard::Score::default(), accuracy: scoreboard::Accuracy::default() });
+            score_players.push(scoreboard::Player::local(name, place.2, true));
         }
         let places: Vec<(Vec3, f32, u8)> = places.iter().chain(&places[..own]).copied().collect();
         for n in 0..places.len() {
@@ -3046,7 +3082,7 @@ fn main() -> Result<()> {
         if !looks.is_empty() {
             println!("with skins or colours: {}", looks.join(", "));
         }
-        NetPlay { connection, models, held: 0, weapons_seen: (0, 0, 0, f32::NEG_INFINITY) }
+        NetPlay { connection, models, held: 0, weapons_seen: (0, 0, 0, f32::NEG_INFINITY), pinged: f32::NEG_INFINITY }
     });
     let instance_bounds: Vec<InstanceBounds> = models
         .iter()

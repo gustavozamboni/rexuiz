@@ -621,15 +621,30 @@ their skin and colours.
 The HUD shows what the server's stats say (`nethud.rs`, as
 `sbar_draw` reads them): health, armour, ammunition, the magazine, the
 weapons carried (by the weapon numbers of the INIT entity), the weapon
-switched to, powerup timers and the time since the game or the warmup
-started; nothing while dead or observing. While Tab is held or dead,
-the scoreboard lists the server's scores (`score_player_read`, which
-sends only the fields that changed) with the slots' names and colours,
-bots told by their `cv` field, and the row of the entity you view
-highlighted, as Rexuiz does; the best weapon column stays empty, other
-players' accuracy not being sent. `--connect` presses fire, which
-makes an observer spectate a player, and prints the HUD and the
-scoreboard.
+switched to, powerup timers and the timer. The timer is `sbar_timer`
+with the game's `sbar_increment_maptime 0`: with a time limit
+(`STAT_TIMELIMIT`) it counts down, yellow under 5 minutes, red under 1,
+seconds only in the last minute; without one it counts up from the
+start; a warmup (a negative start time) counts down to its end, or up
+when endless. While dead or observing (`STAT_SPECSTATUS` naming
+yourself with bit 512) only the timer shows; on the map vote screen
+(time over with a limit) only the scoreboard; before the server says
+whom you view (`STAT_SPECSTATUS` 0), nothing but the scoreboard. While
+Tab is held or dead (`cl_deathscoreboard 1`), the scoreboard lists the
+server's scores (`score_player_read`, which sends only the fields that
+changed) with the slots' names and colours, bots told by their `cv`
+field, and the row of the entity you view highlighted, as Rexuiz does;
+the best weapon column stays empty, other players' accuracy not being
+sent. While it shows, `pings` goes to the server every 10 s and its
+`pingplreport` answer fills the ping column (white at 80 ms to red at
+300, `N/A` when 0) and the packet loss column (pink to red at 20%,
+empty when 0). Players with a negative team, and named slots without
+scores yet, are listed under the table as spectators, with only their
+name, ping and client version; a slot without scores shows `>>>` for
+its ping (arrows in Rexuiz's font). `--connect` presses fire, which
+makes an observer spectate a player, and prints the HUD, the
+scoreboard with pings, and the timer. Not yet: team tables and team
+scores, the score and game-info panels, the RM HUD skin.
 The projectiles (`netproj.rs`, as `client/projectile.qc`) fly with the
 single-player shots' models, trails and flight sounds: interpolated
 ones slide over a server tick, client-side ones are tossed or bounce
