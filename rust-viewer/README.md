@@ -604,6 +604,12 @@ entity, yours play unspatialised, the static ones (`svc_spawnstaticsound`)
 loop from the join, and the map's own ambient sounds are left to the
 server; not yet their playback speed. `--connect` lists the sounds it
 heard.
+Attached entities (`tagentity`, as `CL_UpdateNetworkEntity`) stand
+on their parent, on its bone `tagindex - 1` for a skeletal parent: the
+players' bodies hang from their player entity and their weapons from a
+hand bone. The first-person weapon (`RENDER_VIEWMODEL`) and your own
+body (`RENDER_EXTERIORMODEL`), with what hangs from them, are not drawn
+in the world. Not yet: MD3 tags, and the server's first-person weapon.
 Entities wear their skin (`<model>_<n>.skin`, skin 0 past the last)
 and, on models with colour masks (`_shirt`, `_pants`), their colours:
 the `colormap` itself with `RENDER_COLORMAPPED`, else the colours of

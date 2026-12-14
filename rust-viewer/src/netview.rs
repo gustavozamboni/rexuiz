@@ -15,7 +15,7 @@
 
 use crate::client::Score;
 use crate::entframe::{Entities, NetEntity};
-use glam::Vec3;
+use glam::{Affine3A, Mat3, Vec3};
 use rexuiz_assets::bsp::Vertex;
 use rexuiz_assets::colormap::{self, Colormap};
 use rexuiz_assets::image::Image;
@@ -31,6 +31,36 @@ const EF_NODRAW: u32 = 16;
 /// `RENDER_COLORMAPPED`: the entity's `colormap` holds the colours
 /// themselves (shirt × 16 + pants), not a player slot.
 const RENDER_COLORMAPPED: i32 = 32;
+
+/// `RENDER_VIEWMODEL`, `RENDER_EXTERIORMODEL`.
+const RENDER_VIEWMODEL: i32 = 4;
+const RENDER_EXTERIORMODEL: i32 = 8;
+/// `CL_UpdateNetworkEntity`'s recursion limit for attachments.
+const RECURSION_LIMIT: usize = 32;
+
+/// A skeletal entity posed this frame: its parts and its bones' matrices
+/// (3×4, rows, in model space).
+struct Posed {
+    parts: Vec<Vec<Vertex>>,
+    bones: Vec<[f32; 12]>,
+}
+
+/// A bone's 3×4 row matrix as an affine transform.
+fn bone_matrix(b: &[f32; 12]) -> Affine3A {
+    Affine3A::from_mat3_translation(
+        Mat3::from_cols(Vec3::new(b[0], b[4], b[8]), Vec3::new(b[1], b[5], b[9]), Vec3::new(b[2], b[6], b[10])),
+        Vec3::new(b[3], b[7], b[11]),
+    )
+}
+
+/// `Matrix4x4_CreateFromQuakeEntity`: an entity's own place, its scale in
+/// 16ths, an alias model's pitch reversed.
+fn local_matrix(origin: [f32; 3], angles: [f32; 3], scale: i32, alias: bool) -> Affine3A {
+    let angles = if alias { angles } else { [-angles[0], angles[1], angles[2]] };
+    let [f, l, u] = axes(angles).map(Vec3::from);
+    let s = scale as f32 / 16.0;
+    Affine3A::from_mat3_translation(Mat3::from_cols(f * s, l * s, u * s), Vec3::from(origin))
+}
 
 /// Sets of copies of a model with skins or colours, each in one look.
 pub const VARIANTS: usize = 8;
@@ -271,6 +301,18 @@ impl NetModels {
             .collect()
     }
 
+    /// No models: places entities without poses or alias pitch, for
+    /// reports.
+    pub fn none() -> Self {
+        Self { models: Vec::new(), names: Vec::new(), palette: None, started: HashMap::new() }
+    }
+
+    /// Where entity `n` stands in the world ([`Self::world`], without
+    /// bones).
+    pub fn world_origin(&self, n: u32, state: &crate::client::ParseState) -> Option<Vec3> {
+        self.world(n, state, &HashMap::new(), RECURSION_LIMIT).map(|(m, _)| Vec3::from(m.translation))
+    }
+
     /// How many models loaded.
     pub fn loaded(&self) -> usize {
         self.models.iter().flatten().count()
@@ -293,9 +335,36 @@ impl NetModels {
     ) -> (Vec<Placement>, Vec<Retexture>) {
         let entities = &state.entities;
         let mut out = Vec::new();
-        let mut numbers: Vec<u32> = entities.iter().filter(|(n, e)| **n != view_entity && drawn(e)).map(|(n, _)| *n).collect();
-        numbers.sort_unstable();
         self.started.retain(|n, _| entities.get(n).is_some_and(|e| e.active));
+        let candidates: Vec<u32> = entities.iter().filter(|(n, e)| **n != view_entity && drawn(e)).map(|(n, _)| *n).collect();
+        // Pose the skeletal entities drawn and the parents they hang from.
+        let mut poses: HashMap<u32, Posed> = HashMap::new();
+        for &n in &candidates {
+            let mut at = Some(n);
+            for _ in 0..RECURSION_LIMIT {
+                let Some(k) = at else { break };
+                let Some(e) = entities.get(&k).filter(|e| e.active) else { break };
+                if !poses.contains_key(&k)
+                    && let Some(posed) = self.pose(k, e, clock)
+                {
+                    poses.insert(k, posed);
+                }
+                at = (e.tag_entity != 0).then_some(e.tag_entity);
+            }
+        }
+        // Where each goes; the first-person weapon (`RENDER_VIEWMODEL`)
+        // and your own body (`RENDER_EXTERIORMODEL`), with what hangs
+        // from them, are not drawn in the world.
+        let mut matrices: HashMap<u32, Affine3A> = HashMap::new();
+        let mut numbers = Vec::new();
+        for &n in &candidates {
+            let Some((m, flags)) = self.world(n, state, &poses, RECURSION_LIMIT) else { continue };
+            if flags & (RENDER_VIEWMODEL | RENDER_EXTERIORMODEL) == 0 {
+                matrices.insert(n, m);
+                numbers.push(n);
+            }
+        }
+        numbers.sort_unstable();
         let (copies, retextures) = self.assign(entities, &numbers, scores);
         for (n, (index, v, slot)) in numbers.into_iter().zip(copies) {
             if slot == usize::MAX {
@@ -304,28 +373,22 @@ impl NetModels {
             let e = &entities[&n];
             let Some(Some(model)) = self.models.get(index) else { continue };
             let copy = model.variants[v].first + slot;
-            let posed;
-            let parts: &[Vec<Vertex>] = match &model.shape {
-                Shape::Static(base) => base,
-                Shape::Animated(m) => {
-                    let start = self.started.entry(n).or_insert((e.frame, clock));
-                    if start.0 != e.frame {
-                        *start = (e.frame, clock);
-                    }
-                    posed = m.pose(e.frame as usize, clock - start.1);
-                    &posed
-                }
+            let parts: &[Vec<Vertex>] = match (&model.shape, poses.get(&n)) {
+                (_, Some(posed)) => &posed.parts,
+                (Shape::Static(base), None) => base,
+                (Shape::Animated(_), None) => continue,
             };
-            let (origin, angles) = state.placed(n).unwrap_or((e.origin, e.angles));
-            let placed = place_entity(map, parts, e, origin, angles);
-            let mut lo = Vec3::from(origin);
+            let m = matrices[&n];
+            let placed = place_entity(map, parts, e, m);
+            let origin = Vec3::from(m.translation);
+            let mut lo = origin;
             let mut hi = lo;
             for v in placed.iter().flatten() {
                 lo = lo.min(Vec3::from(v.position));
                 hi = hi.max(Vec3::from(v.position));
             }
             update(copy, &placed);
-            out.push((copy, Some((Vec3::from(origin), lo, hi))));
+            out.push((copy, Some((origin, lo, hi))));
         }
         let shown: std::collections::HashSet<usize> = out.iter().map(|(c, _)| *c).collect();
         for model in self.models.iter().flatten() {
@@ -338,6 +401,45 @@ impl NetModels {
             }
         }
         (out, retextures)
+    }
+
+    /// A skeletal entity's pose at `clock`: its frame picks the scene,
+    /// played from when that frame began.
+    fn pose(&mut self, n: u32, e: &NetEntity, clock: f32) -> Option<Posed> {
+        let Some(Some(model)) = self.models.get(e.model as usize) else { return None };
+        let Shape::Animated(m) = &model.shape else { return None };
+        let start = self.started.entry(n).or_insert((e.frame, clock));
+        if start.0 != e.frame {
+            *start = (e.frame, clock);
+        }
+        let (parts, bones) = m.pose_with_bones(e.frame as usize, clock - start.1);
+        Some(Posed { parts, bones })
+    }
+
+    /// `CL_UpdateNetworkEntity`'s matrix of entity `n` and its render
+    /// flags: its own origin, angles (an alias model's pitch reversed)
+    /// and scale, after its parent's matrix and the parent's bone
+    /// `tagindex - 1` when attached (`tagentity`), the parent's
+    /// `RENDER_VIEWMODEL` and `RENDER_EXTERIORMODEL` carrying over.
+    /// `None` when it or a parent is inactive, or the chain is deeper
+    /// than `depth`. Not ported: MD3 tags (the parent's origin is used).
+    fn world(&self, n: u32, state: &crate::client::ParseState, poses: &HashMap<u32, Posed>, depth: usize) -> Option<(Affine3A, i32)> {
+        if depth == 0 {
+            return None;
+        }
+        let e = state.entities.get(&n).filter(|e| e.active)?;
+        let (origin, angles) = state.placed(n).unwrap_or((e.origin, e.angles));
+        let alias = matches!(self.models.get(e.model as usize), Some(Some(_)));
+        let local = local_matrix(origin, angles, e.scale, alias);
+        if e.tag_entity == 0 {
+            return Some((local, e.flags));
+        }
+        let (parent, parent_flags) = self.world(e.tag_entity, state, poses, depth - 1)?;
+        let tag = (e.tag_index >= 1)
+            .then(|| poses.get(&e.tag_entity)?.bones.get(e.tag_index as usize - 1).map(bone_matrix))
+            .flatten()
+            .unwrap_or(Affine3A::IDENTITY);
+        Some((parent * tag * local, e.flags | (parent_flags & (RENDER_VIEWMODEL | RENDER_EXTERIORMODEL))))
     }
 
     /// Which copy each entity of `numbers` takes: its model index, set and
@@ -421,21 +523,25 @@ fn drawn(e: &NetEntity) -> bool {
     e.active && e.model != 0 && e.effects & EF_NODRAW == 0 && e.alpha > 0
 }
 
-/// An entity's model vertices in the world: scaled (`scale` in 16ths),
-/// turned by `angles`, moved to `origin` and lit there, with its alpha.
-fn place_entity(map: &Map, parts: &[Vec<Vertex>], e: &NetEntity, origin: [f32; 3], angles: [f32; 3]) -> Vec<Vec<Vertex>> {
-    let scale = e.scale as f32 / 16.0;
-    let scaled: Vec<Vec<Vertex>>;
-    let parts = if e.scale == 16 {
-        parts
-    } else {
-        scaled = parts
-            .iter()
-            .map(|p| p.iter().map(|v| Vertex { position: v.position.map(|c| c * scale), ..*v }).collect())
-            .collect();
-        &scaled
-    };
-    let mut placed = map.place_vertices_axes(parts.iter().map(Vec::as_slice), origin, axes(angles), origin);
+/// An entity's model vertices in the world: through its matrix (see
+/// [`NetModels::world`]), lit where it stands, with its alpha.
+fn place_entity(map: &Map, parts: &[Vec<Vertex>], e: &NetEntity, m: Affine3A) -> Vec<Vec<Vertex>> {
+    let linear = Mat3::from(m.matrix3);
+    let turned: Vec<Vec<Vertex>> = parts
+        .iter()
+        .map(|p| {
+            p.iter()
+                .map(|v| Vertex {
+                    position: (linear * Vec3::from(v.position)).into(),
+                    normal: (linear * Vec3::from(v.normal)).normalize_or_zero().into(),
+                    ..*v
+                })
+                .collect()
+        })
+        .collect();
+    let origin: [f32; 3] = Vec3::from(m.translation).into();
+    let identity = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+    let mut placed = map.place_vertices_axes(turned.iter().map(Vec::as_slice), origin, identity, origin);
     if e.alpha < 255 {
         for v in placed.iter_mut().flatten() {
             v.color[3] = e.alpha as u8;
@@ -514,6 +620,39 @@ mod tests {
         let (copies, _) = models.assign(&many, &numbers, &scores);
         assert_eq!(copies[VARIANTS], (1, 0, 1));
         assert_eq!(VARIANT_POOL, 2);
+    }
+
+    #[test]
+    fn attached_entities_follow_their_parent_and_its_bones() {
+        let models = NetModels { models: vec![None], names: Vec::new(), palette: None, started: HashMap::new() };
+        let mut state = crate::client::ParseState::default();
+        let at = |origin: [f32; 3], yaw: f32| NetEntity { active: true, origin, angles: [0.0, yaw, 0.0], ..NetEntity::default() };
+        // A parent turned 90 degrees; a child 10 units ahead of it.
+        state.entities.insert(1, at([100.0, 0.0, 0.0], 90.0));
+        state.entities.insert(2, NetEntity { tag_entity: 1, ..at([10.0, 0.0, 0.0], 0.0) });
+        // A grandchild on the child's bone 1 (tag 2), which is 5 up.
+        state.entities.insert(3, NetEntity { tag_entity: 2, tag_index: 2, ..at([0.0; 3], 0.0) });
+        let mut bone = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 5.0];
+        let mut poses = HashMap::new();
+        poses.insert(2, Posed { parts: Vec::new(), bones: vec![[0.0; 12], bone] });
+        let (m, _) = models.world(2, &state, &poses, RECURSION_LIMIT).unwrap();
+        assert!((Vec3::from(m.translation) - Vec3::new(100.0, 10.0, 0.0)).length() < 1e-4, "{m:?}");
+        let (m, _) = models.world(3, &state, &poses, RECURSION_LIMIT).unwrap();
+        assert!((Vec3::from(m.translation) - Vec3::new(100.0, 10.0, 5.0)).length() < 1e-4, "{m:?}");
+        // A bone past the last: the parent's own place.
+        bone[11] = 0.0;
+        state.entities.get_mut(&3).unwrap().tag_index = 9;
+        let (m, _) = models.world(3, &state, &poses, RECURSION_LIMIT).unwrap();
+        assert!((Vec3::from(m.translation) - Vec3::new(100.0, 10.0, 0.0)).length() < 1e-4);
+        // The view model's flag carries over; an inactive parent hides.
+        state.entities.get_mut(&1).unwrap().flags = RENDER_VIEWMODEL;
+        assert_eq!(models.world(3, &state, &poses, RECURSION_LIMIT).unwrap().1 & RENDER_VIEWMODEL, RENDER_VIEWMODEL);
+        state.entities.get_mut(&1).unwrap().active = false;
+        assert!(models.world(3, &state, &poses, RECURSION_LIMIT).is_none());
+        // A loop ends at the recursion limit.
+        state.entities.insert(4, NetEntity { tag_entity: 5, ..at([0.0; 3], 0.0) });
+        state.entities.insert(5, NetEntity { tag_entity: 4, ..at([0.0; 3], 0.0) });
+        assert!(models.world(4, &state, &poses, RECURSION_LIMIT).is_none());
     }
 
     #[test]

@@ -2351,6 +2351,31 @@ fn main() -> Result<()> {
                 let hud = nethud::status(&s.stats.0, &s.weapon_list, s.state.clock.time as f32);
                 println!("server weapons: {:?}", s.weapon_list.iter().map(|(i, n)| format!("{i} {n}")).collect::<Vec<_>>());
                 println!("HUD: {hud:?}");
+                let model_names = s.info.as_ref().map(|i| i.models.as_slice()).unwrap_or_default();
+                let mut static_models: Vec<&str> = s.statics.iter().filter_map(|b| model_names.get((b.model as usize).wrapping_sub(1)).map(String::as_str)).collect();
+                static_models.sort_unstable();
+                static_models.dedup();
+                let mut tagged: Vec<String> = s
+                    .state
+                    .entities
+                    .iter()
+                    .filter(|(_, e)| e.active && e.tag_entity != 0)
+                    .map(|(n, e)| {
+                        let name = |m: u32| model_names.get((m as usize).wrapping_sub(1)).map_or("-", String::as_str);
+                        let parent = s.state.entities.get(&e.tag_entity).map_or("?", |p| name(p.model));
+                        let world = netview::NetModels::none().world_origin(*n, &s.state);
+                        let parent_at = s.state.entities.get(&e.tag_entity).map(|p| p.origin);
+                        format!("{n} {} on {} {parent} (at {parent_at:?}) tag {}: world {world:?}", name(e.model), e.tag_entity, e.tag_index)
+                    })
+                    .collect();
+                tagged.sort();
+                println!("attached entities: {}", tagged.len());
+                for t in tagged.iter().take(12) {
+                    println!("  {t}");
+                }
+                println!("static entities: {} ({})", s.statics.len(), static_models.join(", "));
+                let sprites: Vec<&String> = model_names.iter().filter(|m| m.to_ascii_lowercase().contains(".spr")).collect();
+                println!("sprite models: {sprites:?}");
                 println!("score labels: {:?}", s.score_labels.iter().filter(|l| !l.is_empty()).collect::<Vec<_>>());
                 let board = nethud::scoreboard(&s.score_labels, &s.player_scores, &s.scores, (s.view_entity as usize).wrapping_sub(1));
                 for (i, p) in board.players.iter().enumerate() {

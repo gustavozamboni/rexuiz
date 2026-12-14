@@ -1041,6 +1041,9 @@ pub struct Session {
     pub dlc: Option<Vec<String>>,
     /// Where they can be downloaded (`sv_dlc_repository`), in order.
     pub dlc_repos: Vec<String>,
+    /// The static entities (`svc_spawnstatic`, `CL_ParseStatic`): models
+    /// placed once, drawn until the next map.
+    pub statics: Vec<Baseline>,
     /// The projectiles in flight ([`crate::netproj`]).
     pub projectiles: crate::netproj::Projectiles,
     /// The score labels of `score_info_read`, by field (empty: unused).
@@ -1186,6 +1189,7 @@ impl Session {
                     self.info = Some(info.clone());
                     self.physics = crate::predict::NetPhysics::default();
                     self.scores = vec![Score::default(); info.max_clients.max(0) as usize];
+                    self.statics.clear();
                     self.signon = 0;
                 }
                 Message::SignonNum(i) => {
@@ -1203,6 +1207,7 @@ impl Session {
                 | Message::CenterPrint(_) => self.events.push(m.clone()),
                 Message::Time(t) => self.server_time = *t,
                 Message::Stat(i, value) => self.stats.0[*i as usize] = *value,
+                Message::SpawnStatic(b) => self.statics.push(*b),
                 Message::UpdateName(slot, name) => {
                     if let Some(p) = self.scores.get_mut(*slot as usize) {
                         p.name = name.clone();
