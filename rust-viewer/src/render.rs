@@ -206,6 +206,14 @@ pub struct Renderer {
     pub adapter_name: String,
     /// The HUD's pictures.
     overlay: crate::overlay::Overlay,
+    /// Each model's parts' materials (in `materials`), in the order given
+    /// to [`Renderer::new`]; `None` for a part not drawn.
+    model_materials: Vec<Vec<Option<usize>>>,
+    /// What [`Renderer::set_part_image`] needs to rebuild a material.
+    material_layout: wgpu::BindGroupLayout,
+    repeat: wgpu::Sampler,
+    identity: wgpu::Buffer,
+    picmip: u32,
 }
 
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
@@ -230,6 +238,53 @@ fn downsample(image: &Image) -> Image {
     }
     Image { width: w, height: h, rgba }
 }
+
+/// Upload `image` as a texture, with its mipmaps when asked. `skip` drops
+/// the largest levels first, like DarkPlacesRM's picmip; a texture never
+/// gets smaller than 1x1.
+fn upload_texture(device: &wgpu::Device, queue: &wgpu::Queue, image: &Image, mipmaps: bool, skip: u32) -> wgpu::TextureView {
+        let mut first = image.clone();
+        for _ in 0..skip {
+            if first.width == 1 && first.height == 1 {
+                break;
+            }
+            first = downsample(&first);
+        }
+        let image = &first;
+        let mut levels = vec![image.clone()];
+        while mipmaps && levels.last().is_some_and(|l| l.width > 1 || l.height > 1) {
+            levels.push(downsample(levels.last().unwrap()));
+        }
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: None,
+            size: wgpu::Extent3d { width: image.width, height: image.height, depth_or_array_layers: 1 },
+            mip_level_count: levels.len() as u32,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        });
+        for (level, data) in levels.iter().enumerate() {
+            queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &texture,
+                    mip_level: level as u32,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                },
+                &data.rgba,
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(data.width * 4),
+                    rows_per_image: Some(data.height),
+                },
+                wgpu::Extent3d { width: data.width, height: data.height, depth_or_array_layers: 1 },
+            );
+        }
+        texture.create_view(&wgpu::TextureViewDescriptor::default())
+    }
 
 fn placeholder() -> Image {
     // Magenta and black checkerboard, the usual sign of a missing texture.
@@ -373,51 +428,7 @@ impl Renderer {
             ..Default::default()
         });
 
-        // `skip` drops the largest levels first, like DarkPlacesRM's picmip;
-        // a texture never gets smaller than 1x1.
-        let upload_reduced = |image: &Image, mipmaps: bool, skip: u32| {
-            let mut first = image.clone();
-            for _ in 0..skip {
-                if first.width == 1 && first.height == 1 {
-                    break;
-                }
-                first = downsample(&first);
-            }
-            let image = &first;
-            let mut levels = vec![image.clone()];
-            while mipmaps && levels.last().is_some_and(|l| l.width > 1 || l.height > 1) {
-                levels.push(downsample(levels.last().unwrap()));
-            }
-            let texture = device.create_texture(&wgpu::TextureDescriptor {
-                label: None,
-                size: wgpu::Extent3d { width: image.width, height: image.height, depth_or_array_layers: 1 },
-                mip_level_count: levels.len() as u32,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: wgpu::TextureFormat::Rgba8Unorm,
-                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-                view_formats: &[],
-                texture_binding_view_dimension: None,
-            });
-            for (level, data) in levels.iter().enumerate() {
-                queue.write_texture(
-                    wgpu::TexelCopyTextureInfo {
-                        texture: &texture,
-                        mip_level: level as u32,
-                        origin: wgpu::Origin3d::ZERO,
-                        aspect: wgpu::TextureAspect::All,
-                    },
-                    &data.rgba,
-                    wgpu::TexelCopyBufferLayout {
-                        offset: 0,
-                        bytes_per_row: Some(data.width * 4),
-                        rows_per_image: Some(data.height),
-                    },
-                    wgpu::Extent3d { width: data.width, height: data.height, depth_or_array_layers: 1 },
-                );
-            }
-            texture.create_view(&wgpu::TextureViewDescriptor::default())
-        };
+        let upload_reduced = |image: &Image, mipmaps: bool, skip: u32| upload_texture(&device, &queue, image, mipmaps, skip);
         let upload = |image: &Image, mipmaps: bool| upload_reduced(image, mipmaps, 0);
         let lightmap_group = |view: &wgpu::TextureView| {
             device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -523,10 +534,13 @@ impl Renderer {
         let mut first_instance = 0u32;
         let instance_count: usize = models.iter().map(|m| m.instances.len()).sum();
         let mut instance_parts: Vec<Vec<u32>> = vec![Vec::new(); instance_count];
+        let mut model_materials: Vec<Vec<Option<usize>>> = Vec::with_capacity(models.len());
         for model in models {
+            model_materials.push(vec![None; model.parts.len()]);
             for (p, part) in model.parts.iter().enumerate() {
                 let Some(pass) = pass_for(&part.material) else { continue };
                 let material = materials.len();
+                model_materials.last_mut().unwrap()[p] = Some(material);
                 materials.push(gpu_material(&part.material, quality.picmip));
                 let mut parts = Vec::with_capacity(model.instances.len());
                 for (n, instance) in model.instances.iter().enumerate() {
@@ -725,6 +739,11 @@ impl Renderer {
             });
         let overlay = crate::overlay::Overlay::new(&device, config.format);
         let mut renderer = Self {
+            model_materials,
+            material_layout,
+            repeat,
+            identity,
+            picmip: quality.picmip,
             overlay,
             window,
             surface,
@@ -842,6 +861,26 @@ impl Renderer {
             let offset = u64::from(first) * std::mem::size_of::<GpuVertex>() as u64;
             self.queue.write_buffer(&self.vertex_buffer, offset, bytemuck::cast_slice(&gpu));
         }
+    }
+
+    /// Draw part `part` of model `model` (in the order given to
+    /// [`Renderer::new`]) with `image` from now on, in all its copies, as
+    /// for another skin or other colours. Its shader stays; an animated
+    /// texture becomes this one image. A part not drawn is left alone.
+    pub fn set_part_image(&mut self, model: usize, part: usize, image: &Image) {
+        let Some(&Some(m)) = self.model_materials.get(model).and_then(|p| p.get(part)) else { return };
+        let view = upload_texture(&self.device, &self.queue, image, true, self.picmip);
+        let transform = self.materials[m].transform.as_ref().unwrap_or(&self.identity);
+        let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout: &self.material_layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&view) },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.repeat) },
+                wgpu::BindGroupEntry { binding: 2, resource: transform.as_entire_binding() },
+            ],
+        });
+        self.materials[m].frames = vec![group];
     }
 
     pub fn move_model(&mut self, index: usize, origin: glam::Vec3, rotation: glam::Mat3) {

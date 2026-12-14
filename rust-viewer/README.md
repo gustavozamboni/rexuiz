@@ -604,9 +604,18 @@ entity, yours play unspatialised, the static ones (`svc_spawnstaticsound`)
 loop from the join, and the map's own ambient sounds are left to the
 server; not yet their playback speed. `--connect` lists the sounds it
 heard.
-Not yet: skins and player colours, blended animation, sprites,
-the client QuakeC's drawing (projectiles, HUD, scores) and static
-entities.
+Entities wear their skin (`<model>_<n>.skin`, skin 0 past the last)
+and, on models with colour masks (`_shirt`, `_pants`), their colours:
+the `colormap` itself with `RENDER_COLORMAPPED`, else the colours of
+the scoreboard slot it names (`svc_updatecolors`). The renderer bakes
+colours into textures, so such a model gets 8 sets of 2 copies, each in
+one look, retextured when a new look appears; past 8 looks at once, a
+copy wears another's. `--connect` lists the player models it saw with
+their skin and colours.
+Not yet: blended animation, sprites, the client QuakeC's drawing
+(projectiles, HUD, scores), static entities, and the packages a server
+offers for download (`dlcache`): a server whose player model is in one
+(as Rexuiz's default `rexus.dpm`) shows no players.
 
 Encryption (`d0_blind_id`), downloads, the old NetQuake connect request
 and the QuakeWorld protocol are not ported.

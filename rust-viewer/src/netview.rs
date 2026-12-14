@@ -3,15 +3,23 @@
 //! entities take copies of their model, placed as `CL_UpdateNetworkEntity`
 //! places them.
 //!
-//! Entities are drawn at their smoothed places ([`crate::lerp`]).
-//! Approximations for now, against DarkPlacesRM: skin 0, no player colours,
-//! no blended or skeletal animation from `E5_COMPLEXANIMATION` (the
-//! entity's `frame` picks the scene), no sprites and no model effects.
+//! Entities are drawn at their smoothed places ([`crate::lerp`]), in
+//! their skin and their player's colours. The renderer bakes the colours
+//! into the textures and keeps the models it started with, so a model
+//! with skins or colour masks gets [`VARIANTS`] sets of copies, each
+//! wearing one look at a time and retextured when a look it does not
+//! wear is needed: more looks than that at once draw with another's.
+//! Approximations for now, against DarkPlacesRM: no blended or skeletal
+//! animation from `E5_COMPLEXANIMATION` (the entity's `frame` picks the
+//! scene), no sprites and no model effects.
 
+use crate::client::Score;
 use crate::entframe::{Entities, NetEntity};
 use glam::Vec3;
 use rexuiz_assets::bsp::Vertex;
-use rexuiz_assets::{load_animated_model, load_model, AnimatedModel, Map, ModelPart, ShaderLibrary, Vfs};
+use rexuiz_assets::colormap::{self, Colormap};
+use rexuiz_assets::image::Image;
+use rexuiz_assets::{load_animated_model_skin, load_model_skin, skin_count, AnimatedModel, Map, ModelPart, ShaderLibrary, Vfs};
 use std::collections::HashMap;
 
 /// Copies per model at least, and at most.
@@ -20,6 +28,40 @@ const MAX_POOL: usize = 64;
 
 /// `EF_NODRAW`: the entity is sent but not drawn.
 const EF_NODRAW: u32 = 16;
+/// `RENDER_COLORMAPPED`: the entity's `colormap` holds the colours
+/// themselves (shirt × 16 + pants), not a player slot.
+const RENDER_COLORMAPPED: i32 = 32;
+
+/// Sets of copies of a model with skins or colours, each in one look.
+pub const VARIANTS: usize = 8;
+/// Copies in each of those sets.
+const VARIANT_POOL: usize = 2;
+
+/// What a copy wears: a skin number (below the model's skin count), and
+/// the colours (shirt × 16 + pants) when the model has colour masks and
+/// the entity has colours; `None` adds no colour, as colormap -1.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Look {
+    pub skin: usize,
+    pub colors: Option<u8>,
+}
+
+/// One part of one skin: its image and colour masks.
+struct SkinPart {
+    image: Option<Image>,
+    shirt: Option<Image>,
+    pants: Option<Image>,
+}
+
+/// A set of copies of a model in the renderer, wearing `look`.
+struct Variant {
+    /// The renderer's model number.
+    model: usize,
+    /// The first copy's number among all the renderer's copies.
+    first: usize,
+    pool: usize,
+    look: Look,
+}
 
 enum Shape {
     /// A model with one pose (MD3, MDL), in model space.
@@ -30,15 +72,60 @@ enum Shape {
 
 struct NetModel {
     shape: Shape,
-    /// The first copy's number among all the renderer's copies.
-    first: usize,
-    pool: usize,
+    variants: Vec<Variant>,
+    /// Each skin's parts, in the model's part order.
+    skins: Vec<Vec<SkinPart>>,
+    /// Some part has a colour mask.
+    colored: bool,
 }
+
+impl NetModel {
+    /// The look of entity `e` on this model: its skin (skin 0 past the
+    /// last, as `R_GetCurrentTexture`), and its colours when the model
+    /// has masks (`CL_UpdateNetworkEntity`): from `colormap` itself with
+    /// `RENDER_COLORMAPPED`, else from player slot `colormap` (from 1).
+    fn look(&self, e: &NetEntity, scores: &[Score]) -> Look {
+        let skin = usize::try_from(e.skin).ok().filter(|&s| s < self.skins.len()).unwrap_or(0);
+        let colors = if !self.colored {
+            None
+        } else if e.flags & RENDER_COLORMAPPED != 0 {
+            Some((e.colormap & 255) as u8)
+        } else {
+            usize::try_from(e.colormap).ok().filter(|&c| c > 0).and_then(|c| scores.get(c - 1)).map(|p| p.colors)
+        };
+        Look { skin, colors }
+    }
+
+    /// The images of `look`, by part.
+    fn images(&self, look: Look, palette: Option<&Colormap>) -> Vec<Option<Image>> {
+        self.skins[look.skin]
+            .iter()
+            .map(|part| {
+                let base = part.image.as_ref()?;
+                Some(match (look.colors, palette) {
+                    (Some(c), Some(palette)) if part.shirt.is_some() || part.pants.is_some() => {
+                        let (shirt, pants) = palette.colors(c);
+                        colormap::apply(base, part.shirt.as_ref(), part.pants.as_ref(), shirt, pants)
+                    }
+                    _ => base.clone(),
+                })
+            })
+            .collect()
+    }
+}
+
+/// A part of a model to draw with another image from now on: the
+/// renderer's model number, the part, the image.
+pub type Retexture = (usize, usize, Image);
 
 /// The models of a server's precache list that loaded, by model index
 /// (`cl.model_precache`, from 1), and when each entity's frame started.
 pub struct NetModels {
     models: Vec<Option<NetModel>>,
+    /// The models' names, by index (0: none).
+    names: Vec<String>,
+    /// The players' colours (`gfx/colormap_palette.lmp`), if found.
+    palette: Option<Colormap>,
     /// Entity number to its frame and the clock when that frame began.
     started: HashMap<u32, (u32, f32)>,
 }
@@ -90,7 +177,7 @@ impl NetModels {
             let loaded = if name.starts_with('*') || lower.ends_with(".bsp") || lower.ends_with(".spr") || lower.ends_with(".spr32") || name.is_empty() {
                 None
             } else if lower.ends_with(".zym") || lower.ends_with(".dpm") {
-                match load_animated_model(vfs, shaders, name) {
+                match load_animated_model_skin(vfs, shaders, name, 0) {
                     Ok(m) => {
                         let base = m.pose(0, 0.0);
                         let parts: Vec<ModelPart> = m
@@ -99,7 +186,20 @@ impl NetModels {
                             .zip(&base)
                             .map(|(p, v)| ModelPart { material: p.material.clone(), vertices: v.clone(), indices: p.indices.clone() })
                             .collect();
-                        Some((Shape::Animated(Box::new(m)), parts, base))
+                        let skin = |m: &AnimatedModel| {
+                            m.parts
+                                .iter()
+                                .map(|p| SkinPart { image: p.material.image.clone(), shirt: p.shirt.clone(), pants: p.pants.clone() })
+                                .collect::<Vec<_>>()
+                        };
+                        let mut skins = vec![skin(&m)];
+                        for n in 1..skin_count(vfs, name) {
+                            match load_animated_model_skin(vfs, shaders, name, n) {
+                                Ok(other) => skins.push(skin(&other)),
+                                Err(_) => break,
+                            }
+                        }
+                        Some((Shape::Animated(Box::new(m)), parts, base, skins))
                     }
                     Err(e) => {
                         eprintln!("{e:#}");
@@ -107,10 +207,26 @@ impl NetModels {
                     }
                 }
             } else {
-                match load_model(vfs, shaders, name) {
+                match load_model_skin(vfs, shaders, name, 0) {
                     Ok(parts) => {
                         let base: Vec<Vec<Vertex>> = parts.iter().map(|p| p.vertices.clone()).collect();
-                        Some((Shape::Static(base.clone()), parts, base))
+                        let skin = |parts: &[ModelPart]| {
+                            parts
+                                .iter()
+                                .map(|p| {
+                                    let (shirt, pants) = colormap::load_masks(vfs, &p.material.name);
+                                    SkinPart { image: p.material.image.clone(), shirt, pants }
+                                })
+                                .collect::<Vec<_>>()
+                        };
+                        let mut skins = vec![skin(&parts)];
+                        for n in 1..skin_count(vfs, name) {
+                            match load_model_skin(vfs, shaders, name, n) {
+                                Ok(other) if other.len() == parts.len() => skins.push(skin(&other)),
+                                _ => break,
+                            }
+                        }
+                        Some((Shape::Static(base.clone()), parts, base, skins))
                     }
                     Err(e) => {
                         eprintln!("{e:#}");
@@ -118,17 +234,41 @@ impl NetModels {
                     }
                 }
             };
-            out.push(loaded.map(|(shape, parts, base)| {
-                let pool = pool_size(users.get(&index).copied().unwrap_or(0));
-                let first = models.iter().map(|m| m.instances.len()).sum::<usize>();
-                let instances = (0..pool)
-                    .map(|_| crate::render::Instance { origin: [0.0; 3], spins: false, parts: base.clone() })
+            out.push(loaded.map(|(shape, parts, base, skins)| {
+                let colored = skins.iter().flatten().any(|p| p.shirt.is_some() || p.pants.is_some());
+                // One set of copies, unless the model has looks to switch.
+                let (count, pool) = if colored || skins.len() > 1 {
+                    (VARIANTS, VARIANT_POOL)
+                } else {
+                    (1, pool_size(users.get(&index).copied().unwrap_or(0)))
+                };
+                let variants = (0..count)
+                    .map(|_| {
+                        let first = models.iter().map(|m| m.instances.len()).sum::<usize>();
+                        let instances = (0..pool)
+                            .map(|_| crate::render::Instance { origin: [0.0; 3], spins: false, parts: base.clone() })
+                            .collect();
+                        models.push(crate::render::PlacedModel { parts: parts.clone(), instances });
+                        Variant { model: models.len() - 1, first, pool, look: Look::default() }
+                    })
                     .collect();
-                models.push(crate::render::PlacedModel { parts, instances });
-                NetModel { shape, first, pool }
+                NetModel { shape, variants, skins, colored }
             }));
         }
-        Self { models: out, started: HashMap::new() }
+        Self { models: out, names: std::iter::once(String::new()).chain(names.iter().cloned()).collect(), palette: Colormap::load(vfs), started: HashMap::new() }
+    }
+
+    /// The models with skins or colour masks: their index and skins, and
+    /// whether they take colours.
+    pub fn with_looks(&self) -> Vec<String> {
+        self.models
+            .iter()
+            .enumerate()
+            .filter_map(|(i, m)| {
+                let m = m.as_ref()?;
+                (m.variants.len() > 1).then(|| format!("{} ({} skins{})", self.names[i], m.skins.len(), if m.colored { ", colours" } else { "" }))
+            })
+            .collect()
     }
 
     /// How many models loaded.
@@ -137,32 +277,33 @@ impl NetModels {
     }
 
     /// Place the drawn entities, all but `view_entity` (seen from
-    /// inside), on copies of their models, at `clock` seconds. Returns
-    /// every copy's placement: the caller shows the placed ones and hides
-    /// the rest. An entity past its model's pool is not drawn.
+    /// inside), on copies of their models in their looks (`scores`: the
+    /// player slots their colours come from), at `clock` seconds. Returns
+    /// every copy's placement, the caller showing the placed ones and
+    /// hiding the rest, and the parts to retexture for a set of copies
+    /// that changed looks. An entity past its model's copies is not drawn.
     pub fn place(
         &mut self,
         state: &crate::client::ParseState,
+        scores: &[Score],
         view_entity: u32,
         map: &Map,
         clock: f32,
         mut update: impl FnMut(usize, &[Vec<Vertex>]),
-    ) -> Vec<Placement> {
+    ) -> (Vec<Placement>, Vec<Retexture>) {
         let entities = &state.entities;
-        let mut used = vec![0usize; self.models.len()];
         let mut out = Vec::new();
         let mut numbers: Vec<u32> = entities.iter().filter(|(n, e)| **n != view_entity && drawn(e)).map(|(n, _)| *n).collect();
         numbers.sort_unstable();
         self.started.retain(|n, _| entities.get(n).is_some_and(|e| e.active));
-        for n in numbers {
-            let e = &entities[&n];
-            let index = e.model as usize;
-            let Some(Some(model)) = self.models.get(index) else { continue };
-            if used[index] >= model.pool {
+        let (copies, retextures) = self.assign(entities, &numbers, scores);
+        for (n, (index, v, slot)) in numbers.into_iter().zip(copies) {
+            if slot == usize::MAX {
                 continue;
             }
-            let copy = model.first + used[index];
-            used[index] += 1;
+            let e = &entities[&n];
+            let Some(Some(model)) = self.models.get(index) else { continue };
+            let copy = model.variants[v].first + slot;
             let posed;
             let parts: &[Vec<Vertex>] = match &model.shape {
                 Shape::Static(base) => base,
@@ -186,14 +327,91 @@ impl NetModels {
             update(copy, &placed);
             out.push((copy, Some((Vec3::from(origin), lo, hi))));
         }
-        for (index, model) in self.models.iter().enumerate() {
-            if let Some(model) = model {
-                for copy in model.first + used[index]..model.first + model.pool {
-                    out.push((copy, None));
+        let shown: std::collections::HashSet<usize> = out.iter().map(|(c, _)| *c).collect();
+        for model in self.models.iter().flatten() {
+            for v in &model.variants {
+                for copy in v.first..v.first + v.pool {
+                    if !shown.contains(&copy) {
+                        out.push((copy, None));
+                    }
                 }
             }
         }
-        out
+        (out, retextures)
+    }
+
+    /// Which copy each entity of `numbers` takes: its model index, set and
+    /// place in the set (`usize::MAX`: none). Entities first take sets
+    /// already in their look; the rest take a set another put in their
+    /// look this frame, else a set nobody uses this frame, which changes
+    /// looks, else any set with room.
+    fn assign(&mut self, entities: &Entities, numbers: &[u32], scores: &[Score]) -> (Vec<(usize, usize, usize)>, Vec<Retexture>) {
+        let mut used: Vec<Vec<usize>> = self.models.iter().map(|m| m.as_ref().map_or(Vec::new(), |m| vec![0; m.variants.len()])).collect();
+        let mut out = vec![(0, 0, usize::MAX); numbers.len()];
+        let mut retextures = Vec::new();
+        let looks: Vec<Option<(usize, Look)>> = numbers
+            .iter()
+            .map(|n| {
+                let e = &entities[n];
+                let index = e.model as usize;
+                let model = self.models.get(index)?.as_ref()?;
+                Some((index, model.look(e, scores)))
+            })
+            .collect();
+        let take = |used: &mut Vec<Vec<usize>>, index: usize, v: usize, pool: usize| {
+            let slot = used[index][v];
+            (slot < pool).then(|| {
+                used[index][v] += 1;
+                slot
+            })
+        };
+        // Sets already in the look.
+        for (i, look) in looks.iter().enumerate() {
+            let Some((index, look)) = *look else { continue };
+            let model = self.models[index].as_ref().unwrap();
+            for (v, variant) in model.variants.iter().enumerate() {
+                if variant.look == look
+                    && let Some(slot) = take(&mut used, index, v, variant.pool)
+                {
+                    out[i] = (index, v, slot);
+                    break;
+                }
+            }
+        }
+        // A free set changes looks; else any room.
+        for (i, look) in looks.iter().enumerate() {
+            let Some((index, look)) = *look else { continue };
+            if out[i].2 != usize::MAX {
+                continue;
+            }
+            let palette = self.palette.as_ref();
+            let model = self.models[index].as_mut().unwrap();
+            // A set an entity before put in this look.
+            if let Some((v, slot)) = (0..model.variants.len())
+                .filter(|&v| model.variants[v].look == look)
+                .find_map(|v| take(&mut used, index, v, model.variants[v].pool).map(|slot| (v, slot)))
+            {
+                out[i] = (index, v, slot);
+                continue;
+            }
+            if let Some(v) = (0..model.variants.len()).find(|&v| used[index][v] == 0) {
+                model.variants[v].look = look;
+                let target = model.variants[v].model;
+                for (part, image) in model.images(look, palette).into_iter().enumerate() {
+                    if let Some(image) = image {
+                        retextures.push((target, part, image));
+                    }
+                }
+                if let Some(slot) = take(&mut used, index, v, model.variants[v].pool) {
+                    out[i] = (index, v, slot);
+                }
+                continue;
+            }
+            if let Some((v, slot)) = model.variants.iter().enumerate().find_map(|(v, variant)| take(&mut used, index, v, variant.pool).map(|slot| (v, slot))) {
+                out[i] = (index, v, slot);
+            }
+        }
+        (out, retextures)
     }
 }
 
@@ -240,6 +458,62 @@ mod tests {
         assert!(f[0].abs() < 1e-6 && (f[1] - 1.0).abs() < 1e-6 && (l[0] + 1.0).abs() < 1e-6 && (u[2] - 1.0).abs() < 1e-6);
         let [f, ..] = axes([30.0, 0.0, 0.0]);
         assert!(f[2] > 0.0);
+    }
+
+    fn image(v: u8) -> Image {
+        Image { width: 1, height: 1, rgba: vec![v, v, v, 255] }
+    }
+
+    /// A model of one part, with a shirt mask when `colored`, and `skins`
+    /// skins, in [`VARIANTS`] sets.
+    fn model(colored: bool, skins: usize) -> NetModel {
+        let part = |n: usize| SkinPart { image: Some(image(n as u8 * 10)), shirt: colored.then(|| image(255)), pants: None };
+        NetModel {
+            shape: Shape::Static(vec![Vec::new()]),
+            variants: (0..VARIANTS).map(|v| Variant { model: 100 + v, first: v * VARIANT_POOL, pool: VARIANT_POOL, look: Look::default() }).collect(),
+            skins: (0..skins).map(|n| vec![part(n)]).collect(),
+            colored,
+        }
+    }
+
+    #[test]
+    fn looks_follow_the_skin_the_slot_and_the_colormap() {
+        let scores = vec![Score { colors: 0x4c, ..Score::default() }, Score { colors: 0x1d, ..Score::default() }];
+        let player = NetEntity { active: true, model: 1, colormap: 2, skin: 1, ..NetEntity::default() };
+        let m = model(true, 2);
+        assert_eq!(m.look(&player, &scores), Look { skin: 1, colors: Some(0x1d) });
+        // The colours themselves; a skin past the last; no slot.
+        assert_eq!(m.look(&NetEntity { flags: RENDER_COLORMAPPED, colormap: 0x5e, skin: 7, ..player.clone() }, &scores), Look { skin: 0, colors: Some(0x5e) });
+        assert_eq!(m.look(&NetEntity { colormap: 0, ..player.clone() }, &scores), Look { skin: 1, colors: None });
+        assert_eq!(m.look(&NetEntity { colormap: 9, ..player.clone() }, &scores), Look { skin: 1, colors: None });
+        // Without masks, no colours.
+        assert_eq!(model(false, 2).look(&player, &scores).colors, None);
+        // Colours add to the masked texels only; none leaves the image.
+        let palette = Colormap { shirt: [[255, 0, 0]; 16], pants: [[0, 0, 255]; 16] };
+        let colored = m.images(Look { skin: 1, colors: Some(0) }, Some(&palette));
+        assert_eq!(colored[0].as_ref().unwrap().rgba[..3], [255, 10, 10]);
+        assert_eq!(m.images(Look { skin: 1, colors: None }, Some(&palette))[0].as_ref().unwrap().rgba[..3], [10, 10, 10]);
+    }
+
+    #[test]
+    fn sets_change_looks_only_when_a_new_look_comes() {
+        let mut models = NetModels { models: vec![None, Some(model(true, 1))], names: Vec::new(), palette: None, started: HashMap::new() };
+        let scores = vec![Score { colors: 0x11, ..Score::default() }, Score { colors: 0x22, ..Score::default() }];
+        let entity = |slot: i32| NetEntity { active: true, model: 1, colormap: slot, ..NetEntity::default() };
+        let entities: Entities = [(3, entity(1)), (4, entity(2)), (5, entity(1))].into_iter().collect();
+        let (copies, retextures) = models.assign(&entities, &[3, 4, 5], &scores);
+        // Two looks: two sets retextured; the third entity joins the first.
+        assert_eq!(copies, [(1, 0, 0), (1, 1, 0), (1, 0, 1)]);
+        assert_eq!(retextures.iter().map(|r| (r.0, r.1)).collect::<Vec<_>>(), [(100, 0), (101, 0)]);
+        // The next frame keeps them, in any order.
+        let (copies, retextures) = models.assign(&entities, &[5, 4, 3], &scores);
+        assert_eq!((copies, retextures.len()), (vec![(1, 0, 0), (1, 1, 0), (1, 0, 1)], 0));
+        // Past every set, an entity takes any room left.
+        let many: Entities = (0..VARIANTS as u32 + 1).map(|n| (n + 10, NetEntity { flags: RENDER_COLORMAPPED, colormap: n as i32, ..entity(0) })).collect();
+        let numbers: Vec<u32> = (10..VARIANTS as u32 + 11).collect();
+        let (copies, _) = models.assign(&many, &numbers, &scores);
+        assert_eq!(copies[VARIANTS], (1, 0, 1));
+        assert_eq!(VARIANT_POOL, 2);
     }
 
     #[test]

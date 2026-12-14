@@ -329,6 +329,15 @@ pub struct Sound {
     pub origin: [f32; 3],
 }
 
+/// A player slot of the scoreboard (`scoreboard_t`).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Score {
+    pub name: String,
+    pub frags: i32,
+    /// Shirt × 16 + pants, the colormap's numbers (`_cl_color`).
+    pub colors: u8,
+}
+
 /// A `svc_temp_entity` (`CL_ParseTempEntity` for protocols other than
 /// QuakeWorld), its fields in the order sent: `TE_*` number, then the
 /// entity of a beam, the model of `TE_LIGHTNING4NEH`, the vectors and the
@@ -956,6 +965,8 @@ pub struct Session {
     /// temporary entities, center prints and the like (see
     /// [`Session::receive`]).
     pub events: Vec<Message>,
+    /// The players' slots (`cl.scores`), `max_clients` of them.
+    pub scores: Vec<Score>,
     /// What the server's physics entity told, for prediction.
     pub physics: crate::predict::NetPhysics,
     /// How many client QuakeC entity updates came, by type name.
@@ -1092,6 +1103,7 @@ impl Session {
                 Message::ServerInfo(info) => {
                     self.info = Some(info.clone());
                     self.physics = crate::predict::NetPhysics::default();
+                    self.scores = vec![Score::default(); info.max_clients.max(0) as usize];
                     self.signon = 0;
                 }
                 Message::SignonNum(i) => {
@@ -1108,6 +1120,21 @@ impl Session {
                 | Message::CsqcTemp(_)
                 | Message::CenterPrint(_) => self.events.push(m.clone()),
                 Message::Time(t) => self.server_time = *t,
+                Message::UpdateName(slot, name) => {
+                    if let Some(p) = self.scores.get_mut(*slot as usize) {
+                        p.name = name.clone();
+                    }
+                }
+                Message::UpdateFrags(slot, frags) => {
+                    if let Some(p) = self.scores.get_mut(*slot as usize) {
+                        p.frags = *frags;
+                    }
+                }
+                Message::UpdateColors(slot, colors) => {
+                    if let Some(p) = self.scores.get_mut(*slot as usize) {
+                        p.colors = *colors;
+                    }
+                }
                 Message::SetView(e) => self.view_entity = *e,
                 Message::SetAngle(a) => self.set_angles = Some(*a),
                 Message::ClientData(d) => self.client_data = Some(*d),

@@ -189,9 +189,23 @@ pub struct AnimatedPart {
 
 /// Load a ZYM or DPM model, its skin (`<model>_0.skin`) and framegroups.
 pub fn load_animated_model(vfs: &Vfs, shaders: &ShaderLibrary, path: &str) -> Result<AnimatedModel> {
+    load_animated_model_skin(vfs, shaders, path, 0)
+}
+
+/// How many skins a model has (`Mod_LoadSkinFiles`): its skin files
+/// `<model>_0.skin`, `<model>_1.skin`... up to the first missing, and at
+/// least 1, the shaders inside the model. The engine draws a skin number
+/// past the last as skin 0.
+pub fn skin_count(vfs: &Vfs, path: &str) -> usize {
+    (0..).take_while(|n| vfs.read(&format!("{path}_{n}.skin")).is_some()).count().max(1)
+}
+
+/// [`load_animated_model`] with skin `skin` (`<model>_<skin>.skin`); a
+/// missing skin file keeps the model's own shaders.
+pub fn load_animated_model_skin(vfs: &Vfs, shaders: &ShaderLibrary, path: &str, skin: usize) -> Result<AnimatedModel> {
     let data = vfs.read(path).with_context(|| format!("{path} not found"))?;
     let skeleton = SkeletalModel::parse(&data).with_context(|| format!("cannot parse {path}"))?;
-    let skin = vfs.read(&format!("{path}_0.skin")).map(|d| md3::parse_skin(&String::from_utf8_lossy(&d))).unwrap_or_default();
+    let skin = vfs.read(&format!("{path}_{skin}.skin")).map(|d| md3::parse_skin(&String::from_utf8_lossy(&d))).unwrap_or_default();
     let scenes = vfs
         .read(&format!("{path}.framegroups"))
         .map(|d| skeletal::parse_framegroups(&String::from_utf8_lossy(&d)))

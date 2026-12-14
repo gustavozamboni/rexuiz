@@ -1869,7 +1869,13 @@ impl ApplicationHandler for App {
                     let net_placed = match &mut self.net {
                         Some(net) => {
                             let s = &net.connection.joined.session;
-                            net.models.place(&s.state, s.view_entity, &self.map, clock, |i, parts| renderer.update_instance(i, parts))
+                            let (placed, retextures) =
+                                net.models.place(&s.state, &s.scores, s.view_entity, &self.map, clock, |i, parts| renderer.update_instance(i, parts));
+                            // Copies that changed skins or colours.
+                            for (model, part, image) in &retextures {
+                                renderer.set_part_image(*model, *part, image);
+                            }
+                            placed
                         }
                         None => Vec::new(),
                     };
@@ -2136,9 +2142,26 @@ fn main() -> Result<()> {
                 // entity went.
                 let mut c = client::Connection::open(server, client::PlayerInfo::default())?;
                 let mut walk_start = None;
+                // What each player model entity looked like when seen.
+                let mut players: std::collections::BTreeMap<u32, String> = Default::default();
                 while !c.closed && c.elapsed() < 8.0 {
                     c.poll()?;
                     let s = &c.joined.session;
+                    let model_names = s.info.as_ref().map(|i| i.models.as_slice()).unwrap_or_default();
+                    for (n, e) in s.state.entities.iter().filter(|(_, e)| e.active) {
+                        let Some(name) = model_names.get((e.model as usize).wrapping_sub(1)).filter(|m| m.contains("player/")) else { continue };
+                        let slot = usize::try_from(e.colormap).ok().and_then(|c| s.scores.get(c.wrapping_sub(1)));
+                        players.insert(
+                            *n,
+                            format!(
+                                "{name} skin {}, colormap {} (flags {}): {}",
+                                e.skin,
+                                e.colormap,
+                                e.flags,
+                                slot.map_or("no slot".to_string(), |p| format!("{} in colours {:#04x}", p.name, p.colors))
+                            ),
+                        );
+                    }
                     if s.signon == client::SIGNONS
                         && walk_start.is_none()
                         && let Some(e) = s.state.entities.get(&s.view_entity)
@@ -2194,6 +2217,9 @@ fn main() -> Result<()> {
                 {
                     let server_eye = start.origin + Vec3::Z * stand;
                     println!("predicted eye {eye:?}, {:.1} units ahead of the server's (flags {})", (eye - server_eye).length(), start.flags);
+                }
+                for (n, look) in &players {
+                    println!("entity {n}: {look}");
                 }
                 let names = s.info.as_ref().map(|i| i.sounds.as_slice()).unwrap_or_default();
                 let mut heard: Vec<String> = s
@@ -2744,6 +2770,10 @@ fn main() -> Result<()> {
         let names = s.info.as_ref().map(|i| i.models.as_slice()).unwrap_or_default();
         let models = netview::NetModels::load(&vfs, &shaders, names, &s.state.entities, &mut models);
         println!("{}: {} of the server's {} models loaded", map_name, models.loaded(), names.len());
+        let looks = models.with_looks();
+        if !looks.is_empty() {
+            println!("with skins or colours: {}", looks.join(", "));
+        }
         NetPlay { connection, models, held: 0 }
     });
     let instance_bounds: Vec<InstanceBounds> = models
