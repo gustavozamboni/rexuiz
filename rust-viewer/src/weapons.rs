@@ -182,6 +182,18 @@
 //!   a quarter of `spread`): 6 pellets each at 1500 units/s, 1 shell
 //!   each, bouncing twice.
 //!
+//! - `weapon_chainsaw` (`server/weapon/chainsaw.qc`, a DLC), without
+//!   ammunition. The game only places it with `g_balance_melee 1` (the
+//!   default 0 removes it from maps); the viewer keeps it. Held, the
+//!   primary saws every 0.05 s along a line from 20 units behind the shot
+//!   origin to 150 units ahead (`g_balance_melee_distance`): the first
+//!   player or corpse on it takes 100 damage, force 100 along the aim, at
+//!   most every 0.5 s. The secondary (refire 1.2 s, ready after 1 s) is
+//!   `weapon_melee_attack` with 300 damage: from 0.2 s on, every 0.1 s,
+//!   the same line hits with a fifth of the damage and of the force 120.
+//!   It does so 6 times, not 5: the swing counts down from `count` 5
+//!   down to 0 included, each time with `1 / count` of the damage.
+//!
 //! Bullets of the shotgun and the uzi never go through walls or players
 //! with the default cvars:
 //! `bullet_leave_solid` lets one through only when it could go deeper than
@@ -272,6 +284,12 @@ pub struct Params {
     /// `g_balance_supershotgun_primary_*` and `_secondary_*`.
     pub supershotgun_primary: Scatter,
     pub supershotgun_secondary: Scatter,
+    /// The `shot` tag of `models/weapons/h_chainsaw.dpm`.
+    pub chainsaw_shot_tag: Vec3,
+    /// `g_balance_chainsaw_*`.
+    pub chainsaw: Chainsaw,
+    /// `g_balance_melee_*`, for the chainsaw's secondary.
+    pub melee: Melee,
     /// The `shot` tag of `models/weapons/h_fireball.dpm`.
     pub fireball_shot_tag: Vec3,
     /// `g_balance_fireball_primary_*`: fire mines.
@@ -466,6 +484,48 @@ pub struct Scatter {
     /// barrel.
     pub animtime: f32,
     pub ammo: f32,
+}
+
+/// The chainsaw's primary.
+#[derive(Debug, Clone, Copy)]
+pub struct Chainsaw {
+    pub damage: f32,
+    pub force: f32,
+    /// Least time between two hits (`primary_refire`).
+    pub refire: f32,
+    /// Damage of the secondary's swing, spread over its hits.
+    pub secondary_damage: f32,
+}
+
+/// A melee swing (`weapon_melee_attack`).
+#[derive(Debug, Clone, Copy)]
+pub struct Melee {
+    /// Reach from the shot origin, in units.
+    pub distance: f32,
+    /// Push of a swing, spread over its hits like the damage.
+    pub force: f32,
+    /// Time from the swing to its first hit.
+    pub delay: f32,
+    /// Time between hits.
+    pub ticrate: f32,
+    /// Length of the swing: `1 + ceil(time / ticrate)` is its `count`.
+    pub time: f32,
+    pub refire: f32,
+    pub animtime: f32,
+}
+
+/// Time between two chainsaw primary checks (`weapon_thinkf(…, 0.05,
+/// weapon_chainsaw_attack)`).
+const CHAINSAW_STEP: f32 = 0.05;
+
+/// A swing in progress: its next hit, `cnt` (hits left minus one, the
+/// last at 0), `count` (the divisor of each hit) and its damage.
+#[derive(Debug, Clone, Copy)]
+struct Swing {
+    at: f32,
+    left: i32,
+    count: f32,
+    damage: f32,
 }
 
 /// Seconds a super shotgun pellet lives.
@@ -784,6 +844,9 @@ impl Default for Params {
                 animtime: 0.2,
                 ammo: 1.0,
             },
+            chainsaw_shot_tag: Vec3::ZERO,
+            chainsaw: Chainsaw { damage: 100.0, force: 100.0, refire: 0.5, secondary_damage: 300.0 },
+            melee: Melee { distance: 150.0, force: 120.0, delay: 0.2, ticrate: 0.1, time: 0.4, refire: 1.2, animtime: 1.0 },
             fireball_shot_tag: Vec3::ZERO,
             fire_mines: FireMines {
                 speed: 1000.0,
@@ -1004,7 +1067,7 @@ pub struct Aim {
 
 /// Weapons this module can fire.
 fn fires(name: &str) -> bool {
-    matches!(name, "laser" | "shotgun" | "uzi" | "campingrifle" | "grenadelauncher" | "electro" | "crylink" | "hlac" | "nex" | "hagar" | "rocketlauncher" | "fireball" | "supershotgun")
+    matches!(name, "laser" | "shotgun" | "uzi" | "campingrifle" | "grenadelauncher" | "electro" | "crylink" | "hlac" | "nex" | "hagar" | "rocketlauncher" | "fireball" | "supershotgun" | "chainsaw")
 }
 
 /// Weapon slot keys (`i` in `WEAPON_REGISTER`): `1` laser, `2` shotgun,
@@ -1191,6 +1254,12 @@ pub struct Arsenal {
     /// When a held uzi primary next fires or stops
     /// (`weapon_uzi_fire1_02`).
     uzi_stream: Option<f32>,
+    /// When a held chainsaw next saws (`weapon_chainsaw_attack`).
+    chainsaw_stream: Option<f32>,
+    /// `chainsaw_last_hit`: no chainsaw primary hit before then.
+    chainsaw_last_hit: f32,
+    /// Melee swings going on: they last beyond a weapon switch.
+    swings: Vec<Swing>,
     /// `g_balance_weaponswitchdelay`.
     switch_delay: f32,
     time: f32,
@@ -1243,6 +1312,9 @@ impl Arsenal {
             ready_at: 0.0,
             burst: None,
             uzi_stream: None,
+            chainsaw_stream: None,
+            chainsaw_last_hit: 0.0,
+            swings: Vec::new(),
             hagar_burst: None,
             hlac_stream: None,
             // `weapon_clip_reset`: full at spawn.
@@ -1399,6 +1471,8 @@ impl Arsenal {
         } else {
             self.burst = None;
             self.uzi_stream = None;
+            self.chainsaw_stream = None;
+            self.swings.clear();
             self.hagar_burst = None;
             self.hlac_stream = None;
             self.fireball_charge = None;
@@ -1421,6 +1495,8 @@ impl Arsenal {
         bodies: &[Body],
         hits: &mut Vec<Hit>,
     ) {
+        // Swings go on whatever the weapon does.
+        self.swing(aim, p, world, bodies, hits);
         // A burst goes on by itself (`weapon_shotgun_fire2_02`, `_03`).
         if let Some((left, at)) = self.burst {
             if self.time >= at {
@@ -1521,6 +1597,21 @@ impl Arsenal {
             self.hagar_mine(aim, p, world);
             self.hagar_burst = (left > 1).then_some((left - 1, at + m.refire));
             self.ready_at = at + m.refire;
+            return;
+        }
+        // A held chainsaw goes on every 0.05 s, each step scheduled from
+        // the last, until released or switched away from
+        // (`weapon_chainsaw_attack`).
+        if let Some(at) = self.chainsaw_stream {
+            if self.time < at {
+                return;
+            }
+            self.chainsaw_stream = None;
+            if !primary || self.current != "chainsaw" || self.switching.is_some() {
+                self.ready_at = self.time;
+                return;
+            }
+            self.saw(at, aim, p, world, bodies, hits);
             return;
         }
         // A held uzi primary goes on every `sustained_refire`
@@ -1742,6 +1833,25 @@ impl Arsenal {
                     self.hagar_burst = (m.burst > 0).then_some((m.burst, self.time + m.refire));
                 }
             }
+            "chainsaw" => {
+                if primary {
+                    if self.prepare_attack(0.0) {
+                        let now = self.time;
+                        self.saw(now, aim, p, world, bodies, hits);
+                    }
+                } else if (secondary || reload) && self.prepare_attack(p.melee.refire) {
+                    // `weapon_melee_attack(1, secondary_damage, "")`; the
+                    // reload key does the same (`WEAPON_REQUEST_RELOAD`).
+                    let m = &p.melee;
+                    self.swings.push(Swing {
+                        at: self.time + m.delay,
+                        left: (1.0 + (m.time / m.ticrate).ceil()).max(1.0) as i32,
+                        count: (1.0 + (m.time / m.ticrate).ceil()).max(1.0),
+                        damage: p.chainsaw.secondary_damage,
+                    });
+                    self.ready_at = self.time + m.animtime;
+                }
+            }
             "supershotgun" => {
                 let s = &p.supershotgun_primary;
                 if primary && self.prepare_attack(s.refire) {
@@ -1849,6 +1959,54 @@ impl Arsenal {
         self.switching.is_none() && self.time >= self.ready_at && self.attack_finished <= self.time
     }
 
+
+    /// The first player or corpse on the melee line, other than the
+    /// shooter, in front of any wall: from 20 units behind the shot origin
+    /// to `distance` ahead. Returns it and the aim's direction.
+    fn melee_target(aim: Aim, tag: Vec3, p: &Params, world: &WorldTrace, bodies: &[Body]) -> Option<(Target, Vec3)> {
+        let (origin, dir) = shot_setup(aim, tag, p, world);
+        let from = origin - dir * 20.0;
+        let (_, end, _) = world(from, origin + dir * p.melee.distance);
+        let others: Vec<Body> = bodies.iter().copied().filter(|b| b.target != Target::Player).collect();
+        first_body(from, end, &others).map(|(_, b)| (b.target, dir))
+    }
+
+    /// `weapon_chainsaw_attack` at step `at`: hit, then saw again 0.05 s
+    /// later.
+    fn saw(&mut self, at: f32, aim: Aim, p: &Params, world: &WorldTrace, bodies: &[Body], hits: &mut Vec<Hit>) {
+        let c = &p.chainsaw;
+        if let Some((target, dir)) = Self::melee_target(aim, p.chainsaw_shot_tag, p, world, bodies)
+            && self.chainsaw_last_hit <= self.time
+        {
+            self.chainsaw_last_hit = self.time + c.refire;
+            hits.push(Hit { target, damage: c.damage, force: dir * c.force });
+        }
+        self.chainsaw_stream = Some(at + CHAINSAW_STEP);
+        self.ready_at = at + CHAINSAW_STEP;
+    }
+
+    /// `weapon_melee_attack_think` for the swings due: each hit does
+    /// `1 / count` of the damage and force along the current aim.
+    fn swing(&mut self, aim: Aim, p: &Params, world: &WorldTrace, bodies: &[Body], hits: &mut Vec<Hit>) {
+        let m = &p.melee;
+        let mut i = 0;
+        while i < self.swings.len() {
+            let mut s = self.swings[i];
+            while s.left >= 0 && self.time >= s.at {
+                s.left -= 1;
+                if let Some((target, dir)) = Self::melee_target(aim, p.chainsaw_shot_tag, p, world, bodies) {
+                    hits.push(Hit { target, damage: s.damage / s.count, force: dir * m.force / s.count });
+                }
+                s.at += m.ticrate;
+            }
+            if s.left < 0 {
+                self.swings.swap_remove(i);
+            } else {
+                self.swings[i] = s;
+                i += 1;
+            }
+        }
+    }
 
     /// `weapon_supershotgun_attack` with `ballistic 0`: a barrel's pellets
     /// (`weapon_supershotgun_pellet`).
@@ -3880,6 +4038,50 @@ mod tests {
         let mut ammo = shells(1.0);
         run_with(&mut a, 0.5, false, true, &mut ammo, aim_x(), &open, &[]);
         assert_eq!((ammo[SHELLS], a.projectiles().count()), (0.0, 6));
+    }
+
+    #[test]
+    fn a_held_chainsaw_saws_whoever_is_close_every_half_second() {
+        let p = Params::default();
+        let near = body(Target::Figure(0), Vec3::new(100.0, 0.0, 11.0));
+        let mut a = Arsenal::new("chainsaw", &p);
+        let mut ammo = [0.0; 5];
+        let hits = run_with(&mut a, 1.2, true, false, &mut ammo, aim_x(), &open, &[near]);
+        // At 0, 0.5 and 1 s, along the aim.
+        assert_eq!(hits.len(), 3, "{hits:?}");
+        assert!(hits.iter().all(|h| h.target == Target::Figure(0) && h.damage == 100.0 && h.force == Vec3::new(100.0, 0.0, 0.0)));
+        // Out of reach, behind a wall, or yourself: nothing.
+        let far = body(Target::Figure(0), Vec3::new(200.0, 0.0, 11.0));
+        let me = body(Target::Player, Vec3::new(0.0, 0.0, 11.0));
+        let mut a = Arsenal::new("chainsaw", &p);
+        assert!(run_with(&mut a, 1.0, true, false, &mut ammo, aim_x(), &open, &[far, me]).is_empty());
+        let mut a = Arsenal::new("chainsaw", &p);
+        assert!(run_with(&mut a, 1.0, true, false, &mut ammo, aim_x(), &wall_at(50.0), &[near]).is_empty());
+        // A corpse is sawn too.
+        let mut a = Arsenal::new("chainsaw", &p);
+        assert_eq!(run_with(&mut a, 0.1, true, false, &mut ammo, aim_x(), &open, &[Body { corpse: true, ..near }]).len(), 1);
+    }
+
+    #[test]
+    fn the_chainsaw_secondary_hits_six_times_a_fifth_of_its_damage() {
+        let p = Params::default();
+        let near = body(Target::Figure(0), Vec3::new(100.0, 0.0, 11.0));
+        let mut a = Arsenal::new("chainsaw", &p);
+        let mut ammo = [0.0; 5];
+        // Nothing before 0.2 s.
+        assert!(run_with(&mut a, 0.19, false, true, &mut ammo, aim_x(), &open, &[near]).is_empty());
+        let hits = run_with(&mut a, 0.6, false, false, &mut ammo, aim_x(), &open, &[near]);
+        assert_eq!(hits.len(), 6, "{hits:?}");
+        assert!(hits.iter().all(|h| h.damage == 60.0 && (h.force - Vec3::new(24.0, 0.0, 0.0)).length() < 1e-4));
+        // Ready again 1.2 s after the swing; the reload key swings too.
+        let mut a = Arsenal::new("chainsaw", &p);
+        let hits = run_with(&mut a, 1.19, false, true, &mut ammo, aim_x(), &open, &[near]);
+        assert_eq!(hits.len(), 6);
+        let hits = run_with(&mut a, 0.3, false, true, &mut ammo, aim_x(), &open, &[near]);
+        assert_eq!(hits.len(), 1);
+        let mut a = Arsenal::new("chainsaw", &p);
+        a.request_reload();
+        assert_eq!(run_with(&mut a, 1.0, false, false, &mut ammo, aim_x(), &open, &[near]).len(), 6);
     }
 
     #[test]

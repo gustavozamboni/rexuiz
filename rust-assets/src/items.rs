@@ -55,6 +55,21 @@ const WEAPONS: [(&str, &str); 21] = [
     ("zapper", "zapper"),
 ];
 
+/// The DLCs a weapon needs (`dlc_require` in its `WEAPON_REQUEST_PRECACHE`,
+/// `1vs1/qcsrc/server/weapon/*.qc`), by entity name: the game requires them
+/// when a map places the weapon, and clients download them as packs. Their
+/// sources are the directories of the same name in `rexdlc`.
+pub fn weapon_dlcs(weapon: &str) -> &'static [&'static str] {
+    match weapon {
+        "supershotgun" => &["supershotgun"],
+        "chainsaw" => &["chainsaw_v2"],
+        "zapper" => &["rm_effects_v2", "pryaxe_balls", "rm_arc", "zapper_v2"],
+        "flak" => &["flak"],
+        "pryaxe" => &["pryaxe_balls", "pryaxe"],
+        _ => &[],
+    }
+}
+
 /// The short name a weapon's model files use (`WEAPON_REGISTER`'s model
 /// name): `rl` for `rocketlauncher`, as in `models/weapons/h_rl.dpm`.
 pub fn weapon_model_name(weapon: &str) -> Option<&'static str> {

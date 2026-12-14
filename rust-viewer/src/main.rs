@@ -3,12 +3,16 @@
 //! Usage: `rexuiz-viewer [MAP] [--data DIR]... [--no-vsync] [--no-culling]
 //! [--camera X Y Z YAW PITCH] [--benchmark] [--picmip N] [--picmip-world N]
 //! [--no-lightmaps] [--no-sky] [--low] [--anisotropy N] [--no-players]
-//! [--player-model PATH] [--player-weapon NAME] [--laser-trace UNITS]`
+//! [--player-model PATH] [--player-weapon NAME] [--laser-trace UNITS]
+//! [--dlc DIR]`
 //!
 //! MAP is a name such as `accident` (default: the first map found). Each
 //! `--data` mounts a game directory; without one, the install's `data` and
 //! `~/.rexuiz/data` are used. A map found only in a `dlcache` subdirectory
-//! (packs downloaded from servers) has its own pack mounted. `--no-vsync` renders as fast as possible to
+//! (packs downloaded from servers) has its own pack mounted. `--dlc DIR`
+//! mounts, from DIR (such as the repository's `rexdlc`), the DLC
+//! directories of the weapons the map places, as the game requires them
+//! (`weapon_dlcs`). `--no-vsync` renders as fast as possible to
 //! measure the frame rate. `--no-culling` starts with visibility culling
 //! off, to compare. `--camera` starts at a fixed place instead of the first
 //! spawn point (Quake units, angles in degrees), for repeatable views.
@@ -1184,6 +1188,7 @@ fn burning_origins(player: &Player, dead: bool, fire: fire::Fire, figures: &[Fig
 fn main() -> Result<()> {
     let mut map_name = None;
     let mut dirs = Vec::new();
+    let mut dlc_dir: Option<PathBuf> = None;
     let mut vsync = true;
     let mut culling = true;
     let mut camera_start: Option<[f32; 5]> = None;
@@ -1197,6 +1202,7 @@ fn main() -> Result<()> {
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--data" => dirs.push(PathBuf::from(args.next().context("--data needs a directory")?)),
+            "--dlc" => dlc_dir = Some(PathBuf::from(args.next().context("--dlc needs a directory")?)),
             "--no-vsync" => vsync = false,
             "--no-culling" => culling = false,
             "--benchmark" => benchmark = true,
@@ -1225,7 +1231,7 @@ fn main() -> Result<()> {
                 camera_start = Some(values);
             }
             "-h" | "--help" => {
-                println!("usage: rexuiz-viewer [MAP] [--data DIR]... [--no-vsync] [--no-culling] [--camera X Y Z YAW PITCH] [--benchmark] [--picmip N] [--picmip-world N] [--no-lightmaps] [--no-sky] [--low] [--anisotropy N] [--no-players] [--player-model PATH] [--player-weapon NAME]");
+                println!("usage: rexuiz-viewer [MAP] [--data DIR]... [--no-vsync] [--no-culling] [--camera X Y Z YAW PITCH] [--benchmark] [--picmip N] [--picmip-world N] [--no-lightmaps] [--no-sky] [--low] [--anisotropy N] [--no-players] [--player-model PATH] [--player-weapon NAME] [--laser-trace UNITS] [--dlc DIR]");
                 return Ok(());
             }
             _ => map_name = Some(arg),
@@ -1247,11 +1253,24 @@ fn main() -> Result<()> {
             println!("{name}: mounted {} from the download cache", pack.display());
         }
     }
-    let shaders = ShaderLibrary::load(&vfs);
     let map_name = match map_name {
         Some(name) => name,
         None => vfs.list("maps/", ".bsp").into_iter().next().context("no map found in the game data")?,
     };
+    // The DLCs of the weapons on the map, before anything is read from
+    // them.
+    if let Some(dlc_dir) = &dlc_dir {
+        for name in map_dlcs(&vfs, &map_name) {
+            let dir = dlc_dir.join(name);
+            if dir.is_dir() {
+                vfs.mount_game_dir(&dir)?;
+                println!("{map_name}: mounted the {name} DLC");
+            } else {
+                eprintln!("{map_name}: the {name} DLC is not in {}", dlc_dir.display());
+            }
+        }
+    }
+    let shaders = ShaderLibrary::load(&vfs);
     let start = Instant::now();
     let mut map = Map::load(&vfs, &shaders, &map_name)?;
     println!(
@@ -1591,6 +1610,7 @@ fn main() -> Result<()> {
         hlac_shot_tag: shot_tag(&vfs, "hlac"),
         fireball_shot_tag: shot_tag(&vfs, "fireball"),
         supershotgun_shot_tag: shot_tag(&vfs, "supershotgun"),
+        chainsaw_shot_tag: shot_tag(&vfs, "chainsaw"),
         rifle_shot_tag: shot_tag(&vfs, "campingrifle"),
         ..weapons::Params::default()
     };
@@ -1655,6 +1675,22 @@ fn shot_tag(vfs: &Vfs, weapon: &str) -> Vec3 {
     let Some(bone) = model.bone("shot").or_else(|| model.bone("tag_shot")) else { return Vec3::ZERO };
     let m = model.bone_matrices(0, 0, 0.0)[bone];
     Vec3::new(m[3], m[7], m[11])
+}
+
+/// The DLCs the weapons placed on `map` need, each once, in the order met.
+fn map_dlcs(vfs: &Vfs, map: &str) -> Vec<&'static str> {
+    let path = format!("maps/{}.bsp", map.trim_start_matches("maps/").trim_end_matches(".bsp"));
+    let Some(bsp) = vfs.read(&path).and_then(|data| rexuiz_assets::bsp::Bsp::parse(&data).ok()) else { return Vec::new() };
+    let mut dlcs = Vec::new();
+    for entity in rexuiz_assets::entities::parse(&bsp.entities) {
+        let Some(weapon) = entity.classname().strip_prefix("weapon_") else { continue };
+        for &dlc in rexuiz_assets::items::weapon_dlcs(weapon) {
+            if !dlcs.contains(&dlc) {
+                dlcs.push(dlc);
+            }
+        }
+    }
+    dlcs
 }
 
 /// Culling bounds of a player model at `origin`, any pose or angle.
@@ -1784,11 +1820,15 @@ mod tests {
             // Forward of the eyes, as `weapon_setup_shotdir` needs.
             assert!(tag.x > 0.0, "{weapon}: {tag}");
         }
-        // The super shotgun is a DLC whose files are in `rexdlc`.
-        let mut dlc = Vfs::new();
-        dlc.mount_game_dir(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../rexdlc/supershotgun")).unwrap();
-        let tag = shot_tag(&dlc, "supershotgun");
-        assert!(tag.x > 0.0, "supershotgun: {tag}");
+        // DLC weapons, whose files are in `rexdlc`.
+        for weapon in ["supershotgun", "chainsaw"] {
+            let mut dlc = Vfs::new();
+            for name in rexuiz_assets::items::weapon_dlcs(weapon) {
+                dlc.mount_game_dir(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../rexdlc").join(name)).unwrap();
+            }
+            let tag = shot_tag(&dlc, weapon);
+            assert!(tag.x > 0.0, "{weapon}: {tag}");
+        }
         // The nails box, for the uzi: an MD3 named `.mdl`.
         let shaders = rexuiz_assets::ShaderLibrary::load(&vfs);
         let path = rexuiz_assets::items::model_for("item_bullets").unwrap();
@@ -1808,6 +1848,19 @@ mod tests {
             assert_eq!(image.rgba.len(), (image.width * image.height * 4) as usize, "{path}");
             println!("{path}: {} vertices, {} triangles, skin {}x{}", part.vertices.len(), part.indices.len() / 3, image.width, image.height);
         }
+    }
+
+    #[test]
+    #[ignore = "needs the Rexuiz game data"]
+    fn the_dlcs_of_the_weapons_on_a_map_are_found() {
+        let mut vfs = Vfs::new();
+        for dir in rexuiz_assets::default_game_dirs() {
+            vfs.mount_game_dir(&dir).unwrap();
+        }
+        let dirs = rexuiz_assets::default_game_dirs();
+        vfs.mount_cached_map(&dirs, "rodez_rex");
+        assert_eq!(map_dlcs(&vfs, "rodez_rex"), ["supershotgun"]);
+        assert!(map_dlcs(&vfs, "accident").is_empty());
     }
 
     #[test]
