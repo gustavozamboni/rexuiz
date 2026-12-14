@@ -105,8 +105,8 @@ Firing (`weapons.rs`, after `server/weapon/laser.qc` and `shotgun.qc`): left
 click to fire, right click for the secondary fire (burst of 3 with the
 shotgun, back to the previous weapon with the laser), keys 1 to 9 (top row)
 and the mouse wheel to switch weapons. Only the laser, the shotgun, the
-uzi, the grenade launcher, the electro, the crylink, the HLAC, the nex, the
-hagar and the rocket launcher fire. As in `weapon_setup_shotdir`, the shot leaves 14 units
+uzi, the rifle, the grenade launcher, the electro, the crylink, the HLAC,
+the nex, the hagar and the rocket launcher fire. As in `weapon_setup_shotdir`, the shot leaves 14 units
 in front of the eyes, shifted right and down by the `shot` tag of
 `models/weapons/h_<weapon>.dpm`, and aims at the point under the crosshair.
 Laser projectiles are drawn with `models/laser.mdl` (an MD3 despite its
@@ -146,7 +146,19 @@ button fires every 0.1 s: a first bullet (35 damage, force 50, spread
 0.015), then sustained ones (20 damage, force 27, spread 0.05). The right
 button fires single first bullets every 0.2 s. After any shot, a new press
 waits 0.2 s. A bullet hitting a wall produces `machinegun_impact`. Not
-ported: muzzle flashes, bullet tracers and casings, as for the shotgun.
+ported: muzzle flashes and casings, as for the shotgun.
+The rifle (key 3 like the uzi, to pick up on the map;
+`weapon/campingrifle.qc`) fires bullets on nails, 5 per shot, from a
+magazine of 8 shots shown in the window title. An emptied magazine
+reloads in 2 s; R reloads one that is not full. Left click (every 0.7 s):
+a bullet at 35000 units/s without spread, 60 damage. Right click (every
+0.12 s while held): a bullet at 20000 units/s, spread 0.008, 35 damage. A
+head shot adds 100 or 15. Rifle bullets go through up to 56 (left) or 18
+(right) units of wall or of a player without armour, losing damage on
+the way out, with an impact where they enter and leave a wall. Not
+ported: zooming, which shoots from the eye, and the casings.
+Shotgun, uzi and rifle bullets draw their trails (`tr_bullet`,
+`tr_rifle`) over their first 8192 units.
 The electro (key 5, to pick up on the map; `weapon/electro.qc`) uses cells.
 Left click (refire 0.6 s, 3 cells): a beam at 2000 units/s, drawn with
 `models/elaser.mdl` (a Quake 1 model), that explodes on any contact: 65

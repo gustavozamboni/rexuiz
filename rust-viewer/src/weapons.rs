@@ -133,7 +133,22 @@
 //!   0.07. Crouched on the ground, the spread is 0.25 times (primary) or
 //!   0.75 times (secondary) as wide.
 //!
-//! Bullets never go through walls or players with the default cvars:
+//! - `weapon_campingrifle` (`server/weapon/campingrifle.qc`), on nails:
+//!   a magazine of 8 shots, 5 nails each (`magazinecapacity`), reloaded
+//!   in 2 s when empty, when the R key is pressed, or when the weapon is
+//!   back in hand with an emptied magazine. The primary (refire 0.7 s)
+//!   fires one bullet at 35000 units/s without spread: 60 damage, force
+//!   2. The secondary (refire 0.12 s while held) one at 20000 units/s
+//!   spread by 0.008: 35 damage, force 1. A head shot (the top 13 units
+//!   of a standing player, the middle 60 % across) adds 100 or 15. Rifle
+//!   bullets go through up to 56 units (primary) or 18 units (secondary)
+//!   of wall or unarmoured player, losing speed and so damage on the way
+//!   out. Zooming (which shoots from the eye), the burst accumulator
+//!   (`bursttime 0`, `burstcost 0`: no effect) and casings are not
+//!   ported.
+//!
+//! Bullets of the shotgun and the uzi never go through walls or players
+//! with the default cvars:
 //! `bullet_leave_solid` lets one through only when it could go deeper than
 //! `g_ballistics_mindistance` (16 units), and the uzi's bullets reach 13.1
 //! (`0.5 * speed² * bulletconstant / g_ballistics_materialconstant`), the
@@ -204,6 +219,19 @@ pub struct Params {
     /// `g_balance_hagar_primary_*` and `_secondary_*`.
     pub hagar_primary: Hagar,
     pub hagar_secondary: Hagar,
+    /// `g_ballistics_materialconstant` and `g_ballistics_mindistance`: a
+    /// bullet at speed `v` can go through `0.5 * v² * bulletconstant /
+    /// materialconstant` units of wall or player, if that is more than
+    /// the minimum distance.
+    pub material_constant: f32,
+    pub ballistics_min_distance: f32,
+    /// The `shot` tag of `models/weapons/h_campingrifle.dpm`.
+    pub rifle_shot_tag: Vec3,
+    /// `g_balance_campingrifle_primary_*` and `_secondary_*`.
+    pub rifle_primary: Pellets,
+    pub rifle_secondary: Pellets,
+    /// `g_balance_campingrifle_magazinecapacity` and `_reloadtime`.
+    pub rifle: Magazine,
     /// The `shot` tag of `models/weapons/h_hlac.dpm`.
     pub hlac_shot_tag: Vec3,
     /// `g_balance_hlac_primary_*` and `_secondary_*`.
@@ -367,6 +395,22 @@ pub struct Pellets {
     pub ammo: f32,
     /// `_gravityfactor`: pellets fall with the world's gravity.
     pub gravity_factor: f32,
+    /// `_bulletconstant`: how far it can go through walls and players,
+    /// with `Params::material_constant`.
+    pub bullet_constant: f32,
+    /// Share of the damage added on a head shot (`headshotbonus`).
+    pub headshot_bonus: f32,
+    /// The trail drawn along its flight (`bullet_begin`).
+    pub trail: &'static str,
+}
+
+/// A weapon's magazine (`weapon_clip_*`).
+#[derive(Debug, Clone, Copy)]
+pub struct Magazine {
+    /// Shots in a full magazine.
+    pub capacity: f32,
+    /// Seconds to reload.
+    pub reload_time: f32,
 }
 
 impl Default for Params {
@@ -381,6 +425,9 @@ impl Default for Params {
             animtime: 0.2,
             ammo: 1.0,
             gravity_factor: 1.0,
+            bullet_constant: 75.0,
+            headshot_bonus: 0.0,
+            trail: "tr_bullet",
         };
         Self {
             switch_delay: 0.15,
@@ -452,6 +499,9 @@ impl Default for Params {
                 animtime: 0.2,
                 ammo: 1.0,
                 gravity_factor: 1.0,
+                bullet_constant: 115.0,
+                headshot_bonus: 0.0,
+                trail: "tr_bullet",
             },
             uzi_sustained: Pellets {
                 count: 1,
@@ -463,6 +513,9 @@ impl Default for Params {
                 animtime: 0.1,
                 ammo: 1.0,
                 gravity_factor: 1.0,
+                bullet_constant: 115.0,
+                headshot_bonus: 0.0,
+                trail: "tr_bullet",
             },
             electro_shot_tag: Vec3::ZERO,
             electro_beam: Beam {
@@ -543,6 +596,40 @@ impl Default for Params {
                 burst: 2,
                 ammo: 2.0,
             },
+            material_constant: 1414213562.0,
+            ballistics_min_distance: 16.0,
+            rifle_shot_tag: Vec3::ZERO,
+            rifle_primary: Pellets {
+                count: 1,
+                damage: 60.0,
+                force: 2.0,
+                spread: 0.0,
+                speed: 35000.0,
+                refire: 0.7,
+                animtime: 0.3,
+                ammo: 5.0,
+                gravity_factor: 1.0,
+                bullet_constant: 130.0,
+                headshot_bonus: 100.0 / 60.0,
+                trail: "tr_rifle",
+            },
+            // `weapon_campingrifle_fire` passes the primary's gravity
+            // factor for both modes; both are 1.
+            rifle_secondary: Pellets {
+                count: 1,
+                damage: 35.0,
+                force: 1.0,
+                spread: 0.008,
+                speed: 20000.0,
+                refire: 0.12,
+                animtime: 0.1,
+                ammo: 5.0,
+                gravity_factor: 1.0,
+                bullet_constant: 130.0,
+                headshot_bonus: 15.0 / 35.0,
+                trail: "tr_rifle",
+            },
+            rifle: Magazine { capacity: 8.0, reload_time: 2.0 },
             hlac_shot_tag: Vec3::ZERO,
             hlac_primary: Hlac {
                 splash: Splash { damage: 23.0, edge_damage: 10.0, radius: 70.0, force: 100.0 },
@@ -582,6 +669,12 @@ const PELLET_LIFETIME: f32 = 5.0;
 /// Segments of a pellet's flight (`warpzone_trace_toss_through_zone`
 /// with 200 steps).
 const PELLET_SEGMENTS: usize = 200;
+/// Times a bullet can go through a wall or player (`checks` in `bullet`).
+const BULLET_CHECKS: usize = 100;
+/// Units of a bullet's flight drawn with its trail. The game draws it all
+/// (up to 5 s at 35000 units/s for the rifle); the viewer's particles
+/// would be spent on what lies far beyond the map.
+const BULLET_TRAIL_REACH: f32 = 8192.0;
 /// Burst shots after the first one of the shotgun's secondary fire.
 const BURST_EXTRA: u8 = 2;
 
@@ -604,8 +697,10 @@ pub struct Body {
     /// box centre for others.
     pub center: Vec3,
     /// A dead player's body (`SOLID_CORPSE`): it can be shot, but does not
-    /// set off hagar mines.
+    /// set off hagar mines nor take head shots.
     pub corpse: bool,
+    /// Wearing armour: bullets stop in it rather than going through.
+    pub armored: bool,
 }
 
 /// Damage and push for a target.
@@ -714,7 +809,7 @@ pub struct Aim {
 
 /// Weapons this module can fire.
 fn fires(name: &str) -> bool {
-    matches!(name, "laser" | "shotgun" | "uzi" | "grenadelauncher" | "electro" | "crylink" | "hlac" | "nex" | "hagar" | "rocketlauncher")
+    matches!(name, "laser" | "shotgun" | "uzi" | "campingrifle" | "grenadelauncher" | "electro" | "crylink" | "hlac" | "nex" | "hagar" | "rocketlauncher")
 }
 
 /// Weapon slot keys (`i` in `WEAPON_REGISTER`): `1` laser, `2` shotgun,
@@ -867,6 +962,16 @@ pub struct Arsenal {
     /// When a held HLAC primary next fires or stops, and its
     /// `bulletcounter` (`weapon_hlack_fire1_02`).
     hlac_stream: Option<(f32, u32)>,
+    /// Shots left in the rifle's magazine (`campingrifle_ammoclip`); -1
+    /// to reload as soon as the rifle is ready.
+    rifle_clip: f32,
+    /// When the rifle's reload ends (`WEAPON_FRAME_RELOAD`).
+    rifle_reload_until: Option<f32>,
+    /// When a rifle shot's animation ends, to reload an emptied magazine
+    /// then (`weapon_campingrifle_checkreloadandready`).
+    rifle_check_at: Option<f32>,
+    /// The reload key was pressed (`WEAPON_REQUEST_RELOAD`).
+    reload_requested: bool,
     /// When a held uzi primary next fires or stops
     /// (`weapon_uzi_fire1_02`).
     uzi_stream: Option<f32>,
@@ -897,6 +1002,7 @@ fn ammo_per_shot(name: &str, p: &Params, secondary: bool) -> Option<(usize, f32)
         "hagar" => Some((Ammo::Rockets as usize, if secondary { p.hagar_secondary.ammo } else { p.hagar_primary.ammo })),
         "shotgun" => Some((Ammo::Shells as usize, p.shotgun_primary.ammo)),
         "uzi" => Some((Ammo::Nails as usize, p.uzi_first.ammo)),
+        "campingrifle" => Some((Ammo::Nails as usize, if secondary { p.rifle_secondary.ammo } else { p.rifle_primary.ammo })),
         "rocketlauncher" => Some((Ammo::Rockets as usize, p.rocket.ammo)),
         "grenadelauncher" => Some((Ammo::Rockets as usize, p.grenade_primary.ammo)),
         _ => None,
@@ -921,6 +1027,11 @@ impl Arsenal {
             uzi_stream: None,
             hagar_burst: None,
             hlac_stream: None,
+            // `weapon_clip_reset`: full at spawn.
+            rifle_clip: p.rifle.capacity,
+            rifle_reload_until: None,
+            rifle_check_at: None,
+            reload_requested: false,
             time: 0.0,
             last_think: 0.0,
             projectiles: Vec::new(),
@@ -965,6 +1076,10 @@ impl Arsenal {
         self.burst = None;
         self.hagar_burst = None;
         self.hlac_stream = None;
+        // Switching away interrupts a reload: the magazine stays to
+        // reload (`weapon_clip_reload` lets the weapon switch).
+        self.rifle_reload_until = None;
+        self.rifle_check_at = None;
         let at = self.time.max(self.ready_at) + 2.0 * self.switch_delay;
         self.switching = Some((name.to_string(), at));
     }
@@ -1034,7 +1149,22 @@ impl Arsenal {
             if self.time >= at {
                 self.previous = std::mem::replace(&mut self.current, name);
                 self.switching = None;
+                // `weapon_setup`: `weapon_clip_setup`.
+                if self.current == "campingrifle" {
+                    self.rifle_check_max(ammo, p);
+                    if self.rifle_clip == 0.0 {
+                        self.rifle_clip = -1.0;
+                    }
+                }
             }
+        }
+        // `weapon_campingrifle_reloadandready`.
+        if let Some(until) = self.rifle_reload_until
+            && self.time >= until
+        {
+            self.rifle_reload_until = None;
+            self.rifle_clip = p.rifle.capacity;
+            self.rifle_check_max(ammo, p);
         }
         if let Some(aim) = aim {
             self.fire(primary, secondary, aim, ammo, p, gravity, world, bodies, &mut hits);
@@ -1073,6 +1203,7 @@ impl Arsenal {
             }
             return;
         }
+        let reload = std::mem::take(&mut self.reload_requested);
         // A held HLAC primary goes on every `refire`, each step scheduled
         // from the last (`weapon_hlack_fire1_02`).
         if let Some((at, counter)) = self.hlac_stream {
@@ -1170,7 +1301,7 @@ impl Arsenal {
         }
         // Out of ammunition: `weapon_prepareattack` switches to the best
         // weapon left, the laser.
-        let uses_ammo = primary || (secondary && matches!(self.current.as_str(), "shotgun" | "uzi" | "grenadelauncher" | "electro" | "crylink" | "hagar" | "hlac"));
+        let uses_ammo = primary || (secondary && matches!(self.current.as_str(), "shotgun" | "uzi" | "grenadelauncher" | "electro" | "crylink" | "hagar" | "hlac" | "campingrifle"));
         if let Some((kind, needed)) = ammo_per_shot(&self.current, p, !primary)
             && uses_ammo
             && ammo[kind] < needed
@@ -1339,6 +1470,39 @@ impl Arsenal {
                     self.hagar_burst = (m.burst > 0).then_some((m.burst, self.time + m.refire));
                 }
             }
+            "campingrifle" => {
+                if reload && self.switching.is_none() {
+                    self.rifle_reload(ammo, p);
+                }
+                if let Some(at) = self.rifle_check_at
+                    && self.time >= at
+                {
+                    self.rifle_check_at = None;
+                    if self.rifle_clip <= 0.0 {
+                        self.rifle_reload(ammo, p);
+                    }
+                }
+                if self.rifle_reload_until.is_some() {
+                    return;
+                }
+                if self.rifle_clip < 0.0 || (self.rifle_clip == 0.0 && (primary || secondary)) {
+                    // A forced reload, once ready.
+                    if self.switching.is_none() && self.time >= self.ready_at {
+                        self.rifle_reload(ammo, p);
+                    }
+                } else if self.rifle_clip > 0.0 {
+                    for (held, s) in [(primary, &p.rifle_primary), (secondary, &p.rifle_secondary)] {
+                        if held && self.prepare_attack(s.refire) {
+                            ammo[NAILS] -= s.ammo;
+                            self.bullets(aim, s, p.rifle_shot_tag, ImpactKind::Bullet, p, gravity, world, bodies, hits);
+                            self.rifle_clip -= 1.0;
+                            self.rifle_check_max(ammo, p);
+                            self.ready_at = self.time + s.animtime;
+                            self.rifle_check_at = Some(self.ready_at);
+                        }
+                    }
+                }
+            }
             "hlac" => {
                 let h = &p.hlac_primary;
                 if primary && self.prepare_attack(h.refire) {
@@ -1371,6 +1535,44 @@ impl Arsenal {
         self.switching.is_none() && self.time >= self.ready_at && self.attack_finished <= self.time
     }
 
+
+    /// Ask for a reload (`WEAPON_REQUEST_RELOAD`), done at the next step
+    /// if the weapon in hand has a magazine.
+    pub fn request_reload(&mut self) {
+        self.reload_requested = true;
+    }
+
+    /// Shots left in the rifle's magazine, -1 when it must be reloaded,
+    /// and whether it is reloading.
+    pub fn rifle_magazine(&self) -> (f32, bool) {
+        (self.rifle_clip, self.rifle_reload_until.is_some())
+    }
+
+    /// `weapon_clip_checkmaxbullets`: no more shots in the magazine than
+    /// the nails left allow.
+    fn rifle_check_max(&mut self, ammo: &[f32], p: &Params) {
+        let per_shot = p.rifle_primary.ammo.min(p.rifle_secondary.ammo);
+        let max = p.rifle.capacity.min((ammo[NAILS] / per_shot).floor());
+        if self.rifle_clip > max {
+            self.rifle_clip = max;
+        }
+    }
+
+    /// `weapon_clip_reload`: unless full or already reloading, reload in
+    /// `reload_time`, or switch to the laser without nails for a shot.
+    fn rifle_reload(&mut self, ammo: &[f32], p: &Params) {
+        self.rifle_check_max(ammo, p);
+        if self.rifle_clip >= p.rifle.capacity || self.rifle_reload_until.is_some() {
+            return;
+        }
+        if ammo[NAILS] < p.rifle_primary.ammo.min(p.rifle_secondary.ammo) {
+            self.rifle_clip = -1.0;
+            self.switch_to("laser");
+            return;
+        }
+        self.rifle_reload_until = Some(self.time + p.rifle.reload_time);
+        self.rifle_clip = -1.0;
+    }
 
     /// `weapon_hlac_attack` or `_attack2`: `shots` bolts, spread by
     /// `spread + spread_add * counter`, up to `spread_max`.
@@ -1415,7 +1617,9 @@ impl Arsenal {
     }
 
     /// `bullet` for each pellet or bullet: a tossed trace in 200 segments
-    /// over its lifetime, stopping at the first wall or other player.
+    /// over its lifetime (`warpzone_trace_toss_through_zone`), up to 100
+    /// times (`checks`): each wall or other player it meets is hit, then
+    /// it goes on beyond if it can leave it (`bullet_leave_solid`).
     /// `tag` is the weapon's shot tag, `kind` the impact on walls.
     #[allow(clippy::too_many_arguments)]
     fn bullets(
@@ -1432,33 +1636,86 @@ impl Arsenal {
     ) {
         let (start, forward) = shot_setup(aim, tag, p, world);
         let others: Vec<Body> = bodies.iter().copied().filter(|b| b.target != Target::Player).collect();
+        // `dmg_radius`: `g_ballistics_materialconstant / bulletconstant`.
+        let constant = p.material_constant / s.bullet_constant;
+        let step = PELLET_LIFETIME / PELLET_SEGMENTS as f32;
         for _ in 0..s.count {
             let dir = forward + self.random_vec() * s.spread;
             let launch = newton_velocity(aim.velocity, dir * s.speed);
             let (mut origin, mut velocity) = (start, launch);
-            let step = PELLET_LIFETIME / PELLET_SEGMENTS as f32;
-            for _ in 0..PELLET_SEGMENTS {
-                let next_velocity = velocity - Vec3::Z * gravity * s.gravity_factor * step;
-                let end = origin + (velocity + next_velocity) * 0.5 * step;
-                let (fraction, wall, _) = world(origin, end);
-                if let Some((_, body)) = first_body(origin, wall, &others) {
+            // `self.enemy`: the player last hit, not hit again until the
+            // bullet meets a wall.
+            let mut enemy = None;
+            let mut drawn = 0.0;
+            'checks: for _ in 0..BULLET_CHECKS {
+                for _ in 0..PELLET_SEGMENTS {
+                    let next_velocity = velocity - Vec3::Z * gravity * s.gravity_factor * step;
+                    let end = origin + (velocity + next_velocity) * 0.5 * step;
+                    let (fraction, wall, _) = world(origin, end);
+                    let candidates: Vec<Body> = others.iter().copied().filter(|b| Some(b.target) != enemy).collect();
                     // `bullet_hit`: damage scaled by the share of the
                     // launch speed left, squared.
                     let f = (next_velocity.length() / launch.length()).clamp(0.0, 1.0).powi(2);
-                    hits.push(Hit { target: body.target, damage: s.damage * f, force: velocity.normalize_or_zero() * s.force * f });
-                    break;
+                    if let Some((t, body)) = first_body(origin, wall, &candidates) {
+                        let at = origin + (wall - origin) * t;
+                        self.bullet_trail(s, origin, at, velocity, &mut drawn);
+                        // `damage`: a head shot is judged on the bullet's
+                        // line 0.1 s either side of the hit.
+                        let head = !body.corpse && head_hit(&body, at - velocity * 0.1, at + velocity * 0.1);
+                        let damage = s.damage * f * if head { 1.0 + s.headshot_bonus } else { 1.0 };
+                        hits.push(Hit { target: body.target, damage, force: velocity.normalize_or_zero() * s.force * f });
+                        enemy = Some(body.target);
+                        if body.armored {
+                            break 'checks;
+                        }
+                        match leave_solid(at, velocity, constant, p.ballistics_min_distance, true, world, &others) {
+                            Some((exit, v)) => {
+                                (origin, velocity) = (exit, v);
+                                continue 'checks;
+                            }
+                            None => break 'checks,
+                        }
+                    }
+                    if fraction < 1.0 {
+                        self.bullet_trail(s, origin, wall, velocity, &mut drawn);
+                        // `bullet` sends `EFFECT_IMPACT_PELLET` (or
+                        // `_BULLET`) where it enters a wall...
+                        let d = velocity.normalize_or_zero();
+                        self.impacts.push(Impact { at: wall, backoff: -d, kind });
+                        enemy = None;
+                        // A unit in, already out of a thinner surface
+                        // (`trace_startsolid` false).
+                        let inside = world(wall + d, wall - d).0 >= 1.0;
+                        match leave_solid(wall, velocity, constant, p.ballistics_min_distance, inside, world, &others) {
+                            Some((exit, v)) => {
+                                // ...and `bullet_leave_solid_think` where
+                                // it leaves it.
+                                self.impacts.push(Impact { at: exit, backoff: d, kind });
+                                (origin, velocity) = (exit, v);
+                                continue 'checks;
+                            }
+                            None => break 'checks,
+                        }
+                    }
+                    self.bullet_trail(s, origin, end, velocity, &mut drawn);
+                    origin = end;
+                    velocity = next_velocity;
                 }
-                if fraction < 1.0 {
-                    // `bullet` sends `EFFECT_IMPACT_PELLET` (or `_BULLET`)
-                    // where it stops in a wall.
-                    let backoff = -velocity.normalize_or_zero();
-                    self.impacts.push(Impact { at: wall, backoff, kind });
-                    break;
-                }
-                origin = end;
-                velocity = next_velocity;
+                break;
             }
         }
+    }
+
+    /// The trail of a bullet's flight, along its first
+    /// [`BULLET_TRAIL_REACH`] units only.
+    fn bullet_trail(&mut self, s: &Pellets, from: Vec3, to: Vec3, velocity: Vec3, drawn: &mut f32) {
+        let length = (to - from).length();
+        if *drawn >= BULLET_TRAIL_REACH || length == 0.0 {
+            return;
+        }
+        let to = from + (to - from) * ((BULLET_TRAIL_REACH - *drawn) / length).min(1.0);
+        *drawn += length;
+        self.trails.push(TrailStep { effect: s.trail, from, to, velocity });
     }
 
     /// Fly the projectiles: steer and detonate rockets
@@ -1605,7 +1862,7 @@ impl Arsenal {
 fn blast_projectiles(projectiles: &mut [Projectile], at: Vec3, splash: &Splash, kind: ImpactKind, time: f32, p: &Params) {
     for other in projectiles.iter_mut().filter(|o| o.health > 0.0 && o.shot_down_at.is_none()) {
         let size = if other.kind == ImpactKind::Rocket { ROCKET_SIZE } else { Vec3::ZERO };
-        let body = Body { target: Target::Player, mins: other.origin - size, maxs: other.origin + size, center: other.origin, corpse: false };
+        let body = Body { target: Target::Player, mins: other.origin - size, maxs: other.origin + size, center: other.origin, corpse: false, armored: false };
         for hit in radius_damage(at, splash, &[body], None) {
             other.velocity += hit.force * other.force_scale;
             if hit.force != Vec3::ZERO && other.force_scale != 0.0 {
@@ -1792,6 +2049,64 @@ fn hlac_spread(h: &Hlac, counter: u32, crouching: bool) -> f32 {
     if crouching { spread * h.crouch_spread } else { spread }
 }
 
+/// `bullet_leave_solid`: how a bullet at `at` with `velocity` comes out
+/// of the wall or player it entered, losing `constant` energy (per unit
+/// of mass) per unit travelled inside, and with what velocity. `inside`
+/// says whether a unit in is still inside; if so, the way out is the
+/// first face met tracing back from the farthest reach,
+/// `0.5 * |velocity|² / constant`, to `at`. `None` when that reach is not
+/// beyond `min_distance` or no way out is found within it.
+fn leave_solid(
+    at: Vec3,
+    velocity: Vec3,
+    constant: f32,
+    min_distance: f32,
+    inside: bool,
+    world: &WorldTrace,
+    bodies: &[Body],
+) -> Option<(Vec3, Vec3)> {
+    let v0 = velocity.length();
+    let energy = 0.5 * v0 * v0;
+    let reach = energy / constant;
+    if reach <= min_distance {
+        return None;
+    }
+    let dir = velocity / v0;
+    let exit = if inside {
+        let far = at + dir * reach;
+        let (fraction, end, _) = world(far, at);
+        // Boxes containing the far point are not met (a trace leaving a
+        // solid does not hit it).
+        let met: Vec<Body> = bodies.iter().copied().filter(|b| segment_box(far, far, b.mins, b.maxs).is_none()).collect();
+        match first_body(far, end, &met) {
+            Some((t, _)) => far + (end - far) * t,
+            None if fraction < 1.0 => end,
+            // `trace_fraction == 1`: it never got out.
+            None => return None,
+        }
+    } else {
+        at + dir
+    };
+    let left = energy - constant * (exit - at).length();
+    if left <= 0.0 {
+        return None;
+    }
+    Some((exit, velocity * ((2.0 * left).sqrt() / v0)))
+}
+
+/// `damage`'s head shot test for a standing player's box: whether the
+/// segment crosses its head, above `1.3 * view_ofs_z - 0.3 * maxs_z` and
+/// within 60 % of its width.
+fn head_hit(b: &Body, from: Vec3, to: Vec3) -> bool {
+    use crate::player::{STAND_MINS, STAND_VIEW_HEIGHT};
+    let origin = Vec3::new((b.mins.x + b.maxs.x) * 0.5, (b.mins.y + b.maxs.y) * 0.5, b.mins.z - STAND_MINS.z);
+    let half = (b.maxs - b.mins) * 0.5;
+    let top = b.maxs.z - origin.z;
+    let mins = Vec3::new(origin.x - 0.6 * half.x, origin.y - 0.6 * half.y, origin.z + 1.3 * STAND_VIEW_HEIGHT - 0.3 * top);
+    let maxs = Vec3::new(origin.x + 0.6 * half.x, origin.y + 0.6 * half.y, b.maxs.z);
+    segment_box(from, to, mins, maxs).is_some()
+}
+
 /// Distance from `point` to the nearest point of a box, as `findradius`
 /// measures it.
 fn box_distance(point: Vec3, mins: Vec3, maxs: Vec3) -> f32 {
@@ -1891,6 +2206,7 @@ mod tests {
             maxs: origin + Vec3::new(16.0, 16.0, 45.0),
             center: origin + Vec3::new(0.0, 0.0, 10.5),
             corpse: false,
+            armored: false,
         }
     }
 
@@ -2706,6 +3022,132 @@ mod tests {
         assert_eq!(ammo[CELLS], 94.0);
         run_with(&mut a, 0.02, false, true, &mut ammo, aim_x(), &open, &[]);
         assert_eq!(ammo[CELLS], 88.0);
+    }
+
+    /// A wall filling `x0 < x < x1`, traced as DarkPlaces does: a trace
+    /// starting inside it and leaving it does not hit it, one staying
+    /// inside stops at once.
+    fn slab(x0: f32, x1: f32) -> impl Fn(Vec3, Vec3) -> (f32, Vec3, Vec3) {
+        move |s: Vec3, e: Vec3| {
+            let inside = |p: Vec3| p.x > x0 && p.x < x1;
+            if inside(s) {
+                return if inside(e) { (0.0, s, Vec3::ZERO) } else { (1.0, e, Vec3::ZERO) };
+            }
+            let face = if s.x <= x0 && e.x > x0 {
+                Some((x0, Vec3::NEG_X))
+            } else if s.x >= x1 && e.x < x1 {
+                Some((x1, Vec3::X))
+            } else {
+                None
+            };
+            match face {
+                Some((x, normal)) => {
+                    let f = (x - s.x) / (e.x - s.x);
+                    // Stopped a little before the face, as traces are.
+                    let at = s + (e - s) * f + normal * 0.03125;
+                    (f, at, normal)
+                }
+                None => (1.0, e, Vec3::ZERO),
+            }
+        }
+    }
+
+    #[test]
+    fn bullets_go_as_far_into_walls_as_their_constant_allows() {
+        let p = Params::default();
+        let reach = |s: &Pellets| 0.5 * s.speed * s.speed * s.bullet_constant / p.material_constant;
+        assert!((reach(&p.rifle_primary) - 56.3).abs() < 0.1);
+        assert!((reach(&p.rifle_secondary) - 18.4).abs() < 0.1);
+        assert!((reach(&p.uzi_first) - 13.1).abs() < 0.1);
+        assert!((reach(&p.shotgun_primary) - 3.8).abs() < 0.1);
+        let target = body(Target::Figure(0), Vec3::new(300.0, 0.0, 20.0));
+        let fire = |weapon: &str, primary: bool, wall: &dyn Fn(Vec3, Vec3) -> (f32, Vec3, Vec3)| {
+            let mut a = Arsenal::new(weapon, &p);
+            let mut ammo = [0.0; 5];
+            ammo[NAILS] = 100.0;
+            let hits = run_with(&mut a, 0.05, primary, !primary, &mut ammo, aim_x(), wall, &[target]);
+            (hits, a.take_impacts())
+        };
+        // The primary through 40 units: an impact either side, and the
+        // energy left, 1 - 40 / 56.3, scales the damage.
+        let (hits, impacts) = fire("campingrifle", true, &slab(100.0, 140.0));
+        assert_eq!(impacts.len(), 2, "{impacts:?}");
+        assert!((impacts[0].at.x - 100.0).abs() < 0.1 && impacts[0].backoff.x < 0.0);
+        assert!((impacts[1].at.x - 140.0).abs() < 0.1 && impacts[1].backoff.x > 0.0);
+        assert_eq!(hits.len(), 1);
+        let left = 1.0 - 40.0 / reach(&p.rifle_primary);
+        assert!((hits[0].damage - 60.0 * left).abs() < 0.5, "{hits:?}");
+        // The secondary stops in 40 units, not in 10.
+        assert!(fire("campingrifle", false, &slab(100.0, 140.0)).0.is_empty());
+        let (hits, _) = fire("campingrifle", false, &slab(100.0, 110.0));
+        let left = 1.0 - 10.0 / reach(&p.rifle_secondary);
+        assert!(hits.len() == 1 && (hits[0].damage - 35.0 * left).abs() < 0.5, "{hits:?}");
+        // The uzi never goes through.
+        let (hits, impacts) = fire("uzi", true, &slab(100.0, 101.0));
+        assert!(hits.is_empty() && impacts.len() == 1);
+    }
+
+    #[test]
+    fn rifle_bullets_go_through_players_without_armour_and_reward_head_shots() {
+        let p = Params::default();
+        let shoot = |bodies: &[Body]| {
+            let mut a = Arsenal::new("campingrifle", &p);
+            run_with(&mut a, 0.05, true, false, &mut nails(100.0), aim_x(), &open, bodies)
+        };
+        let first = body(Target::Figure(0), Vec3::new(200.0, 0.0, 20.0));
+        let second = body(Target::Figure(1), Vec3::new(300.0, 0.0, 20.0));
+        let hits = shoot(&[first, second]);
+        assert_eq!(hits.len(), 2, "{hits:?}");
+        assert!((hits[0].damage - 60.0).abs() < 0.1);
+        // 32 units through the first.
+        let left = 1.0 - 32.0 / 56.3;
+        assert!(hits[1].target == Target::Figure(1) && (hits[1].damage - 60.0 * left).abs() < 0.5, "{hits:?}");
+        // Armour stops it.
+        let hits = shoot(&[Body { armored: true, ..first }, second]);
+        assert_eq!(hits.len(), 1);
+        // The eyes' line at 35 crosses the head of a player standing at 0
+        // (above 32): 60 + 100.
+        let hits = shoot(&[body(Target::Figure(0), Vec3::ZERO.with_x(200.0))]);
+        assert!((hits[0].damage - 160.0).abs() < 0.1, "{hits:?}");
+        // Not on a corpse.
+        let hits = shoot(&[Body { corpse: true, ..body(Target::Figure(0), Vec3::ZERO.with_x(200.0)) }]);
+        assert!((hits[0].damage - 60.0).abs() < 0.1, "{hits:?}");
+    }
+
+    #[test]
+    fn the_rifle_reloads_its_magazine_of_eight() {
+        let p = Params::default();
+        let mut a = Arsenal::new("campingrifle", &p);
+        let mut ammo = nails(100.0);
+        // The secondary, every 0.12 s: 8 shots by 0.85 s, then the reload
+        // from the end of the last one's animation (0.95 s) to 2.95 s.
+        run_with(&mut a, 1.0, false, true, &mut ammo, aim_x(), &open, &[]);
+        assert_eq!(ammo[NAILS], 60.0);
+        assert_eq!(a.rifle_magazine(), (-1.0, true));
+        run_with(&mut a, 1.9, false, true, &mut ammo, aim_x(), &open, &[]);
+        assert_eq!(ammo[NAILS], 60.0);
+        run_with(&mut a, 0.2, false, true, &mut ammo, aim_x(), &open, &[]);
+        assert!(ammo[NAILS] < 60.0);
+        // Its bullets leave a `tr_rifle` trail, drawn so far only.
+        let trails = a.take_trails();
+        assert!(trails.iter().all(|t| t.effect == "tr_rifle"));
+        assert!(trails.iter().map(|t| (t.to - t.from).length()).sum::<f32>() <= BULLET_TRAIL_REACH * 11.0 + 1.0);
+        // The R key reloads a magazine that is not full.
+        let mut a = Arsenal::new("campingrifle", &p);
+        let mut ammo = nails(100.0);
+        run_with(&mut a, 0.3, false, true, &mut ammo, aim_x(), &open, &[]);
+        assert_eq!(a.rifle_magazine(), (5.0, false));
+        a.request_reload();
+        run_with(&mut a, 0.1, false, false, &mut ammo, aim_x(), &open, &[]);
+        assert_eq!(a.rifle_magazine(), (-1.0, true));
+        run_with(&mut a, 2.0, false, false, &mut ammo, aim_x(), &open, &[]);
+        assert_eq!(a.rifle_magazine(), (8.0, false));
+        // With 12 nails: two shots, then the laser.
+        let mut a = Arsenal::new("campingrifle", &p);
+        let mut ammo = nails(12.0);
+        run_with(&mut a, 1.0, false, true, &mut ammo, aim_x(), &open, &[]);
+        assert_eq!(ammo[NAILS], 2.0);
+        assert!(a.current == "laser" || a.switching.as_ref().is_some_and(|(n, _)| n == "laser"));
     }
 
     #[test]

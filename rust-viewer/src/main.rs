@@ -418,6 +418,8 @@ impl App {
                 println!("overbright x{}", self.settings.overbright);
             }
             KeyCode::KeyL if pressed && !event.repeat => self.settings.lighting_only = !self.settings.lighting_only,
+            // `reload` (impulse 20), on R as in the game's default binds.
+            KeyCode::KeyR if pressed && !event.repeat => self.arsenal.request_reload(),
             KeyCode::KeyF if pressed && !event.repeat => self.toggle_walk(),
             KeyCode::KeyT if pressed && !event.repeat => {
                 self.third_person = !self.third_person;
@@ -685,6 +687,7 @@ impl App {
                             maxs,
                             center: (mins + maxs) * 0.5,
                             corpse: self.figure_health[i].is_dead(),
+                            armored: self.figure_health[i].armor > 0.0,
                         }
                     })
                     .collect();
@@ -695,6 +698,7 @@ impl App {
                         maxs: player.origin + player.maxs(),
                         center: player.eye(),
                         corpse: false,
+                        armored: self.health.armor > 0.0,
                     });
                 }
                 let aim = (!dead).then(|| weapons::Aim {
@@ -1029,11 +1033,17 @@ impl ApplicationHandler for App {
                                 .join(", ");
                             let powerups: String =
                                 inv.powerups.iter().map(|(n, left)| format!(", {n} {:.0} s", left.ceil())).collect();
+                            // The rifle's magazine, as the HUD's `ammoclip`.
+                            let weapon = match (self.arsenal.current.as_str(), self.arsenal.rifle_magazine()) {
+                                ("campingrifle", (_, true)) => "campingrifle reloading".to_string(),
+                                ("campingrifle", (clip, false)) => format!("campingrifle {:.0}/{:.0}", clip.max(0.0), self.weapon_params.rifle.capacity),
+                                (name, _) => name.to_string(),
+                            };
                             format!(
                                 " - health {:.0}, armor {:.0}, {}, {ammo}, {} weapons{powerups} - speed {:.0}",
                                 h.health,
                                 h.armor,
-                                self.arsenal.current,
+                                weapon,
                                 inv.weapons.len(),
                                 p.velocity.truncate().length()
                             )
@@ -1475,6 +1485,7 @@ fn main() -> Result<()> {
         nex_shot_tag: shot_tag(&vfs, "nex"),
         hagar_shot_tag: shot_tag(&vfs, "hagar"),
         hlac_shot_tag: shot_tag(&vfs, "hlac"),
+        rifle_shot_tag: shot_tag(&vfs, "campingrifle"),
         ..weapons::Params::default()
     };
     let mut app = App {
@@ -1660,7 +1671,7 @@ mod tests {
         for dir in rexuiz_assets::default_game_dirs() {
             vfs.mount_game_dir(&dir).unwrap();
         }
-        for weapon in ["laser", "shotgun", "uzi", "grenadelauncher", "electro", "crylink", "hlac", "nex", "hagar", "rocketlauncher"] {
+        for weapon in ["laser", "shotgun", "uzi", "campingrifle", "grenadelauncher", "electro", "crylink", "hlac", "nex", "hagar", "rocketlauncher"] {
             let tag = shot_tag(&vfs, weapon);
             // Forward of the eyes, as `weapon_setup_shotdir` needs.
             assert!(tag.x > 0.0, "{weapon}: {tag}");

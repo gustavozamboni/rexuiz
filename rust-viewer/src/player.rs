@@ -65,7 +65,7 @@ impl Default for Params {
 pub const STAND_MINS: Vec3 = Vec3::new(-16.0, -16.0, -24.0);
 pub const STAND_MAXS: Vec3 = Vec3::new(16.0, 16.0, 45.0);
 pub const CROUCH_MAXS: Vec3 = Vec3::new(16.0, 16.0, 25.0);
-const STAND_VIEW_HEIGHT: f32 = 35.0;
+pub const STAND_VIEW_HEIGHT: f32 = 35.0;
 const CROUCH_VIEW_HEIGHT: f32 = 15.0;
 
 /// What the player asks for this frame, in DarkPlacesRM's units: movement
