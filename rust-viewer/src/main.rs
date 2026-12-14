@@ -52,6 +52,7 @@ mod movers;
 mod particles;
 mod pickups;
 mod player;
+mod portals;
 mod render;
 mod shots;
 mod triggers;
@@ -321,6 +322,12 @@ struct App {
     models: Vec<PlacedModel>,
     /// Copies of the laser shot and rocket models, for those that loaded.
     shots: Vec<(weapons::ImpactKind, shots::Shots)>,
+    /// Your Port-O-Launch balls and portals, and their settings.
+    portals: portals::Portals,
+    portal_params: portals::Params,
+    /// Copies of `models/portal.md3` for each skin: the skin, its vertices
+    /// and the first copy's number.
+    portal_copies: Vec<(usize, Vec<Vec<rexuiz_assets::bsp::Vertex>>, usize)>,
     /// Impact particles and the model copies that draw them (additive,
     /// then alpha blended), if the particle font loaded.
     particles: Option<(particles::Particles, [usize; 2])>,
@@ -623,12 +630,27 @@ impl App {
                     lights.extend(particles.glows(trail, f.origin, underwater(f.origin)));
                 }
             }
+            for b in self.portals.balls() {
+                lights.extend(particles.glows("TR_WIZSPIKE", b.origin, underwater(b.origin)));
+            }
+            for p in self.portals.portals().filter(|p| p.look == portals::Look::Out) {
+                lights.extend(particles.glows("EF_STARDUST", p.origin, underwater(p.origin)));
+            }
             // `EF_FLAME`'s light on whoever burns.
             if let Some(player) = &self.player {
                 for at in burning_origins(player, self.health.is_dead(), self.player_fire, &self.figures, &self.figure_fire) {
                     lights.extend(particles.glows("EF_FLAME", at, underwater(at)));
                 }
             }
+        }
+        // `EF_RED` on the way in, `EF_BLUE` on the way out.
+        for p in self.portals.portals() {
+            let color = match p.look {
+                portals::Look::In => Vec3::new(1.5, 0.15, 0.15),
+                portals::Look::Out => Vec3::new(0.15, 0.15, 1.5),
+                _ => continue,
+            };
+            lights.push(particles::Light { origin: p.origin, radius: 200.0, color });
         }
         lights.into_iter().map(|l| render::DynamicLight { origin: l.origin, radius: l.radius, color: l.color }).collect()
     }
@@ -676,6 +698,7 @@ impl App {
             self.player_fire.put_out();
             self.inventory = pickups::Inventory::start();
             self.arsenal = weapons::Arsenal::new(PLAYER_WEAPON, &self.weapon_params);
+            self.portals.clear();
             self.ladder_time = 0.0;
             println!("respawned");
         }
@@ -731,6 +754,41 @@ impl App {
                     self.camera.yaw = yaw;
                     self.camera.pitch = pitch;
                 }
+                // Through your portals; `g_balance_porto_remove_on_death
+                // 1` closes them once dead.
+                let movers = &self.movers;
+                let box_trace = |s: Vec3, e: Vec3, mins: Vec3, maxs: Vec3, mask: i32| movers.trace_mask(collision, s, e, mins, maxs, mask);
+                let world_trace = |s: Vec3, e: Vec3, mins: Vec3, maxs: Vec3, mask: i32| collision.trace(s.into(), e.into(), mins.into(), maxs.into(), mask);
+                let mut telefrags = Vec::new();
+                if dead {
+                    self.portals.clear();
+                } else {
+                    let view = Vec3::new(-self.camera.pitch.to_degrees(), self.camera.yaw.to_degrees(), 0.0);
+                    let pp = &self.portal_params;
+                    if let Some(jump) = self.portals.touch(player.origin, player::STAND_MINS, player.maxs(), player.velocity, view, pp, &box_trace) {
+                        player.teleport(jump.origin, jump.velocity, triggers::TELEPORT_TIME);
+                        self.camera.yaw = jump.view.y.to_radians();
+                        self.camera.pitch = (-jump.view.x).to_radians();
+                        if let (Some((from, to)), Some((particles, _))) = (jump.effects, &mut self.particles) {
+                            for at in [from, to] {
+                                let underwater = collision.point_contents(at.into()) & (CONTENTS_WATER | CONTENTS_SLIME) != 0;
+                                particles.effect("teleport", at, Vec3::ZERO, underwater);
+                            }
+                        }
+                        // `teleport_death`: the living players there.
+                        let (lo, hi) = jump.telefrag;
+                        for (i, f) in self.figures.iter().enumerate() {
+                            if Some(i) == self.own_figure || f.hidden || self.figure_health[i].is_dead() {
+                                continue;
+                            }
+                            let (mins, maxs) = figure_box(f.origin, false);
+                            if (mins - Vec3::ONE).cmple(hi).all() && (maxs + Vec3::ONE).cmpge(lo).all() {
+                                telefrags.push(weapons::Hit { target: weapons::Target::Figure(i), damage: portals::TELEFRAG_DAMAGE, force: Vec3::ZERO });
+                                println!("player at spawn point {i} telefragged");
+                            }
+                        }
+                    }
+                }
                 self.health.frame(step, player, &self.health_params);
                 self.inventory.tick(step);
                 for taken in self.items.update(step, Some(player), &mut self.inventory, &mut self.health, &self.health_params) {
@@ -781,6 +839,7 @@ impl App {
                     crouch_key: k.down,
                 });
                 let liquid = |p: Vec3| collision.point_contents(p.into()) & CONTENTS_LIQUID != 0;
+                self.arsenal.porto_flying = self.portals.flying();
                 let mut hits = self.arsenal.think(
                     step,
                     self.fire.0,
@@ -793,6 +852,15 @@ impl App {
                     &bodies,
                     &liquid,
                 );
+                hits.extend(telefrags);
+                for shot in self.arsenal.take_porto_shots() {
+                    self.portals.throw(shot.origin, shot.velocity, shot.out, &self.portal_params);
+                }
+                let contents = |p: Vec3| collision.point_contents(p.into());
+                self.portals.update(step, &self.portal_params, &box_trace, &world_trace, &contents, &bodies);
+                for message in self.portals.take_messages() {
+                    println!("{message}");
+                }
                 // Fire set by the fireball, on the living only
                 // (`fire_add_damage` refuses dead players).
                 for burn in self.arsenal.take_burns() {
@@ -855,6 +923,13 @@ impl App {
                     for t in self.arsenal.take_trails() {
                         particles.trail(t.effect, t.from, t.to, t.velocity, underwater(t.to));
                     }
+                    for (from, to, velocity) in self.portals.take_trails() {
+                        particles.trail("TR_WIZSPIKE", from, to, velocity, underwater(to));
+                    }
+                    // `EF_STARDUST` of the way out, a count per second.
+                    for portal in self.portals.portals().filter(|p| p.look == portals::Look::Out) {
+                        particles.effect_count("EF_STARDUST", portal.origin, underwater(portal.origin), step.min(0.1));
+                    }
                     // Bouncing particles stop at brushes and movers, not
                     // at players (`MOVE_NOMONSTERS`).
                     let particle_trace = |s: Vec3, e: Vec3| {
@@ -865,6 +940,7 @@ impl App {
                     particles.update(step, &particle_trace, &in_liquid);
                 } else {
                     self.arsenal.take_trails();
+                    self.portals.take_trails();
                 }
                 if let Some((decals, _)) = &mut self.decals {
                     decals.update(step);
@@ -1086,7 +1162,8 @@ impl ApplicationHandler for App {
                         for i in self.items.hidden().chain(self.figures.iter().filter(|f| f.hidden).flat_map(Figure::instances)) {
                             instances[i] = false;
                         }
-                        place_shots(&self.shots, &self.arsenal, shots::View::looking(self.camera.forward()), renderer, &mut instances);
+                        place_shots(&self.shots, &self.arsenal, &self.portals, shots::View::looking(self.camera.forward()), renderer, &mut instances);
+                        place_portals(&self.portal_copies, &self.portals, renderer, &mut instances);
                         place_particles(self.particles.as_ref(), shots::View::looking(self.camera.forward()), self.settings.overbright, renderer, &mut instances);
                         place_beams(&self.beam_copies, &beam_list, self.camera.position, self.settings.overbright, renderer, &mut instances);
                         place_decals(self.decals.as_mut(), renderer, &mut instances);
@@ -1104,7 +1181,8 @@ impl ApplicationHandler for App {
                         for i in self.items.hidden().chain(self.figures.iter().filter(|f| f.hidden).flat_map(Figure::instances)) {
                             instances[i] = false;
                         }
-                        place_shots(&self.shots, &self.arsenal, shots::View::looking(self.camera.forward()), renderer, &mut instances);
+                        place_shots(&self.shots, &self.arsenal, &self.portals, shots::View::looking(self.camera.forward()), renderer, &mut instances);
+                        place_portals(&self.portal_copies, &self.portals, renderer, &mut instances);
                         place_particles(self.particles.as_ref(), shots::View::looking(self.camera.forward()), self.settings.overbright, renderer, &mut instances);
                         place_beams(&self.beam_copies, &beam_list, self.camera.position, self.settings.overbright, renderer, &mut instances);
                         place_decals(self.decals.as_mut(), renderer, &mut instances);
@@ -1543,6 +1621,8 @@ fn main() -> Result<()> {
             (weapons::ImpactKind::BigPellet, shots::BIG_PELLET_MODEL, 0.0, 3.0),
             (weapons::ImpactKind::Hook, shots::HOOK_MODEL, 0.0, 1.0),
             (weapons::ImpactKind::HookBomb, shots::GRENADE_MODEL, 0.0, 1.0),
+            (weapons::ImpactKind::PortoRed, shots::GRENADE_MODEL, 0.0, 4.0),
+            (weapons::ImpactKind::PortoBlue, shots::GRENADE_MODEL, 0.0, 4.0),
         ]
     {
         match load_model(&vfs, &shaders, model) {
@@ -1552,9 +1632,27 @@ fn main() -> Result<()> {
                 let first = models.iter().map(|m| m.instances.len()).sum::<usize>();
                 let instances = (0..shots::POOL).map(|_| Instance { origin: [0.0; 3], spins: false, parts: base.clone() }).collect();
                 models.push(PlacedModel { parts, instances });
-                shots.push((kind, shots::Shots { base, autosprite, first, trace, scale }));
+                shots.push((kind, shots::Shots { base, autosprite, first, trace, scale, color: shot_tint(kind) }));
             }
             Err(e) => eprintln!("{model} will not be drawn: {e:#}"),
+        }
+    }
+    // Copies of the portal for each of its skins: 0 the way in, 1 the way
+    // out, 2 waiting or broken.
+    let mut portal_copies = Vec::new();
+    for skin in 0..3 {
+        match rexuiz_assets::map::load_model_skin(&vfs, &shaders, PORTAL_MODEL, skin) {
+            Ok(parts) => {
+                let base: Vec<Vec<rexuiz_assets::bsp::Vertex>> = parts.iter().map(|p| p.vertices.clone()).collect();
+                let first = models.iter().map(|m| m.instances.len()).sum::<usize>();
+                let instances = (0..PORTAL_POOL).map(|_| Instance { origin: [0.0; 3], spins: false, parts: base.clone() }).collect();
+                models.push(PlacedModel { parts, instances });
+                portal_copies.push((skin, base, first));
+            }
+            Err(e) => {
+                eprintln!("{PORTAL_MODEL} will not be drawn: {e:#}");
+                break;
+            }
         }
     }
     // One copy holding every impact particle, drawn with the particle font.
@@ -1695,6 +1793,7 @@ fn main() -> Result<()> {
         supershotgun_shot_tag: shot_tag(&vfs, "supershotgun"),
         chainsaw_shot_tag: shot_tag(&vfs, "chainsaw"),
         hook_shot_tag: shot_tag(&vfs, "hook"),
+        porto_shot_tag: shot_tag(&vfs, "porto"),
         rifle_shot_tag: shot_tag(&vfs, "campingrifle"),
         ..weapons::Params::default()
     };
@@ -1708,6 +1807,9 @@ fn main() -> Result<()> {
         quality,
         instance_bounds,
         shots,
+        portals: portals::Portals::default(),
+        portal_params: portals::Params::default(),
+        portal_copies,
         particles,
         beam_copies,
         beam_seed: 0x2545_f491,
@@ -1814,6 +1916,14 @@ fn place_decals(decals: Option<&mut (decals::Decals, usize)>, renderer: &mut Ren
 }
 
 /// The textures beams are drawn with, and how they blend.
+/// The portal model of `g_portal_type 0`. The default type 1 uses
+/// `models/portalwithcamera.md3` from the `portalwithcamera` DLC, whose
+/// face shows the view out of the other portal (`dp_camera`), which the
+/// viewer cannot render; the classic portal is drawn instead.
+const PORTAL_MODEL: &str = "models/portal.md3";
+/// Copies of each portal skin: two portals and those fading out.
+const PORTAL_POOL: usize = 4;
+
 const BEAM_TEXTURES: [(&str, beams::Blend); 1] = [(HOOK_ROPE_TEXTURE, beams::Blend::Alpha)];
 /// The rope of a player without a team (`hook_draw`).
 const HOOK_ROPE_TEXTURE: &str = "particles/hook_green";
@@ -1871,16 +1981,82 @@ fn place_particles(
 fn place_shots(
     shots: &[(weapons::ImpactKind, shots::Shots)],
     arsenal: &weapons::Arsenal,
+    portals: &portals::Portals,
     view: shots::View,
     renderer: &mut Renderer,
     visible: &mut [bool],
 ) {
+    // The Port-O-Launch's balls face their flight.
+    let balls: Vec<weapons::Flying> = portals
+        .balls()
+        .iter()
+        .map(|b| weapons::Flying {
+            kind: if b.out { weapons::ImpactKind::PortoBlue } else { weapons::ImpactKind::PortoRed },
+            origin: b.origin,
+            velocity: b.velocity,
+            heading: b.velocity,
+            spin: 0.0,
+            start: b.origin,
+        })
+        .collect();
     for (kind, shots) in shots {
-        let mut flying = arsenal.projectiles().filter(|f| f.kind == *kind);
+        let mut flying = arsenal.projectiles().chain(balls.iter().copied()).filter(|f| f.kind == *kind);
         for i in shots.first..shots.first + shots::POOL {
             let shown = match flying.next() {
                 Some(f) => {
                     renderer.update_instance(i, &shots.place(f.origin, f.heading, f.spin, f.start, view));
+                    true
+                }
+                None => false,
+            };
+            if let Some(v) = visible.get_mut(i) {
+                *v = shown;
+            }
+        }
+    }
+}
+
+/// The vertex colour of a shot: `colormod '2 1 1'` and `'1 1 2'` for the
+/// Port-O-Launch's balls, halved as a vertex colour cannot go over 1;
+/// white for the others.
+fn shot_tint(kind: weapons::ImpactKind) -> [u8; 4] {
+    match kind {
+        weapons::ImpactKind::PortoRed => [255, 128, 128, 255],
+        weapons::ImpactKind::PortoBlue => [128, 128, 255, 255],
+        _ => [255; 4],
+    }
+}
+
+/// Place the portals on their skin's copies, turned as the engine turns
+/// a model (`CL_GetEntityMatrix`: the pitch of a model's angles is
+/// flipped), so that the model's forward axis leaves the wall.
+fn place_portals(
+    copies: &[(usize, Vec<Vec<rexuiz_assets::bsp::Vertex>>, usize)],
+    portals: &portals::Portals,
+    renderer: &mut Renderer,
+    visible: &mut [bool],
+) {
+    for (skin, base, first) in copies {
+        let mut these = portals.portals().filter(|p| p.look.skin() == *skin);
+        for i in *first..first + PORTAL_POOL {
+            let shown = match these.next() {
+                Some(p) => {
+                    let (f, r, u) = portals::angle_vectors(Vec3::new(-p.angles.x, p.angles.y, p.angles.z));
+                    let turn = glam::Mat3::from_cols(f, -r, u);
+                    let parts: Vec<Vec<rexuiz_assets::bsp::Vertex>> = base
+                        .iter()
+                        .map(|part| {
+                            part.iter()
+                                .map(|v| rexuiz_assets::bsp::Vertex {
+                                    position: (p.origin + turn * Vec3::from(v.position)).into(),
+                                    normal: (turn * Vec3::from(v.normal)).into(),
+                                    color: [255; 4],
+                                    ..*v
+                                })
+                                .collect()
+                        })
+                        .collect();
+                    renderer.update_instance(i, &parts);
                     true
                 }
                 None => false,
@@ -1934,7 +2110,7 @@ mod tests {
         for dir in rexuiz_assets::default_game_dirs() {
             vfs.mount_game_dir(&dir).unwrap();
         }
-        for weapon in ["laser", "shotgun", "uzi", "campingrifle", "grenadelauncher", "electro", "crylink", "hlac", "nex", "hagar", "rocketlauncher", "fireball", "hook"] {
+        for weapon in ["laser", "shotgun", "uzi", "campingrifle", "grenadelauncher", "electro", "crylink", "hlac", "nex", "hagar", "rocketlauncher", "fireball", "hook", "porto"] {
             let tag = shot_tag(&vfs, weapon);
             // Forward of the eyes, as `weapon_setup_shotdir` needs.
             assert!(tag.x > 0.0, "{weapon}: {tag}");
@@ -1956,6 +2132,17 @@ mod tests {
         // The grapple and its rope.
         assert!(!rexuiz_assets::map::load_model(&vfs, &shaders, shots::HOOK_MODEL).unwrap().is_empty());
         assert!(rexuiz_assets::image::load(&vfs, HOOK_ROPE_TEXTURE).is_some());
+        // The portal, its skin files giving each skin its own textures:
+        // red, blue and inactive.
+        let names: Vec<Vec<String>> = (0..3)
+            .map(|skin| {
+                let parts = rexuiz_assets::map::load_model_skin(&vfs, &shaders, PORTAL_MODEL, skin).unwrap();
+                parts.iter().map(|p| p.material.name.clone()).collect()
+            })
+            .collect();
+        assert!(names[0].iter().any(|n| n.contains("portals_red")), "{names:?}");
+        assert!(names[1].iter().any(|n| n.contains("portals_blue")), "{names:?}");
+        assert!(names[2].iter().any(|n| n.contains("portals_inactive")), "{names:?}");
         // So is the super shotgun's pellet, with two surfaces.
         let parts = rexuiz_assets::map::load_model(&vfs, &shaders, shots::BIG_PELLET_MODEL).unwrap();
         assert_eq!(parts.len(), 2);

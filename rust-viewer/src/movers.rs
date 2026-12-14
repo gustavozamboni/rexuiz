@@ -180,7 +180,7 @@ impl Mover {
     fn trace(&self, start: Vec3, end: Vec3, mins: Vec3, maxs: Vec3, mask: i32) -> Trace {
         let (lo, hi) = self.bounds();
         let (slo, shi) = (start.min(end) + mins, start.max(end) + maxs);
-        let miss = Trace { fraction: 1.0, end: end.into(), normal: [0.0; 3], start_solid: false, all_solid: false };
+        let miss = Trace { fraction: 1.0, end: end.into(), normal: [0.0; 3], start_solid: false, all_solid: false, surface_flags: 0, contents: 0 };
         if shi.cmplt(lo).any() || slo.cmpgt(hi).any() {
             return miss;
         }

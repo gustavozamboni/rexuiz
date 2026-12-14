@@ -94,16 +94,25 @@ pub struct ModelPart {
 }
 
 /// Load the first frame of an MD3 model with its textures. A skin file
-/// `<model>_0.skin` overrides the surface shaders, as in DarkPlacesRM.
+/// `<model>.md3_0.skin` overrides the surface shaders, as in DarkPlacesRM.
 /// A Quake 1 model (`IDPO`, whatever its extension) gives one part: see
 /// [`load_mdl`].
 pub fn load_model(vfs: &Vfs, shaders: &ShaderLibrary, path: &str) -> Result<Vec<ModelPart>> {
+    load_model_skin(vfs, shaders, path, 0)
+}
+
+/// [`load_model`] with the entity's `skin` number: an MD3 then takes its
+/// shaders from `<model>_<skin>.skin`, as DarkPlacesRM's
+/// `Mod_BuildAliasSkinsFromSkinFiles`; without that file it keeps the
+/// shaders inside the model. A Quake 1 model ignores it.
+pub fn load_model_skin(vfs: &Vfs, shaders: &ShaderLibrary, path: &str, skin: usize) -> Result<Vec<ModelPart>> {
     let data = vfs.read(path).with_context(|| format!("{path} not found"))?;
     if crate::mdl::is_mdl(&data) {
         return load_mdl(vfs, shaders, path, &data);
     }
     let model = Md3::parse(&data).with_context(|| format!("cannot parse {path}"))?;
-    let skin_path = format!("{}_0.skin", path.trim_end_matches(".md3"));
+    // `Mod_LoadSkinFiles`: the model's whole name, `models/x.md3_0.skin`.
+    let skin_path = format!("{path}_{skin}.skin");
     let skin = vfs.read(&skin_path).map(|d| md3::parse_skin(&String::from_utf8_lossy(&d))).unwrap_or_default();
 
     let mut parts = Vec::new();

@@ -26,6 +26,11 @@ pub const CONTENTS_SLIME: i32 = 16;
 pub const CONTENTS_WATER: i32 = 32;
 pub const CONTENTS_LIQUID: i32 = CONTENTS_LAVA | CONTENTS_SLIME | CONTENTS_WATER;
 
+/// `Q3SURFACEFLAG_SLICK`: a surface without friction (`surfaceparm slick`).
+pub const SURF_SLICK: i32 = 2;
+/// `Q3SURFACEFLAG_NOIMPACT`: projectiles vanish on it, set on the sky.
+pub const SURF_NOIMPACT: i32 = 16;
+
 /// Distance kept between a stopped box and the surface it hit, in units.
 const EPSILON: f32 = 0.03125;
 
@@ -43,6 +48,12 @@ pub struct Trace {
     pub start_solid: bool,
     /// The whole move stays inside one hull; `fraction` is then 0.
     pub all_solid: bool,
+    /// Surface flags of the side hit (`trace_dphitq3surfaceflags`), such
+    /// as [`SURF_SLICK`]; 0 when nothing was hit and on boxes.
+    pub surface_flags: i32,
+    /// Contents of the hull hit (`trace_dphitcontents`), such as
+    /// [`CONTENTS_PLAYERCLIP`]; 0 when nothing was hit.
+    pub contents: i32,
 }
 
 /// A convex volume: inside means behind every plane.
@@ -53,6 +64,9 @@ struct Hull {
     mins: [f32; 3],
     maxs: [f32; 3],
     contents: i32,
+    /// Surface flags of each plane, in the order of `planes`; empty when
+    /// all are 0.
+    flags: Vec<i32>,
 }
 
 /// Solid geometry of a map, ready for traces.
@@ -208,17 +222,22 @@ impl Collision {
         let contents_of = |shader: i32| {
             usize::try_from(shader).ok().and_then(|s| bsp.shaders.get(s)).map_or(0, |s| s.contents)
         };
+        let flags_of = |shader: i32| {
+            usize::try_from(shader).ok().and_then(|s| bsp.shaders.get(s)).map_or(0, |s| s.surface_flags)
+        };
         let hulls = &mut collision.hulls;
         for (face, range) in bsp.faces.iter().zip(&world.face_ranges) {
             if face.kind != FaceKind::Patch {
                 continue;
             }
             let contents = contents_of(face.shader);
+            let flags = flags_of(face.shader);
             let indices = world.indices.get(range.start as usize..range.end as usize).unwrap_or(&[]);
             for triangle in indices.chunks_exact(3) {
                 let points: Option<Vec<[f32; 3]>> =
                     triangle.iter().map(|&i| world.vertices.get(i as usize).map(|v| v.position)).collect();
-                if let Some(hull) = points.and_then(|p| triangle_hull([p[0], p[1], p[2]], contents)) {
+                if let Some(mut hull) = points.and_then(|p| triangle_hull([p[0], p[1], p[2]], contents)) {
+                    hull.flags = vec![flags; hull.planes.len()];
                     hulls.push(hull);
                 }
             }
@@ -236,9 +255,15 @@ impl Collision {
     }
 
     /// Add the brushes of brush model `index`, such as a `func_wall`.
+    /// Each side keeps its shader's surface flags as compiled in the BSP;
+    /// DarkPlacesRM reads them from the shader script's `surfaceparm`s,
+    /// from which the compiler wrote them.
     pub fn add_model(&mut self, bsp: &Bsp, index: usize) {
         let contents_of = |shader: i32| {
             usize::try_from(shader).ok().and_then(|s| bsp.shaders.get(s)).map_or(0, |s| s.contents)
+        };
+        let flags_of = |shader: i32| {
+            usize::try_from(shader).ok().and_then(|s| bsp.shaders.get(s)).map_or(0, |s| s.surface_flags)
         };
         let Some(model) = bsp.models.get(index) else { return };
         let (first, count) = (model.first_brush.max(0) as usize, model.brush_count.max(0) as usize);
@@ -252,6 +277,10 @@ impl Collision {
                 .map(|&p| usize::try_from(p).ok().and_then(|p| bsp.planes.get(p)).map(|p| (p.normal, p.dist)))
                 .collect();
             let Some(planes) = planes else { continue };
+            let flags: Vec<i32> = (side0..side0 + planes.len())
+                .map(|i| bsp.brush_side_shaders.get(i).map_or(0, |&s| flags_of(s)))
+                .collect();
+            let flags = if flags.iter().all(|&f| f == 0) { Vec::new() } else { flags };
             // Quake 3 compilers start every brush with its six axial
             // sides; a missing one leaves that bound open.
             let (mut mins, mut maxs) = ([f32::NEG_INFINITY; 3], [f32::INFINITY; 3]);
@@ -265,7 +294,7 @@ impl Collision {
                     }
                 }
             }
-            self.hulls.push(Hull { planes, mins, maxs, contents: contents_of(brush.shader) });
+            self.hulls.push(Hull { planes, mins, maxs, contents: contents_of(brush.shader), flags });
         }
         self.tree = Default::default();
     }
@@ -278,7 +307,7 @@ impl Collision {
     /// standing player with [`CONTENTS_BODY`]. Returns its number for
     /// [`Collision::set_box`].
     pub fn add_box(&mut self, mins: [f32; 3], maxs: [f32; 3], contents: i32) -> usize {
-        self.hulls.push(Hull { planes: box_planes(mins, maxs), mins, maxs, contents });
+        self.hulls.push(Hull { planes: box_planes(mins, maxs), mins, maxs, contents, flags: Vec::new() });
         self.boxes.push(self.hulls.len() - 1);
         self.tree = Default::default();
         self.hulls.len() - 1
@@ -288,7 +317,7 @@ impl Collision {
     /// player's box shrinking to a corpse's. Other hulls are left alone.
     pub fn set_box(&mut self, index: usize, mins: [f32; 3], maxs: [f32; 3]) {
         if let Some(hull) = self.hulls.get_mut(index) {
-            *hull = Hull { planes: box_planes(mins, maxs), mins, maxs, contents: hull.contents };
+            *hull = Hull { planes: box_planes(mins, maxs), mins, maxs, contents: hull.contents, flags: Vec::new() };
         }
     }
 
@@ -331,7 +360,7 @@ impl Collision {
         maxs: [f32; 3],
         keep: impl Fn(i32) -> bool,
     ) -> Trace {
-        let mut result = Trace { fraction: 1.0, end, normal: [0.0; 3], start_solid: false, all_solid: false };
+        let mut result = Trace { fraction: 1.0, end, normal: [0.0; 3], start_solid: false, all_solid: false, surface_flags: 0, contents: 0 };
         // Space swept by the box, to skip hulls quickly.
         let lo: [f32; 3] = std::array::from_fn(|i| start[i].min(end[i]) + mins[i] - 1.0);
         let hi: [f32; 3] = std::array::from_fn(|i| start[i].max(end[i]) + maxs[i] + 1.0);
@@ -345,8 +374,9 @@ impl Collision {
             }
             let (mut enter, mut leave) = (-1.0f32, 1.0f32);
             let mut enter_normal = [0.0; 3];
+            let mut enter_flags = 0;
             let (mut starts_out, mut ends_out, mut misses) = (false, false, false);
-            for &(normal, plane_dist) in &hull.planes {
+            for (side, &(normal, plane_dist)) in hull.planes.iter().enumerate() {
                 // Push the plane out by the box corner that reaches it first.
                 let offset: [f32; 3] = std::array::from_fn(|i| if normal[i] < 0.0 { maxs[i] } else { mins[i] });
                 let dist = plane_dist - dot(offset, normal);
@@ -366,6 +396,7 @@ impl Collision {
                     if f > enter {
                         enter = f;
                         enter_normal = normal;
+                        enter_flags = hull.flags.get(side).copied().unwrap_or(0);
                     }
                 } else {
                     leave = leave.min(((d1 + EPSILON) / (d1 - d2)).min(1.0));
@@ -387,6 +418,8 @@ impl Collision {
             if enter < leave && enter > -1.0 && enter < result.fraction {
                 result.fraction = enter.max(0.0);
                 result.normal = enter_normal;
+                result.surface_flags = enter_flags;
+                result.contents = hull.contents;
             }
         }
         if result.fraction < 1.0 {
@@ -427,7 +460,7 @@ fn triangle_hull(p: [[f32; 3]; 3], contents: i32) -> Option<Hull> {
         n[axis] = -1.0;
         planes.push((n, -mins[axis]));
     }
-    Some(Hull { planes, mins, maxs, contents })
+    Some(Hull { planes, mins, maxs, contents, flags: Vec::new() })
 }
 
 #[cfg(test)]
@@ -556,5 +589,20 @@ mod tests {
         // From below, a point stops on the back face.
         let t = world.trace([0.0, 0.0, 100.0], [0.0, 0.0, 200.0], [0.0; 3], [0.0; 3], CONTENTS_SOLID);
         assert!(t.fraction < 1.0 && t.normal == [0.0, 0.0, -1.0], "{t:?}");
+    }
+
+    #[test]
+    fn a_trace_reports_the_surface_flags_of_the_side_it_hits() {
+        // A block whose top is slick and whose other sides are plain.
+        let mut block = block([-64.0, -64.0, -64.0], [64.0, 64.0, 0.0], CONTENTS_SOLID);
+        block.flags = block.planes.iter().map(|&(n, _)| if n == [0.0, 0.0, 1.0] { SURF_SLICK } else { 0 }).collect();
+        let world = Collision { hulls: vec![block], ..Default::default() };
+        let t = world.trace([0.0, 0.0, 100.0], [0.0, 0.0, -100.0], [0.0; 3], [0.0; 3], CONTENTS_SOLID);
+        assert_eq!((t.normal, t.surface_flags, t.contents), ([0.0, 0.0, 1.0], SURF_SLICK, CONTENTS_SOLID));
+        let t = world.trace([200.0, 0.0, -10.0], [0.0, 0.0, -10.0], [0.0; 3], [0.0; 3], CONTENTS_SOLID);
+        assert_eq!((t.normal, t.surface_flags), ([1.0, 0.0, 0.0], 0));
+        // A miss has none.
+        let t = world.trace([200.0, 0.0, 100.0], [300.0, 0.0, 100.0], [0.0; 3], [0.0; 3], CONTENTS_SOLID);
+        assert_eq!((t.surface_flags, t.contents), (0, 0));
     }
 }

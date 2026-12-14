@@ -150,6 +150,8 @@ pub struct Bsp {
     pub brushes: Vec<Brush>,
     /// Plane index of each brush side.
     pub brush_sides: Vec<i32>,
+    /// Shader index of each brush side, for its surface flags.
+    pub brush_side_shaders: Vec<i32>,
     pub vertices: Vec<Vertex>,
     pub mesh_verts: Vec<i32>,
     pub faces: Vec<Face>,
@@ -257,6 +259,7 @@ impl Bsp {
             shader: i32_at(r, 8),
         })?;
         let brush_sides = records(lumps[BRUSH_SIDES], 8, "brush side", |r| i32_at(r, 0))?;
+        let brush_side_shaders = records(lumps[BRUSH_SIDES], 8, "brush side", |r| i32_at(r, 4))?;
         let vertices = records(lumps[VERTICES], 44, "vertex", |r| Vertex {
             position: vec3_at(r, 0),
             texcoord: [f32_at(r, 12), f32_at(r, 16)],
@@ -307,6 +310,7 @@ impl Bsp {
             models,
             brushes,
             brush_sides,
+            brush_side_shaders,
             vertices,
             mesh_verts,
             faces,

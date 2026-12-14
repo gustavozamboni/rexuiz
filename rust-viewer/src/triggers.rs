@@ -14,7 +14,7 @@ use rexuiz_assets::Map;
 use crate::player::{Player, STAND_MINS};
 
 /// `g_teleport_time`: seconds without control after a teleport.
-const TELEPORT_TIME: f32 = 0.1;
+pub const TELEPORT_TIME: f32 = 0.1;
 /// `g_trigger_push_speed_factor`, applied to pads without a target.
 const PUSH_SPEED_FACTOR: f32 = 10.0;
 

@@ -543,7 +543,7 @@ mod tests {
     /// from 100 to 200, from the floor up to `wall_height`.
     fn world(wall_height: f32) -> impl Fn(Vec3, Vec3, Vec3, Vec3) -> Trace {
         move |start: Vec3, end: Vec3, mins: Vec3, maxs: Vec3| {
-            let mut best = Trace { fraction: 1.0, end: end.into(), normal: [0.0; 3], start_solid: false, all_solid: false };
+            let mut best = Trace { fraction: 1.0, end: end.into(), normal: [0.0; 3], start_solid: false, all_solid: false, surface_flags: 0, contents: 0 };
             let mut solid = |lo: Vec3, hi: Vec3| {
                 let (lo, hi) = (lo - maxs, hi - mins);
                 let inside = |p: Vec3| p.cmpgt(lo).all() && p.cmplt(hi).all();

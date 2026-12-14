@@ -322,6 +322,11 @@ pub struct Params {
     pub tuba: Splash,
     pub tuba_refire: f32,
     pub tuba_animtime: f32,
+    /// The `shot` tag of `models/weapons/h_porto.dpm`, of which a ball
+    /// keeps only the forward part.
+    pub porto_shot_tag: Vec3,
+    /// `g_balance_porto_primary_*`, for both balls.
+    pub porto: Porto,
     /// The `shot` tag of `models/weapons/h_fireball.dpm`.
     pub fireball_shot_tag: Vec3,
     /// `g_balance_fireball_primary_*`: fire mines.
@@ -566,6 +571,24 @@ pub struct Hook {
     pub bomb_lifetime: f32,
     pub bomb_duration: f32,
     pub bomb_power: f32,
+}
+
+/// The Port-O-Launch's balls; the rest is in [`crate::portals`].
+#[derive(Debug, Clone, Copy)]
+pub struct Porto {
+    pub refire: f32,
+    pub animtime: f32,
+    /// Units per second.
+    pub speed: f32,
+}
+
+/// A Port-O-Launch ball thrown, for [`crate::portals::Portals::throw`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PortoShot {
+    pub origin: Vec3,
+    pub velocity: Vec3,
+    /// Blue (the secondary), else red.
+    pub out: bool,
 }
 
 /// Time between two pulls of a gravity bomb (`nextthink = time + 0.05`).
@@ -945,6 +968,9 @@ impl Default for Params {
             tuba: Splash { damage: 25.0, edge_damage: 0.0, radius: 200.0, force: 200.0 },
             tuba_refire: 0.25,
             tuba_animtime: 0.25,
+            porto_shot_tag: Vec3::ZERO,
+            // `g_balance_porto_primary_animtime` is not set: 0.
+            porto: Porto { refire: 1.5, animtime: 0.0, speed: 2000.0 },
             fireball_shot_tag: Vec3::ZERO,
             fire_mines: FireMines {
                 speed: 1000.0,
@@ -1099,6 +1125,12 @@ pub enum ImpactKind {
     /// The grapple, `models/hook.md3`; it shows `grapple_impact` where it
     /// latches.
     Hook,
+    /// A Port-O-Launch ball (`PROJECTILE_PORTO_RED`, `_BLUE`): a grenade's
+    /// model 4 times its size, tinted, with a `TR_WIZSPIKE` trail. They
+    /// fly in [`crate::portals`], never in the arsenal, and show no
+    /// impact effect.
+    PortoRed,
+    PortoBlue,
     /// A gravity bomb (`PROJECTILE_HOOKBOMB`), a grenade's model and
     /// trail; `EFFECT_IMPACT_HOOKBOOMB` where it lands.
     HookBomb,
@@ -1112,6 +1144,8 @@ impl ImpactKind {
             ImpactKind::Laser | ImpactKind::Hlac => ("laser_impact", 6.0, true),
             ImpactKind::Pellet | ImpactKind::BigPellet => ("shotgun_impact", 2.0, true),
             ImpactKind::Hook => ("grapple_impact", 0.0, false),
+            // No effect: they never reach the impacts.
+            ImpactKind::PortoRed | ImpactKind::PortoBlue => ("", 0.0, false),
             ImpactKind::HookBomb => ("hookbomb_explode", 2.0, false),
             ImpactKind::Bullet => ("machinegun_impact", 2.0, true),
             ImpactKind::Rocket => ("rocket_explode", 12.0, false),
@@ -1145,6 +1179,7 @@ impl ImpactKind {
             ImpactKind::Hagar | ImpactKind::HagarMine => Some("TR_GRENADE"),
             ImpactKind::FireMine => Some("firemine"),
             ImpactKind::Fireball => Some("fireball"),
+            ImpactKind::PortoRed | ImpactKind::PortoBlue => Some("TR_WIZSPIKE"),
             ImpactKind::Laser | ImpactKind::Pellet | ImpactKind::Bullet | ImpactKind::Nex | ImpactKind::Hlac | ImpactKind::BigPellet | ImpactKind::Hook => None,
         }
     }
@@ -1175,7 +1210,7 @@ pub struct Aim {
 
 /// Weapons this module can fire.
 fn fires(name: &str) -> bool {
-    matches!(name, "laser" | "shotgun" | "uzi" | "campingrifle" | "grenadelauncher" | "electro" | "crylink" | "hlac" | "nex" | "hagar" | "rocketlauncher" | "fireball" | "supershotgun" | "chainsaw" | "tuba" | "hook")
+    matches!(name, "laser" | "shotgun" | "uzi" | "campingrifle" | "grenadelauncher" | "electro" | "crylink" | "hlac" | "nex" | "hagar" | "rocketlauncher" | "fireball" | "supershotgun" | "chainsaw" | "tuba" | "hook" | "porto")
 }
 
 /// Weapon slot keys (`i` in `WEAPON_REGISTER`): `1` laser, `2` shotgun,
@@ -1432,6 +1467,12 @@ pub struct Arsenal {
     hook_fuel_from: f32,
     /// Gravity bombs pulling.
     pulls: Vec<Pull>,
+    /// Whether a red and a blue Port-O-Launch ball fly
+    /// (`porto_current_in`, `_out`), set by the caller before
+    /// [`Arsenal::think`]: no second one of a colour meanwhile.
+    pub porto_flying: (bool, bool),
+    /// Balls thrown, not yet taken by [`Arsenal::take_porto_shots`].
+    porto_shots: Vec<PortoShot>,
     /// `g_balance_weaponswitchdelay`.
     switch_delay: f32,
     time: f32,
@@ -1492,6 +1533,8 @@ impl Arsenal {
             hook_waiting: false,
             hook_fuel_from: 0.0,
             pulls: Vec::new(),
+            porto_flying: (false, false),
+            porto_shots: Vec::new(),
             hagar_burst: None,
             hlac_stream: None,
             // `weapon_clip_reset`: full at spawn.
@@ -1518,6 +1561,11 @@ impl Arsenal {
     /// call, for the impact effects.
     pub fn take_impacts(&mut self) -> Vec<Impact> {
         std::mem::take(&mut self.impacts)
+    }
+
+    /// Port-O-Launch balls thrown since the last call.
+    pub fn take_porto_shots(&mut self) -> Vec<PortoShot> {
+        std::mem::take(&mut self.porto_shots)
     }
 
     /// Rocket moves since the last call, for their trails.
@@ -2144,6 +2192,29 @@ impl Arsenal {
                     self.grapple = Some(Grapple { origin, velocity, heading: velocity, latched: None });
                 } else if remove {
                     self.grapple = None;
+                }
+            }
+            "porto" => {
+                // The primary throws a red ball, the secondary a blue one
+                // (`g_balance_porto_old 0`), one of each at a time.
+                let o = &p.porto;
+                for (pressed, out) in [(primary, false), (secondary, true)] {
+                    let flying = if out { self.porto_flying.1 } else { self.porto_flying.0 };
+                    if !pressed || flying || !self.prepare_attack(o.refire) {
+                        continue;
+                    }
+                    if out {
+                        self.porto_flying.1 = true;
+                    } else {
+                        self.porto_flying.0 = true;
+                    }
+                    // `weapon_porto_attack`: always from the eyes, along
+                    // the view, as far ahead as the shot's origin.
+                    let (setup, _) = shot_setup(aim, p.porto_shot_tag, p, world);
+                    let origin = aim.eye + aim.forward * (setup - aim.eye).dot(aim.forward);
+                    let velocity = newton_velocity(aim.velocity, aim.forward * o.speed);
+                    self.porto_shots.push(PortoShot { origin, velocity, out });
+                    self.ready_at = self.time + o.animtime;
                 }
             }
             "tuba" => {
@@ -4499,6 +4570,30 @@ mod tests {
         let effects = a.take_effects();
         assert_eq!(effects.len(), 3);
         assert!(effects.iter().all(|e| e.name == "smoke_ring" && e.at == Vec3::new(8.0, 6.0, 69.0) && e.velocity == Vec3::new(0.0, 0.0, 100.0)));
+    }
+
+    #[test]
+    fn the_porto_throws_one_ball_of_each_colour_at_a_time() {
+        let p = Params::default();
+        let mut a = Arsenal::new("porto", &p);
+        // No ammunition needed: a red ball from the eyes, along the view.
+        let mut ammo = [0.0; 5];
+        run_with(&mut a, 0.1, true, false, &mut ammo, aim_x(), &open, &[]);
+        let shots = a.take_porto_shots();
+        assert_eq!(shots, [PortoShot { origin: Vec3::new(p.shoot_forward, 0.0, 35.0), velocity: Vec3::new(2000.0, 0.0, 0.0), out: false }]);
+        // While it flies, no other red one; the blue one waits 1.5 s.
+        run_with(&mut a, 1.3, true, true, &mut ammo, aim_x(), &open, &[]);
+        assert!(a.take_porto_shots().is_empty());
+        run_with(&mut a, 0.2, true, true, &mut ammo, aim_x(), &open, &[]);
+        let shots = a.take_porto_shots();
+        assert_eq!(shots.len(), 1);
+        assert!(shots[0].out);
+        // Both landed: the primary goes first at the next refire.
+        a.porto_flying = (false, false);
+        run_with(&mut a, 1.6, true, true, &mut ammo, aim_x(), &open, &[]);
+        let shots = a.take_porto_shots();
+        assert_eq!(shots.len(), 1);
+        assert!(!shots[0].out);
     }
 
     fn cells_and(n: f32) -> [f32; 5] {

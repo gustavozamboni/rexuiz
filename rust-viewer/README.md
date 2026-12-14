@@ -112,7 +112,7 @@ and the mouse wheel to switch weapons. A key cycles through the weapons of
 its slot that have ammunition, in the default `cl_weaponpriority` order. Only the laser, the shotgun, the
 uzi, the rifle, the grenade launcher, the electro, the crylink, the HLAC,
 the nex, the hagar, the super shotgun, the rocket launcher, the fireball,
-the chainsaw, the tuba and the hook fire. As in `weapon_setup_shotdir`, the shot leaves 14
+the chainsaw, the tuba, the hook and the Port-O-Launch fire. As in `weapon_setup_shotdir`, the shot leaves 14
 units in front of the eyes, shifted right and down by the `shot` tag of
 `models/weapons/h_<weapon>.dpm`, and aims at the point under the crosshair.
 Laser projectiles are drawn with `models/laser.mdl` (an MD3 despite its
@@ -221,6 +221,29 @@ bomb (a grenade's model) with 5 times the gravity; where it lands it pulls
 everyone else within 500 units towards it for 1.5 s, up to 25 damage in
 all (`hookbomb_explode`). Not ported: shooting the grapple down (130
 health), the bomb's spin and the sounds.
+The Port-O-Launch (key 0 too, to pick up on the map; `weapon/porto.qc` and
+`portal.qc`, in `portals.rs`) needs no ammunition. Left click throws a red
+ball and right click a blue one (`g_balance_porto_old 0`), from the eyes
+at 2000 units/s, every 1.5 s and one of each colour at a time: a grenade's
+model 4 times its size, tinted, with the `TR_WIZSPIKE` trail. A ball
+bounces off slick surfaces and player clips, vanishes on the sky and after
+30 s; on a player standing on the ground it opens the portal under them,
+otherwise it opens one where it hits, if there is a free 96-unit cube in
+front of the wall, out of liquids, with room for a player nearby. Red is
+the way in (lit red), blue the way out (lit blue, sparkling with
+`EF_STARDUST`); once both are open, touching the red one moves you out of
+the blue one with your speed and view turned as if both walls were back to
+back, telefragging whoever stands there. Each portal is drawn with
+`models/portal.md3` and the skin of its state (`<model>_<skin>.skin`).
+A blue ball that opens no portal closes both, connected portals vanish
+after 15 s unused, and death closes them (`g_balance_porto_remove_on_death
+1`). The game's default `g_portal_type 1` draws `portalwithcamera.md3`
+from the `portalwithcamera` DLC, whose face shows the view out of the
+other portal; the viewer cannot render that view and draws the classic
+portal instead. Not ported: damaging portals (200 health), projectiles and
+the standing players going through, `g_portal_bidirectional`, the
+additive look of a waiting portal, the fade of a closing one (it shows for
+0.5 s, then goes), the balls' half transparency, and the sounds.
 The electro (key 5, to pick up on the map; `weapon/electro.qc`) uses cells.
 Left click (refire 0.6 s, 3 cells): a beam at 2000 units/s, drawn with
 `models/elaser.mdl` (a Quake 1 model), that explodes on any contact: 65
