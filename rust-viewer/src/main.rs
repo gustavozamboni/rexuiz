@@ -404,6 +404,9 @@ struct App {
     weapon_list_at: f32,
     /// The map's `target_speaker`s.
     speakers: Vec<speakers::Speaker>,
+    /// `weaponcomplainindex`: which of a slot's weapons a key complains
+    /// about next.
+    complain_index: u32,
     /// Everyone's frags: you first, then the standing figures in order.
     scores: scoreboard::Scores,
     scoreboard: scoreboard::Scoreboard,
@@ -591,7 +594,22 @@ impl App {
                 // `weapon_switch` shows the weapon list, switching or not.
                 self.weapon_list_at = self.started.elapsed().as_secs_f32();
                 let current = self.arsenal.wanted().to_string();
-                if let Some(name) = weapons::weapon_on_impulse(wanted, &self.inventory.weapons, &current, &self.inventory.ammo, &self.weapon_params) {
+                // `weapon_spawned_list`: the weapons placed on the map.
+                let spawned: Vec<String> = self
+                    .items
+                    .items
+                    .iter()
+                    .filter_map(|i| match &i.gift {
+                        pickups::Gift::Weapon(name) => Some(name.clone()),
+                        _ => None,
+                    })
+                    .collect();
+                let (carried, ammo) = (&self.inventory.weapons, &self.inventory.ammo);
+                if weapons::slot_key_complains(wanted, carried, &spawned, &current, ammo, &self.weapon_params, &mut self.complain_index) {
+                    // `sound_play2`: to you alone, everywhere.
+                    self.sounds.play(audio::WORLD, audio::CHAN_AUTO, "weapons/unavailable.wav", self.camera.position, audio::VOL_BASE, audio::ATTN_NONE);
+                }
+                if let Some(name) = weapons::weapon_on_impulse(wanted, carried, &current, ammo, &self.weapon_params) {
                     self.arsenal.switch_to(&name);
                 }
             }
@@ -1137,11 +1155,15 @@ impl App {
                     }
                 }
                 for s in self.arsenal.take_sounds() {
-                    match s.at {
-                        None => self.sounds.play(audio::VIEW_ENTITY, s.channel, s.name, player.eye(), s.volume, s.attenuation),
-                        Some(at) => self.sounds.play(audio::WORLD, audio::CHAN_AUTO, s.name, at, s.volume, s.attenuation),
+                    match (s.projectile, s.at) {
+                        (Some(id), at) => self.sounds.play(audio::PROJECTILES + id, s.channel, s.name, at.unwrap_or(player.eye()), s.volume, s.attenuation),
+                        (None, None) => self.sounds.play(audio::VIEW_ENTITY, s.channel, s.name, player.eye(), s.volume, s.attenuation),
+                        (None, Some(at)) => self.sounds.play(audio::WORLD, audio::CHAN_AUTO, s.name, at, s.volume, s.attenuation),
                     }
                 }
+                let origins: std::collections::HashMap<u32, Vec3> =
+                    self.arsenal.projectile_origins().map(|(id, at)| (audio::PROJECTILES + id, at)).collect();
+                self.sounds.move_entities(&origins);
                 // `EF_FLAME` on whoever burns: its count is per second.
                 if let Some((particles, _)) = &mut self.particles {
                     for at in burning_origins(player, dead, self.player_fire, &self.figures, &self.figure_fire) {
@@ -2230,6 +2252,7 @@ fn main() -> Result<()> {
             .collect(),
         weapon_list_at: 0.0,
         speakers,
+        complain_index: 0,
         scores: scoreboard::Scores { players: score_players },
         scoreboard: scoreboard::Scoreboard::default(),
         score_font: vfs

@@ -20,7 +20,14 @@ sound fades linearly with distance (a weapon's over 2400 units), is shared
 between the ears by its direction, and is halved when its origin is out
 of the view's PVS. Your own weapon sounds play at full volume. The game's
 sounds are Ogg Vorbis files asked for by their `.wav` names, as the engine
-allows. The weapons' fire and impact sounds play, and so do the player's:
+allows. The weapons' fire and impact sounds play; rockets, electro balls,
+fireballs and fire mines loop their fly sound as they go (silenced by
+`misc/null.wav` when they end), and grenades and electro balls sound
+when they bounce. A weapon switch sounds as the weapon in hand goes
+down, and a slot key complains (`weapons/unavailable.wav`) about the
+slot's weapon you lack or have no ammunition for, by turns among those
+carried or on the map, as `weaypon_cycle_get` does. The player's sounds
+play too:
 the voice of its model (`sound/player/default.sounds`, then
 `<model>.sounds`) when hurt (by the health left, at most every 0.5 s;
 your own laser stays quiet above 43 health), dying or drowning; landing

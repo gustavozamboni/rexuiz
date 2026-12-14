@@ -769,8 +769,10 @@ const AXE_SPIN: f32 = 1000.0;
 const SYS_TICRATE: f32 = 0.032;
 
 /// A sound the game plays (`sound` or `pointsound`), for
-/// [`crate::audio::Mixer::start`]: from the shooter (`at` is `None`, the
-/// view entity) on `channel`, or at a point.
+/// [`crate::audio::Mixer::start`]: from the shooter (`at` and `projectile`
+/// are `None`, the view entity) on `channel`, at a point, or from a
+/// projectile (its [`Arsenal::projectile_origins`] id, with `at` where it
+/// is).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SoundEvent {
     pub name: &'static str,
@@ -778,7 +780,26 @@ pub struct SoundEvent {
     pub at: Option<Vec3>,
     pub volume: f32,
     pub attenuation: f32,
+    pub projectile: Option<u32>,
 }
+
+/// `weapon_grenadelauncher_touch2`'s bounce sounds, picked by
+/// `random() * 6`.
+const GRENADE_BOUNCES: [&str; 6] = [
+    "weapons/grenade_bounce1.wav",
+    "weapons/grenade_bounce2.wav",
+    "weapons/grenade_bounce3.wav",
+    "weapons/grenade_bounce4.wav",
+    "weapons/grenade_bounce5.wav",
+    "weapons/grenade_bounce6.wav",
+];
+
+/// `CHAN_PROJECTILE`: the channel of a projectile's own sounds.
+pub const CHAN_PROJECTILE: i32 = 4;
+
+/// `misc/null.wav`: played on a channel to silence it
+/// (`projectile_remove`).
+pub const NULL_SOUND: &str = "misc/null.wav";
 
 /// A Port-O-Launch ball thrown, for [`crate::portals::Portals::throw`].
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -1496,6 +1517,18 @@ pub enum ImpactKind {
 }
 
 impl ImpactKind {
+    /// The sound the client loops on a flying projectile
+    /// (`projectile_read`), if any.
+    pub fn fly_sound(self) -> Option<&'static str> {
+        match self {
+            ImpactKind::Rocket => Some("weapons/rocket_fly.wav"),
+            ImpactKind::PlasmaBall => Some("weapons/electro_fly.wav"),
+            ImpactKind::Fireball => Some("weapons/fireball_fly2.wav"),
+            ImpactKind::FireMine => Some("weapons/fireball_fly.wav"),
+            _ => None,
+        }
+    }
+
     /// `effect_impact_read`: the `effectinfo.txt` effect, how far off the
     /// wall it starts, and whether it moves away at `backoff * 1000`.
     pub fn effect(self) -> (&'static str, f32, bool) {
@@ -1706,6 +1739,20 @@ pub const SOUNDS: &[&str] = &[
     "weapons/pryaxe_impact2.wav",
     "weapons/pryaxe_impact3.wav",
     "weapons/hook_impact.wav",
+    "weapons/rocket_fly.wav",
+    "weapons/electro_fly.wav",
+    "weapons/fireball_fly.wav",
+    "weapons/fireball_fly2.wav",
+    "weapons/electro_bounce.wav",
+    "weapons/grenade_bounce1.wav",
+    "weapons/grenade_bounce2.wav",
+    "weapons/grenade_bounce3.wav",
+    "weapons/grenade_bounce4.wav",
+    "weapons/grenade_bounce5.wav",
+    "weapons/grenade_bounce6.wav",
+    NULL_SOUND,
+    "weapons/weapon_switch.wav",
+    "weapons/unavailable.wav",
 ];
 
 const PRIORITY: [&str; 21] = [
@@ -1738,11 +1785,7 @@ const PRIORITY: [&str; 21] = [
 /// weapons with ammunition for their cheaper fire count
 /// (`weapon_ammo_limits`).
 pub fn weapon_on_impulse(slot_key: u8, carried: &[String], current: &str, ammo: &[f32], p: &Params) -> Option<String> {
-    let usable = |name: &str| {
-        let needs = [ammo_per_shot(name, p, false), ammo_per_shot(name, p, true)];
-        let least = needs.iter().flatten().filter(|(_, n)| *n > 0.0).min_by(|a, b| a.1.total_cmp(&b.1));
-        least.is_none_or(|&(kind, n)| ammo.get(kind).is_some_and(|&have| have >= n))
-    };
+    let usable = |name: &str| has_ammo_for(name, ammo, p);
     let mut first = None;
     let mut next = false;
     for name in PRIORITY.iter().filter(|n| slot(n) == slot_key && carried.iter().any(|c| c == *n) && usable(n)) {
@@ -1753,6 +1796,43 @@ pub fn weapon_on_impulse(slot_key: u8, carried: &[String], current: &str, ammo: 
         next = *name == current;
     }
     first.map(str::to_string)
+}
+
+/// `weapon_carried`'s ammunition check with `g_weapon_switch_to_empty 0`:
+/// enough for the weapon's cheaper fire (`weapon_ammo_limits`).
+fn has_ammo_for(name: &str, ammo: &[f32], p: &Params) -> bool {
+    let needs = [ammo_per_shot(name, p, false), ammo_per_shot(name, p, true)];
+    let least = needs.iter().flatten().filter(|(_, n)| *n > 0.0).min_by(|a, b| a.1.total_cmp(&b.1));
+    least.is_none_or(|&(kind, n)| ammo.get(kind).is_some_and(|&have| have >= n))
+}
+
+/// `weaypon_cycle_get`'s complaint for a slot key (`complain` 1): unless
+/// the key moved on to the next usable weapon after `current`, it counts
+/// the slot's weapons placed on the map (`weapon_spawned_list`, from
+/// `spawned`) or `carried`, steps `complain_index` through them, and the
+/// weapon it lands on complains if not carried or without ammunition.
+/// Returns whether `weapons/unavailable.wav` plays (`sound_play2`). So a
+/// slot with a weapon still on the map can complain every other press
+/// even while another of its weapons is in hand, as in the game.
+pub fn slot_key_complains(slot_key: u8, carried: &[String], spawned: &[String], current: &str, ammo: &[f32], p: &Params, complain_index: &mut u32) -> bool {
+    let has = |list: &[String], n: &str| list.iter().any(|c| c == n);
+    let listed: Vec<&str> = PRIORITY.iter().copied().filter(|n| slot(n) == slot_key && (has(spawned, n) || has(carried, n))).collect();
+    let usable = |n: &str| has(carried, n) && has_ammo_for(n, ammo, p);
+    // The early return: the usable weapon after `current`.
+    let mut next = false;
+    for n in listed.iter().copied().filter(|n| usable(n)) {
+        if next {
+            return false;
+        }
+        next = n == current;
+    }
+    *complain_index += 1;
+    if listed.is_empty() {
+        return false;
+    }
+    // `c = math_mod(index, c) + 1`, then the c-th listed weapon.
+    let pick = listed[*complain_index as usize % listed.len()];
+    !usable(pick)
 }
 
 #[derive(Debug, Clone)]
@@ -1814,6 +1894,11 @@ struct Projectile {
     /// The normal of the last wall it stopped on (`trace_plane_normal` in
     /// its touch), for the flak's bomb.
     touch_normal: Vec3,
+    /// Its entity for the sounds: 0 until [`Arsenal::sound_projectiles`]
+    /// numbers it.
+    id: u32,
+    /// Bounced off a wall in the last step (`MOVETYPE_BOUNCE` touches).
+    bounced: bool,
 }
 
 impl Projectile {
@@ -1851,6 +1936,8 @@ impl Projectile {
             born: 0.0,
             gravity_scale: 1.0,
             touch_normal: Vec3::ZERO,
+            id: 0,
+            bounced: false,
         }
     }
 }
@@ -1894,6 +1981,9 @@ pub struct Arsenal {
     pub current: String,
     /// The weapon being switched to and when it is in hand.
     switching: Option<(String, f32)>,
+    /// When the weapon in hand starts going down for a switch
+    /// (`WEAPON_STATE_READY` to `_DROP`), which sounds.
+    lowering_at: Option<f32>,
     /// The weapon before the last switch (`cnt`).
     previous: String,
     /// `WEAPON_ATTACK_FINISHED`.
@@ -1949,6 +2039,9 @@ pub struct Arsenal {
     axe: Option<ThrownAxe>,
     /// Sounds played since [`Arsenal::take_sounds`].
     sounds: Vec<SoundEvent>,
+    /// The last projectile id given, and the projectiles playing a loop.
+    projectile_id: u32,
+    looping: Vec<u32>,
     /// Shots fired by weapon (`weapon_score_fires`' `maxhits`).
     fired: Vec<(&'static str, f32)>,
     /// The grapple out, if any (`self.hook`).
@@ -2033,6 +2126,7 @@ impl Arsenal {
             switch_delay: p.switch_delay,
             current: weapon.to_string(),
             switching: None,
+            lowering_at: None,
             previous: "laser".into(),
             attack_finished: 0.0,
             view_scene: (ViewScene::Idle, 0.0),
@@ -2045,6 +2139,8 @@ impl Arsenal {
             axe_swing: None,
             axe: None,
             sounds: Vec::new(),
+            projectile_id: 0,
+            looping: Vec::new(),
             fired: Vec::new(),
             grapple: None,
             hook_waiting: false,
@@ -2179,7 +2275,13 @@ impl Arsenal {
         self.rifle_clip.reload_until = None;
         self.flak_clip.reload_until = None;
         self.rifle_check_at = None;
-        let at = self.time.max(self.ready_at) + 2.0 * self.switch_delay;
+        let lowers = self.time.max(self.ready_at);
+        // Changing the wanted weapon while one already goes down does
+        // not lower it again.
+        if self.switching.is_none() {
+            self.lowering_at = Some(lowers);
+        }
+        let at = lowers + 2.0 * self.switch_delay;
         self.switching = Some((name.to_string(), at));
     }
 
@@ -2248,6 +2350,13 @@ impl Arsenal {
         let mut hits = Vec::new();
         let ready_before = self.ready_at;
         let reloading_before = (self.rifle_clip.reload_until, self.flak_clip.reload_until);
+        // `weapon_frame`, a ready weapon with another wanted: it goes down
+        // with `weapon_switch` on `CHAN_WEAPON2` ("so it can't cut off fire
+        // sounds").
+        if self.lowering_at.is_some_and(|at| self.time >= at) {
+            self.lowering_at = None;
+            self.sound("weapons/weapon_switch.wav", CHAN_WEAPON2);
+        }
         if let Some((name, at)) = self.switching.clone() {
             if self.time >= at {
                 self.previous = std::mem::replace(&mut self.current, name);
@@ -2320,6 +2429,7 @@ impl Arsenal {
             self.view_scene = (if secondary && !primary { ViewScene::Fire2 } else { ViewScene::Fire1 }, self.time);
         }
         self.move_projectiles(dt, aim, p, gravity, world, bodies, liquid, &mut hits);
+        self.sound_projectiles();
         self.move_grapple(dt, world, bodies);
         let first_hit = hits.len();
         self.move_axe(dt, world, bodies, sky, &mut hits);
@@ -3415,7 +3525,43 @@ impl Arsenal {
 
     /// `sound(self, channel, name, VOL_BASE, ATTN_NORM)`, from the shooter.
     fn sound(&mut self, name: &'static str, channel: i32) {
-        self.sounds.push(SoundEvent { name, channel, at: None, volume: VOL_BASE, attenuation: ATTN_NORM });
+        self.sounds.push(SoundEvent { name, channel, at: None, volume: VOL_BASE, attenuation: ATTN_NORM, projectile: None });
+    }
+
+    /// Where each projectile with an id is, for its sounds to follow it
+    /// (`cl_gameplayfix_soundsmovewithentities`).
+    pub fn projectile_origins(&self) -> impl Iterator<Item = (u32, Vec3)> + '_ {
+        self.projectiles.iter().filter(|pr| pr.id != 0).map(|pr| (pr.id, pr.origin))
+    }
+
+    /// Number the new projectiles, start the fly loop of those that have
+    /// one (`projectile_loopsound` in the client's `projectile_read`), and
+    /// silence the loops of those gone (`projectile_remove` plays
+    /// `misc/null.wav` on `CHAN_PROJECTILE`). Ids are 1 to 65535 and wrap.
+    fn sound_projectiles(&mut self) {
+        let gone: Vec<u32> = self.looping.iter().copied().filter(|&id| !self.projectiles.iter().any(|pr| pr.id == id)).collect();
+        for id in gone {
+            self.looping.retain(|&l| l != id);
+            self.projectile_sound(id, Vec3::ZERO, NULL_SOUND);
+        }
+        for i in 0..self.projectiles.len() {
+            if self.projectiles[i].id != 0 {
+                continue;
+            }
+            self.projectile_id = self.projectile_id % 0xFFFF + 1;
+            let pr = &mut self.projectiles[i];
+            pr.id = self.projectile_id;
+            let (id, at) = (pr.id, pr.origin);
+            if let Some(name) = pr.kind.fly_sound() {
+                self.looping.push(id);
+                self.projectile_sound(id, at, name);
+            }
+        }
+    }
+
+    /// `sound(projectile, CHAN_PROJECTILE, name, VOL_BASE, ATTN_NORM)`.
+    fn projectile_sound(&mut self, id: u32, at: Vec3, name: &'static str) {
+        self.sounds.push(SoundEvent { name, channel: CHAN_PROJECTILE, at: Some(at), volume: VOL_BASE, attenuation: ATTN_NORM, projectile: Some(id) });
     }
 
     /// `weapon_setup_shot`'s sound, on `CHAN_WEAPON`.
@@ -3776,6 +3922,7 @@ impl Arsenal {
         let mut i = 0;
         // The hits of the projectile moved last, to give its weapon.
         let mut moved: Option<(usize, Option<&'static str>)> = None;
+        let mut bounce_sounds = Vec::new();
         while i < self.projectiles.len() {
             if let Some((first, weapon)) = moved.take() {
                 tag(&mut hits[first..], weapon);
@@ -3885,6 +4032,11 @@ impl Arsenal {
                 touched = hit.is_some();
                 explode_at = hit;
                 bounced = bounces;
+                // `weapon_grenadelauncher_touch2`, `weapon_electro_touch`:
+                // a bounce off a wall sounds (`sound_spam`: once a frame).
+                if pr.bounced && explode_at.is_none() && matches!(pr.kind, ImpactKind::Grenade | ImpactKind::PlasmaBall) {
+                    bounce_sounds.push((pr.id, pr.origin, pr.kind));
+                }
             } else if explode_at.is_none() {
                 let end = pr.origin + pr.velocity * dt;
                 let (fraction, wall, _) = world(pr.origin, end);
@@ -4014,6 +4166,15 @@ impl Arsenal {
         if let Some((first, weapon)) = moved {
             tag(&mut hits[first..], weapon);
         }
+        // `weapon_grenadelauncher_touch2`, `weapon_electro_touch`: a bounce
+        // off a wall sounds (`sound_spam`: once a frame at most).
+        for (id, at, kind) in bounce_sounds {
+            let name = match kind {
+                ImpactKind::Grenade => GRENADE_BOUNCES[((self.random() * 6.0) as usize).min(5)],
+                _ => "weapons/electro_bounce.wav",
+            };
+            self.projectile_sound(id, at, name);
+        }
     }
 }
 
@@ -4083,6 +4244,7 @@ fn toss(
 ) -> ((Vec3, Vec3), Option<(Vec3, Option<Target>)>, Vec<(Vec3, Vec3)>) {
     let from = pr.origin;
     let mut bounced = Vec::new();
+    pr.bounced = false;
     if pr.stuck {
         return ((from, from), None, bounced);
     }
@@ -4149,6 +4311,7 @@ fn toss(
             bounced.push((wall, pr.velocity));
             pr.hits_owner = true;
         }
+        pr.bounced = true;
         left *= 1.0 - fraction.min(1.0);
         // `ClipVelocity` with overbounce 1 + `bouncefactor`.
         pr.velocity -= normal * (pr.velocity.dot(normal) * (1.0 + BOUNCE_FACTOR));
@@ -4482,6 +4645,28 @@ mod tests {
     }
 
     #[test]
+    fn a_rocket_loops_its_fly_sound_until_it_explodes() {
+        let mut a = Arsenal::new("rocketlauncher", &Params::default());
+        let mut ammo = rockets(10.0);
+        run_with(&mut a, 0.008, true, false, &mut ammo, aim_x(), &wall_at(300.0), &[]);
+        let id = a.projectiles[0].id;
+        assert_ne!(id, 0);
+        let fly: Vec<SoundEvent> = a.take_sounds().into_iter().filter(|s| s.projectile.is_some()).collect();
+        assert_eq!(fly.len(), 1);
+        assert_eq!((fly[0].name, fly[0].channel, fly[0].projectile), ("weapons/rocket_fly.wav", CHAN_PROJECTILE, Some(id)));
+        assert_eq!(a.projectile_origins().collect::<Vec<_>>(), [(id, a.projectiles[0].origin)]);
+        // Into the wall: silenced with misc/null.wav on the same channel.
+        run_with(&mut a, 0.5, false, false, &mut ammo, aim_x(), &wall_at(300.0), &[]);
+        assert!(a.projectiles.is_empty());
+        let after: Vec<SoundEvent> = a.take_sounds().into_iter().filter(|s| s.projectile.is_some()).collect();
+        assert_eq!(after.len(), 1);
+        assert_eq!((after[0].name, after[0].channel, after[0].projectile), (NULL_SOUND, CHAN_PROJECTILE, Some(id)));
+        // The next rocket takes the next id.
+        run_with(&mut a, 1.0, true, false, &mut ammo, aim_x(), &open, &[]);
+        assert_eq!(a.projectiles[0].id, id + 1);
+    }
+
+    #[test]
     fn holding_the_primary_steers_the_rocket_to_the_crosshair() {
         let mut a = Arsenal::new("rocketlauncher", &Params::default());
         let mut ammo = rockets(5.0);
@@ -4604,6 +4789,10 @@ mod tests {
         assert!(g.origin.z.abs() < 0.1 && g.origin.x > 500.0, "{g:?}");
         assert!(g.spin < -1000.0);
         assert!(a.take_impacts().is_empty());
+        // `weapon_grenadelauncher_touch2`: its bounces sound, from it.
+        let bounces: Vec<SoundEvent> = a.take_sounds().into_iter().filter(|s| s.projectile.is_some()).collect();
+        assert!(!bounces.is_empty());
+        assert!(bounces.iter().all(|s| GRENADE_BOUNCES.contains(&s.name) && s.channel == CHAN_PROJECTILE && s.projectile == Some(a.projectiles[0].id)), "{bounces:?}");
         run_with(&mut a, 0.2, false, false, &mut ammo, aim_x(), &floor, &[]);
         let impacts = a.take_impacts();
         assert_eq!(impacts.len(), 1);
@@ -5930,7 +6119,8 @@ mod tests {
             assert!(sounds.iter().any(|s| s.name == sound), "{weapon}: {sounds:?}");
             for s in sounds {
                 assert!(SOUNDS.contains(&s.name), "{weapon}: {} is not precached", s.name);
-                assert_eq!((s.at, s.volume, s.attenuation), (None, VOL_BASE, ATTN_NORM));
+                // From the shooter, or from a projectile where it is.
+                assert_eq!((s.at.is_some(), s.volume, s.attenuation), (s.projectile.is_some(), VOL_BASE, ATTN_NORM));
             }
         }
         for kind in [
@@ -6102,6 +6292,27 @@ mod tests {
     }
 
     #[test]
+    fn a_slot_key_complains_by_turns_about_its_weapons_missing() {
+        let p = Params::default();
+        let carried: Vec<String> = ["laser", "hagar"].map(String::from).to_vec();
+        let spawned: Vec<String> = ["hagar", "supershotgun", "uzi"].map(String::from).to_vec();
+        let ammo = rockets(10.0);
+        let mut index = 0;
+        // Slot 8 holds the hagar (carried) and the super shotgun (on the
+        // map): from the hagar, the turn lands on each by turns.
+        let presses: Vec<bool> = (0..4).map(|_| slot_key_complains(8, &carried, &spawned, "hagar", &ammo, &p, &mut index)).collect();
+        assert_eq!(presses.iter().filter(|&&c| c).count(), 2, "{presses:?}");
+        assert_ne!(presses[0], presses[1]);
+        // A slot with nothing carried nor placed: silent.
+        assert!(!slot_key_complains(7, &carried, &spawned, "laser", &ammo, &p, &mut index));
+        // The uzi only on the map: it always complains.
+        assert!((0..2).all(|_| slot_key_complains(3, &carried, &spawned, "laser", &ammo, &p, &mut index)));
+        // No rockets: the hagar carried complains too.
+        assert!((0..2).all(|_| slot_key_complains(8, &carried, &["hagar".to_string()], "laser", &cells_and(0.0), &p, &mut index)));
+    }
+
+
+    #[test]
     fn without_shells_the_shotgun_switches_to_the_laser() {
         let mut a = Arsenal::new("shotgun", &Params::default());
         let mut shells = 0.0;
@@ -6158,6 +6369,20 @@ mod tests {
         let at_wall = start + velocity * ((1000.0 - start.x) / velocity.x);
         assert!((at_wall - Vec3::new(1000.0, 0.0, 35.0)).length() < 0.01, "{at_wall:?}");
         assert!(origin.x > start.x);
+    }
+
+    #[test]
+    fn a_switch_sounds_once_as_the_weapon_goes_down() {
+        let p = Params::default();
+        let mut a = Arsenal::new("laser", &p);
+        let mut ammo = rockets(0.0);
+        a.switch_to("shotgun");
+        // Changing its mind while it goes down: no second sound.
+        a.switch_to("hagar");
+        run_with(&mut a, 0.5, false, false, &mut ammo, aim_x(), &open, &[]);
+        let sounds: Vec<&str> = a.take_sounds().iter().map(|s| s.name).collect();
+        assert_eq!(sounds, ["weapons/weapon_switch.wav"]);
+        assert_eq!(a.current, "hagar");
     }
 
     #[test]
