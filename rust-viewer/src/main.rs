@@ -697,7 +697,12 @@ impl App {
                         corpse: false,
                     });
                 }
-                let aim = (!dead).then(|| weapons::Aim { eye: player.eye(), forward: self.camera.forward(), velocity: player.velocity });
+                let aim = (!dead).then(|| weapons::Aim {
+                    eye: player.eye(),
+                    forward: self.camera.forward(),
+                    velocity: player.velocity,
+                    crouching: player.crouched && player.on_ground,
+                });
                 let hits = self.arsenal.think(
                     step,
                     self.fire.0,
@@ -1345,6 +1350,7 @@ fn main() -> Result<()> {
             (weapons::ImpactKind::CrylinkBig, shots::CRYLINK_MODEL, 0.0, 1.0),
             (weapons::ImpactKind::Hagar, shots::HAGAR_MODEL, 0.0, 0.4),
             (weapons::ImpactKind::HagarMine, shots::HAGAR_MODEL, 0.0, 1.0),
+            (weapons::ImpactKind::Hlac, shots::HLAC_MODEL, 0.0, 1.0),
         ]
     {
         match load_model(&vfs, &shaders, model) {
@@ -1468,6 +1474,7 @@ fn main() -> Result<()> {
         crylink_shot_tag: shot_tag(&vfs, "crylink"),
         nex_shot_tag: shot_tag(&vfs, "nex"),
         hagar_shot_tag: shot_tag(&vfs, "hagar"),
+        hlac_shot_tag: shot_tag(&vfs, "hlac"),
         ..weapons::Params::default()
     };
     let mut app = App {
@@ -1653,7 +1660,7 @@ mod tests {
         for dir in rexuiz_assets::default_game_dirs() {
             vfs.mount_game_dir(&dir).unwrap();
         }
-        for weapon in ["laser", "shotgun", "uzi", "grenadelauncher", "electro", "crylink", "nex", "hagar", "rocketlauncher"] {
+        for weapon in ["laser", "shotgun", "uzi", "grenadelauncher", "electro", "crylink", "hlac", "nex", "hagar", "rocketlauncher"] {
             let tag = shot_tag(&vfs, weapon);
             // Forward of the eyes, as `weapon_setup_shotdir` needs.
             assert!(tag.x > 0.0, "{weapon}: {tag}");

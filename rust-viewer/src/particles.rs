@@ -1032,6 +1032,7 @@ lightcolor 6 3 1
             ImpactKind::Nex,
             ImpactKind::Hagar,
             ImpactKind::HagarMine,
+            ImpactKind::Hlac,
         ] {
             for name in std::iter::once(kind.effect().0).chain(kind.trail()) {
                 assert!(info.has(name), "{name}");

@@ -121,6 +121,18 @@
 //!   edge of 120 units, force 150. A burst stops early when rockets run
 //!   out.
 //!
+//! - `weapon_hlac` (`server/weapon/hlac.qc`), on cells: laser bolts at
+//!   9000 units/s without gravity that explode on the first wall or
+//!   player (`EFFECT_IMPACT_LASER`): 23 damage, 10 at the edge of 70
+//!   units, force 100. They vanish after 5 s. The primary streams one
+//!   every 0.1 s (1 cell) while held, its spread growing from 0.01 by
+//!   0.0045 a shot up to 0.25 (`bulletcounter` counts from the third
+//!   shot: the first two both use 0.01); released, the weapon is ready
+//!   0.4 s after the last scheduled shot (`primary_animtime`). The
+//!   secondary (refire 0.8 s, 6 cells) fires 6 bolts at once, spread
+//!   0.07. Crouched on the ground, the spread is 0.25 times (primary) or
+//!   0.75 times (secondary) as wide.
+//!
 //! Bullets never go through walls or players with the default cvars:
 //! `bullet_leave_solid` lets one through only when it could go deeper than
 //! `g_ballistics_mindistance` (16 units), and the uzi's bullets reach 13.1
@@ -192,6 +204,32 @@ pub struct Params {
     /// `g_balance_hagar_primary_*` and `_secondary_*`.
     pub hagar_primary: Hagar,
     pub hagar_secondary: Hagar,
+    /// The `shot` tag of `models/weapons/h_hlac.dpm`.
+    pub hlac_shot_tag: Vec3,
+    /// `g_balance_hlac_primary_*` and `_secondary_*`.
+    pub hlac_primary: Hlac,
+    pub hlac_secondary: Hlac,
+}
+
+/// HLAC bolts.
+#[derive(Debug, Clone, Copy)]
+pub struct Hlac {
+    pub splash: Splash,
+    pub speed: f32,
+    /// The spread of the first shot (`spread_min`, or `spread` for the
+    /// secondary), what each later shot of a stream adds (`spread_add`)
+    /// and its limit (`spread_max`).
+    pub spread: f32,
+    pub spread_add: f32,
+    pub spread_max: f32,
+    /// Spread factor when crouched on the ground.
+    pub crouch_spread: f32,
+    pub lifetime: f32,
+    pub refire: f32,
+    pub animtime: f32,
+    pub ammo: f32,
+    /// Bolts per shot.
+    pub shots: u32,
 }
 
 /// Hagar missiles or sticky mines.
@@ -505,6 +543,33 @@ impl Default for Params {
                 burst: 2,
                 ammo: 2.0,
             },
+            hlac_shot_tag: Vec3::ZERO,
+            hlac_primary: Hlac {
+                splash: Splash { damage: 23.0, edge_damage: 10.0, radius: 70.0, force: 100.0 },
+                speed: 9000.0,
+                spread: 0.01,
+                spread_add: 0.0045,
+                spread_max: 0.25,
+                crouch_spread: 0.25,
+                lifetime: 5.0,
+                refire: 0.1,
+                animtime: 0.4,
+                ammo: 1.0,
+                shots: 1,
+            },
+            hlac_secondary: Hlac {
+                splash: Splash { damage: 23.0, edge_damage: 10.0, radius: 70.0, force: 100.0 },
+                speed: 9000.0,
+                spread: 0.07,
+                spread_add: 0.0,
+                spread_max: 0.07,
+                crouch_spread: 0.75,
+                lifetime: 5.0,
+                refire: 0.8,
+                animtime: 0.3,
+                ammo: 6.0,
+                shots: 6,
+            },
         }
     }
 }
@@ -582,6 +647,8 @@ pub enum ImpactKind {
     Hagar,
     /// A hagar sticky mine (`PROJECTILE_HAGAR_STICK`), drawn larger.
     HagarMine,
+    /// An HLAC bolt (`PROJECTILE_HLAC`, `EFFECT_IMPACT_LASER`).
+    Hlac,
 }
 
 impl ImpactKind {
@@ -589,7 +656,7 @@ impl ImpactKind {
     /// wall it starts, and whether it moves away at `backoff * 1000`.
     pub fn effect(self) -> (&'static str, f32, bool) {
         match self {
-            ImpactKind::Laser => ("laser_impact", 6.0, true),
+            ImpactKind::Laser | ImpactKind::Hlac => ("laser_impact", 6.0, true),
             ImpactKind::Pellet => ("shotgun_impact", 2.0, true),
             ImpactKind::Bullet => ("machinegun_impact", 2.0, true),
             ImpactKind::Rocket => ("rocket_explode", 12.0, false),
@@ -619,7 +686,7 @@ impl ImpactKind {
             ImpactKind::Plasma | ImpactKind::PlasmaBall | ImpactKind::PlasmaCombo => Some("TR_NEXUIZPLASMA"),
             ImpactKind::Crylink | ImpactKind::CrylinkBig => Some("TR_CRYLINKPLASMA"),
             ImpactKind::Hagar | ImpactKind::HagarMine => Some("TR_GRENADE"),
-            ImpactKind::Laser | ImpactKind::Pellet | ImpactKind::Bullet | ImpactKind::Nex => None,
+            ImpactKind::Laser | ImpactKind::Pellet | ImpactKind::Bullet | ImpactKind::Nex | ImpactKind::Hlac => None,
         }
     }
 }
@@ -640,11 +707,14 @@ pub struct Aim {
     pub eye: Vec3,
     pub forward: Vec3,
     pub velocity: Vec3,
+    /// Crouched and on the ground (`self.crouch` and
+    /// `FLAG_ONGROUND_OR_SLICK`): the HLAC spreads less.
+    pub crouching: bool,
 }
 
 /// Weapons this module can fire.
 fn fires(name: &str) -> bool {
-    matches!(name, "laser" | "shotgun" | "uzi" | "grenadelauncher" | "electro" | "crylink" | "nex" | "hagar" | "rocketlauncher")
+    matches!(name, "laser" | "shotgun" | "uzi" | "grenadelauncher" | "electro" | "crylink" | "hlac" | "nex" | "hagar" | "rocketlauncher")
 }
 
 /// Weapon slot keys (`i` in `WEAPON_REGISTER`): `1` laser, `2` shotgun,
@@ -794,6 +864,9 @@ pub struct Arsenal {
     burst: Option<(u8, f32)>,
     /// The same for a hagar burst (`weapon_hagar_burst_2`, `_3`).
     hagar_burst: Option<(u32, f32)>,
+    /// When a held HLAC primary next fires or stops, and its
+    /// `bulletcounter` (`weapon_hlack_fire1_02`).
+    hlac_stream: Option<(f32, u32)>,
     /// When a held uzi primary next fires or stops
     /// (`weapon_uzi_fire1_02`).
     uzi_stream: Option<f32>,
@@ -820,6 +893,7 @@ fn ammo_per_shot(name: &str, p: &Params, secondary: bool) -> Option<(usize, f32)
         "electro" => Some((Ammo::Cells as usize, if secondary { p.electro_balls.ammo } else { p.electro_beam.ammo })),
         "crylink" => Some((Ammo::Cells as usize, if secondary { p.crylink_secondary.ammo } else { p.crylink_primary.ammo })),
         "nex" => Some((Ammo::Cells as usize, p.nex.ammo)),
+        "hlac" => Some((Ammo::Cells as usize, if secondary { p.hlac_secondary.ammo } else { p.hlac_primary.ammo })),
         "hagar" => Some((Ammo::Rockets as usize, if secondary { p.hagar_secondary.ammo } else { p.hagar_primary.ammo })),
         "shotgun" => Some((Ammo::Shells as usize, p.shotgun_primary.ammo)),
         "uzi" => Some((Ammo::Nails as usize, p.uzi_first.ammo)),
@@ -846,6 +920,7 @@ impl Arsenal {
             burst: None,
             uzi_stream: None,
             hagar_burst: None,
+            hlac_stream: None,
             time: 0.0,
             last_think: 0.0,
             projectiles: Vec::new(),
@@ -889,6 +964,7 @@ impl Arsenal {
         }
         self.burst = None;
         self.hagar_burst = None;
+        self.hlac_stream = None;
         let at = self.time.max(self.ready_at) + 2.0 * self.switch_delay;
         self.switching = Some((name.to_string(), at));
     }
@@ -966,6 +1042,7 @@ impl Arsenal {
             self.burst = None;
             self.uzi_stream = None;
             self.hagar_burst = None;
+            self.hlac_stream = None;
         }
         self.move_projectiles(dt, aim, p, gravity, world, bodies, &mut hits);
         hits
@@ -994,6 +1071,35 @@ impl Arsenal {
                     self.bullets(aim, &p.shotgun_secondary, p.shotgun_shot_tag, ImpactKind::Pellet, p, gravity, world, bodies, hits);
                 }
             }
+            return;
+        }
+        // A held HLAC primary goes on every `refire`, each step scheduled
+        // from the last (`weapon_hlack_fire1_02`).
+        if let Some((at, counter)) = self.hlac_stream {
+            if self.time < at {
+                return;
+            }
+            let h = &p.hlac_primary;
+            self.hlac_stream = None;
+            if self.current != "hlac" || self.switching.is_some() {
+                self.ready_at = self.time;
+                return;
+            }
+            if !primary {
+                // Released: ready after `animtime`.
+                self.ready_at = at + h.animtime;
+                return;
+            }
+            if ammo[CELLS] < h.ammo {
+                self.ready_at = self.time;
+                self.switch_to("laser");
+                return;
+            }
+            ammo[CELLS] -= h.ammo;
+            self.attack_finished = self.time + h.refire;
+            self.hlac_bolts(aim, h, counter, p, world);
+            self.hlac_stream = Some((at + h.refire, counter + 1));
+            self.ready_at = at + h.refire;
             return;
         }
         // A hagar burst goes on by itself, each shot scheduled from the
@@ -1064,7 +1170,7 @@ impl Arsenal {
         }
         // Out of ammunition: `weapon_prepareattack` switches to the best
         // weapon left, the laser.
-        let uses_ammo = primary || (secondary && matches!(self.current.as_str(), "shotgun" | "uzi" | "grenadelauncher" | "electro" | "crylink" | "hagar"));
+        let uses_ammo = primary || (secondary && matches!(self.current.as_str(), "shotgun" | "uzi" | "grenadelauncher" | "electro" | "crylink" | "hagar" | "hlac"));
         if let Some((kind, needed)) = ammo_per_shot(&self.current, p, !primary)
             && uses_ammo
             && ammo[kind] < needed
@@ -1233,6 +1339,21 @@ impl Arsenal {
                     self.hagar_burst = (m.burst > 0).then_some((m.burst, self.time + m.refire));
                 }
             }
+            "hlac" => {
+                let h = &p.hlac_primary;
+                if primary && self.prepare_attack(h.refire) {
+                    ammo[CELLS] -= h.ammo;
+                    self.hlac_bolts(aim, h, 0, p, world);
+                    self.hlac_stream = Some((self.time + h.refire, 0));
+                    self.ready_at = self.time + h.refire;
+                }
+                let s = &p.hlac_secondary;
+                if secondary && self.prepare_attack(s.refire) {
+                    ammo[CELLS] -= s.ammo;
+                    self.hlac_bolts(aim, s, 0, p, world);
+                    self.ready_at = self.time + s.animtime;
+                }
+            }
             "nex" => {
                 if !primary || !self.prepare_attack(p.nex.refire) {
                     return;
@@ -1250,6 +1371,17 @@ impl Arsenal {
         self.switching.is_none() && self.time >= self.ready_at && self.attack_finished <= self.time
     }
 
+
+    /// `weapon_hlac_attack` or `_attack2`: `shots` bolts, spread by
+    /// `spread + spread_add * counter`, up to `spread_max`.
+    fn hlac_bolts(&mut self, aim: Aim, h: &Hlac, counter: u32, p: &Params, world: &WorldTrace) {
+        let spread = hlac_spread(h, counter, aim.crouching);
+        let (origin, dir) = shot_setup(aim, p.hlac_shot_tag, p, world);
+        for _ in 0..h.shots {
+            let velocity = newton_velocity(aim.velocity, (dir + self.random_vec() * spread) * h.speed);
+            self.projectiles.push(Projectile::new(ImpactKind::Hlac, origin, velocity, self.time + h.lifetime, h.splash));
+        }
+    }
 
     /// `weapon_hagar_attack2`: a sticky mine along the view, not the true
     /// aim (`weapon_shotdir = v_forward`), thrown up a little.
@@ -1358,7 +1490,7 @@ impl Arsenal {
             if time >= pr.die_at {
                 // Laser and crylink shots vanish (`stdproc_remove`);
                 // the others explode.
-                if matches!(pr.kind, ImpactKind::Laser | ImpactKind::Crylink | ImpactKind::CrylinkBig) {
+                if matches!(pr.kind, ImpactKind::Laser | ImpactKind::Hlac | ImpactKind::Crylink | ImpactKind::CrylinkBig) {
                     self.projectiles.swap_remove(i);
                     continue;
                 }
@@ -1654,6 +1786,12 @@ pub fn newton_velocity(shooter: Vec3, projectile: Vec3) -> Vec3 {
     dir * out.clamp(speed, speed * 5.0)
 }
 
+/// The spread of an HLAC shot after `counter` stream shots.
+fn hlac_spread(h: &Hlac, counter: u32, crouching: bool) -> f32 {
+    let spread = (h.spread + h.spread_add * counter as f32).min(h.spread_max);
+    if crouching { spread * h.crouch_spread } else { spread }
+}
+
 /// Distance from `point` to the nearest point of a box, as `findradius`
 /// measures it.
 fn box_distance(point: Vec3, mins: Vec3, maxs: Vec3) -> f32 {
@@ -1757,7 +1895,7 @@ mod tests {
     }
 
     fn aim_x() -> Aim {
-        Aim { eye: Vec3::new(0.0, 0.0, 35.0), forward: Vec3::X, velocity: Vec3::ZERO }
+        Aim { eye: Vec3::new(0.0, 0.0, 35.0), forward: Vec3::X, velocity: Vec3::ZERO, crouching: false }
     }
 
     fn run(a: &mut Arsenal, seconds: f32, primary: bool, secondary: bool, shells: &mut f32, bodies: &[Body]) -> Vec<Hit> {
@@ -2027,7 +2165,7 @@ mod tests {
                 for yaw in (0..360).step_by(45) {
                     let (yaw, pitch) = ((yaw as f32).to_radians(), pitch.to_radians());
                     let forward = Vec3::new(yaw.cos() * pitch.cos(), yaw.sin() * pitch.cos(), pitch.sin());
-                    let aim = Aim { eye, forward, velocity: Vec3::ZERO };
+                    let aim = Aim { eye, forward, velocity: Vec3::ZERO, crouching: false };
                     let mut a = Arsenal::new("grenadelauncher", &params);
                     let mut ammo = grenades(100.0);
                     let mut hits = Vec::new();
@@ -2505,6 +2643,69 @@ mod tests {
         let hits = run_with(&mut a, 0.1, false, true, &mut rockets(2.0), aim_x(), &wall_at(60.0), &[me]);
         assert_eq!(a.projectiles().count(), 0);
         assert!(hits.iter().any(|h| h.target == Target::Player), "{hits:?}");
+    }
+
+    #[test]
+    fn the_hlac_spread_grows_along_a_stream_and_shrinks_crouched() {
+        let p = Params::default();
+        let h = &p.hlac_primary;
+        assert_eq!(hlac_spread(h, 0, false), 0.01);
+        assert!((hlac_spread(h, 10, false) - 0.055).abs() < 1e-6);
+        assert_eq!(hlac_spread(h, 1000, false), 0.25);
+        assert!((hlac_spread(h, 1000, true) - 0.0625).abs() < 1e-6);
+        let s = &p.hlac_secondary;
+        assert_eq!(hlac_spread(s, 0, false), 0.07);
+        assert!((hlac_spread(s, 0, true) - 0.0525).abs() < 1e-6);
+    }
+
+    #[test]
+    fn the_hlac_primary_streams_while_held() {
+        let p = Params::default();
+        let mut a = Arsenal::new("hlac", &p);
+        let mut ammo = cells(100.0);
+        // Shots at the first step, then every 0.1 s.
+        run_with(&mut a, 0.35, true, false, &mut ammo, aim_x(), &open, &[]);
+        assert_eq!(ammo[CELLS], 96.0);
+        assert_eq!(a.hlac_stream.map(|(_, counter)| counter), Some(3));
+        assert!(a.projectiles().all(|f| f.kind == ImpactKind::Hlac && (f.velocity.length() - 9000.0).abs() <= 9000.0 * 0.0191));
+        // Released: no secondary before 0.4 s after the next scheduled
+        // shot (0.408 s + 0.4).
+        run_with(&mut a, 0.4, false, true, &mut ammo, aim_x(), &open, &[]);
+        assert_eq!(ammo[CELLS], 96.0);
+        run_with(&mut a, 0.1, false, true, &mut ammo, aim_x(), &open, &[]);
+        assert_eq!(ammo[CELLS], 90.0);
+        // Bolts that hit nothing vanish after 5 s, silently.
+        run_with(&mut a, 6.0, false, false, &mut ammo, aim_x(), &open, &[]);
+        assert_eq!(a.projectiles().count(), 0);
+        assert!(a.take_impacts().is_empty());
+        // Out of cells mid-stream: the laser.
+        let mut a = Arsenal::new("hlac", &p);
+        let mut ammo = cells(2.0);
+        run_with(&mut a, 0.5, true, false, &mut ammo, aim_x(), &open, &[]);
+        assert_eq!(ammo[CELLS], 0.0);
+        assert!(a.current == "laser" || a.switching.as_ref().is_some_and(|(n, _)| n == "laser"));
+    }
+
+    #[test]
+    fn the_hlac_secondary_fires_six_bolts_that_explode_on_walls() {
+        let target = body(Target::Figure(0), Vec3::new(1000.0, 0.0, 35.0));
+        let mut a = Arsenal::new("hlac", &Params::default());
+        let mut ammo = cells(100.0);
+        let hits = run_with(&mut a, 0.3, false, true, &mut ammo, aim_x(), &wall_at(2000.0), &[target]);
+        assert_eq!(ammo[CELLS], 94.0);
+        let impacts = a.take_impacts();
+        assert_eq!(impacts.len(), 6, "{impacts:?}");
+        assert!(impacts.iter().all(|i| i.kind == ImpactKind::Hlac));
+        // At 1000 units a spread of 0.07 can miss the box: some hit it.
+        assert!(hits.iter().any(|h| h.target == Target::Figure(0)), "{hits:?}");
+        assert!(hits.iter().all(|h| h.damage <= 23.0 + 1e-3));
+        // Every 0.8 s.
+        let mut a = Arsenal::new("hlac", &Params::default());
+        let mut ammo = cells(100.0);
+        run_with(&mut a, 0.79, false, true, &mut ammo, aim_x(), &open, &[]);
+        assert_eq!(ammo[CELLS], 94.0);
+        run_with(&mut a, 0.02, false, true, &mut ammo, aim_x(), &open, &[]);
+        assert_eq!(ammo[CELLS], 88.0);
     }
 
     #[test]

@@ -105,8 +105,8 @@ Firing (`weapons.rs`, after `server/weapon/laser.qc` and `shotgun.qc`): left
 click to fire, right click for the secondary fire (burst of 3 with the
 shotgun, back to the previous weapon with the laser), keys 1 to 9 (top row)
 and the mouse wheel to switch weapons. Only the laser, the shotgun, the
-uzi, the grenade launcher, the electro, the crylink, the nex, the hagar and
-the rocket launcher fire. As in `weapon_setup_shotdir`, the shot leaves 14 units
+uzi, the grenade launcher, the electro, the crylink, the HLAC, the nex, the
+hagar and the rocket launcher fire. As in `weapon_setup_shotdir`, the shot leaves 14 units
 in front of the eyes, shifted right and down by the `shot` tag of
 `models/weapons/h_<weapon>.dpm`, and aims at the point under the crosshair.
 Laser projectiles are drawn with `models/laser.mdl` (an MD3 despite its
@@ -189,6 +189,14 @@ and explodes 1 s later or as soon as anyone alive, you included, comes
 within 60 units (54 damage, 37 at the edge of 120 units). Unlike the game,
 a mine stuck to a moving platform stays where it stuck instead of riding
 along (`MOVETYPE_FOLLOW` is not ported).
+The HLAC (key 6 like the crylink, to pick up on the map; `weapon/hlac.qc`)
+uses cells and fires laser bolts (`models/hlac_bullet.md3`) at 9000
+units/s that explode on the first wall or player with `laser_impact`: 23
+damage, 10 at the edge of 70 units. Held, the left click streams one bolt
+every 0.1 s (1 cell), its spread growing from 0.01 up to 0.25; the right
+click (every 0.8 s, 6 cells) fires 6 bolts at once, spread 0.07. Crouching
+on the ground narrows the spread (to a quarter for the primary, three
+quarters for the secondary). Bolts that hit nothing vanish after 5 s.
 
 Effects come from the game's `effectinfo.txt` file, read by `particles.rs`
 with the rules of `cl_particles.c` (counters per block, trails spaced by

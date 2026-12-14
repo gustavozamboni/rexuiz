@@ -36,6 +36,8 @@ pub const CRYLINK_MODEL: &str = "models/plasmatrail.mdl";
 /// Model of a hagar missile or mine, a Quake 1 MDL, drawn at 0.4 times
 /// its size for a missile (`PROJECTILE_HAGAR`) and full size for a mine.
 pub const HAGAR_MODEL: &str = "models/hagarmissile.mdl";
+/// Model of an HLAC bolt (`PROJECTILE_HLAC`).
+pub const HLAC_MODEL: &str = "models/hlac_bullet.md3";
 /// Shots drawn at once. The laser refires every 0.7 s and its shots fly at
 /// 9000 units/s, so a few are in the air at a time; more are not drawn.
 pub const POOL: usize = 16;
