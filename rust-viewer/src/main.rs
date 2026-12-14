@@ -47,6 +47,7 @@
 //! factor, L shows the lighting alone, V turns visibility culling off and on.
 
 mod debris;
+mod dlc;
 mod decals;
 mod announcer;
 mod audio;
@@ -2481,22 +2482,52 @@ fn main() -> Result<()> {
         );
         // The server's DLC packages: what it names after the sign-on
         // (`dlc_read`), up to 3 seconds more. A package already mounted
-        // (its `rexdlc_<name>.serverpackage` found) or downloaded before
-        // to `dlcache` is used, as the client's `curl --pak` would load
-        // it; others are not fetched yet.
+        // (its `rexdlc_<name>.serverpackage` found) is kept; one
+        // downloaded before to a `dlcache` is mounted, as `curl --pak`
+        // loads it; the others are downloaded ([`dlc`]) to the user
+        // directory's `dlcache` while the connection keeps polling.
         let waited = c.elapsed();
         while !c.closed && c.joined.session.dlc.is_none() && c.elapsed() < waited + 3.0 {
             c.poll()?;
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
+        let mut missing = Vec::new();
         for name in c.joined.session.dlc.clone().unwrap_or_default() {
-            if vfs.exists(&format!("rexdlc_{name}.serverpackage")) {
+            if !dlc::valid_name(&name) || vfs.exists(&dlc::marker(&name)) {
                 continue;
             }
-            let pack = format!("zzz-rexdlc_{name}.pk3");
-            match vfs.mount_cached_pk3(&dirs, &pack) {
+            match vfs.mount_cached_pk3(&dirs, &dlc::pk3_name(&name)) {
                 Some(path) => println!("DLC {name}: {}", path.display()),
-                None => println!("DLC {name}: {pack} is not in dlcache, not downloaded yet ({})", c.joined.session.dlc_repos.join(" ")),
+                None => missing.push(name),
+            }
+        }
+        if let (false, Some(cache)) = (missing.is_empty(), dlc::cache_dir()) {
+            let repos = c.joined.session.dlc_repos.clone();
+            println!("downloading {} to {}", missing.join(", "), cache.display());
+            let fetch = std::thread::spawn(move || {
+                let repo = dlc::find_repo(&repos);
+                missing
+                    .into_iter()
+                    .map(|name| {
+                        let got = match &repo {
+                            Some(repo) => dlc::fetch(repo, &name, &cache),
+                            None => Err(anyhow::anyhow!("no repository answered")),
+                        };
+                        (name, got)
+                    })
+                    .collect::<Vec<_>>()
+            });
+            while !fetch.is_finished() {
+                if !c.closed {
+                    c.poll()?;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            for (name, got) in fetch.join().map_err(|_| anyhow::anyhow!("the download thread panicked"))? {
+                match got.and_then(|path| vfs.mount_pk3(&path).map(|()| path)) {
+                    Ok(path) => println!("DLC {name}: downloaded to {}", path.display()),
+                    Err(e) => eprintln!("DLC {name}: {e:#}"),
+                }
             }
         }
         let s = &c.joined.session;

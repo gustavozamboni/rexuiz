@@ -10,6 +10,7 @@ cpal = { version = "0.18.2", optional = true }
 glam = "0.34.3"
 pollster = "1.0.3"
 rexuiz-assets = { version = "0.1.0", path = "../rust-assets" }
+ureq = "3"
 wgpu = "31.0.1"
 winit = "0.30.13"
 
@@ -18,3 +19,6 @@ winit = "0.30.13"
 # Without it the viewer builds and runs silently.
 default = ["sound"]
 sound = ["dep:cpal"]
+
+[dev-dependencies]
+zip = { version = "9.9.0", default-features = false, features = ["deflate"] }
