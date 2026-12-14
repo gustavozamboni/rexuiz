@@ -467,6 +467,51 @@ struct App {
 struct NetPlay {
     connection: client::Connection,
     models: netview::NetModels,
+    /// Buttons held other than the movement keys and the mouse's fire
+    /// buttons: hook, use, zoom ([`client::buttons`]).
+    held: u32,
+}
+
+/// What a key does on a server, after Rexuiz's `default.cfg` binds by
+/// physical place (so they hold on AZERTY): E `+hook`, F `+use`, the
+/// digits `impulse 1` to `9` and 0 `impulse 14`, R `impulse 20`
+/// (reload). `None` for the keys the viewer handles itself.
+fn net_key(code: KeyCode) -> Option<NetKey> {
+    Some(match code {
+        KeyCode::KeyE => NetKey::Hold(client::buttons::HOOK),
+        KeyCode::KeyF => NetKey::Hold(client::buttons::USE),
+        KeyCode::KeyR => NetKey::Impulse(20),
+        KeyCode::Digit0 => NetKey::Impulse(client::impulses::SUPERWEAPONS),
+        KeyCode::Digit1 => NetKey::Impulse(1),
+        KeyCode::Digit2 => NetKey::Impulse(2),
+        KeyCode::Digit3 => NetKey::Impulse(3),
+        KeyCode::Digit4 => NetKey::Impulse(4),
+        KeyCode::Digit5 => NetKey::Impulse(5),
+        KeyCode::Digit6 => NetKey::Impulse(6),
+        KeyCode::Digit7 => NetKey::Impulse(7),
+        KeyCode::Digit8 => NetKey::Impulse(8),
+        KeyCode::Digit9 => NetKey::Impulse(9),
+        _ => return None,
+    })
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum NetKey {
+    /// A button bit held with the key.
+    Hold(u32),
+    /// An impulse sent when the key goes down.
+    Impulse(u8),
+}
+
+/// The buttons of an input packet: the mouse's fire buttons, Space
+/// `+jump`, Shift, Ctrl or C `+crouch` (Shift as in `default.cfg`; the
+/// viewer's own walk speeds it up instead) and the other `held` bits.
+fn net_buttons(keys: &Keys, fire: (bool, bool), held: u32) -> u32 {
+    let bit = |on: bool, b: u32| if on { b } else { 0 };
+    held | bit(fire.0, client::buttons::ATTACK)
+        | bit(fire.1, client::buttons::ATTACK2)
+        | bit(keys.up, client::buttons::JUMP)
+        | bit(keys.down || keys.fast, client::buttons::CROUCH)
 }
 
 /// Hide every first-person weapon copy but the posed ones, which take
@@ -624,6 +669,15 @@ impl App {
     fn key(&mut self, event: &KeyEvent) {
         let pressed = event.state == ElementState::Pressed;
         let PhysicalKey::Code(code) = event.physical_key else { return };
+        if let (Some(net), Some(k)) = (&mut self.net, net_key(code)) {
+            match k {
+                NetKey::Hold(b) if pressed => net.held |= b,
+                NetKey::Hold(b) => net.held &= !b,
+                NetKey::Impulse(i) if pressed && !event.repeat => net.connection.impulse = i,
+                NetKey::Impulse(_) => {}
+            }
+            return;
+        }
         match code {
             KeyCode::KeyW | KeyCode::ArrowUp => self.keys.forward = pressed,
             KeyCode::KeyS | KeyCode::ArrowDown => self.keys.back = pressed,
@@ -1011,6 +1065,9 @@ impl App {
             self.camera.yaw = a[1].to_radians();
         }
         net.connection.angles = [-self.camera.pitch.to_degrees(), self.camera.yaw.to_degrees(), 0.0];
+        let k = &self.keys;
+        net.connection.keys = client::MoveKeys { forward: k.forward, back: k.back, left: k.left, right: k.right, ..client::MoveKeys::default() };
+        net.connection.buttons = net_buttons(k, self.fire, net.held);
         if let Some(e) = s.state.entities.get(&s.view_entity) {
             let height = s.client_data.and_then(|d| d.view_height).unwrap_or(DEFAULT_VIEWHEIGHT);
             self.camera.position = Vec3::from(e.origin) + Vec3::Z * height as f32;
@@ -1654,6 +1711,17 @@ impl ApplicationHandler for App {
                     self.fire.0 = pressed;
                 } else if button == MouseButton::Right {
                     self.fire.1 = pressed;
+                } else if let Some(net) = &mut self.net {
+                    // `default.cfg`: MOUSE3 `+zoom`, MOUSE4 `weaplast`, MOUSE5
+                    // `+hook`.
+                    match button {
+                        MouseButton::Middle if pressed => net.held |= client::buttons::ZOOM,
+                        MouseButton::Middle => net.held &= !client::buttons::ZOOM,
+                        MouseButton::Back if pressed => net.connection.impulse = client::impulses::LAST,
+                        MouseButton::Forward if pressed => net.held |= client::buttons::HOOK,
+                        MouseButton::Forward => net.held &= !client::buttons::HOOK,
+                        _ => {}
+                    }
                 }
             }
             WindowEvent::MouseWheel { delta, .. } if self.captured => {
@@ -1661,7 +1729,12 @@ impl ApplicationHandler for App {
                     winit::event::MouseScrollDelta::LineDelta(_, y) => y,
                     winit::event::MouseScrollDelta::PixelDelta(p) => p.y as f32,
                 };
-                if y != 0.0 && !self.health.is_dead() {
+                if let Some(net) = &mut self.net {
+                    // `weapnext` and `weapprev`.
+                    if y != 0.0 {
+                        net.connection.impulse = if y > 0.0 { client::impulses::NEXT } else { client::impulses::PREVIOUS };
+                    }
+                } else if y != 0.0 && !self.health.is_dead() {
                     // Wheel up: next weapon (`weapnext`).
                     self.arsenal.cycle(&self.inventory.weapons, if y > 0.0 { 1 } else { -1 });
                     self.weapon_list_at = self.started.elapsed().as_secs_f32();
@@ -1671,6 +1744,9 @@ impl ApplicationHandler for App {
                 self.set_capture(false);
                 self.keys = Keys::default();
                 self.fire = (false, false);
+                if let Some(net) = &mut self.net {
+                    net.held = 0;
+                }
             }
             WindowEvent::RedrawRequested => {
                 let now = Instant::now();
@@ -1983,8 +2059,29 @@ fn main() -> Result<()> {
             "--connect" => {
                 let a = args.next().context("--connect needs HOST:PORT")?;
                 let server = std::net::ToSocketAddrs::to_socket_addrs(&a)?.next().context("--connect: no address")?;
-                // Join, go through the sign-on and report it.
-                let joined = client::join(server, client::PlayerInfo::default(), 8.0)?;
+                // Join, go through the sign-on, then hold the forward key
+                // for the rest of the 8 seconds and report how far your
+                // entity went.
+                let mut c = client::Connection::open(server, client::PlayerInfo::default())?;
+                let mut walk_start = None;
+                while !c.closed && c.elapsed() < 8.0 {
+                    c.poll()?;
+                    let s = &c.joined.session;
+                    if s.signon == client::SIGNONS
+                        && walk_start.is_none()
+                        && let Some(e) = s.state.entities.get(&s.view_entity)
+                    {
+                        walk_start = Some(e.origin);
+                        c.keys.forward = true;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                let s = &c.joined.session;
+                if let (Some(from), Some(e)) = (walk_start, s.state.entities.get(&s.view_entity)) {
+                    let d = Vec3::from(e.origin) - Vec3::from(from);
+                    println!("entity {} walked forward from {from:?} to {:?}: {:.0} units", s.view_entity, e.origin, d.truncate().length());
+                }
+                let joined = c.joined;
                 println!("handshake: {:?}", joined.handshake);
                 let s = &joined.session;
                 if let Some(info) = &s.info {
@@ -2534,7 +2631,7 @@ fn main() -> Result<()> {
         let names = s.info.as_ref().map(|i| i.models.as_slice()).unwrap_or_default();
         let models = netview::NetModels::load(&vfs, &shaders, names, &s.state.entities, &mut models);
         println!("{}: {} of the server's {} models loaded", map_name, models.loaded(), names.len());
-        NetPlay { connection, models }
+        NetPlay { connection, models, held: 0 }
     });
     let instance_bounds: Vec<InstanceBounds> = models
         .iter()

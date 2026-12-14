@@ -574,10 +574,21 @@ pitch of alias models reversed, alpha; `EF_NODRAW` hidden). The view
 stands at your entity's eyes (its origin plus `STAT_VIEWHEIGHT`, 22 by
 default), turns with the mouse and takes the angles the server sets;
 the angles go back in each input packet. Doors and platforms (`*N`) move
-where the server puts them. Not yet: movement and buttons, interpolation
+where the server puts them. Keys follow Rexuiz's `default.cfg` by
+physical place (so they hold on AZERTY): W A S D or the arrows move (at
+the `cl_forwardspeed`, `cl_backspeed` and `cl_sidespeed` the server
+sets), Space jumps, Shift, Ctrl or C crouch, the left and right buttons
+fire (`+attack`, `+attack2`; fire also joins the game from observing), E
+or the fifth mouse button hooks, F uses, the middle button zooms, the
+digits pick weapons (`impulse 1` to `9`, 0 `impulse 14`), R reloads, the
+wheel cycles weapons (`impulse 10` and `12`) and the fourth mouse button
+takes the last one (`impulse 11`). `--connect` holds the forward key
+once joined and reports how far your entity went. Not yet: prediction
+of your own movement, interpolation
 between frames, skins and player colours, blended animation, sprites,
 the client QuakeC's drawing (projectiles, HUD, scores), sounds and
 static entities.
+
 Encryption (`d0_blind_id`), downloads, the old NetQuake connect request
 and the QuakeWorld protocol are not ported.
 

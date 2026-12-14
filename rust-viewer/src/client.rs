@@ -928,6 +928,12 @@ impl Session {
             ("_cl_playermodel", player.model.clone()),
             ("_cl_playerskin", player.skin.clone()),
             ("cl_netfps", "72".to_string()),
+            // `CL_Input`'s speeds (`cl_input.c`); Rexuiz servers set them.
+            ("cl_forwardspeed", "400".to_string()),
+            ("cl_backspeed", "400".to_string()),
+            ("cl_sidespeed", "350".to_string()),
+            ("cl_upspeed", "400".to_string()),
+            ("cl_movespeedkey", "2.0".to_string()),
         ] {
             cvars.insert(name.to_string(), value);
         }
@@ -958,9 +964,39 @@ impl Session {
                     self.cvars.insert("_cl_rate".into(), rate.to_string());
                     self.command(&format!("rate \"{rate}\""));
                 }
+                // `Cvar_Command`: a cvar's name, then its new value. Only
+                // the cvars this port reads are known.
+                name if words.len() >= 2 && self.cvars.contains_key(name) => {
+                    self.cvars.insert(words[0].clone(), words[1].clone());
+                }
                 _ => self.ignored.push(words.join(" ")),
             }
         }
+    }
+
+    /// A cvar's value as a number (`atof`), 0 when unset.
+    pub fn cvar_value(&self, name: &str) -> f32 {
+        self.cvar(name).and_then(|v| v.trim().parse().ok()).unwrap_or(0.0)
+    }
+
+    /// `CL_Input`: the move speeds of held movement keys, from
+    /// `cl_forwardspeed`, `cl_backspeed`, `cl_sidespeed` and `cl_upspeed`,
+    /// times `cl_movespeedkey` while `+speed` is held. Returns forward,
+    /// side and up moves in units a second. A key counts fully as long as
+    /// it is held; the engine counts it half on the frame it goes down
+    /// (`CL_KeyState`).
+    pub fn moves(&self, keys: &MoveKeys) -> [f32; 3] {
+        let held = |b: bool| f32::from(u8::from(b));
+        let mut forward = self.cvar_value("cl_forwardspeed") * held(keys.forward) - self.cvar_value("cl_backspeed") * held(keys.back);
+        let mut side = self.cvar_value("cl_sidespeed") * (held(keys.right) - held(keys.left));
+        let mut up = self.cvar_value("cl_upspeed") * (held(keys.up) - held(keys.down));
+        if keys.speed {
+            let k = self.cvar_value("cl_movespeedkey");
+            forward *= k;
+            side *= k;
+            up *= k;
+        }
+        [forward, side, up]
     }
 
     /// The value of a cvar, if set.
@@ -1067,7 +1103,15 @@ impl Session {
     /// last two packets (`cl_netrepeatinput` 1: repeated in case a
     /// packet is lost). The server needs these to keep the client, to
     /// carry its replies and to know which entity states arrived.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn idle_move(&self, angles: [f32; 3]) -> Vec<u8> {
+        self.move_packet(angles, [0.0; 3], 0, 0)
+    }
+
+    /// [`Self::idle_move`] with input: the forward, side and up moves
+    /// (units a second, sent to the unit), the buttons ([`buttons`]) and
+    /// an impulse (0 for none).
+    pub fn move_packet(&self, angles: [f32; 3], moves: [f32; 3], buttons: u32, impulse: u8) -> Vec<u8> {
         let mut w = Writer::default();
         w.byte(clc::MOVE);
         w.long(0);
@@ -1075,11 +1119,11 @@ impl Session {
         for a in angles {
             w.angle16(a);
         }
-        for _ in 0..3 {
-            w.coord16(0.0);
+        for m in moves {
+            w.coord16(m);
         }
-        w.long(0); // buttons
-        w.byte(0); // impulse
+        w.long(buttons as i32);
+        w.byte(impulse as i32);
         w.short(0); // cursor_screen
         w.short(0);
         for _ in 0..6 {
@@ -1100,7 +1144,52 @@ impl Session {
     }
 }
 
-/// What [`join`] saw.
+/// The movement keys held, for [`Session::moves`]: `+forward`, `+back`,
+/// `+moveleft`, `+moveright`, `+moveup`, `+movedown`, `+speed`.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct MoveKeys {
+    pub forward: bool,
+    pub back: bool,
+    pub left: bool,
+    pub right: bool,
+    pub up: bool,
+    pub down: bool,
+    pub speed: bool,
+}
+
+/// The button bits of `clc_move` (`CL_SendMove`), with what Rexuiz's
+/// `default.cfg` binds to them.
+pub mod buttons {
+    /// `+attack`.
+    pub const ATTACK: u32 = 1;
+    /// `+jump`.
+    pub const JUMP: u32 = 2;
+    /// `+button3`: `+attack2`.
+    pub const ATTACK2: u32 = 4;
+    /// `+button4`: `+zoom`.
+    pub const ZOOM: u32 = 8;
+    /// `+button5`: `+crouch`.
+    pub const CROUCH: u32 = 16;
+    /// `+button6`: `+hook`.
+    pub const HOOK: u32 = 32;
+    /// `+use`.
+    pub const USE: u32 = 256;
+}
+
+/// Impulses of Rexuiz's weapon commands (`default.cfg`, the engine's
+/// `weapnext` and `weapprev`).
+pub mod impulses {
+    /// `weapnext`.
+    pub const NEXT: u8 = 10;
+    /// `weaplast`.
+    pub const LAST: u8 = 11;
+    /// `weapprev`.
+    pub const PREVIOUS: u8 = 12;
+    /// Key 0: cycles the superweapons.
+    pub const SUPERWEAPONS: u8 = 14;
+}
+
+/// What a [`Connection`] saw.
 #[derive(Debug, Default)]
 pub struct Joined {
     /// How the handshake ended.
@@ -1115,7 +1204,7 @@ pub struct Joined {
 /// A connection to a server over UDP: the handshake, then the message
 /// channel and the session on top of it. [`Connection::poll`] does one
 /// round of the work without waiting, so a game loop can call it each
-/// frame; [`join`] calls it in a loop.
+/// frame.
 pub struct Connection {
     socket: std::net::UdpSocket,
     server: std::net::SocketAddr,
@@ -1129,6 +1218,13 @@ pub struct Connection {
     /// The view angles to send, degrees (`cl.viewangles`: pitch down
     /// positive, yaw, roll).
     pub angles: [f32; 3],
+    /// The movement keys and buttons held ([`buttons`]), sent with each
+    /// input packet.
+    pub keys: MoveKeys,
+    pub buttons: u32,
+    /// An impulse to send once (`in_impulse`), 0 for none: the next input
+    /// packet takes it.
+    pub impulse: u8,
     /// Set once the server refused, the handshake failed or the server
     /// disconnected: nothing more comes.
     pub closed: bool,
@@ -1151,6 +1247,9 @@ impl Connection {
             last_packet: 0.0,
             joined: Joined { session: Session::new(player), ..Joined::default() },
             angles: [0.0; 3],
+            keys: MoveKeys::default(),
+            buttons: 0,
+            impulse: 0,
             closed: false,
         })
     }
@@ -1244,7 +1343,8 @@ impl Connection {
                 self.last_packet = (now * NET_FPS).floor() / NET_FPS;
                 c.reliable.append(&mut out.session.reliable.0);
                 out.session.move_sequence = c.unreliable_sequence();
-                let unreliable = out.session.idle_move(self.angles);
+                let moves = out.session.moves(&self.keys);
+                let unreliable = out.session.move_packet(self.angles, moves, self.buttons, std::mem::take(&mut self.impulse));
                 for p in c.send(now, &unreliable, false).unwrap_or_default() {
                     self.socket.send_to(&p, self.server)?;
                 }
@@ -1253,19 +1353,6 @@ impl Connection {
         }
         Ok(())
     }
-}
-
-/// Join `server` over UDP for `seconds`: the handshake, then the
-/// sign-on, sending an input packet with no input `cl_netfps` (72) times
-/// a second as `CL_SendMove` does. Stops early on a refusal, a failed
-/// handshake or `svc_disconnect`.
-pub fn join(server: std::net::SocketAddr, player: PlayerInfo, seconds: f64) -> std::io::Result<Joined> {
-    let mut c = Connection::open(server, player)?;
-    while !c.closed && c.elapsed() < seconds {
-        c.poll()?;
-        std::thread::sleep(std::time::Duration::from_millis(5));
-    }
-    Ok(c.joined)
 }
 
 #[cfg(test)]
@@ -1413,6 +1500,23 @@ mod tests {
         assert_eq!(s.idle_move([0.0; 3])[56..], ack);
         s.move_sequence = 8;
         assert_eq!(s.idle_move([0.0; 3]).len(), 56);
+    }
+
+    #[test]
+    fn held_keys_move_at_the_speeds_the_server_sets() {
+        let mut s = Session::new(PlayerInfo::default());
+        let keys = MoveKeys { forward: true, left: true, ..MoveKeys::default() };
+        assert_eq!(s.moves(&keys), [400.0, -350.0, 0.0]);
+        // Rexuiz stuffs bare cvar assignments; unknown names stay unrun.
+        s.stuff("cl_forwardspeed 600\ncl_sidespeed 600\nnot_a_cvar 1\n");
+        assert_eq!(s.ignored, ["not_a_cvar 1"]);
+        assert_eq!(s.moves(&keys), [600.0, -600.0, 0.0]);
+        assert_eq!(s.moves(&MoveKeys { back: true, speed: true, ..MoveKeys::default() }), [-800.0, 0.0, 0.0]);
+        // The moves, buttons and impulse go after the angles.
+        let p = s.move_packet([0.0; 3], [600.0, -600.0, 0.0], buttons::ATTACK | buttons::JUMP, 3);
+        let mut r = Reader::new(&p[15..]);
+        assert_eq!((r.short(), r.short(), r.short(), r.long(), r.byte()), (600, -600, 0, 3, 3));
+        assert_eq!(p.len(), 56);
     }
 
     #[test]
