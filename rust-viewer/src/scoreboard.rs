@@ -129,10 +129,15 @@ pub struct Player {
     pub accuracy: Accuracy,
 }
 
-/// Everyone's scores, you first (entity #1).
+/// Everyone's scores, you first (entity #1) in a local game.
 #[derive(Debug, Clone, Default)]
 pub struct Scores {
     pub players: Vec<Player>,
+    /// Your row, highlighted (0 in a local game).
+    pub own: usize,
+    /// The number after each player's name (`#N`, the entity); empty: the
+    /// row's place plus one.
+    pub numbers: Vec<usize>,
 }
 
 impl Scores {
@@ -557,7 +562,8 @@ impl Scoreboard {
         }
         pos = Vec2::new(xmin, pos.y + row + BORDER);
         for (n, &p) in self.order.clone().iter().enumerate() {
-            self.row(pen, pos, &scores.players[p], p + 1, p == 0, n, v, width, xmax);
+            let number = scores.numbers.get(p).copied().unwrap_or(p + 1);
+            self.row(pen, pos, &scores.players[p], number, p == scores.own, n, v, width, xmax);
             pos.y += row;
         }
     }
@@ -688,6 +694,8 @@ mod tests {
 
     fn players(n: usize) -> Scores {
         Scores {
+            own: 0,
+            numbers: Vec::new(),
             players: (0..n).map(|i| Player { name: ["Ann", "Bob", "Cid"][i].into(), colors: 102, bot: i > 0, score: Score::default(), accuracy: Accuracy::default() }).collect(),
         }
     }

@@ -662,16 +662,33 @@ impl App {
     }
 
     /// The HUD on a server, from its stats ([`nethud`]), on the client's
-    /// clock: nothing while dead or observing (health 0), as `sbar_draw`
-    /// shows only scores and the timer then. Not yet: the scoreboard,
-    /// the timer while dead, and the HUD's other panels.
+    /// clock, under the scoreboard while Tab is held or dead
+    /// (`cl_deathscoreboard 1`); only the scoreboard while dead or
+    /// observing (health 0), as `sbar_draw`. Not yet: the timer while
+    /// dead and the HUD's other panels.
     fn net_hud(&mut self, console_width: f32) -> Vec<hud::Pic> {
         let Some(net) = &mut self.net else { return Vec::new() };
         let s = &net.connection.joined.session;
         let time = s.state.clock.time as f32;
         let n = nethud::status(&s.stats.0, &s.weapon_list, time);
+        let mut pics = Vec::new();
+        let scores_shown = self.show_scores || n.health <= 0.0;
+        if scores_shown {
+            let scores = nethud::scoreboard(&s.score_labels, &s.player_scores, &s.scores, (s.view_entity as usize).wrapping_sub(1));
+            let pictures = &self.hud_pictures;
+            let size = |name: &str| pictures.iter().find(|(p, _)| p == name).map(|(_, i)| glam::Vec2::new(i.width as f32, i.height as f32));
+            let view = scoreboard::View {
+                font: &self.score_font,
+                picture_size: &size,
+                map: &self.map_short_name,
+                description: &self.map_description,
+                width: console_width,
+                time,
+            };
+            pics = self.scoreboard.draw(&scores, &view);
+        }
         if n.health <= 0.0 {
-            return Vec::new();
+            return pics;
         }
         // The weapon bar shows for a while after the weapons change.
         let seen = (s.stats.0[nethud::WEAPONS], s.stats.0[nethud::WEAPONS_EXTRA], s.stats.0[nethud::SWITCHWEAPON]);
@@ -695,9 +712,10 @@ impl App {
             powerups: &n.powerups,
             fuel: n.fuel,
             elapsed: n.elapsed,
-            crosshair,
+            crosshair: crosshair.filter(|_| !scores_shown),
         };
-        hud::draw(&status, console_width)
+        pics.extend(hud::draw(&status, console_width));
+        pics
     }
 
     fn set_capture(&mut self, capture: bool) {
@@ -2215,8 +2233,8 @@ fn main() -> Result<()> {
                         walk_start = Some(e.origin);
                         c.keys.forward = true;
                     }
-                    // Fire a moment to join the game from observing, so
-                    // that the stats are a player's.
+                    // Fire a moment: an observer then spectates a player,
+                    // whose stats and scoreboard row become yours to see.
                     let since = c.elapsed();
                     c.buttons = if walk_start.is_some() && (2.0..2.3).contains(&since) { client::buttons::ATTACK } else { 0 };
                     std::thread::sleep(std::time::Duration::from_millis(5));
@@ -2271,6 +2289,21 @@ fn main() -> Result<()> {
                 let hud = nethud::status(&s.stats.0, &s.weapon_list, s.state.clock.time as f32);
                 println!("server weapons: {:?}", s.weapon_list.iter().map(|(i, n)| format!("{i} {n}")).collect::<Vec<_>>());
                 println!("HUD: {hud:?}");
+                println!("score labels: {:?}", s.score_labels.iter().filter(|l| !l.is_empty()).collect::<Vec<_>>());
+                let board = nethud::scoreboard(&s.score_labels, &s.player_scores, &s.scores, (s.view_entity as usize).wrapping_sub(1));
+                for (i, p) in board.players.iter().enumerate() {
+                    println!(
+                        "scoreboard #{}{}: {} bot {} kills {} deaths {} suicides {} score {}",
+                        board.numbers[i],
+                        if i == board.own { " (you)" } else { "" },
+                        p.name,
+                        p.bot,
+                        p.score.kills,
+                        p.score.deaths,
+                        p.score.suicides,
+                        p.score.score
+                    );
+                }
                 for (n, look) in &players {
                     println!("entity {n}: {look}");
                 }
@@ -2977,7 +3010,7 @@ fn main() -> Result<()> {
         speakers,
         complain_index: 0,
         announcer: announcer::Announcer::default(),
-        scores: scoreboard::Scores { players: score_players },
+        scores: scoreboard::Scores { players: score_players, ..scoreboard::Scores::default() },
         scoreboard: scoreboard::Scoreboard::default(),
         score_font: vfs
             .read(&format!("{}.width", scoreboard::FONT))

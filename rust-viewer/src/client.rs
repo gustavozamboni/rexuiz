@@ -339,6 +339,45 @@ impl Default for Stats {
     }
 }
 
+/// One player's scores, as `score_player_read` keeps them: each update
+/// sends only the fields that changed.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct PlayerScores {
+    /// The player's slot (`sv_entnum`, sent plus one), when sent.
+    pub slot: Option<usize>,
+    /// The values by field, as sent.
+    pub fields: std::collections::BTreeMap<usize, i32>,
+}
+
+impl PlayerScores {
+    fn absorb(&mut self, e: &crate::csqc::Entity) {
+        if let Some(crate::csqc::Value::Int(n)) = e.get("sv_entnum") {
+            self.slot = usize::try_from(*n - 1).ok();
+        }
+        for (name, value) in &e.fields {
+            let Some(i) = name.strip_prefix("scores[").and_then(|r| r.strip_suffix(']')).and_then(|i| i.parse().ok()) else { continue };
+            if let crate::csqc::Value::Int(v) = value {
+                self.fields.insert(i, *v);
+            }
+        }
+    }
+
+    /// The value of the field labelled `label`, 0 when not sent.
+    pub fn get(&self, labels: &[String], label: &str) -> i32 {
+        labels.iter().position(|l| l == label).and_then(|i| self.fields.get(&i)).copied().unwrap_or(0)
+    }
+}
+
+/// The player score labels of `score_info_read`, by field.
+fn score_labels(e: &crate::csqc::Entity) -> Vec<String> {
+    (0..)
+        .map_while(|i| match e.get(&format!("scores_label[{i}]"))? {
+            crate::csqc::Value::Text(t) => Some(t.clone()),
+            _ => Some(String::new()),
+        })
+        .collect()
+}
+
 /// The weapons of the INIT entity (`weapon_info_read`), in its order.
 fn weapon_list(e: &crate::csqc::Entity) -> Vec<(u32, String)> {
     (0..)
@@ -997,6 +1036,10 @@ pub struct Session {
     pub stats: Stats,
     /// The server's weapons (`weapon_info_read`): number and short name.
     pub weapon_list: Vec<(u32, String)>,
+    /// The score labels of `score_info_read`, by field (empty: unused).
+    pub score_labels: Vec<String>,
+    /// The players' scores (`score_player_read`), by client QuakeC entity.
+    pub player_scores: std::collections::BTreeMap<u32, PlayerScores>,
     /// The players' slots (`cl.scores`), `max_clients` of them.
     pub scores: Vec<Score>,
     /// What the server's physics entity told, for prediction.
@@ -1186,10 +1229,22 @@ impl Session {
                 }
                 Message::CsqcEntities(list) => {
                     for m in list {
-                        if let crate::csqc::EntityMessage::Update { entity, .. } = m {
+                        if let crate::csqc::EntityMessage::Remove(number) = m {
+                            self.player_scores.remove(number);
+                        }
+                        if let crate::csqc::EntityMessage::Update { number, new, entity } = m {
                             self.physics.absorb(entity);
-                            if entity.kind_name() == "INIT" {
-                                self.weapon_list = weapon_list(entity);
+                            match entity.kind_name() {
+                                "INIT" => self.weapon_list = weapon_list(entity),
+                                "SCORES_INFO" => self.score_labels = score_labels(entity),
+                                "SCORES" => {
+                                    let row = self.player_scores.entry(*number).or_default();
+                                    if *new {
+                                        *row = PlayerScores::default();
+                                    }
+                                    row.absorb(entity);
+                                }
+                                _ => {}
                             }
                             *self.csqc_updates.entry(entity.kind_name()).or_default() += 1;
                         }

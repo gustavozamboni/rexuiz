@@ -616,10 +616,17 @@ The HUD shows what the server's stats say (`nethud.rs`, as
 `sbar_draw` reads them): health, armour, ammunition, the magazine, the
 weapons carried (by the weapon numbers of the INIT entity), the weapon
 switched to, powerup timers and the time since the game or the warmup
-started; nothing while dead or observing. `--connect` presses fire to
-join and prints it.
+started; nothing while dead or observing. While Tab is held or dead,
+the scoreboard lists the server's scores (`score_player_read`, which
+sends only the fields that changed) with the slots' names and colours,
+bots told by their `cv` field, and the row of the entity you view
+highlighted, as Rexuiz does; the best weapon column stays empty, other
+players' accuracy not being sent. `--connect` presses fire, which
+makes an observer spectate a player, and prints the HUD and the
+scoreboard.
 Not yet: blended animation, sprites, the client QuakeC's drawing
-(projectiles, scores, the timer while dead, the other HUD panels), static entities, and the packages a server
+(projectiles, the timer while dead, the other HUD panels, ping and
+packet loss, spectators and teams on the scoreboard), static entities, and the packages a server
 offers for download (`dlcache`): a server whose player model is in one
 (as Rexuiz's default `rexus.dpm`) shows no players.
 

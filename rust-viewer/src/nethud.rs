@@ -117,6 +117,46 @@ pub fn status(stats: &[i32], weapon_list: &[(u32, String)], time: f32) -> NetSta
     }
 }
 
+/// `CLIENT_VERSION_BOT` in the `cv` score field.
+const CLIENT_VERSION_BOT: i32 = 7;
+
+/// The scoreboard's rows from the server's scores (`score_player_read`,
+/// labelled by `score_info_read`), the slots' names and colours, and your
+/// slot (`player_localentnum - 1`): the players with a slot, in slot
+/// order; a bot is one whose `cv` field says so. Accuracy is not sent to
+/// other players: the best weapon column stays empty.
+pub fn scoreboard(
+    labels: &[String],
+    rows: &std::collections::BTreeMap<u32, crate::client::PlayerScores>,
+    slots: &[crate::client::Score],
+    own_slot: usize,
+) -> crate::scoreboard::Scores {
+    let mut players: Vec<(usize, &crate::client::PlayerScores)> = rows.values().filter_map(|r| Some((r.slot?, r))).collect();
+    players.sort_by_key(|(slot, _)| *slot);
+    // Nobody highlighted until your row is found (connecting).
+    let mut scores = crate::scoreboard::Scores { own: usize::MAX, ..crate::scoreboard::Scores::default() };
+    for (slot, r) in players {
+        let info = slots.get(slot);
+        if slot == own_slot {
+            scores.own = scores.players.len();
+        }
+        scores.numbers.push(slot + 1);
+        scores.players.push(crate::scoreboard::Player {
+            name: info.map_or_else(String::new, |i| i.name.clone()),
+            colors: info.map_or(0, |i| i.colors),
+            bot: r.get(labels, "cv") == CLIENT_VERSION_BOT,
+            score: crate::scoreboard::Score {
+                kills: r.get(labels, "kills"),
+                deaths: r.get(labels, "deaths"),
+                suicides: r.get(labels, "suicides"),
+                score: r.get(labels, "score"),
+            },
+            accuracy: crate::scoreboard::Accuracy::default(),
+        });
+    }
+    scores
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -147,6 +187,22 @@ mod tests {
         ] {
             assert_eq!(number(name), n, "{name}");
         }
+    }
+
+    #[test]
+    fn scores_become_rows() {
+        use crate::client::{PlayerScores, Score};
+        let labels: Vec<String> = ["team", "kills", "deaths", "suicides", "score", "cv"].map(String::from).into();
+        let row = |slot: usize, fields: &[(usize, i32)]| PlayerScores { slot: Some(slot), fields: fields.iter().copied().collect() };
+        let rows = [(300, row(2, &[(1, 4), (2, 1), (4, 3), (5, 7)])), (301, row(0, &[(4, -1)])), (302, PlayerScores::default())].into_iter().collect();
+        let slots = vec![Score { name: "You".into(), colors: 0x11, frags: 0 }, Score::default(), Score { name: "[BOT]Eve".into(), colors: 0x22, frags: 0 }];
+        let s = scoreboard(&labels, &rows, &slots, 0);
+        assert_eq!((s.players.len(), s.own, s.numbers.clone()), (2, 0, vec![1, 3]));
+        let eve = &s.players[1];
+        assert_eq!((eve.name.as_str(), eve.colors, eve.bot), ("[BOT]Eve", 0x22, true));
+        assert_eq!((eve.score.kills, eve.score.deaths, eve.score.suicides, eve.score.score), (4, 1, 0, 3));
+        assert!(!s.players[0].bot);
+        assert_eq!(scoreboard(&labels, &rows, &slots, 5).own, usize::MAX);
     }
 
     #[test]
