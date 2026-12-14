@@ -1115,6 +1115,9 @@ impl App {
                 for message in self.portals.take_messages() {
                     println!("{message}");
                 }
+                for (name, at) in self.portals.take_sounds() {
+                    self.sounds.play(audio::WORLD, audio::CHAN_AUTO, name, at, audio::VOL_BASE, audio::ATTN_NORM);
+                }
                 // Fire set by the fireball, on the living only
                 // (`fire_add_damage` refuses dead players).
                 for burn in self.arsenal.take_burns() {

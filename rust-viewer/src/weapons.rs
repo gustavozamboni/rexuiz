@@ -1753,6 +1753,10 @@ pub const SOUNDS: &[&str] = &[
     NULL_SOUND,
     "weapons/weapon_switch.wav",
     "weapons/unavailable.wav",
+    "porto/create.wav",
+    "porto/bounce.wav",
+    "porto/unsupported.wav",
+    "porto/expire.wav",
 ];
 
 const PRIORITY: [&str; 21] = [

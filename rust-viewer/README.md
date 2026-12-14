@@ -23,7 +23,10 @@ sounds are Ogg Vorbis files asked for by their `.wav` names, as the engine
 allows. The weapons' fire and impact sounds play; rockets, electro balls,
 fireballs and fire mines loop their fly sound as they go (silenced by
 `misc/null.wav` when they end), and grenades and electro balls sound
-when they bounce. A weapon switch sounds as the weapon in hand goes
+when they bounce. Port-O-Launch balls sound as they open a portal
+(`porto/create`), bounce off slick walls, or fail (`porto/unsupported`),
+and portals as they expire or give way to new ones (`porto/expire`). A
+weapon switch sounds as the weapon in hand goes
 down, and a slot key complains (`weapons/unavailable.wav`) about the
 slot's weapon you lack or have no ammunition for, by turns among those
 carried or on the map, as `weaypon_cycle_get` does. The player's sounds

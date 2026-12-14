@@ -164,6 +164,11 @@ pub struct Portals {
     time: f32,
     /// Centre prints not yet taken.
     messages: Vec<&'static str>,
+    /// Sounds not yet taken: name and where. The game plays them on the
+    /// ball's or the portal's `CHAN_PROJECTILE`, at `VOL_BASE` and
+    /// `ATTN_NORM`; neither moves once it sounds (a ball that sounds stops
+    /// or is gone), so a sound at a point is the same.
+    sounds: Vec<(&'static str, Vec3)>,
     /// Ball moves not yet taken, for their `TR_WIZSPIKE` trails: from, to
     /// and velocity.
     trails: Vec<(Vec3, Vec3, Vec3)>,
@@ -204,6 +209,11 @@ impl Portals {
     /// The centre prints since the last call ("In-portal created").
     pub fn take_messages(&mut self) -> Vec<&'static str> {
         std::mem::take(&mut self.messages)
+    }
+
+    /// The sounds since the last call, see [`Portals::sounds`].
+    pub fn take_sounds(&mut self) -> Vec<(&'static str, Vec3)> {
+        std::mem::take(&mut self.sounds)
     }
 
     /// `WEAPON_REQUEST_CLEAR` on death: the balls fail and the portals go
@@ -255,8 +265,10 @@ impl Portals {
         }
     }
 
-    /// `portal_remove(portal, 0)`: it breaks and fades out.
+    /// `portal_remove(portal, 0)`: it breaks and fades out, with
+    /// `porto/expire.wav`.
     fn remove(&mut self, mut portal: Portal) {
+        self.sounds.push(("porto/expire.wav", portal.origin));
         portal.look = Look::Broken;
         portal.expire_at = None;
         self.fading.push((portal, self.time + FADE_TIME));
@@ -316,12 +328,15 @@ impl Portals {
             Some(s) => s,
             None => {
                 if wall.surface_flags & SURF_SLICK != 0 || wall.contents & CONTENTS_PLAYERCLIP != 0 {
+                    // `sound_spam`: once a frame at most, as here.
+                    self.sounds.push(("porto/bounce.wav", at));
                     // Just reflect.
                     ball.right = reflect(ball.right, normal);
                     ball.velocity = reflect(ball.velocity, normal);
                     return true;
                 }
                 if wall.surface_flags & SURF_NOIMPACT != 0 {
+                    self.sounds.push(("porto/unsupported.wav", at));
                     return false;
                 }
                 (at, normal)
@@ -329,6 +344,7 @@ impl Portals {
         };
         let angles = vectoangles2(wall_normal, Some(ball.right));
         let portal = self.spawn(spot, angles, trace, world_only, contents);
+        self.sounds.push((if portal.is_some() { "porto/create.wav" } else { "porto/unsupported.wav" }, at));
         match (portal, ball.out) {
             (Some(portal), false) => {
                 self.set_in(portal, p);
@@ -724,6 +740,8 @@ mod tests {
         run(&mut portals, &c, 0.5, &[]);
         assert_eq!(portals.flying(), (false, false));
         assert_eq!(portals.take_messages(), ["In-portal created", "Out-portal created"]);
+        let names = |portals: &mut Portals| portals.take_sounds().into_iter().map(|(n, _)| n).collect::<Vec<_>>();
+        assert_eq!(names(&mut portals), ["porto/create.wav", "porto/create.wav"]);
         let way_in = portals.way_in.unwrap();
         let way_out = portals.way_out.unwrap();
         assert_eq!((way_in.look, way_out.look), (Look::In, Look::Out));
@@ -781,11 +799,14 @@ mod tests {
         // Left for more than 0.1 s: it works.
         run(&mut portals, &c, 0.15, &[]);
         assert!(touch(&mut portals).is_some());
-        // 15 s unused after that: both fade out.
+        // 15 s unused after that: both fade out, each where it was.
         run(&mut portals, &c, 14.9, &[]);
         assert!(portals.way_in.is_some());
+        let places = (portals.way_in.unwrap().origin, portals.way_out.unwrap().origin);
+        portals.take_sounds();
         run(&mut portals, &c, 0.2, &[]);
         assert!(portals.way_in.is_none() && portals.way_out.is_none());
+        assert_eq!(portals.take_sounds(), [("porto/expire.wav", places.0), ("porto/expire.wav", places.1)]);
         assert_eq!(portals.portals().filter(|p| p.look == Look::Broken).count(), 2);
         run(&mut portals, &c, 0.5, &[]);
         assert_eq!(portals.portals().count(), 0);
@@ -812,10 +833,12 @@ mod tests {
         }
         // Bounced back along +X.
         assert!(portals.balls()[0].velocity.x > 0.0);
+        assert_eq!(portals.take_sounds().iter().map(|s| s.0).collect::<Vec<_>>(), ["porto/bounce.wav"]);
         for _ in 0..60 {
             portals.update(0.01, &p, &t, &t, &|_| 0, &[]);
         }
         assert!(portals.balls().is_empty() && portals.way_in.is_none());
+        assert_eq!(portals.take_sounds().iter().map(|s| s.0).collect::<Vec<_>>(), ["porto/unsupported.wav"]);
     }
 
     #[test]
