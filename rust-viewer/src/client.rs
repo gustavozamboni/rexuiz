@@ -934,6 +934,9 @@ pub struct Session {
     pub move_sequence: u32,
     /// `cls.servermovesequence`: the last input the server ran.
     pub server_move_sequence: u32,
+    /// `cl.movecmd`: this frame's command first, then those sent, newest
+    /// first ([`CL_MAX_USERCMDS`]; empty until the first command).
+    pub movecmds: Vec<MoveCmd>,
     /// `cl.latestframenums` and `cl.latestsendnums`: the last entity frame
     /// numbers received, with the move sequence at their arrival, in a
     /// ring at `frames_position`.
@@ -949,6 +952,8 @@ pub struct Session {
     /// View angles the server set (`svc_setangle`, at a spawn or a
     /// teleport), degrees, until the caller takes them.
     pub set_angles: Option<[f32; 3]>,
+    /// What the server's physics entity told, for prediction.
+    pub physics: crate::predict::NetPhysics,
     /// How many client QuakeC entity updates came, by type name.
     pub csqc_updates: std::collections::BTreeMap<&'static str, usize>,
 }
@@ -1082,6 +1087,7 @@ impl Session {
             match m {
                 Message::ServerInfo(info) => {
                     self.info = Some(info.clone());
+                    self.physics = crate::predict::NetPhysics::default();
                     self.signon = 0;
                 }
                 Message::SignonNum(i) => {
@@ -1111,6 +1117,7 @@ impl Session {
                 Message::CsqcEntities(list) => {
                     for m in list {
                         if let crate::csqc::EntityMessage::Update { entity, .. } = m {
+                            self.physics.absorb(entity);
                             *self.csqc_updates.entry(entity.kind_name()).or_default() += 1;
                         }
                     }
@@ -1133,39 +1140,72 @@ impl Session {
         messages
     }
 
-    /// `CL_SendMove` for DP7, with no input: one `clc_move` stamped with
-    /// the server time and the view angles, `sequence` 0 (not predicted),
-    /// then a `clc_ackframe` for each entity frame received since the
-    /// last two packets (`cl_netrepeatinput` 1: repeated in case a
-    /// packet is lost). The server needs these to keep the client, to
-    /// carry its replies and to know which entity states arrived.
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub fn idle_move(&self, angles: [f32; 3]) -> Vec<u8> {
-        self.move_packet(angles, [0.0; 3], 0, 0)
+    /// `CL_SendMove`'s first half, every frame: the input of this frame
+    /// becomes `cl.movecmd[0]`, stamped with the client clock `time`, the
+    /// sequence the channel will give it and the milliseconds since the
+    /// last command sent (`msec`, 0 to 255, 100 past 250). It is marked
+    /// predicted, as Rexuiz forces `cl_movement 1`. The first two
+    /// sequences carry no input.
+    pub fn build_move(&mut self, time: f64, angles: [f32; 3], moves: [f32; 3], buttons: u32, impulse: u8) {
+        if self.movecmds.len() < CL_MAX_USERCMDS {
+            self.movecmds.resize(CL_MAX_USERCMDS, MoveCmd::default());
+        }
+        let delta = (time * 1000.0).floor() - (self.movecmds[1].time * 1000.0).floor();
+        let mut msec = delta.clamp(0.0, 255.0) as u8;
+        if msec > 250 {
+            msec = 100;
+        }
+        let mut cmd = MoveCmd {
+            sequence: self.move_sequence,
+            time,
+            msec,
+            frametime: f32::from(msec) / 1000.0,
+            angles,
+            moves,
+            buttons,
+            impulse,
+            predicted: true,
+        };
+        if cmd.sequence <= 2 {
+            cmd.moves = [0.0; 3];
+            cmd.buttons = 0;
+            cmd.impulse = 0;
+        }
+        self.movecmds[0] = cmd;
     }
 
-    /// [`Self::idle_move`] with input: the forward, side and up moves
-    /// (units a second, sent to the unit), the buttons ([`buttons`]) and
-    /// an impulse (0 for none).
-    pub fn move_packet(&self, angles: [f32; 3], moves: [f32; 3], buttons: u32, impulse: u8) -> Vec<u8> {
+    /// The input packet of `CL_SendMove` for DP7: the last commands, oldest
+    /// first (two when predicted, `cl_netrepeatinput 1`, so one lost
+    /// packet costs nothing; one otherwise), leaving out those the server
+    /// already ran; then a `clc_ackframe` for each entity frame received
+    /// since the last two packets.
+    pub fn input_packet(&self) -> Vec<u8> {
         let mut w = Writer::default();
-        w.byte(clc::MOVE);
-        w.long(0);
-        w.float(self.server_time);
-        for a in angles {
-            w.angle16(a);
+        let latest = self.movecmds.first().copied().unwrap_or_default();
+        let count = if latest.predicted { 2 } else { 1 };
+        for i in (0..count).rev() {
+            let cmd = self.movecmds.get(i).copied().unwrap_or_default();
+            if cmd.sequence != 0 && cmd.sequence < self.server_move_sequence {
+                continue;
+            }
+            w.byte(clc::MOVE);
+            w.long(if cmd.predicted { cmd.sequence as i32 } else { 0 });
+            w.float(cmd.time as f32);
+            for a in cmd.angles {
+                w.angle16(a);
+            }
+            for m in cmd.moves {
+                w.coord16(m);
+            }
+            w.long(cmd.buttons as i32);
+            w.byte(cmd.impulse as i32);
+            w.short(0); // cursor_screen
+            w.short(0);
+            for _ in 0..6 {
+                w.float(0.0); // cursor_start, cursor_impact
+            }
+            w.short(0); // cursor_entitynumber
         }
-        for m in moves {
-            w.coord16(m);
-        }
-        w.long(buttons as i32);
-        w.byte(impulse as i32);
-        w.short(0); // cursor_screen
-        w.short(0);
-        for _ in 0..6 {
-            w.float(0.0); // cursor_start, cursor_impact
-        }
-        w.short(0); // cursor_entitynumber
         // `bound(1, cl_netrepeatinput + 1, 3)` packets back, from 1.
         const DELTA: u32 = 2;
         let oldest = if self.move_sequence > DELTA { self.move_sequence - DELTA } else { 1 };
@@ -1178,6 +1218,51 @@ impl Session {
         }
         w.0
     }
+
+    /// After an input packet went: the commands move down one slot, for
+    /// the next frame's command (`cl.movecmd[i] = cl.movecmd[i-1]`).
+    pub fn sent_move(&mut self) {
+        if self.movecmds.is_empty() {
+            return;
+        }
+        self.movecmds.rotate_right(1);
+        self.movecmds[0] = MoveCmd { msec: 0, frametime: 0.0, ..self.movecmds[1] };
+    }
+
+    /// `getinputstate`: the command of `sequence`, if still kept. The
+    /// oldest match wins, as in the engine's loop: just after a send, slot
+    /// 0 holds an empty copy of the command sent until the next is built.
+    pub fn move_command(&self, sequence: u32) -> Option<&MoveCmd> {
+        self.movecmds.iter().rev().find(|c| c.sequence == sequence)
+    }
+
+    /// `clientcommandframe`: the sequence of this frame's command.
+    pub fn client_sequence(&self) -> u32 {
+        self.movecmds.first().map_or(0, |c| c.sequence)
+    }
+}
+
+/// `CL_MAX_USERCMDS`: how many commands are kept for prediction.
+pub const CL_MAX_USERCMDS: usize = 128;
+
+/// One frame's input (`usercmd_t`).
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct MoveCmd {
+    /// The channel's unreliable sequence of the packet that carries it;
+    /// the server echoes the last it ran (`servermovesequence`).
+    pub sequence: u32,
+    /// The client clock when it was built, seconds.
+    pub time: f64,
+    /// Milliseconds it lasts, and the same in seconds (`frametime`).
+    pub msec: u8,
+    pub frametime: f32,
+    /// View angles, degrees, pitch down positive.
+    pub angles: [f32; 3],
+    /// Forward, side and up moves, units a second.
+    pub moves: [f32; 3],
+    pub buttons: u32,
+    pub impulse: u8,
+    pub predicted: bool,
 }
 
 /// The movement keys held, for [`Session::moves`]: `+forward`, `+back`,
@@ -1375,17 +1460,24 @@ impl Connection {
                 }
                 None => {}
             },
-            Some(c) if now >= self.last_packet + 1.0 / NET_FPS => {
-                self.last_packet = (now * NET_FPS).floor() / NET_FPS;
-                c.reliable.append(&mut out.session.reliable.0);
+            Some(c) => {
+                // This frame's command, sent when a packet is due or at
+                // once for an impulse.
                 out.session.move_sequence = c.unreliable_sequence();
                 let moves = out.session.moves(&self.keys);
-                let unreliable = out.session.move_packet(self.angles, moves, self.buttons, std::mem::take(&mut self.impulse));
-                for p in c.send(now, &unreliable, false).unwrap_or_default() {
-                    self.socket.send_to(&p, self.server)?;
+                let time = out.session.state.clock.time;
+                out.session.build_move(time, self.angles, moves, self.buttons, self.impulse);
+                if now >= self.last_packet + 1.0 / NET_FPS || self.impulse != 0 {
+                    self.last_packet = (now * NET_FPS).floor() / NET_FPS;
+                    c.reliable.append(&mut out.session.reliable.0);
+                    let unreliable = out.session.input_packet();
+                    for p in c.send(now, &unreliable, false).unwrap_or_default() {
+                        self.socket.send_to(&p, self.server)?;
+                    }
+                    out.session.sent_move();
+                    self.impulse = 0;
                 }
             }
-            Some(_) => {}
         }
         Ok(())
     }
@@ -1477,8 +1569,11 @@ mod tests {
         w.angle16(-90.0);
         w.coord16(-1.5);
         assert_eq!(w.0, [0x00, 0x40, 0x00, 0xc0, 0xfe, 0xff]);
-        // A DP7 move is 1 + 4 + 4 + 6 + 6 + 4 + 1 + 4 + 24 + 2 bytes.
-        assert_eq!(Session::default().idle_move([0.0; 3]).len(), 56);
+        // A DP7 move is 1 + 4 + 4 + 6 + 6 + 4 + 1 + 4 + 24 + 2 bytes; a
+        // predicted command goes with the one before.
+        let mut s = Session::default();
+        s.build_move(0.0, [0.0; 3], [0.0; 3], 0, 0);
+        assert_eq!(s.input_packet().len(), 2 * 56);
     }
 
     fn server_info_message() -> Vec<u8> {
@@ -1531,11 +1626,12 @@ mod tests {
         // The next input packets acknowledge it after the move, while it
         // is no more than two packets old.
         let ack = [clc::ACKFRAME as u8, 9, 0, 0, 0];
-        assert_eq!(s.idle_move([0.0; 3])[56..], ack);
+        s.build_move(1.0, [0.0; 3], [0.0; 3], 0, 0);
+        assert_eq!(s.input_packet()[112..], ack);
         s.move_sequence = 7;
-        assert_eq!(s.idle_move([0.0; 3])[56..], ack);
+        assert_eq!(s.input_packet()[112..], ack);
         s.move_sequence = 8;
-        assert_eq!(s.idle_move([0.0; 3]).len(), 56);
+        assert_eq!(s.input_packet().len(), 112);
     }
 
     #[test]
@@ -1548,11 +1644,28 @@ mod tests {
         assert_eq!(s.ignored, ["not_a_cvar 1"]);
         assert_eq!(s.moves(&keys), [600.0, -600.0, 0.0]);
         assert_eq!(s.moves(&MoveKeys { back: true, speed: true, ..MoveKeys::default() }), [-800.0, 0.0, 0.0]);
-        // The moves, buttons and impulse go after the angles.
-        let p = s.move_packet([0.0; 3], [600.0, -600.0, 0.0], buttons::ATTACK | buttons::JUMP, 3);
-        let mut r = Reader::new(&p[15..]);
+        // The first two sequences carry no input.
+        s.move_sequence = 2;
+        s.build_move(1.0, [0.0; 3], [600.0, 0.0, 0.0], buttons::ATTACK, 3);
+        assert_eq!((s.movecmds[0].moves, s.movecmds[0].buttons, s.movecmds[0].impulse), ([0.0; 3], 0, 0));
+        s.sent_move();
+        // The moves, buttons and impulse go after the angles; the command
+        // lasts the milliseconds since the last one sent.
+        s.move_sequence = 3;
+        s.build_move(1.0125, [0.0; 3], [600.0, -600.0, 0.0], buttons::ATTACK | buttons::JUMP, 3);
+        assert_eq!((s.movecmds[0].msec, s.movecmds[0].frametime), (12, 0.012));
+        let p = s.input_packet();
+        assert_eq!(p.len(), 112);
+        let mut r = Reader::new(&p[56..]);
+        assert_eq!((r.byte(), r.long(), r.float()), (clc::MOVE, 3, 1.0125));
+        let mut r = Reader::new(&p[56 + 15..]);
         assert_eq!((r.short(), r.short(), r.short(), r.long(), r.byte()), (600, -600, 0, 3, 3));
-        assert_eq!(p.len(), 56);
+        // Commands the server ran are not sent again.
+        s.server_move_sequence = 3;
+        assert_eq!(s.input_packet().len(), 56);
+        assert_eq!(s.move_command(2).map(|c| c.time), Some(1.0));
+        s.sent_move();
+        assert_eq!((s.movecmds[0].msec, s.movecmds[1].sequence, s.movecmds[2].sequence), (0, 3, 2));
     }
 
     #[test]

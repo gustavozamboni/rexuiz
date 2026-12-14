@@ -657,6 +657,29 @@ impl Player {
         }
     }
 
+    /// The cheat movements of `physics_player_frame`, which Rexuiz also
+    /// gives observers: noclip (`FLAG_SWIM`), straight through walls, or
+    /// fly (`FLAG_FLY`), sliding along them without gravity. Both slow by
+    /// `friction`, then speed up along the view (`angles` in degrees,
+    /// pitch down positive) by the forward, side and up `moves`, up to
+    /// `max_speed`.
+    pub fn free_frame(&mut self, angles: Vec3, moves: [f32; 3], dt: f32, p: &Params, noclip: bool, trace: &TraceFn) {
+        self.teleport_time -= dt;
+        self.velocity *= 1.0 - dt * p.friction;
+        let (forward, right, _) = crate::portals::angle_vectors(angles);
+        let wishvel = forward * moves[0] + right * moves[1] + Vec3::Z * moves[2];
+        let wishdir = wishvel.normalize_or_zero();
+        let wishspeed = wishvel.length().min(p.max_speed);
+        if self.teleport_time <= 0.0 {
+            self.accelerate(wishdir, wishspeed, wishspeed, p.accelerate, 1.0, 0.0, dt);
+        }
+        if noclip {
+            self.origin += self.velocity * dt;
+        } else {
+            self.slide_move(dt, 0.0, p, trace);
+        }
+    }
+
     /// `physics_accelerate`: `accel_qw` 1 is QuakeWorld acceleration toward
     /// `wishspeed`, lower values blend in a constant push; `side_friction`
     /// slows the speed across `wishdir`.

@@ -67,6 +67,7 @@ mod particles;
 mod pickups;
 mod player;
 mod player_sounds;
+mod predict;
 mod portals;
 mod render;
 mod scoreboard;
@@ -1070,10 +1071,6 @@ impl App {
         let k = &self.keys;
         net.connection.keys = client::MoveKeys { forward: k.forward, back: k.back, left: k.left, right: k.right, ..client::MoveKeys::default() };
         net.connection.buttons = net_buttons(k, self.fire, net.held);
-        if let Some((origin, _)) = s.state.placed(s.view_entity) {
-            let height = s.client_data.and_then(|d| d.view_height).unwrap_or(DEFAULT_VIEWHEIGHT);
-            self.camera.position = Vec3::from(origin) + Vec3::Z * height as f32;
-        }
         // Doors, platforms and other brush models (`*N`), on the server's
         // clock alone.
         let names = s.info.as_ref().map(|i| i.models.as_slice()).unwrap_or_default();
@@ -1083,6 +1080,21 @@ impl App {
             if let Some(m) = self.movers.movers.iter_mut().find(|m| m.model == n) {
                 m.set_transform(origin.into(), angles.into());
             }
+        }
+        // Your eyes: predicted from the inputs the server has not run yet
+        // (`physics_view_origin`), else your entity's smoothed origin plus
+        // the view height.
+        let collision = &self.map.collision;
+        let movers = &self.movers;
+        let trace = |a: Vec3, b: Vec3, mins: Vec3, maxs: Vec3| movers.trace(collision, a, b, mins, maxs);
+        let contents = |p: Vec3| collision.point_contents(p.into());
+        let env = player::Env { trace: &trace, contents: &contents };
+        let predicted = s.physics.predict(s.server_move_sequence, s.client_sequence(), |q| s.move_command(q).copied(), &env);
+        if let Some(eye) = predicted {
+            self.camera.position = eye;
+        } else if let Some((origin, _)) = s.state.placed(s.view_entity) {
+            let height = s.client_data.and_then(|d| d.view_height).unwrap_or(DEFAULT_VIEWHEIGHT);
+            self.camera.position = Vec3::from(origin) + Vec3::Z * height as f32;
         }
     }
 
@@ -2099,7 +2111,33 @@ fn main() -> Result<()> {
                 println!("client QuakeC entity updates: {:?}", s.csqc_updates);
                 let active = s.state.entities.values().filter(|e| e.active).count();
                 let models = s.state.entities.values().filter(|e| e.active && e.model != 0).count();
-                println!("engine entities: {active} active, {models} with a model; server ran input {}", s.server_move_sequence);
+                println!("engine entities: {active} active, {models} with a model; server ran input {} of {}", s.server_move_sequence, s.client_sequence());
+                let ph = &s.physics;
+                println!(
+                    "physics from the server: settings {}, eye heights {:?}, start {:?}",
+                    ph.params.map_or("not yet".to_string(), |p| format!("max speed {}, gravity {}, jump {}", p.max_speed, p.gravity, p.jump_velocity)),
+                    ph.view_heights,
+                    ph.start.map(|st| (st.origin, st.velocity, st.on_ground)),
+                );
+                // Prediction with nothing to collide with: right for an
+                // observer, who goes through walls.
+                let open = |_: Vec3, e: Vec3, _: Vec3, _: Vec3| rexuiz_assets::collision::Trace {
+                    fraction: 1.0,
+                    end: e.into(),
+                    normal: [0.0; 3],
+                    start_solid: false,
+                    all_solid: false,
+                    surface_flags: 0,
+                    contents: 0,
+                };
+                let empty = |_: Vec3| 0;
+                let env = player::Env { trace: &open, contents: &empty };
+                if let (Some(eye), Some(start), Some((stand, _))) =
+                    (s.physics.predict(s.server_move_sequence, s.client_sequence(), |q| s.move_command(q).copied(), &env), ph.start, ph.view_heights)
+                {
+                    let server_eye = start.origin + Vec3::Z * stand;
+                    println!("predicted eye {eye:?}, {:.1} units ahead of the server's (flags {})", (eye - server_eye).length(), start.flags);
+                }
                 let c = s.state.clock;
                 println!("client clock {:.3} s, last server times {:.3} and {:.3}, {} entities smoothed", c.time, c.mtime[1], c.mtime[0], s.state.lerps.len());
                 for text in s.console.iter().filter(|t| !t.starts_with("sendcvar") && !t.starts_with("curl")) {

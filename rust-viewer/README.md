@@ -589,7 +589,17 @@ the client clock stays between the last two server times
 (`cl_nettimesyncboundmode 6`), and each entity, your view and the brush
 models slide from their previous place to their new one over the time
 between their two updates (0.1 s at most), and jump when teleported.
-Not yet: prediction of your own movement, skins and player colours, blended animation, sprites,
+Your own movement is predicted as Rexuiz's client QuakeC does
+(`predict.rs`): each frame's input is a numbered command (sent with the
+one before, `cl_netrepeatinput 1`), the server tells the last one it ran
+and, through its physics entity, its movement settings and your state
+after it; the view starts from that state and runs the player physics
+over the commands the server has not run yet, so it answers the keys at
+once. Observers move as the server moves them, through walls (noclip).
+Not ported in the prediction: moving grounds, ladders, skimming, the
+CPMA double jump, vehicles, stair smoothing, `g_physics_fixed` and the
+settings the viewer's physics lacks (air control and the like).
+Not yet: skins and player colours, blended animation, sprites,
 the client QuakeC's drawing (projectiles, HUD, scores), sounds and
 static entities.
 
