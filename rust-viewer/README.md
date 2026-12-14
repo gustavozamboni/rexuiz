@@ -1,6 +1,6 @@
 # Rexuiz map viewer
 
-`cargo run --release -p rexuiz-viewer -- [MAP] [--data DIRECTORY]... [--dlc DIRECTORY] [--no-vsync] [--no-culling] [--camera X Y Z YAW PITCH]`
+`cargo run --release -p rexuiz-viewer -- [MAP] [--data DIRECTORY]... [--dlc DIRECTORY] [--rm] [--no-vsync] [--no-culling] [--camera X Y Z YAW PITCH]`
 
 Without `--data`, the viewer mounts `~/Rexuiz/data`, then `~/.rexuiz/data`.
 A map missing from that data but downloaded from a server is looked for in
@@ -10,6 +10,10 @@ the `dlcache` subdirectory: only the PK3 holding it is mounted (for example
 weapons the map places, as the game requires them when it precaches a
 weapon (`dlc_require`): the super shotgun, the chainsaw, the zapper and the
 flak are not in the game data, the game downloads them.
+`--rm` places the weapons of the game's RM mode (`rm 1`, off by default):
+the flak where a map puts the super shotgun, and the pry axe where it puts
+the chainsaw (it does not fire yet). The rest of the RM mode (its menus,
+skins and buffs) is not ported.
 `--no-vsync` draws as many frames as possible to measure the FPS, which
 show in the window title with the number of triangles drawn.
 `--no-culling` starts without visibility culling.
@@ -112,7 +116,8 @@ and the mouse wheel to switch weapons. A key cycles through the weapons of
 its slot that have ammunition, in the default `cl_weaponpriority` order. Only the laser, the shotgun, the
 uzi, the rifle, the grenade launcher, the electro, the crylink, the HLAC,
 the nex, the hagar, the super shotgun, the rocket launcher, the fireball,
-the chainsaw, the tuba, the hook, the Port-O-Launch and the zapper fire. As in `weapon_setup_shotdir`, the shot leaves 14
+the chainsaw, the tuba, the hook, the Port-O-Launch, the zapper and the
+flak fire. As in `weapon_setup_shotdir`, the shot leaves 14
 units in front of the eyes, shifted right and down by the `shot` tag of
 `models/weapons/h_<weapon>.dpm`, and aims at the point under the crosshair.
 Laser projectiles are drawn with `models/laser.mdl` (an MD3 despite its
@@ -194,6 +199,18 @@ touches. Left click (every 0.8 s, 2 shells): 12 pellets from all three
 barrels at 2500 to 4375 units/s, bouncing once. Right click (every 0.6 s):
 the left barrel, then 0.2 s later the right one, 6 pellets each at 1500 to
 2625 units/s, 1 shell each, bouncing twice.
+The flak (key 8, to pick up on the map with `--rm --dlc rexdlc`;
+`weapon/flak.qc`) uses shells, from a magazine of 6 shots that reloads in
+2 s once emptied and fired again, or with the reload key; the window title
+shows it. Hold the left click to charge, release to fire (every 0.8 s, 3
+shells): 12 pellets at 4000 units/s, spread across, least at half a
+second of charge and as much again at a full second. Right click (every
+0.6 s, 4 shells): a bomb thrown with gravity that bursts on whatever it
+touches into 18 slower pellets, mirrored off walls, or in all directions
+after 10 s. Pellets fall, bounce at half speed (once, twice for the
+bomb's), are drawn like the super shotgun's and do 18 damage; the bomb's
+can hit you. Not ported: the charge indicator, the recoil, the shell
+casings, the muzzle flashes and the sounds.
 The chainsaw (key 1 like the laser, to pick up on the map;
 `weapon/chainsaw.qc`, a DLC) needs no ammunition. The game only places it
 with `g_balance_melee 1` and removes it otherwise, the default; the viewer

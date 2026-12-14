@@ -4,7 +4,7 @@
 //! [--camera X Y Z YAW PITCH] [--benchmark] [--picmip N] [--picmip-world N]
 //! [--no-lightmaps] [--no-sky] [--low] [--anisotropy N] [--no-players]
 //! [--player-model PATH] [--player-weapon NAME] [--laser-trace UNITS]
-//! [--dlc DIR]`
+//! [--dlc DIR] [--rm]`
 //!
 //! MAP is a name such as `accident` (default: the first map found). Each
 //! `--data` mounts a game directory; without one, the install's `data` and
@@ -12,7 +12,9 @@
 //! (packs downloaded from servers) has its own pack mounted. `--dlc DIR`
 //! mounts, from DIR (such as the repository's `rexdlc`), the DLC
 //! directories of the weapons the map places, as the game requires them
-//! (`weapon_dlcs`). `--no-vsync` renders as fast as possible to
+//! (`weapon_dlcs`). `--rm` places the weapons of the game's RM mode
+//! (`rm 1`, off by default): the flak where a map puts the super shotgun
+//! and the pry axe where it puts the chainsaw. `--no-vsync` renders as fast as possible to
 //! measure the frame rate. `--no-culling` starts with visibility culling
 //! off, to compare. `--camera` starts at a fixed place instead of the first
 //! spawn point (Quake units, angles in degrees), for repeatable views.
@@ -1262,11 +1264,18 @@ impl ApplicationHandler for App {
                                 .join(", ");
                             let powerups: String =
                                 inv.powerups.iter().map(|(n, left)| format!(", {n} {:.0} s", left.ceil())).collect();
-                            // The rifle's magazine, as the HUD's `ammoclip`.
-                            let weapon = match (self.arsenal.current.as_str(), self.arsenal.rifle_magazine()) {
-                                ("campingrifle", (_, true)) => "campingrifle reloading".to_string(),
-                                ("campingrifle", (clip, false)) => format!("campingrifle {:.0}/{:.0}", clip.max(0.0), self.weapon_params.rifle.capacity),
-                                (name, _) => name.to_string(),
+                            // The rifle's and the flak's magazines, as the
+                            // HUD's `ammoclip`.
+                            let name = self.arsenal.current.as_str();
+                            let magazine = match name {
+                                "campingrifle" => Some((self.arsenal.rifle_magazine(), self.weapon_params.rifle.capacity)),
+                                "flak" => Some((self.arsenal.flak_magazine(), self.weapon_params.flak.magazine.capacity)),
+                                _ => None,
+                            };
+                            let weapon = match magazine {
+                                Some(((_, true), _)) => format!("{name} reloading"),
+                                Some(((clip, false), capacity)) => format!("{name} {:.0}/{capacity:.0}", clip.max(0.0)),
+                                None => name.to_string(),
                             };
                             format!(
                                 " - health {:.0}, armor {:.0}, {}, {ammo}, {} weapons{powerups} - speed {:.0}",
@@ -1372,6 +1381,7 @@ fn main() -> Result<()> {
     let mut map_name = None;
     let mut dirs = Vec::new();
     let mut dlc_dir: Option<PathBuf> = None;
+    let mut rm = false;
     let mut vsync = true;
     let mut culling = true;
     let mut camera_start: Option<[f32; 5]> = None;
@@ -1386,6 +1396,7 @@ fn main() -> Result<()> {
         match arg.as_str() {
             "--data" => dirs.push(PathBuf::from(args.next().context("--data needs a directory")?)),
             "--dlc" => dlc_dir = Some(PathBuf::from(args.next().context("--dlc needs a directory")?)),
+            "--rm" => rm = true,
             "--no-vsync" => vsync = false,
             "--no-culling" => culling = false,
             "--benchmark" => benchmark = true,
@@ -1414,7 +1425,7 @@ fn main() -> Result<()> {
                 camera_start = Some(values);
             }
             "-h" | "--help" => {
-                println!("usage: rexuiz-viewer [MAP] [--data DIR]... [--no-vsync] [--no-culling] [--camera X Y Z YAW PITCH] [--benchmark] [--picmip N] [--picmip-world N] [--no-lightmaps] [--no-sky] [--low] [--anisotropy N] [--no-players] [--player-model PATH] [--player-weapon NAME] [--laser-trace UNITS] [--dlc DIR]");
+                println!("usage: rexuiz-viewer [MAP] [--data DIR]... [--no-vsync] [--no-culling] [--camera X Y Z YAW PITCH] [--benchmark] [--picmip N] [--picmip-world N] [--no-lightmaps] [--no-sky] [--low] [--anisotropy N] [--no-players] [--player-model PATH] [--player-weapon NAME] [--laser-trace UNITS] [--dlc DIR] [--rm]");
                 return Ok(());
             }
             _ => map_name = Some(arg),
@@ -1443,7 +1454,7 @@ fn main() -> Result<()> {
     // The DLCs of the weapons on the map, before anything is read from
     // them.
     if let Some(dlc_dir) = &dlc_dir {
-        for name in map_dlcs(&vfs, &map_name) {
+        for name in map_dlcs(&vfs, &map_name, rm) {
             let dir = dlc_dir.join(name);
             if dir.is_dir() {
                 vfs.mount_game_dir(&dir)?;
@@ -1456,6 +1467,13 @@ fn main() -> Result<()> {
     let shaders = ShaderLibrary::load(&vfs);
     let start = Instant::now();
     let mut map = Map::load(&vfs, &shaders, &map_name)?;
+    // `rm 1`: the flak and the pry axe in place of the super shotgun and
+    // the chainsaw, before anything reads the item classes.
+    for entity in &mut map.entities {
+        if let Some(class) = rexuiz_assets::items::registered_class(entity.classname(), rm) {
+            entity.fields.insert("classname".into(), class.into());
+        }
+    }
     println!(
         "{}: {} triangles, {} materials, {} lightmaps, loaded in {} ms",
         map.name,
@@ -1669,6 +1687,7 @@ fn main() -> Result<()> {
             (weapons::ImpactKind::BigPellet, shots::BIG_PELLET_MODEL, 0.0, 3.0),
             (weapons::ImpactKind::Hook, shots::HOOK_MODEL, 0.0, 1.0),
             (weapons::ImpactKind::HookBomb, shots::GRENADE_MODEL, 0.0, 1.0),
+            (weapons::ImpactKind::FlakBomb, shots::GRENADE_MODEL, 0.0, 1.0),
             (weapons::ImpactKind::PortoRed, shots::GRENADE_MODEL, 0.0, 4.0),
             (weapons::ImpactKind::PortoBlue, shots::GRENADE_MODEL, 0.0, 4.0),
         ]
@@ -1842,6 +1861,7 @@ fn main() -> Result<()> {
         chainsaw_shot_tag: shot_tag(&vfs, "chainsaw"),
         hook_shot_tag: shot_tag(&vfs, "hook"),
         zapper_shot_tag: shot_tag(&vfs, "zapper"),
+        flak_shot_tag: shot_tag(&vfs, "flak"),
         porto_shot_tag: shot_tag(&vfs, "porto"),
         rifle_shot_tag: shot_tag(&vfs, "campingrifle"),
         ..weapons::Params::default()
@@ -1916,12 +1936,14 @@ fn shot_tag(vfs: &Vfs, weapon: &str) -> Vec3 {
 }
 
 /// The DLCs the weapons placed on `map` need, each once, in the order met.
-fn map_dlcs(vfs: &Vfs, map: &str) -> Vec<&'static str> {
+fn map_dlcs(vfs: &Vfs, map: &str, rm: bool) -> Vec<&'static str> {
     let path = format!("maps/{}.bsp", map.trim_start_matches("maps/").trim_end_matches(".bsp"));
     let Some(bsp) = vfs.read(&path).and_then(|data| rexuiz_assets::bsp::Bsp::parse(&data).ok()) else { return Vec::new() };
     let mut dlcs = Vec::new();
     for entity in rexuiz_assets::entities::parse(&bsp.entities) {
-        let Some(weapon) = entity.classname().strip_prefix("weapon_") else { continue };
+        let class = entity.classname();
+        let class = rexuiz_assets::items::registered_class(class, rm).unwrap_or(class);
+        let Some(weapon) = class.strip_prefix("weapon_") else { continue };
         for &dlc in rexuiz_assets::items::weapon_dlcs(weapon) {
             if !dlcs.contains(&dlc) {
                 dlcs.push(dlc);
@@ -2184,7 +2206,7 @@ mod tests {
             assert!(tag.x > 0.0, "{weapon}: {tag}");
         }
         // DLC weapons, whose files are in `rexdlc`.
-        for weapon in ["supershotgun", "chainsaw", "zapper"] {
+        for weapon in ["supershotgun", "chainsaw", "zapper", "flak"] {
             let mut dlc = Vfs::new();
             for name in rexuiz_assets::items::weapon_dlcs(weapon) {
                 dlc.mount_game_dir(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../rexdlc").join(name)).unwrap();
@@ -2246,8 +2268,9 @@ mod tests {
         }
         let dirs = rexuiz_assets::default_game_dirs();
         vfs.mount_cached_map(&dirs, "rodez_rex");
-        assert_eq!(map_dlcs(&vfs, "rodez_rex"), ["supershotgun"]);
-        assert!(map_dlcs(&vfs, "accident").is_empty());
+        assert_eq!(map_dlcs(&vfs, "rodez_rex", false), ["supershotgun"]);
+        assert_eq!(map_dlcs(&vfs, "rodez_rex", true), ["flak"]);
+        assert!(map_dlcs(&vfs, "accident", false).is_empty());
     }
 
     #[test]

@@ -70,6 +70,22 @@ pub fn weapon_dlcs(weapon: &str) -> &'static [&'static str] {
     }
 }
 
+/// The class a weapon entity spawns as (`spawnfunc_weapon_*`): with
+/// `rm 1` the flak (`weapon_flak`) holds the super shotgun's place and the
+/// pry axe (`weapon_pryaxe`) the chainsaw's (`WEAPON_REGISTER` of
+/// `WEAPON_SUPERSHOTGUN` and `WEAPON_MELEE` depends on `rm_active`), so
+/// either name of the pair spawns the weapon of the mode. `None` keeps the
+/// class.
+pub fn registered_class(classname: &str, rm: bool) -> Option<&'static str> {
+    match (classname, rm) {
+        ("weapon_supershotgun", true) => Some("weapon_flak"),
+        ("weapon_flak", false) => Some("weapon_supershotgun"),
+        ("weapon_chainsaw", true) => Some("weapon_pryaxe"),
+        ("weapon_pryaxe", false) => Some("weapon_chainsaw"),
+        _ => None,
+    }
+}
+
 /// The short name a weapon's model files use (`WEAPON_REGISTER`'s model
 /// name): `rl` for `rocketlauncher`, as in `models/weapons/h_rl.dpm`.
 pub fn weapon_model_name(weapon: &str) -> Option<&'static str> {
@@ -106,7 +122,17 @@ pub fn box_height(classname: &str) -> f32 {
 
 #[cfg(test)]
 mod tests {
-    use super::{model_for, spins, weapon_model_name};
+    use super::{model_for, registered_class, spins, weapon_model_name};
+
+    #[test]
+    fn rm_mode_swaps_the_super_shotgun_and_the_chainsaw() {
+        assert_eq!(registered_class("weapon_supershotgun", true), Some("weapon_flak"));
+        assert_eq!(registered_class("weapon_chainsaw", true), Some("weapon_pryaxe"));
+        assert_eq!(registered_class("weapon_flak", false), Some("weapon_supershotgun"));
+        assert_eq!(registered_class("weapon_pryaxe", false), Some("weapon_chainsaw"));
+        assert_eq!(registered_class("weapon_flak", true), None);
+        assert_eq!(registered_class("weapon_nex", true), None);
+    }
 
     #[test]
     fn spinning_items() {

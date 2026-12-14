@@ -182,6 +182,27 @@
 //!   a quarter of `spread`): 6 pellets each at 1500 units/s, 1 shell
 //!   each, bouncing twice.
 //!
+//! - `weapon_flak` (`server/weapon/flak.qc`, a DLC), on shells: the RM
+//!   mode's weapon (`rm 1`, the viewer's `--rm`) in the super shotgun's
+//!   place. Its magazine holds 6 shots of either fire, no more than the
+//!   shells allow for 3 each, and reloads in 2 s when emptied and fired
+//!   again, or with the reload key. The primary charges while held (1 s
+//!   to full, `flak_charge`) and fires on release, once its 0.8 s refire
+//!   allows (3 shells): 12 pellets at 4000 units/s plus 140 up, spread by
+//!   `random_2()` times 0.34 across and 0.035 up, the spread across
+//!   scaled by `1 - 2c` at charge `c` (tightest at half a charge). The
+//!   secondary (refire 0.6 s, 4 shells) throws a bomb at 1200 units/s
+//!   plus 200 up, with gravity; touching anything but its thrower, it
+//!   bursts (`hagar_explode`) into 18 pellets at 500 units/s along its
+//!   flight, mirrored off a wall, spread 0.15 both ways, or after 10 s
+//!   untouched in random directions. Pellets fall (the bomb's at a fifth
+//!   of the gravity), bounce at half speed (`MOVETYPE_BOUNCE`) once, or
+//!   twice for the bomb's, and are gone at the next wall touch or on
+//!   anyone, doing 18 damage, force 60; each wall touch shows
+//!   `EFFECT_IMPACT_PELLET`. Their speed gains their carrier's (the
+//!   shooter's, or the bomb's), and the bomb's can hit its thrower from
+//!   the start, the others after a bounce.
+//!
 //! - `weapon_chainsaw` (`server/weapon/chainsaw.qc`, a DLC), without
 //!   ammunition. The game only places it with `g_balance_melee 1` (the
 //!   default 0 removes it from maps); the viewer keeps it. Held, the
@@ -227,7 +248,8 @@
 //!
 //! Not ported: the other weapons (they can be carried and selected but
 //! do not fire), `g_shootfromeye` and `g_shootfromcenter` (modes only),
-//! recoil, magazines (`magazinecapacity 0` by default), headshots, the
+//! recoil, the other magazines (`magazinecapacity 0` by default), the
+//! flak's charge indicator, headshots, the
 //! strength powerup, shell casings, muzzle flashes, bullet tracers
 //! (`tr_bullet`), and all sounds.
 
@@ -332,6 +354,10 @@ pub struct Params {
     pub zapper_shot_tag: Vec3,
     /// `g_balance_zapper_*`.
     pub zapper: Zapper,
+    /// The `shot` tag of `models/weapons/h_rtzflak.dpm`.
+    pub flak_shot_tag: Vec3,
+    /// `g_balance_flak_*`.
+    pub flak: Flak,
     /// The `shot` tag of `models/weapons/h_fireball.dpm`.
     pub fireball_shot_tag: Vec3,
     /// `g_balance_fireball_primary_*`: fire mines.
@@ -611,6 +637,54 @@ pub struct Zapper {
     pub secondary_refire: f32,
 }
 
+/// Pellets of the flak cannon (`weapon_flak_pellet`): `bullets` of them,
+/// each flying along the shot plus `random_2() * spread_side` across and
+/// `random_2() * spread_vertical` up, normalised, at `speed`, plus
+/// `speed_up` upwards. They fall with `gravity` times the world's.
+#[derive(Debug, Clone, Copy)]
+pub struct FlakPellets {
+    pub bullets: u32,
+    pub damage: f32,
+    pub force: f32,
+    pub speed: f32,
+    pub speed_up: f32,
+    pub spread_side: f32,
+    pub spread_vertical: f32,
+    pub gravity: f32,
+    /// Wall touches a pellet survives; it is gone at the next one.
+    pub bounces: u32,
+}
+
+/// The flak cannon (`weapon/flak.qc`), the RM mode's weapon in the super
+/// shotgun's place, with `g_balance_flak_swap_buttons 0`.
+#[derive(Debug, Clone, Copy)]
+pub struct Flak {
+    pub primary: FlakPellets,
+    pub refire: f32,
+    pub animtime: f32,
+    pub ammo: f32,
+    /// Seconds of holding the primary to charge fully (`_primary_charge`;
+    /// 0 fires on press without charging).
+    pub charge: f32,
+    /// At charge `c`, the spreads are multiplied by `(1 - c) + mod * c`.
+    pub charge_spreadmod_side: f32,
+    pub charge_spreadmod_vertical: f32,
+    /// What the bomb bursts into; its spread applies both ways
+    /// (`_secondary_spread`) and `speed_up` is 0.
+    pub secondary: FlakPellets,
+    pub secondary_refire: f32,
+    pub secondary_animtime: f32,
+    pub secondary_ammo: f32,
+    /// The bomb's throw: `shotdir * bomb_speed + v_up * bomb_speed_up`,
+    /// and when it bursts by itself. Its `_bomb_damage`, `_radius` and
+    /// `_force` settings are unused: the bomb only bursts.
+    pub bomb_speed: f32,
+    pub bomb_speed_up: f32,
+    pub bomb_lifetime: f32,
+    /// `_magazinecapacity` (shots of either fire) and `_reloadtime`.
+    pub magazine: Magazine,
+}
+
 /// A Port-O-Launch ball thrown, for [`crate::portals::Portals::throw`].
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PortoShot {
@@ -733,6 +807,74 @@ pub struct Magazine {
     pub capacity: f32,
     /// Seconds to reload.
     pub reload_time: f32,
+}
+
+/// What a magazine holds (`weapon_clip_*`, `server/weapon/clip.qc`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Clip {
+    /// Shots left (the weapon's `*_ammoclip`); -1 to reload as soon as
+    /// the weapon is ready.
+    pub shots: f32,
+    /// When the reload ends (`WEAPON_FRAME_RELOAD`).
+    pub reload_until: Option<f32>,
+}
+
+/// Whether a reload ended with a reload, or without the ammunition for a
+/// shot, asks for another weapon.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Reload {
+    Started,
+    Nothing,
+    SwitchAway,
+}
+
+impl Clip {
+    fn full(m: &Magazine) -> Self {
+        Self { shots: m.capacity, reload_until: None }
+    }
+
+    /// `weapon_clip_checkmaxbullets`: no more shots than the ammunition
+    /// left allows for the cheaper fire (`per_shot`). Rounds down.
+    fn check_max(&mut self, m: &Magazine, ammo: f32, per_shot: f32) {
+        let max = m.capacity.min((ammo / per_shot).floor());
+        if self.shots > max {
+            self.shots = max;
+        }
+    }
+
+    /// `weapon_clip_reload` with `g_weapon_switch_to_empty 0`: unless
+    /// full or already reloading, reload until `time + reload_time`, or,
+    /// without the ammunition for a shot, keep -1 and ask to switch away
+    /// (`weapon_best`).
+    fn reload(&mut self, m: &Magazine, ammo: f32, per_shot: f32, time: f32) -> Reload {
+        self.check_max(m, ammo, per_shot);
+        if self.shots >= m.capacity || self.reload_until.is_some() {
+            return Reload::Nothing;
+        }
+        self.shots = -1.0;
+        if ammo < per_shot {
+            return Reload::SwitchAway;
+        }
+        self.reload_until = Some(time + m.reload_time);
+        Reload::Started
+    }
+
+    /// `weapon_clip_reloadandready`, once `reload_until` has passed.
+    fn finish_reload(&mut self, m: &Magazine, ammo: f32, per_shot: f32, time: f32) {
+        if self.reload_until.is_some_and(|until| time >= until) {
+            self.reload_until = None;
+            self.shots = m.capacity;
+            self.check_max(m, ammo, per_shot);
+        }
+    }
+
+    /// `weapon_clip_setup` when the weapon is taken in hand.
+    fn setup(&mut self, m: &Magazine, ammo: f32, per_shot: f32) {
+        self.check_max(m, ammo, per_shot);
+        if self.shots == 0.0 {
+            self.shots = -1.0;
+        }
+    }
 }
 
 impl Default for Params {
@@ -1001,6 +1143,44 @@ impl Default for Params {
             // `g_balance_porto_primary_animtime` is not set: 0.
             porto: Porto { refire: 1.5, animtime: 0.0, speed: 2000.0 },
             zapper_shot_tag: Vec3::ZERO,
+            flak_shot_tag: Vec3::ZERO,
+            flak: Flak {
+                primary: FlakPellets {
+                    bullets: 12,
+                    damage: 18.0,
+                    force: 60.0,
+                    speed: 4000.0,
+                    speed_up: 140.0,
+                    spread_side: 0.34,
+                    spread_vertical: 0.035,
+                    gravity: 1.0,
+                    bounces: 1,
+                },
+                refire: 0.8,
+                animtime: 0.3,
+                ammo: 3.0,
+                charge: 1.0,
+                charge_spreadmod_side: -1.0,
+                charge_spreadmod_vertical: 1.0,
+                secondary: FlakPellets {
+                    bullets: 18,
+                    damage: 18.0,
+                    force: 60.0,
+                    speed: 500.0,
+                    speed_up: 0.0,
+                    spread_side: 0.15,
+                    spread_vertical: 0.15,
+                    gravity: 0.2,
+                    bounces: 2,
+                },
+                secondary_refire: 0.6,
+                secondary_animtime: 0.3,
+                secondary_ammo: 4.0,
+                bomb_speed: 1200.0,
+                bomb_speed_up: 200.0,
+                bomb_lifetime: 10.0,
+                magazine: Magazine { capacity: 6.0, reload_time: 2.0 },
+            },
             zapper: Zapper {
                 ammo: 1.0,
                 damage: 13.0,
@@ -1178,6 +1358,10 @@ pub enum ImpactKind {
     /// A gravity bomb (`PROJECTILE_HOOKBOMB`), a grenade's model and
     /// trail; `EFFECT_IMPACT_HOOKBOOMB` where it lands.
     HookBomb,
+    /// The flak's bomb (`PROJECTILE_RM_FLAK_BOMB`), a grenade's model and
+    /// trail. It shows no impact: touching anything, it bursts into
+    /// pellets with a `hagar_explode` effect.
+    FlakBomb,
 }
 
 impl ImpactKind {
@@ -1189,7 +1373,7 @@ impl ImpactKind {
             ImpactKind::Pellet | ImpactKind::BigPellet => ("shotgun_impact", 2.0, true),
             ImpactKind::Hook => ("grapple_impact", 0.0, false),
             // No effect: they never reach the impacts.
-            ImpactKind::PortoRed | ImpactKind::PortoBlue => ("", 0.0, false),
+            ImpactKind::PortoRed | ImpactKind::PortoBlue | ImpactKind::FlakBomb => ("", 0.0, false),
             ImpactKind::HookBomb => ("hookbomb_explode", 2.0, false),
             ImpactKind::Bullet => ("machinegun_impact", 2.0, true),
             ImpactKind::Rocket => ("rocket_explode", 12.0, false),
@@ -1217,7 +1401,7 @@ impl ImpactKind {
     pub fn trail(self) -> Option<&'static str> {
         match self {
             ImpactKind::Rocket => Some("TR_ROCKET"),
-            ImpactKind::Grenade | ImpactKind::HookBomb => Some("TR_KNIGHTSPIKE"),
+            ImpactKind::Grenade | ImpactKind::HookBomb | ImpactKind::FlakBomb => Some("TR_KNIGHTSPIKE"),
             ImpactKind::Plasma | ImpactKind::PlasmaBall | ImpactKind::PlasmaCombo => Some("TR_NEXUIZPLASMA"),
             ImpactKind::Crylink | ImpactKind::CrylinkBig => Some("TR_CRYLINKPLASMA"),
             ImpactKind::Hagar | ImpactKind::HagarMine => Some("TR_GRENADE"),
@@ -1254,7 +1438,7 @@ pub struct Aim {
 
 /// Weapons this module can fire.
 fn fires(name: &str) -> bool {
-    matches!(name, "laser" | "shotgun" | "uzi" | "campingrifle" | "grenadelauncher" | "electro" | "crylink" | "hlac" | "nex" | "hagar" | "rocketlauncher" | "fireball" | "supershotgun" | "chainsaw" | "tuba" | "hook" | "porto" | "zapper")
+    matches!(name, "laser" | "shotgun" | "uzi" | "campingrifle" | "grenadelauncher" | "electro" | "crylink" | "hlac" | "nex" | "hagar" | "rocketlauncher" | "fireball" | "supershotgun" | "chainsaw" | "tuba" | "hook" | "porto" | "zapper" | "flak")
 }
 
 /// Weapon slot keys (`i` in `WEAPON_REGISTER`): `1` laser, `2` shotgun,
@@ -1379,6 +1563,9 @@ struct Projectile {
     born: f32,
     /// Multiplies gravity (`gravity` of the entity): 5 for a gravity bomb.
     gravity_scale: f32,
+    /// The normal of the last wall it stopped on (`trace_plane_normal` in
+    /// its touch), for the flak's bomb.
+    touch_normal: Vec3,
 }
 
 impl Projectile {
@@ -1414,6 +1601,7 @@ impl Projectile {
             heading: velocity,
             born: 0.0,
             gravity_scale: 1.0,
+            touch_normal: Vec3::ZERO,
         }
     }
 }
@@ -1470,11 +1658,12 @@ pub struct Arsenal {
     /// When a held HLAC primary next fires or stops, and its
     /// `bulletcounter` (`weapon_hlack_fire1_02`).
     hlac_stream: Option<(f32, u32)>,
-    /// Shots left in the rifle's magazine (`campingrifle_ammoclip`); -1
-    /// to reload as soon as the rifle is ready.
-    rifle_clip: f32,
-    /// When the rifle's reload ends (`WEAPON_FRAME_RELOAD`).
-    rifle_reload_until: Option<f32>,
+    /// The rifle's magazine (`campingrifle_ammoclip`).
+    rifle_clip: Clip,
+    /// The flak's magazine (`flak_ammoclip`) and its primary's charge,
+    /// unbounded above (`flak_charge`, bounded when used).
+    flak_clip: Clip,
+    flak_charge: f32,
     /// When a rifle shot's animation ends, to reload an emptied magazine
     /// then (`weapon_campingrifle_checkreloadandready`).
     rifle_check_at: Option<f32>,
@@ -1554,11 +1743,22 @@ fn ammo_per_shot(name: &str, p: &Params, secondary: bool) -> Option<(usize, f32)
         "uzi" => Some((Ammo::Nails as usize, p.uzi_first.ammo)),
         "hook" => Some((Ammo::Cells as usize, if secondary { p.hook.bomb_ammo } else { p.hook.fuel })),
         "zapper" => Some((Ammo::Cells as usize, if secondary { p.zapper.secondary_ammo } else { p.zapper.ammo })),
+        "flak" => Some((Ammo::Shells as usize, if secondary { p.flak.secondary_ammo } else { p.flak.ammo })),
         "campingrifle" => Some((Ammo::Nails as usize, if secondary { p.rifle_secondary.ammo } else { p.rifle_primary.ammo })),
         "rocketlauncher" => Some((Ammo::Rockets as usize, p.rocket.ammo)),
         "grenadelauncher" => Some((Ammo::Rockets as usize, p.grenade_primary.ammo)),
         _ => None,
     }
+}
+
+/// The rifle's cheaper fire, in nails.
+fn rifle_per_shot(p: &Params) -> f32 {
+    p.rifle_primary.ammo.min(p.rifle_secondary.ammo)
+}
+
+/// The flak's cheaper fire, in shells.
+fn flak_per_shot(p: &Params) -> f32 {
+    p.flak.ammo.min(p.flak.secondary_ammo)
 }
 
 const SHELLS: usize = crate::pickups::Ammo::Shells as usize;
@@ -1591,8 +1791,9 @@ impl Arsenal {
             hagar_burst: None,
             hlac_stream: None,
             // `weapon_clip_reset`: full at spawn.
-            rifle_clip: p.rifle.capacity,
-            rifle_reload_until: None,
+            rifle_clip: Clip::full(&p.rifle),
+            flak_clip: Clip::full(&p.flak.magazine),
+            flak_charge: 0.0,
             rifle_check_at: None,
             reload_requested: false,
             fireball_charge: None,
@@ -1701,7 +1902,8 @@ impl Arsenal {
         self.hlac_stream = None;
         // Switching away interrupts a reload: the magazine stays to
         // reload (`weapon_clip_reload` lets the weapon switch).
-        self.rifle_reload_until = None;
+        self.rifle_clip.reload_until = None;
+        self.flak_clip.reload_until = None;
         self.rifle_check_at = None;
         let at = self.time.max(self.ready_at) + 2.0 * self.switch_delay;
         self.switching = Some((name.to_string(), at));
@@ -1784,21 +1986,18 @@ impl Arsenal {
                 }
                 // `weapon_setup`: `weapon_clip_setup`.
                 if self.current == "campingrifle" {
-                    self.rifle_check_max(ammo, p);
-                    if self.rifle_clip == 0.0 {
-                        self.rifle_clip = -1.0;
-                    }
+                    self.rifle_clip.setup(&p.rifle, ammo[NAILS], rifle_per_shot(p));
+                }
+                // `weapon_flak(WEAPON_REQUEST_SETUP)`.
+                if self.current == "flak" {
+                    self.flak_charge = 0.0;
+                    self.flak_clip.setup(&p.flak.magazine, ammo[SHELLS], flak_per_shot(p));
                 }
             }
         }
         // `weapon_campingrifle_reloadandready`.
-        if let Some(until) = self.rifle_reload_until
-            && self.time >= until
-        {
-            self.rifle_reload_until = None;
-            self.rifle_clip = p.rifle.capacity;
-            self.rifle_check_max(ammo, p);
-        }
+        self.rifle_clip.finish_reload(&p.rifle, ammo[NAILS], rifle_per_shot(p), self.time);
+        self.flak_clip.finish_reload(&p.flak.magazine, ammo[SHELLS], flak_per_shot(p), self.time);
         // `hook_player_think`: without the hook in hand, no grapple;
         // `hook_player_clear`: nor once dead.
         if self.current != "hook" || aim.is_none() {
@@ -2011,7 +2210,7 @@ impl Arsenal {
         // weapon left, the laser.
         // The hook checks its primary's fuel only when it throws.
         let uses_ammo = (primary && self.current != "hook")
-            || (secondary && matches!(self.current.as_str(), "shotgun" | "uzi" | "grenadelauncher" | "electro" | "crylink" | "hagar" | "hlac" | "campingrifle" | "fireball" | "supershotgun" | "hook" | "zapper"));
+            || (secondary && matches!(self.current.as_str(), "shotgun" | "uzi" | "grenadelauncher" | "electro" | "crylink" | "hagar" | "hlac" | "campingrifle" | "fireball" | "supershotgun" | "hook" | "zapper" | "flak"));
         if let Some((kind, needed)) = ammo_per_shot(&self.current, p, !primary)
             && uses_ammo
             && ammo[kind] < needed
@@ -2360,6 +2559,51 @@ impl Arsenal {
                     self.ready_at = self.time + f.animtime;
                 }
             }
+            "flak" => {
+                let f = &p.flak;
+                if reload && self.switching.is_none() {
+                    self.flak_reload(ammo, p);
+                }
+                if self.flak_clip.reload_until.is_some() {
+                    return;
+                }
+                if self.flak_clip.shots < 0.0 || (self.flak_clip.shots == 0.0 && (primary || secondary)) {
+                    // A forced reload, once ready.
+                    if self.switching.is_none() && self.time >= self.ready_at {
+                        self.flak_reload(ammo, p);
+                    }
+                    return;
+                }
+                if f.charge > 0.0 {
+                    if primary {
+                        // `weapon_prepareattack(0, -1)`, then
+                        // `weapon_ready`: charging ignores the refire and
+                        // cuts the shot's animation short.
+                        if self.switching.is_none() {
+                            self.flak_charge += (self.time - self.last_think) / f.charge;
+                            self.ready_at = self.ready_at.min(self.time);
+                        }
+                    } else if self.flak_charge > 0.0 {
+                        // Released: fire once the refire allows, or switch
+                        // away without the shells for it.
+                        if ammo[SHELLS] < f.ammo {
+                            if self.prepare_check_only() {
+                                self.switch_to("laser");
+                            }
+                        } else if self.prepare_attack(f.refire) {
+                            self.flak_attack(aim, ammo, p, world);
+                            self.ready_at = self.time + f.animtime;
+                        }
+                    }
+                } else if primary && self.prepare_attack(f.refire) {
+                    self.flak_attack(aim, ammo, p, world);
+                    self.ready_at = self.time + f.animtime;
+                }
+                if secondary && self.prepare_attack(f.secondary_refire) {
+                    self.flak_bomb(aim, ammo, p, world);
+                    self.ready_at = self.time + f.secondary_animtime;
+                }
+            }
             "campingrifle" => {
                 if reload && self.switching.is_none() {
                     self.rifle_reload(ammo, p);
@@ -2368,25 +2612,25 @@ impl Arsenal {
                     && self.time >= at
                 {
                     self.rifle_check_at = None;
-                    if self.rifle_clip <= 0.0 {
+                    if self.rifle_clip.shots <= 0.0 {
                         self.rifle_reload(ammo, p);
                     }
                 }
-                if self.rifle_reload_until.is_some() {
+                if self.rifle_clip.reload_until.is_some() {
                     return;
                 }
-                if self.rifle_clip < 0.0 || (self.rifle_clip == 0.0 && (primary || secondary)) {
+                if self.rifle_clip.shots < 0.0 || (self.rifle_clip.shots == 0.0 && (primary || secondary)) {
                     // A forced reload, once ready.
                     if self.switching.is_none() && self.time >= self.ready_at {
                         self.rifle_reload(ammo, p);
                     }
-                } else if self.rifle_clip > 0.0 {
+                } else if self.rifle_clip.shots > 0.0 {
                     for (held, s) in [(primary, &p.rifle_primary), (secondary, &p.rifle_secondary)] {
                         if held && self.prepare_attack(s.refire) {
                             ammo[NAILS] -= s.ammo;
                             self.bullets(aim, s, p.rifle_shot_tag, ImpactKind::Bullet, p, gravity, world, bodies, hits);
-                            self.rifle_clip -= 1.0;
-                            self.rifle_check_max(ammo, p);
+                            self.rifle_clip.shots -= 1.0;
+                            self.rifle_clip.check_max(&p.rifle, ammo[NAILS], rifle_per_shot(p));
                             self.ready_at = self.time + s.animtime;
                             self.rifle_check_at = Some(self.ready_at);
                         }
@@ -2730,33 +2974,95 @@ impl Arsenal {
     /// Shots left in the rifle's magazine, -1 when it must be reloaded,
     /// and whether it is reloading.
     pub fn rifle_magazine(&self) -> (f32, bool) {
-        (self.rifle_clip, self.rifle_reload_until.is_some())
+        (self.rifle_clip.shots, self.rifle_clip.reload_until.is_some())
     }
 
-    /// `weapon_clip_checkmaxbullets`: no more shots in the magazine than
-    /// the nails left allow.
-    fn rifle_check_max(&mut self, ammo: &[f32], p: &Params) {
-        let per_shot = p.rifle_primary.ammo.min(p.rifle_secondary.ammo);
-        let max = p.rifle.capacity.min((ammo[NAILS] / per_shot).floor());
-        if self.rifle_clip > max {
-            self.rifle_clip = max;
-        }
+    /// The same for the flak's magazine.
+    pub fn flak_magazine(&self) -> (f32, bool) {
+        (self.flak_clip.shots, self.flak_clip.reload_until.is_some())
     }
 
-    /// `weapon_clip_reload`: unless full or already reloading, reload in
-    /// `reload_time`, or switch to the laser without nails for a shot.
-    fn rifle_reload(&mut self, ammo: &[f32], p: &Params) {
-        self.rifle_check_max(ammo, p);
-        if self.rifle_clip >= p.rifle.capacity || self.rifle_reload_until.is_some() {
-            return;
-        }
-        if ammo[NAILS] < p.rifle_primary.ammo.min(p.rifle_secondary.ammo) {
-            self.rifle_clip = -1.0;
+    /// The flak's charge, 0 to 1 (the HUD's charge indicator).
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn flak_charge(&self) -> f32 {
+        self.flak_charge.clamp(0.0, 1.0)
+    }
+
+    /// `weapon_clip_reload` for the flak; without shells for a shot, the
+    /// laser.
+    fn flak_reload(&mut self, ammo: &[f32], p: &Params) {
+        if self.flak_clip.reload(&p.flak.magazine, ammo[SHELLS], flak_per_shot(p), self.time) == Reload::SwitchAway {
             self.switch_to("laser");
-            return;
         }
-        self.rifle_reload_until = Some(self.time + p.rifle.reload_time);
-        self.rifle_clip = -1.0;
+    }
+
+    /// `weapon_flak_attack`: a shot from the magazine, its pellets spread
+    /// by the charge, which is spent.
+    fn flak_attack(&mut self, aim: Aim, ammo: &mut [f32], p: &Params, world: &WorldTrace) {
+        let f = &p.flak;
+        self.flak_clip.shots -= 1.0;
+        let mut pellets = f.primary;
+        if f.charge > 0.0 {
+            let c = self.flak_charge.clamp(0.0, 1.0);
+            pellets.spread_side *= (1.0 - c) + f.charge_spreadmod_side * c;
+            pellets.spread_vertical *= (1.0 - c) + f.charge_spreadmod_vertical * c;
+        }
+        let (origin, dir) = shot_setup(aim, p.flak_shot_tag, p, world);
+        let (right, up) = view_axes(aim.forward);
+        for _ in 0..pellets.bullets {
+            self.flak_pellet(origin, dir, right, up, &pellets, aim.velocity, false);
+        }
+        ammo[SHELLS] -= f.ammo;
+        self.flak_charge = 0.0;
+    }
+
+    /// `weapon_flak_bomb`: a bomb thrown with gravity, from the magazine.
+    fn flak_bomb(&mut self, aim: Aim, ammo: &mut [f32], p: &Params, world: &WorldTrace) {
+        let f = &p.flak;
+        ammo[SHELLS] -= f.secondary_ammo;
+        self.flak_clip.shots -= 1.0;
+        let (origin, dir) = shot_setup(aim, p.flak_shot_tag, p, world);
+        let (_, up) = view_axes(aim.forward);
+        let velocity = newton_velocity(aim.velocity, dir * f.bomb_speed + up * f.bomb_speed_up);
+        let none = Splash { damage: 0.0, edge_damage: 0.0, radius: 0.0, force: 0.0 };
+        self.projectiles.push(Projectile {
+            gravity: true,
+            ..Projectile::new(ImpactKind::FlakBomb, origin, velocity, self.time + f.bomb_lifetime, none)
+        });
+    }
+
+    /// `weapon_flak_pellet`: a pellet (`PROJECTILE_BULLET_BIG`) with
+    /// gravity that bounces (`MOVETYPE_BOUNCE`, as `projectile_setup`
+    /// makes of `MOVETYPE_BOUNCEMISSILE` with a gravity factor), or that
+    /// stops at the first wall without bounces (`MOVETYPE_TOSS`). `right`
+    /// and `up` are the global `v_right` and `v_up` of the moment; its
+    /// speed gains that of `carrier`, the shooter or the bursting bomb
+    /// (`weapon_setup_projectile_velocity` with the pellet's owner).
+    /// `hits_owner`: the bomb's pellets, without an owner, can hit their
+    /// shooter at once. They vanish after 10 s.
+    #[allow(clippy::too_many_arguments)]
+    fn flak_pellet(&mut self, origin: Vec3, dir: Vec3, right: Vec3, up: Vec3, f: &FlakPellets, carrier: Vec3, hits_owner: bool) {
+        let side = (self.random() * 2.0 - 1.0) * f.spread_side;
+        let vertical = (self.random() * 2.0 - 1.0) * f.spread_vertical;
+        let velocity = (dir + right * side + up * vertical).normalize_or_zero() * f.speed + Vec3::Z * f.speed_up;
+        let velocity = newton_velocity(carrier, velocity);
+        let hit = Splash { damage: f.damage, edge_damage: 0.0, radius: 0.0, force: f.force };
+        self.projectiles.push(Projectile {
+            gravity: true,
+            gravity_scale: f.gravity,
+            bounce: f.bounces > 0,
+            wall_bounces: f.bounces,
+            hits_owner,
+            ..Projectile::new(ImpactKind::BigPellet, origin, velocity, self.time + SCATTER_LIFETIME, hit)
+        });
+    }
+
+    /// `weapon_clip_reload` for the rifle; without nails for a shot, the
+    /// laser.
+    fn rifle_reload(&mut self, ammo: &[f32], p: &Params) {
+        if self.rifle_clip.reload(&p.rifle, ammo[NAILS], rifle_per_shot(p), self.time) == Reload::SwitchAway {
+            self.switch_to("laser");
+        }
     }
 
     /// `weapon_hlac_attack` or `_attack2`: `shots` bolts, spread by
@@ -3083,6 +3389,40 @@ impl Arsenal {
                 self.projectiles.swap_remove(i);
                 continue;
             }
+            // `weapon_flak_bomb_touch` on anything, or its lifetime over
+            // (`weapon_flak_bomb_explode`): it bursts into pellets, along
+            // its flight mirrored off a wall, along its flight into a
+            // player, or in random directions without a touch.
+            if pr.kind == ImpactKind::FlakBomb
+                && let Some((at, target)) = explode_at
+            {
+                let (velocity, normal) = (pr.velocity, pr.touch_normal);
+                self.projectiles.swap_remove(i);
+                let movedir = if !touched {
+                    Vec3::ZERO
+                } else if target.is_some() {
+                    velocity.normalize_or_zero()
+                } else {
+                    (velocity - normal * (normal.dot(velocity) * 2.0)).normalize_or_zero()
+                };
+                if touched {
+                    self.effects.push(PointEffect { name: "hagar_explode", at, velocity });
+                }
+                let f = p.flak.secondary;
+                if movedir != Vec3::ZERO {
+                    let (right, up) = view_axes(movedir);
+                    for _ in 0..f.bullets {
+                        self.flak_pellet(at, movedir, right, up, &f, velocity, true);
+                    }
+                } else {
+                    let still = FlakPellets { spread_side: 0.0, spread_vertical: 0.0, ..f };
+                    for _ in 0..f.bullets {
+                        let dir = self.random_vec();
+                        self.flak_pellet(at, dir, Vec3::ZERO, Vec3::ZERO, &still, velocity, true);
+                    }
+                }
+                continue;
+            }
             // `weapoon_supershotgun_touch` on the last wall or anyone: the
             // pellet's own damage, no blast.
             if pr.kind == ImpactKind::BigPellet
@@ -3249,7 +3589,19 @@ fn toss(
             return ((from, wall), None, bounced);
         }
         if !pr.bounce {
+            pr.touch_normal = normal;
             return ((from, wall), Some((wall, None)), bounced);
+        }
+        // `weapoon_flak_pellet_touch`, before the bounce: gone at the
+        // touch after its last bounce; each touch before counts down,
+        // shows an impact and lets it hit its shooter (`owner = world`).
+        if pr.kind == ImpactKind::BigPellet {
+            if pr.wall_bounces == 0 {
+                return ((from, wall), Some((wall, None)), bounced);
+            }
+            pr.wall_bounces -= 1;
+            bounced.push((wall, pr.velocity));
+            pr.hits_owner = true;
         }
         left *= 1.0 - fraction.min(1.0);
         // `ClipVelocity` with overbounce 1 + `bouncefactor`.
@@ -4594,6 +4946,114 @@ mod tests {
         let mut ammo = [0.0; 5];
         ammo[SHELLS] = n;
         ammo
+    }
+
+    #[test]
+    fn the_flak_fires_on_release_and_its_charge_narrows_then_widens_the_spread() {
+        let p = Params::default();
+        let f = &p.flak;
+        // Held, it charges without firing.
+        let mut a = Arsenal::new("flak", &p);
+        let mut ammo = shells(20.0);
+        run_with(&mut a, 0.496, true, false, &mut ammo, aim_x(), &corridor, &[]);
+        assert_eq!((ammo[SHELLS], a.projectiles().count()), (20.0, 0));
+        assert!((a.flak_charge() - 0.496).abs() < 1e-3);
+        // Released: 12 pellets at 4000 units/s plus 140 up. At half a
+        // charge, `1 - 2c` leaves almost no spread across.
+        run_with(&mut a, 0.008, false, false, &mut ammo, aim_x(), &corridor, &[]);
+        assert_eq!((ammo[SHELLS], a.flak_magazine()), (17.0, (5.0, false)));
+        assert_eq!(a.flak_charge(), 0.0);
+        let pellets: Vec<Flying> = a.projectiles().collect();
+        assert_eq!(pellets.len(), 12);
+        for v in pellets.iter().map(|f| f.velocity) {
+            assert!(v.y.abs() < 0.34 * 0.008 * 4000.0 + 1.0, "{v}");
+            assert!((v.truncate().length() - f.primary.speed).abs() < 10.0 && (v.z - 140.0).abs() < 4000.0 * 0.035 + 10.0, "{v}");
+        }
+        // Each shows an impact on the far wall, bounces once (back at half
+        // its speed, `MOVETYPE_BOUNCE`'s `bouncefactor` 0.5), and is gone
+        // at the near one with another.
+        run_with(&mut a, 0.7, false, false, &mut ammo, aim_x(), &corridor, &[]);
+        let impacts = a.take_impacts();
+        assert_eq!(impacts.len(), 24, "{impacts:?}");
+        assert_eq!(impacts.iter().filter(|i| i.at.x > 0.0).count(), 12);
+        assert_eq!(a.projectiles().count(), 0);
+        // A tap (one step of charge) spreads them across.
+        let mut a = Arsenal::new("flak", &p);
+        run_with(&mut a, 0.008, true, false, &mut ammo, aim_x(), &open, &[]);
+        run_with(&mut a, 0.008, false, false, &mut ammo, aim_x(), &open, &[]);
+        assert!(a.projectiles().map(|f| f.velocity.y.abs()).fold(0.0, f32::max) > 300.0);
+        // The next shot waits for the 0.8 s refire, charging meanwhile.
+        run_with(&mut a, 0.3, true, false, &mut ammo, aim_x(), &open, &[]);
+        run_with(&mut a, 0.2, false, false, &mut ammo, aim_x(), &open, &[]);
+        assert_eq!(ammo[SHELLS], 14.0);
+        run_with(&mut a, 0.32, false, false, &mut ammo, aim_x(), &open, &[]);
+        assert_eq!(ammo[SHELLS], 11.0);
+    }
+
+    #[test]
+    fn the_flak_reloads_after_six_shots() {
+        let p = Params::default();
+        let mut a = Arsenal::new("flak", &p);
+        let mut ammo = shells(40.0);
+        // Bombs every 0.6 s, 4 shells each: 6 by 3.2 s.
+        run_with(&mut a, 3.2, false, true, &mut ammo, aim_x(), &open, &[]);
+        assert_eq!((ammo[SHELLS], a.flak_magazine()), (16.0, (0.0, false)));
+        // Held on an empty magazine: the reload, once the last shot's
+        // animation is over, for 2 s.
+        run_with(&mut a, 0.2, false, true, &mut ammo, aim_x(), &open, &[]);
+        assert_eq!(a.flak_magazine(), (-1.0, true));
+        run_with(&mut a, 1.85, false, true, &mut ammo, aim_x(), &open, &[]);
+        assert_eq!(ammo[SHELLS], 16.0);
+        // The 16 shells left fill only `floor(16 / 3)` = 5 shots.
+        run_with(&mut a, 0.15, false, true, &mut ammo, aim_x(), &open, &[]);
+        assert_eq!((ammo[SHELLS], a.flak_magazine()), (12.0, (4.0, false)));
+        // With 7 shells, the reload fills 2 shots (`floor(7 / 3)`); one
+        // bomb leaves 3 shells, too few for another, and the laser comes
+        // out.
+        let mut a = Arsenal::new("flak", &p);
+        let mut ammo = shells(7.0);
+        a.request_reload();
+        run_with(&mut a, 0.1, false, false, &mut ammo, aim_x(), &open, &[]);
+        assert_eq!(a.flak_magazine(), (-1.0, true));
+        run_with(&mut a, 2.0, false, false, &mut ammo, aim_x(), &open, &[]);
+        assert_eq!(a.flak_magazine(), (2.0, false));
+        run_with(&mut a, 3.0, false, true, &mut ammo, aim_x(), &open, &[]);
+        assert_eq!(ammo[SHELLS], 3.0);
+        assert!(a.current == "laser" || a.switching.as_ref().is_some_and(|(n, _)| n == "laser"));
+    }
+
+    #[test]
+    fn the_flak_bomb_bursts_into_pellets_off_what_it_touches() {
+        let p = Params::default();
+        let mut a = Arsenal::new("flak", &p);
+        let mut ammo = shells(4.0);
+        run_with(&mut a, 0.008, false, true, &mut ammo, aim_x(), &floor, &[]);
+        let bomb: Vec<Flying> = a.projectiles().collect();
+        assert_eq!(bomb.len(), 1);
+        assert!(bomb[0].kind == ImpactKind::FlakBomb && bomb[0].velocity.x > 1100.0 && bomb[0].velocity.z > 150.0);
+        // On the floor: a `hagar_explode` and 18 pellets, mirrored up and
+        // on, at least at 500 units/s.
+        while a.projectiles().any(|f| f.kind == ImpactKind::FlakBomb) {
+            run_with(&mut a, 0.008, false, false, &mut ammo, aim_x(), &floor, &[]);
+        }
+        assert!(a.take_effects().iter().any(|e| e.name == "hagar_explode"));
+        let pellets: Vec<Flying> = a.projectiles().collect();
+        assert_eq!(pellets.len(), 18);
+        assert!(pellets.iter().all(|f| f.kind == ImpactKind::BigPellet && f.velocity.x > 0.0 && f.velocity.z > 0.0 && f.velocity.length() > 499.0));
+        // Untouched for 10 s, it bursts every way, without the effect.
+        let mut a = Arsenal::new("flak", &p);
+        run_with(&mut a, 0.008, false, true, &mut shells(4.0), aim_x(), &open, &[]);
+        run_with(&mut a, 9.98, false, false, &mut shells(0.0), aim_x(), &open, &[]);
+        assert_eq!(a.projectiles().count(), 1);
+        a.take_effects();
+        run_with(&mut a, 0.03, false, false, &mut shells(0.0), aim_x(), &open, &[]);
+        assert_eq!(a.projectiles().count(), 18);
+        assert!(a.take_effects().iter().all(|e| e.name != "hagar_explode"));
+        // Off a wall ahead, its pellets can hit their own shooter.
+        let me = body(Target::Player, Vec3::new(0.0, 0.0, 11.0));
+        let mut a = Arsenal::new("flak", &p);
+        let hits = run_with(&mut a, 0.6, false, true, &mut shells(4.0), aim_x(), &wall_at(100.0), &[me]);
+        assert!(hits.iter().any(|h| h.target == Target::Player && h.damage == 18.0 && h.force.x < 0.0), "{hits:?}");
     }
 
     #[test]
