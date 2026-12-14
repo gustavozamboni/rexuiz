@@ -334,8 +334,10 @@ first 2 s latched are free, then 5 cells burn every second. Falls do not
 hurt while latched. Right click (every 3 s, 50 cells) drops a gravity
 bomb (a grenade's model) with 5 times the gravity; where it lands it pulls
 everyone else within 500 units towards it for 1.5 s, up to 25 damage in
-all (`hookbomb_explode`). Not ported: shooting the grapple down (130
-health), the bomb's spin and the sounds.
+all (`hookbomb_explode`). Your shots and blasts hit the grapple like a
+6-unit corpse: it takes 60 % of their damage (`hook_damage`), and at 130
+it breaks and hurts you by 6 (`g_balance_grapplehook_break_damage 10`, as
+your own damage). Not ported: the bomb's spin.
 The Port-O-Launch (key 0 too, to pick up on the map; `weapon/porto.qc` and
 `portal.qc`, in `portals.rs`) needs no ammunition. Left click throws a red
 ball and right click a blue one (`g_balance_porto_old 0`), from the eyes
@@ -355,10 +357,13 @@ after 15 s unused, and death closes them (`g_balance_porto_remove_on_death
 1`). The game's default `g_portal_type 1` draws `portalwithcamera.md3`
 from the `portalwithcamera` DLC, whose face shows the view out of the
 other portal; the viewer cannot render that view and draws the classic
-portal instead. Not ported: damaging portals (200 health), projectiles and
-the standing players going through, `g_portal_bidirectional`, the
-additive look of a waiting portal, the fade of a closing one (it shows for
-0.5 s, then goes), the balls' half transparency, and the sounds.
+portal instead. Blasts wear down a waiting portal or the way out (200
+health each, whole again at each teleport; the way in takes none); one
+below 0 goes at once with its pair, each with `porto/explode.wav` and
+`rocket_explode`. Not ported: projectiles and the standing players going
+through, `g_portal_bidirectional`, the additive look of a waiting portal,
+the fade of a closing one (it shows for 0.5 s, then goes) and the balls'
+half transparency.
 The zapper (to pick up on the map with `--dlc rexdlc`: it needs the
 `rm_effects_v2`, `pryaxe_balls`, `rm_arc` and `zapper_v2` DLCs;
 `weapon/zapper.qc`) uses cells. Held, the left click keeps a beam on, out

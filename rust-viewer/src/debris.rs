@@ -40,6 +40,25 @@
 use glam::Vec3;
 use rexuiz_assets::collision::{SURF_NOIMPACT, Trace};
 
+/// Every sound the pieces and the hits play (`gib_precache`,
+/// `casing_precache`, `player_precache`'s impacts), to load with the map.
+pub const SOUNDS: &[&str] = &[
+    "misc/gib.wav",
+    "misc/gib_splat01.wav",
+    "misc/gib_splat02.wav",
+    "misc/gib_splat03.wav",
+    "misc/gib_splat04.wav",
+    "weapons/brass1.wav",
+    "weapons/brass2.wav",
+    "weapons/brass3.wav",
+    "weapons/casings1.wav",
+    "weapons/casings2.wav",
+    "weapons/casings3.wav",
+    "misc/armorimpact.wav",
+    "misc/bodyimpact1.wav",
+    "misc/bodyimpact2.wav",
+];
+
 /// `EFFECT_ALPHA_MIN_VISIBLE`: fainter pieces are removed.
 const ALPHA_MIN_VISIBLE: f32 = 0.003;
 /// `MAX_CLIP_PLANES`: surfaces met in one move.

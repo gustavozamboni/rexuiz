@@ -1227,6 +1227,20 @@ impl App {
                 for c in self.arsenal.take_casings() {
                     self.debris.casing(&c);
                 }
+                // `damage_radius` reaches the portals too, with your
+                // strength.
+                let scale = if self.arsenal.strength { self.weapon_params.strength_damage } else { 1.0 };
+                for (at, splash) in self.arsenal.take_blasts() {
+                    self.portals.blast(at, &splash, scale);
+                }
+                for (name, at, velocity, count) in self.portals.take_effects() {
+                    if let Some((particles, _)) = &mut self.particles {
+                        particles.effect_count(name, at, velocity, underwater(at), count);
+                    }
+                }
+                for (name, at) in self.portals.take_sounds() {
+                    self.sounds.play(audio::WORLD, audio::CHAN_AUTO, name, at, audio::VOL_BASE, audio::ATTN_NORM);
+                }
                 // Your weapon's sounds come from you, the view entity: full
                 // volume, not spatialised.
                 // Pain and death (`player_sound` on `CHAN_PAIN`).
@@ -1317,6 +1331,23 @@ impl App {
                 }
                 for hit in hits {
                     match hit.target {
+                        // `hook_damage`; a broken grapple hurts you as your
+                        // own shot (`damage(self.owner, …)`, so your self
+                        // damage share applies once more).
+                        weapons::Target::Grapple => {
+                            if let Some(damage) = self.arsenal.damage_grapple(hit.damage, &self.weapon_params) {
+                                let mut back = [weapons::Hit { target: weapons::Target::Player, damage, force: Vec3::ZERO, at: player.origin, weapon: None }];
+                                if self.arsenal.strength {
+                                    weapons::strengthen(&mut back, &self.weapon_params);
+                                }
+                                let damage = back[0].damage * self.weapon_params.self_damage;
+                                let alive = !self.health.is_dead();
+                                let (save, take) = self.health.damage(damage, health::Cause::OwnShot, &self.health_params);
+                                if alive && let Some(sound) = self.debris.wound(player.origin, Vec3::ZERO, damage, debris::Wound::Alive { save, take }) {
+                                    self.sounds.play(audio::VIEW_ENTITY, weapons::CHAN_PROJECTILE, sound, player.eye(), audio::VOL_BASE, audio::ATTN_NORM);
+                                }
+                            }
+                        }
                         weapons::Target::Player => {
                             let wp = &self.weapon_params;
                             // Laser jumps are quieter; the weapon in hand
@@ -1751,6 +1782,7 @@ fn burn(
         let source = match from.target {
             weapons::Target::Player => *player_fire,
             weapons::Target::Figure(i) => figure_fire[i],
+            weapons::Target::Grapple => continue,
         };
         if !source.burning() {
             continue;
@@ -1761,6 +1793,7 @@ fn burn(
                 match to.target {
                     weapons::Target::Player => player_fire.add(damage, seconds),
                     weapons::Target::Figure(i) => figure_fire[i].add(damage, seconds),
+                    weapons::Target::Grapple => 0.0,
                 };
             }
         }
@@ -2414,7 +2447,7 @@ fn main() -> Result<()> {
         death_scored: false,
         map_short_name: map_name.rsplit('/').next().unwrap_or(&map_name).trim_end_matches(".bsp").to_string(),
         map_description: map_description(&vfs, &map_name),
-        sounds: audio::Sounds::open(vfs, &[weapons::SOUNDS, pickups::SOUNDS, announcer::SOUNDS].concat()),
+        sounds: audio::Sounds::open(vfs, &[weapons::SOUNDS, pickups::SOUNDS, announcer::SOUNDS, debris::SOUNDS].concat()),
     };
     // The movers' sounds that play from the start.
     // The speakers nobody targets loop from the start (`ambientsound`).
@@ -2803,6 +2836,9 @@ mod tests {
         // The gibs and casings, and the guns' `shell` tags.
         for model in debris::Model::ALL {
             assert!(!rexuiz_assets::map::load_model(&vfs, &shaders, model.path()).unwrap().is_empty(), "{}", model.path());
+        }
+        for name in debris::SOUNDS.iter().chain(&["porto/explode.wav"]) {
+            assert!(rexuiz_assets::sound::load(&vfs, name).is_some(), "{name}");
         }
         for weapon in ["shotgun", "uzi", "campingrifle"] {
             let shell = shell_tag(&vfs, weapon);

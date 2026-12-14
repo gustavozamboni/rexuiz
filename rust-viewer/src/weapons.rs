@@ -634,6 +634,10 @@ pub struct Hook {
     pub bomb_lifetime: f32,
     pub bomb_duration: f32,
     pub bomb_power: f32,
+    /// `grapplehook_health`: what the grapple takes before it breaks;
+    /// `grapplehook_break_damage`: what breaking it does to its thrower.
+    pub health: f32,
+    pub break_damage: f32,
 }
 
 /// The Port-O-Launch's balls; the rest is in [`crate::portals`].
@@ -827,7 +831,7 @@ pub fn strengthen(hits: &mut [Hit], p: &Params) {
     for h in hits {
         let (damage, force) = match h.target {
             Target::Player => (p.strength_self_damage, p.strength_self_force),
-            Target::Figure(_) => (p.strength_damage, p.strength_force),
+            Target::Figure(_) | Target::Grapple => (p.strength_damage, p.strength_force),
         };
         h.damage *= damage;
         h.force *= force;
@@ -911,6 +915,8 @@ struct Grapple {
     velocity: Vec3,
     /// Its angles, kept once it stops (`vectoangles` at the throw).
     heading: Vec3,
+    /// `health`: it breaks at 0.
+    health: f32,
     /// Latched (`state 1`): on the world (`None`) or on a body, with the
     /// offset from its box's lower corner and whether it was a corpse.
     latched: Option<Option<(Target, Vec3, bool)>>,
@@ -1349,6 +1355,8 @@ impl Default for Params {
                 bomb_lifetime: 30.0,
                 bomb_duration: 1.5,
                 bomb_power: 3.0,
+                health: 130.0,
+                break_damage: 10.0,
             },
             tuba: Splash { damage: 25.0, edge_damage: 0.0, radius: 200.0, force: 200.0 },
             tuba_refire: 0.25,
@@ -1515,6 +1523,9 @@ pub enum Target {
     Player,
     /// A player standing at a spawn point, by index.
     Figure(usize),
+    /// Your thrown grapple (`takedamage DAMAGE_AIM`, `SOLID_CORPSE`), see
+    /// [`Arsenal::damage_grapple`].
+    Grapple,
 }
 
 /// A box that can be hit, in world coordinates.
@@ -1871,6 +1882,7 @@ pub const SOUNDS: &[&str] = &[
     "porto/bounce.wav",
     "porto/unsupported.wav",
     "porto/expire.wav",
+    "porto/explode.wav",
     "weapons/campingrifle_reload.wav",
     "weapons/rocket_mode.wav",
     "weapons/strength_fire.wav",
@@ -2160,6 +2172,9 @@ pub struct Arsenal {
     effects: Vec<PointEffect>,
     /// The casings thrown since the last [`Arsenal::take_casings`].
     casings: Vec<Casing>,
+    /// The blasts (`damage_radius`) since the last
+    /// [`Arsenal::take_blasts`]: where and how strong.
+    blasts: Vec<(Vec3, Splash)>,
     /// When a held uzi primary next fires or stops
     /// (`weapon_uzi_fire1_02`).
     uzi_stream: Option<f32>,
@@ -2313,6 +2328,7 @@ impl Arsenal {
             burns: Vec::new(),
             effects: Vec::new(),
             casings: Vec::new(),
+            blasts: Vec::new(),
             time: 0.0,
             last_think: 0.0,
             projectiles: Vec::new(),
@@ -2510,6 +2526,24 @@ impl Arsenal {
     ) -> Vec<Hit> {
         self.last_think = self.time;
         self.time += dt;
+        // The grapple can be shot like a corpse, 3 units either side.
+        let with_grapple: Vec<Body>;
+        let bodies = match self.grapple {
+            Some(g) => {
+                let grapple = Body {
+                    target: Target::Grapple,
+                    mins: g.origin - Vec3::splat(3.0),
+                    maxs: g.origin + Vec3::splat(3.0),
+                    center: g.origin,
+                    corpse: true,
+                    armored: false,
+                    burning: false,
+                };
+                with_grapple = bodies.iter().copied().chain([grapple]).collect();
+                &with_grapple[..]
+            }
+            None => bodies,
+        };
         // `SV_PlayerPhysics`: the punch shrinks by 10 degrees a second.
         self.punch = (self.punch + 10.0 * dt).min(0.0);
         let mut hits = Vec::new();
@@ -3165,7 +3199,7 @@ impl Arsenal {
                     let (origin, dir) = shot_setup(aim, p.hook_shot_tag, p, world);
                     let velocity = newton_velocity(aim.velocity, dir * h.speed);
                     self.effects.push(PointEffect { name: "grapple_muzzleflash", at: origin, velocity: Vec3::ZERO, count: 1.0 });
-                    self.grapple = Some(Grapple { origin, velocity, heading: velocity, latched: None });
+                    self.grapple = Some(Grapple { origin, velocity, heading: velocity, health: p.hook.health, latched: None });
                 } else if remove {
                     self.grapple = None;
                 }
@@ -3534,6 +3568,23 @@ impl Arsenal {
         }
     }
 
+    /// `hook_damage`: your grapple takes `damage` times
+    /// `g_balance_selfdamagepercent` (you are always its attacker). Returns
+    /// whether it broke (`hook_remove`), which also hurts you by
+    /// `break_damage` times that share, to be dealt as your own shot.
+    pub fn damage_grapple(&mut self, damage: f32, p: &Params) -> Option<f32> {
+        let g = self.grapple.as_mut()?;
+        if g.health <= 0.0 {
+            return None;
+        }
+        g.health -= damage * p.self_damage;
+        if g.health > 0.0 {
+            return None;
+        }
+        self.grapple = None;
+        Some(p.hook.break_damage * p.self_damage)
+    }
+
     /// The grapple flies until it meets a wall, a player or a corpse
     /// other than its thrower (`hook_touch`), then holds there, following
     /// a body (`hook_follow`) until it dies or is gibbed
@@ -3544,7 +3595,7 @@ impl Arsenal {
             None => {
                 let end = g.origin + g.velocity * dt;
                 let (fraction, wall, _) = world(g.origin, end);
-                let others: Vec<Body> = bodies.iter().copied().filter(|b| b.target != Target::Player).collect();
+                let others: Vec<Body> = bodies.iter().copied().filter(|b| !matches!(b.target, Target::Player | Target::Grapple)).collect();
                 let held = match first_body(g.origin, wall, &others) {
                     Some((t, b)) => {
                         let at = g.origin + (wall - g.origin) * t;
@@ -3583,6 +3634,7 @@ impl Arsenal {
         let others: Vec<Body> = bodies.iter().copied().filter(|b| b.target != Target::Player).collect();
         let time = self.time;
         let mut fired = 0.0;
+        let mut blasts = Vec::new();
         self.pulls.retain_mut(|pull| {
             if time < pull.next {
                 return true;
@@ -3597,10 +3649,12 @@ impl Arsenal {
             if f > 0.0 {
                 let share = Splash { damage: h.bomb.damage * f, edge_damage: h.bomb.edge_damage * f, radius: h.bomb.radius, force: h.bomb.force * f };
                 hits.extend(radius_damage(pull.at, &share, &others, None));
+                blasts.push((pull.at, share));
             }
             pull.next = time + GRAVITY_BOMB_STEP;
             t < h.bomb_duration
         });
+        self.blasts.extend(blasts);
         self.count_fired(Some("hook"), fired);
     }
 
@@ -3616,6 +3670,7 @@ impl Arsenal {
         let blast = me.map_or(aim.eye, |b| (b.mins + b.maxs) * 0.5);
         let others: Vec<Body> = bodies.iter().copied().filter(|b| b.target != Target::Player).collect();
         hits.extend(radius_damage(blast, &p.tuba, &others, None));
+        self.blasts.push((blast, p.tuba));
         let origin = me.map_or(aim.eye, |b| b.mins - crate::player::STAND_MINS);
         let (right, up) = view_axes(aim.forward);
         self.effects.push(PointEffect { name: "smoke_ring", at: origin + up * 45.0 - right * 6.0 + aim.forward * 8.0, velocity: up * 100.0, count: 1.0 });
@@ -3775,6 +3830,12 @@ impl Arsenal {
     /// The casings thrown since the last call.
     pub fn take_casings(&mut self) -> Vec<Casing> {
         std::mem::take(&mut self.casings)
+    }
+
+    /// The blasts since the last call, for what else they reach (the
+    /// portals).
+    pub fn take_blasts(&mut self) -> Vec<(Vec3, Splash)> {
+        std::mem::take(&mut self.blasts)
     }
 
     /// The hits to praise since the last call, see [`Praise`].
@@ -4394,6 +4455,7 @@ impl Arsenal {
                     let backoff = -velocity.normalize_or_zero();
                     self.impacts.push(Impact { at, backoff, kind: ImpactKind::CrylinkBig });
                     hits.extend(radius_damage(at, &s, bodies, None));
+                    self.blasts.push((at, s));
                     blast_projectiles(&mut self.projectiles, at, &s, ImpactKind::CrylinkBig, time, p);
                 }
             }
@@ -4491,6 +4553,7 @@ impl Arsenal {
                 }
                 self.impacts.push(Impact { at, backoff, kind });
                 hits.extend(radius_damage(at, &splash, bodies, direct));
+                self.blasts.push((at, splash));
                 blast_projectiles(&mut self.projectiles, at, &splash, kind, time, p);
                 continue;
             }
@@ -6586,6 +6649,44 @@ mod tests {
         assert!(a.hook_anchor().is_some());
         run_with(&mut a, 0.01, false, false, &mut ammo, aim_x(), &wall_at(500.0), &[]);
         assert!(a.hook_anchor().is_none() && a.projectiles().count() == 0);
+    }
+
+    #[test]
+    fn the_grapple_can_be_blasted_and_breaks_at_130_health() {
+        let p = Params::default();
+        let mut a = Arsenal::new("hook", &p);
+        let mut ammo = cells_and(20.0);
+        run_with(&mut a, 0.3, true, false, &mut ammo, aim_x(), &wall_at(500.0), &[]);
+        let anchor = a.hook_anchor().unwrap();
+        // A gravity bomb's blast reaches it as a target of its own.
+        let grapple = a.grapple.map(|g| g.origin).unwrap();
+        assert_eq!(grapple, anchor);
+        // 100 of yours is 60 for it; 130 more breaks it, hurting you by
+        // 10 times the share.
+        assert_eq!(a.damage_grapple(100.0, &p), None);
+        assert!(a.hook_anchor().is_some());
+        assert_eq!(a.damage_grapple(130.0, &p), Some(6.0));
+        assert!(a.hook_anchor().is_none() && a.damage_grapple(500.0, &p).is_none());
+    }
+
+    #[test]
+    fn a_gravity_bomb_pulls_at_the_latched_grapple_too() {
+        let p = Params::default();
+        let mut a = Arsenal::new("hook", &p);
+        let mut ammo = cells_and(100.0);
+        // A floor at 0 and a wall at 400: the grapple latches within the
+        // bomb's 500 units.
+        let wall = wall_at(400.0);
+        let room = move |s: Vec3, e: Vec3| {
+            let (a, b) = (floor(s, e), wall(s, e));
+            if a.0 <= b.0 { a } else { b }
+        };
+        run_with(&mut a, 0.3, true, false, &mut ammo, aim_x(), &room, &[]);
+        assert!(a.hook_anchor().is_some());
+        // Crouching keeps the grapple while the bomb drops and pulls.
+        let crouch = Aim { crouch_key: true, ..aim_x() };
+        let hits = run_with(&mut a, 2.0, false, true, &mut ammo, crouch, &room, &[]);
+        assert!(hits.iter().any(|h| h.target == Target::Grapple), "{hits:?}");
     }
 
     #[test]

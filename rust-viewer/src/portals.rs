@@ -20,15 +20,20 @@
 //! way-out portal's angles are used without the pitch sign flip the
 //! way-in portal gets, exactly as `portal_teleport_player` does.
 //!
-//! Not ported: damaging portals (200 health each), projectiles and other
-//! players going through, `g_portal_bidirectional`, the sounds, and the
+//! Blasts (`damage_radius`) wear down a waiting portal or the way out
+//! (`g_balance_portal_health 200`, back to full at each teleport); one
+//! below 0 goes at once with the one connected to it (`portal_damage`,
+//! `portal_remove(…, 1)`).
+//!
+//! Not ported: projectiles and other players going through,
+//! `g_portal_bidirectional`, and the
 //! "Amazing" announcement for a telefrag right after opening a portal.
 
 use glam::Vec3;
 use rexuiz_assets::bsp::CONTENTS_SOLID;
 use rexuiz_assets::collision::{CONTENTS_LIQUID, CONTENTS_PLAYERCLIP, SURF_NOIMPACT, SURF_SLICK, Trace};
 
-use crate::weapons::{Body, Target, segment_box};
+use crate::weapons::{Body, Splash, Target, radius_damage, segment_box};
 
 /// A box trace through brushes and movers or through the world only:
 /// `(start, end, mins, maxs, contents mask)`.
@@ -71,11 +76,14 @@ pub struct Params {
     /// `g_balance_portal_lifetime`: seconds connected portals last
     /// unused; each teleport starts it again.
     pub portal_lifetime: f32,
+    /// `g_balance_portal_health`: what a portal takes before it goes;
+    /// both get it back at each teleport.
+    pub portal_health: f32,
 }
 
 impl Default for Params {
     fn default() -> Self {
-        Self { ball_lifetime: 30.0, portal_lifetime: 15.0 }
+        Self { ball_lifetime: 30.0, portal_lifetime: 15.0, portal_health: 200.0 }
     }
 }
 
@@ -135,6 +143,8 @@ pub struct Portal {
     effect_time: f32,
     /// The way in's `nextthink`: both vanish then.
     expire_at: Option<f32>,
+    /// `health`: below 0 it is killed.
+    health: f32,
 }
 
 /// A teleport through the portals, for the caller to apply.
@@ -161,6 +171,10 @@ pub struct Portals {
     way_out: Option<Portal>,
     /// Removed portals fading out, and until when.
     fading: Vec<(Portal, f32)>,
+    /// `g_balance_portal_health`, for the portals to come.
+    health: f32,
+    /// Effects not yet taken: name, where, velocity and count.
+    effects: Vec<(&'static str, Vec3, Vec3, f32)>,
     time: f32,
     /// Centre prints not yet taken.
     messages: Vec<&'static str>,
@@ -181,8 +195,64 @@ impl Portals {
         (self.balls.iter().any(|b| !b.out), self.balls.iter().any(|b| b.out))
     }
 
+    /// The effects since the last call: name, where, velocity, count.
+    pub fn take_effects(&mut self) -> Vec<(&'static str, Vec3, Vec3, f32)> {
+        std::mem::take(&mut self.effects)
+    }
+
+    /// `portal_damage` from a blast of `splash` at `at`, its damage times
+    /// `scale` (your strength): the waiting portals and the way out
+    /// (`DAMAGE_YES`; the way in has `DAMAGE_NO`) are 96-unit cubes that
+    /// `damage_radius` reaches through anything. One below 0 health is
+    /// killed (`portal_remove(self, 1)`), with the one connected to it.
+    pub fn blast(&mut self, at: Vec3, splash: &Splash, scale: f32) {
+        let half = Vec3::splat(PORTAL_HALF);
+        let mut killed = false;
+        for portal in [&mut self.way_in, &mut self.way_out].into_iter().flatten() {
+            if !matches!(portal.look, Look::Waiting | Look::Out) {
+                continue;
+            }
+            let body = Body {
+                target: Target::Player,
+                mins: portal.origin - half,
+                maxs: portal.origin + half,
+                center: portal.origin,
+                corpse: false,
+                armored: false,
+                burning: false,
+            };
+            for hit in radius_damage(at, splash, &[body], None) {
+                portal.health -= hit.damage * scale;
+            }
+            killed |= portal.health < 0.0;
+        }
+        if !killed {
+            return;
+        }
+        let connected = self.way_in.is_some_and(|p| p.look == Look::In);
+        for slot in [true, false] {
+            let portal = if slot { &mut self.way_in } else { &mut self.way_out };
+            let dead = portal.is_some_and(|p| p.health < 0.0);
+            if (dead || connected)
+                && let Some(p) = portal.take()
+            {
+                self.explode(p);
+            }
+        }
+    }
+
+    /// The end of a killed portal: `porto/explode.wav` and 4
+    /// `rocket_explode` 16 units out of it, thrown out at 1024 units/s; it
+    /// goes at once.
+    fn explode(&mut self, portal: Portal) {
+        let (f, _, _) = angle_vectors(Vec3::new(-portal.angles.x, portal.angles.y, portal.angles.z));
+        self.sounds.push(("porto/explode.wav", portal.origin));
+        self.effects.push(("rocket_explode", portal.origin + f * 16.0, f * 1024.0, 4.0));
+    }
+
     /// `weapon_porto_attack`: a ball leaving `origin` at `velocity`.
     pub fn throw(&mut self, origin: Vec3, velocity: Vec3, out: bool, p: &Params) {
+        self.health = p.portal_health;
         // `makevectors(vectoangles(velocity))`: the right does not depend
         // on the pitch.
         let yaw = velocity.y.atan2(velocity.x);
@@ -380,6 +450,7 @@ impl Portals {
             activate_time: self.time + 0.1,
             effect_time: f32::NEG_INFINITY,
             expire_at: None,
+            health: self.health,
         })
     }
 
@@ -426,7 +497,7 @@ impl Portals {
     #[allow(clippy::too_many_arguments)]
     pub fn touch(&mut self, origin: Vec3, mins: Vec3, maxs: Vec3, velocity: Vec3, view: Vec3, p: &Params, trace: &BoxTrace) -> Option<Teleport> {
         let time = self.time;
-        let (Some(way_in), Some(way_out)) = (&mut self.way_in, &self.way_out) else { return None };
+        let (Some(way_in), Some(way_out)) = (&mut self.way_in, &mut self.way_out) else { return None };
         if way_in.look != Look::In {
             return None;
         }
@@ -463,8 +534,9 @@ impl Portals {
             (to + mins - TOUCH_MARGIN).min(way_out.origin - out_reach),
             (to + maxs + TOUCH_MARGIN).max(way_out.origin + out_reach),
         );
-        // Used: it lasts again.
+        // Used: it lasts again, and both are whole again.
         way_in.expire_at = Some(time + p.portal_lifetime);
+        (way_in.health, way_out.health) = (p.portal_health, p.portal_health);
         Some(Teleport { origin: to, velocity: new_velocity, view: new_view, effects, telefrag })
     }
 }
@@ -750,6 +822,48 @@ mod tests {
         // They face out of their walls.
         let (n, _, _) = angle_vectors(Vec3::new(-way_in.angles.x, way_in.angles.y, way_in.angles.z));
         assert!(close(n, Vec3::X, 1e-4), "{n}");
+    }
+
+    #[test]
+    fn blasts_wear_the_way_out_down_and_kill_both_below_zero() {
+        let c = room();
+        let p = Params::default();
+        let mut portals = Portals::default();
+        portals.throw(Vec3::ZERO, Vec3::new(-2000.0, 0.0, 0.0), false, &p);
+        portals.throw(Vec3::ZERO, Vec3::new(0.0, 2000.0, 0.0), true, &p);
+        run(&mut portals, &c, 0.5, &[]);
+        portals.take_sounds();
+        let rocket = Splash { damage: 120.0, edge_damage: 60.0, radius: 120.0, force: 400.0 };
+        // The way in takes nothing.
+        for _ in 0..3 {
+            portals.blast(Vec3::new(-500.0, 0.0, 0.0), &rocket, 1.0);
+        }
+        assert!(portals.way_in.is_some_and(|w| w.health == 200.0));
+        // On the way out: 120 a blast; 240 kills both.
+        let at = Vec3::new(0.0, 500.0, 0.0);
+        portals.blast(at, &rocket, 1.0);
+        assert!(portals.way_out.is_some_and(|w| w.health == 80.0));
+        portals.blast(at, &rocket, 1.0);
+        assert!(portals.way_in.is_none() && portals.way_out.is_none());
+        assert_eq!(portals.portals().count(), 0, "gone at once");
+        let sounds: Vec<&str> = portals.take_sounds().into_iter().map(|(n, _)| n).collect();
+        assert_eq!(sounds, ["porto/explode.wav", "porto/explode.wav"]);
+        let effects = portals.take_effects();
+        assert_eq!(effects.len(), 2);
+        assert!(effects.iter().all(|e| e.0 == "rocket_explode" && e.3 == 4.0 && e.2.length() > 1023.0));
+    }
+
+    #[test]
+    fn a_waiting_portal_alone_can_be_killed() {
+        let c = room();
+        let p = Params::default();
+        let mut portals = Portals::default();
+        portals.throw(Vec3::ZERO, Vec3::new(-2000.0, 0.0, 0.0), false, &p);
+        run(&mut portals, &c, 0.5, &[]);
+        // 100 times 3 with the strength.
+        let blast = Splash { damage: 100.0, edge_damage: 0.0, radius: 100.0, force: 0.0 };
+        portals.blast(Vec3::new(-500.0, 0.0, 0.0), &blast, 3.0);
+        assert!(portals.way_in.is_none());
     }
 
     #[test]
