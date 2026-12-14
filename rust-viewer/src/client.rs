@@ -1,0 +1,1290 @@
+//! The client side of a DarkPlacesRM connection once the server accepted
+//! it: reading the server's messages (`CL_ParseServerMessage` in
+//! `cl_parse.c`, with the `MSG_Read*` helpers of `common.c`), answering the
+//! sign-on stages (`CL_SignonReply`) and sending the input packets
+//! (`CL_SendMove`, `cl_input.c`).
+//!
+//! Messages are little-endian. Reading past the end gives -1 and marks
+//! the read bad (`badread`), as the engine does; [`parse`] stops at a bad
+//! read. Coordinates and angles depend on the protocol
+//! (`MSG_ReadCoord`, `MSG_ReadAngle`): DarkPlaces 5 and later (Rexuiz
+//! servers use DP7) send coordinates as floats and angles in 16 bits.
+//!
+//! Not ported yet: the entity frames (`svc_entities`), the client-side
+//! QuakeC's entities (`svc_csqcentities`) and temporary entities (types
+//! 100 to 134 of `svc_temp_entity`, which Rexuiz's `CSQC_Parse_TempEntity`
+//! reads before the engine), downloads and the QuakeWorld protocol. [`parse`]
+//! stops at such a message and says which: the rest of that message is
+//! skipped, as nothing tells its length.
+
+/// A protocol a server can speak (`protocolversion_t`), by its number in
+/// `svc_serverinfo` (`protocolversioninfo`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Protocol {
+    /// Never read from a number: 15 is QUAKEDP's too.
+    #[allow(dead_code)]
+    Quake,
+    QuakeDp,
+    QuakeWorld,
+    Dp1,
+    Dp2,
+    Dp3,
+    Dp4,
+    Dp5,
+    Dp6,
+    Dp7,
+}
+
+impl Protocol {
+    /// `Protocol_EnumForNumber`: the first table entry with the number,
+    /// so 15 reads as QUAKEDP (listed before QUAKE).
+    pub fn from_number(n: i32) -> Option<Self> {
+        Some(match n {
+            3504 => Protocol::Dp7,
+            3503 => Protocol::Dp6,
+            3502 => Protocol::Dp5,
+            3501 => Protocol::Dp4,
+            3500 => Protocol::Dp3,
+            97 => Protocol::Dp2,
+            96 => Protocol::Dp1,
+            15 => Protocol::QuakeDp,
+            28 => Protocol::QuakeWorld,
+            _ => return None,
+        })
+    }
+
+    fn quake_like(self) -> bool {
+        matches!(self, Protocol::Quake | Protocol::QuakeDp | Protocol::QuakeWorld)
+    }
+}
+
+/// `sizebuf_t` being read (`MSG_Read*`).
+pub struct Reader<'a> {
+    data: &'a [u8],
+    pos: usize,
+    /// `badread`: something was read past the end.
+    pub bad: bool,
+}
+
+impl<'a> Reader<'a> {
+    pub fn new(data: &'a [u8]) -> Self {
+        Self { data, pos: 0, bad: false }
+    }
+
+    /// Whether everything was read.
+    pub fn done(&self) -> bool {
+        self.pos >= self.data.len()
+    }
+
+    fn take(&mut self, n: usize) -> Option<&'a [u8]> {
+        if self.pos + n > self.data.len() {
+            self.bad = true;
+            return None;
+        }
+        self.pos += n;
+        Some(&self.data[self.pos - n..self.pos])
+    }
+
+    /// `MSG_ReadByte`: 0 to 255, or -1 past the end.
+    pub fn byte(&mut self) -> i32 {
+        self.take(1).map_or(-1, |b| b[0] as i32)
+    }
+
+    /// `MSG_ReadChar`: -128 to 127, or -1 past the end.
+    pub fn char(&mut self) -> i32 {
+        self.take(1).map_or(-1, |b| b[0] as i8 as i32)
+    }
+
+    /// `MSG_ReadShort`: signed, or -1 past the end.
+    pub fn short(&mut self) -> i32 {
+        self.take(2).map_or(-1, |b| i16::from_le_bytes([b[0], b[1]]) as i32)
+    }
+
+    /// `(unsigned short) MSG_ReadShort`; 65535 past the end, as the cast
+    /// of -1 gives.
+    pub fn ushort(&mut self) -> u32 {
+        self.short() as u16 as u32
+    }
+
+    /// `MSG_ReadLong`, or -1 past the end.
+    pub fn long(&mut self) -> i32 {
+        self.take(4).map_or(-1, |b| i32::from_le_bytes(b.try_into().unwrap()))
+    }
+
+    /// `MSG_ReadFloat`, or -1 past the end.
+    pub fn float(&mut self) -> f32 {
+        self.take(4).map_or(-1.0, |b| f32::from_le_bytes(b.try_into().unwrap()))
+    }
+
+    /// `MSG_ReadString`: bytes up to a 0 or the end (a byte read as -1
+    /// ends it too), kept as Latin-1 where not UTF-8.
+    pub fn string(&mut self) -> String {
+        let mut bytes = Vec::new();
+        loop {
+            let c = self.byte();
+            if c <= 0 {
+                break;
+            }
+            bytes.push(c as u8);
+        }
+        String::from_utf8(bytes).unwrap_or_else(|e| e.into_bytes().iter().map(|&b| b as char).collect())
+    }
+
+    /// `MSG_ReadCoord`: 1/8 units in 16 bits for Quake, whole units in
+    /// 16 bits for DP2 to DP4, a float otherwise.
+    pub fn coord(&mut self, p: Protocol) -> f32 {
+        if p.quake_like() {
+            self.short() as f32 * (1.0 / 8.0)
+        } else if matches!(p, Protocol::Dp2 | Protocol::Dp3 | Protocol::Dp4) {
+            self.short() as f32
+        } else {
+            self.float()
+        }
+    }
+
+    /// `MSG_ReadVector`.
+    pub fn vector(&mut self, p: Protocol) -> [f32; 3] {
+        [self.coord(p), self.coord(p), self.coord(p)]
+    }
+
+    /// `MSG_ReadAngle`: 360/256 degree steps up to DP4 (and QuakeWorld),
+    /// 360/65536 after.
+    pub fn angle(&mut self, p: Protocol) -> f32 {
+        if p.quake_like() || p <= Protocol::Dp4 {
+            self.char() as f32 * (360.0 / 256.0)
+        } else {
+            self.angle16()
+        }
+    }
+
+    /// `MSG_ReadAngle16i`.
+    pub fn angle16(&mut self) -> f32 {
+        self.short() as f32 * (360.0 / 65536.0)
+    }
+}
+
+/// `sizebuf_t` being written (`MSG_Write*`).
+#[derive(Debug, Default, Clone)]
+pub struct Writer(pub Vec<u8>);
+
+impl Writer {
+    pub fn byte(&mut self, b: i32) {
+        self.0.push(b as u8);
+    }
+
+    pub fn short(&mut self, s: i32) {
+        self.0.extend_from_slice(&(s as u16).to_le_bytes());
+    }
+
+    pub fn long(&mut self, l: i32) {
+        self.0.extend_from_slice(&l.to_le_bytes());
+    }
+
+    pub fn float(&mut self, f: f32) {
+        self.0.extend_from_slice(&f.to_le_bytes());
+    }
+
+    /// `MSG_WriteString`: the bytes and a 0.
+    pub fn string(&mut self, s: &str) {
+        self.0.extend_from_slice(s.as_bytes());
+        self.0.push(0);
+    }
+
+    /// `MSG_WriteAngle16i`: rounded half away from zero, kept to 16 bits.
+    pub fn angle16(&mut self, f: f32) {
+        let units = f as f64 * (65536.0 / 360.0);
+        let i = if f >= 0.0 { (units + 0.5) as i32 } else { (units - 0.5) as i32 };
+        self.short(i & 65535);
+    }
+
+    /// `MSG_WriteCoord16i`: rounded half away from zero.
+    pub fn coord16(&mut self, f: f32) {
+        self.short(if f >= 0.0 { (f + 0.5) as i32 } else { (f - 0.5) as i32 });
+    }
+}
+
+/// `svc_*`, the server's message numbers: the whole table of
+/// `protocol.h`, read or not.
+#[allow(dead_code)]
+pub mod svc {
+    pub const NOP: i32 = 1;
+    pub const DISCONNECT: i32 = 2;
+    pub const UPDATESTAT: i32 = 3;
+    pub const VERSION: i32 = 4;
+    pub const SETVIEW: i32 = 5;
+    pub const SOUND: i32 = 6;
+    pub const TIME: i32 = 7;
+    pub const PRINT: i32 = 8;
+    pub const STUFFTEXT: i32 = 9;
+    pub const SETANGLE: i32 = 10;
+    pub const SERVERINFO: i32 = 11;
+    pub const LIGHTSTYLE: i32 = 12;
+    pub const UPDATENAME: i32 = 13;
+    pub const UPDATEFRAGS: i32 = 14;
+    pub const CLIENTDATA: i32 = 15;
+    pub const STOPSOUND: i32 = 16;
+    pub const UPDATECOLORS: i32 = 17;
+    pub const PARTICLE: i32 = 18;
+    pub const DAMAGE: i32 = 19;
+    pub const SPAWNSTATIC: i32 = 20;
+    pub const SPAWNBASELINE: i32 = 22;
+    pub const TEMP_ENTITY: i32 = 23;
+    pub const SETPAUSE: i32 = 24;
+    pub const SIGNONNUM: i32 = 25;
+    pub const CENTERPRINT: i32 = 26;
+    pub const KILLEDMONSTER: i32 = 27;
+    pub const FOUNDSECRET: i32 = 28;
+    pub const SPAWNSTATICSOUND: i32 = 29;
+    pub const INTERMISSION: i32 = 30;
+    pub const FINALE: i32 = 31;
+    pub const CDTRACK: i32 = 32;
+    pub const SELLSCREEN: i32 = 33;
+    pub const CUTSCENE: i32 = 34;
+    pub const SHOWLMP: i32 = 35;
+    pub const HIDELMP: i32 = 36;
+    pub const SKYBOX: i32 = 37;
+    pub const DOWNLOADDATA: i32 = 50;
+    pub const UPDATESTATUBYTE: i32 = 51;
+    pub const EFFECT: i32 = 52;
+    pub const EFFECT2: i32 = 53;
+    /// `svc_sound2` before DP4, `svc_precache` after.
+    pub const PRECACHE: i32 = 54;
+    pub const SPAWNBASELINE2: i32 = 55;
+    pub const SPAWNSTATIC2: i32 = 56;
+    pub const ENTITIES: i32 = 57;
+    pub const CSQCENTITIES: i32 = 58;
+    pub const SPAWNSTATICSOUND2: i32 = 59;
+    pub const TRAILPARTICLES: i32 = 60;
+    pub const POINTPARTICLES: i32 = 61;
+    pub const POINTPARTICLES1: i32 = 62;
+}
+
+/// `clc_*`, the client's message numbers.
+#[allow(dead_code)]
+pub mod clc {
+    pub const MOVE: i32 = 3;
+    pub const STRINGCMD: i32 = 4;
+    pub const ACKFRAME: i32 = 50;
+}
+
+/// `svc_serverinfo` (not QuakeWorld).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ServerInfo {
+    pub protocol: Protocol,
+    /// `cl.maxclients`.
+    pub max_clients: i32,
+    /// `cl.gametype`.
+    pub game_type: i32,
+    /// The level's message (`cl.worldmessage`).
+    pub level_name: String,
+    /// `cl.model_name`, from index 1: the map's BSP first.
+    pub models: Vec<String>,
+    /// `cl.sound_name`, from index 1.
+    pub sounds: Vec<String>,
+}
+
+/// An entity's state from `svc_spawnbaseline2` or `svc_spawnstatic2`
+/// (`CL_ParseBaseline` with `large`).
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Baseline {
+    pub model: u32,
+    pub frame: u32,
+    pub colormap: i32,
+    pub skin: i32,
+    pub origin: [f32; 3],
+    pub angles: [f32; 3],
+}
+
+/// `svc_clientdata` for DP6 and DP7: the view entity's state the HUD and
+/// the view need.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct ClientData {
+    /// `STAT_VIEWHEIGHT`, when sent.
+    pub view_height: Option<i32>,
+    pub ideal_pitch: i32,
+    pub punch_angle: [f32; 3],
+    pub punch_vector: [f32; 3],
+    pub velocity: [f32; 3],
+    /// `STAT_ITEMS`, when sent.
+    pub items: Option<i32>,
+    pub on_ground: bool,
+    pub in_water: bool,
+    /// `STAT_VIEWZOOM`, 255 for 1, when sent.
+    pub view_zoom: Option<u32>,
+}
+
+/// A sound to start (`svc_sound`, `CL_ParseStartSoundPacket`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Sound {
+    pub entity: u32,
+    pub channel: i32,
+    /// Index into [`ServerInfo::sounds`] plus one.
+    pub sound: u32,
+    /// 0 to 255 (`DEFAULT_SOUND_PACKET_VOLUME` 255 when not sent).
+    pub volume: i32,
+    /// `DEFAULT_SOUND_PACKET_ATTENUATION` 1 when not sent.
+    pub attenuation: f32,
+    /// Playback speed, 1 when not sent.
+    pub speed: f32,
+    pub origin: [f32; 3],
+}
+
+/// A `svc_temp_entity` (`CL_ParseTempEntity` for protocols other than
+/// QuakeWorld), its fields in the order sent: `TE_*` number, then the
+/// entity of a beam, the model of `TE_LIGHTNING4NEH`, the vectors and the
+/// other numbers, raw (`TE_CUSTOMFLASH`'s radius byte is not yet turned
+/// into units, and so on).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct TempEntity {
+    pub kind: i32,
+    pub entity: Option<u32>,
+    pub model: String,
+    pub vectors: Vec<[f32; 3]>,
+    pub numbers: Vec<f32>,
+}
+
+/// `CL_ParseTempEntity`; `None` for a type the engine does not know
+/// ("bad type", a host error).
+fn temp_entity(r: &mut Reader, p: Protocol) -> Option<TempEntity> {
+    let kind = r.byte();
+    let mut t = TempEntity { kind, ..TempEntity::default() };
+    // How many vectors, then which numbers: b byte, c char, s ushort,
+    // o coordinate.
+    let (vectors, numbers): (usize, &str) = match kind {
+        // TE_SPIKE, SUPERSPIKE, GUNSHOT, EXPLOSION, TAREXPLOSION,
+        // WIZSPIKE, KNIGHTSPIKE, LAVASPLASH, TELEPORT, the QUAD ones,
+        // SMALLFLASH, PLASMABURN, TEI_BIGEXPLOSION.
+        0 | 1 | 2 | 3 | 4 | 7 | 8 | 10 | 11 | 57 | 58 | 59 | 70 | 72 | 75 | 78 => (1, ""),
+        // TE_LIGHTNING1-3, TE_BEAM: entity, start, end.
+        5 | 6 | 9 | 13 => {
+            t.entity = Some(r.ushort());
+            (2, "")
+        }
+        // TE_LIGHTNING4NEH: model, entity, start, end.
+        17 => {
+            t.model = r.string();
+            t.entity = Some(r.ushort());
+            (2, "")
+        }
+        12 => (1, "bb"),      // TE_EXPLOSION2: start colour, colour count.
+        16 => (1, "ooo"),     // TE_EXPLOSION3: red, green, blue.
+        50 | 51 => (1, "cccb"), // TE_BLOOD, TE_SPARK: velocity, count.
+        52 => (2, "os"),      // TE_BLOODSHOWER: speed, count.
+        53 => (1, "bbb"),     // TE_EXPLOSIONRGB.
+        54 => (3, "sbbo"),    // TE_PARTICLECUBE.
+        55 | 56 => (3, "sb"), // TE_PARTICLERAIN, TE_PARTICLESNOW.
+        73 => (1, "bbbbb"),   // TE_CUSTOMFLASH.
+        74 => (2, "b"),       // TE_FLAMEJET.
+        76 => (3, ""),        // TE_TEI_G3.
+        77 | 79 => (2, "b"),  // TE_TEI_SMOKE, TE_TEI_PLASMAHIT.
+        _ => return None,
+    };
+    for _ in 0..vectors {
+        t.vectors.push(r.vector(p));
+    }
+    for n in numbers.chars() {
+        t.numbers.push(match n {
+            'b' => r.byte() as f32,
+            'c' => r.char() as f32,
+            's' => r.ushort() as f32,
+            _ => r.coord(p),
+        });
+    }
+    Some(t)
+}
+
+/// One decoded server message.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Message {
+    /// `svc_nop`.
+    Nop,
+    /// `svc_disconnect`: the server dropped us.
+    Disconnect,
+    /// `svc_updatestat`, `svc_updatestatubyte`: a stat and its value.
+    Stat(u8, i32),
+    /// `svc_version`.
+    Version(i32),
+    /// `svc_setview`: the entity to see from.
+    SetView(u32),
+    Sound(Sound),
+    /// `svc_time`: the server time of this frame.
+    Time(f32),
+    /// `svc_print`: console text.
+    Print(String),
+    /// `svc_stufftext`: console commands to run.
+    StuffText(String),
+    /// `svc_setangle`: the view angles to take.
+    SetAngle([f32; 3]),
+    ServerInfo(ServerInfo),
+    /// `svc_lightstyle`: a style number and its brightness string.
+    LightStyle(u8, String),
+    /// `svc_updatename`, `svc_updatefrags`, `svc_updatecolors`: a player
+    /// slot and its new value.
+    UpdateName(u8, String),
+    UpdateFrags(u8, i32),
+    UpdateColors(u8, u8),
+    ClientData(ClientData),
+    /// `svc_stopsound`: entity × 8 + channel.
+    StopSound(u32),
+    /// `svc_particle`: origin, direction (1/16 units), count, colour.
+    Particle([f32; 3], [f32; 3], i32, i32),
+    /// `svc_damage`: armour and health taken, and from where.
+    Damage(i32, i32, [f32; 3]),
+    /// `svc_spawnstatic`, `svc_spawnstatic2`.
+    SpawnStatic(Baseline),
+    /// `svc_spawnbaseline`, `svc_spawnbaseline2`: entity and state.
+    SpawnBaseline(u32, Baseline),
+    /// `svc_setpause`.
+    SetPause(bool),
+    /// `svc_signonnum`: the next sign-on stage.
+    SignonNum(i32),
+    /// `svc_centerprint`.
+    CenterPrint(String),
+    /// `svc_spawnstaticsound`, `2`: origin, sound, volume, attenuation.
+    StaticSound([f32; 3], u32, i32, i32),
+    /// `svc_intermission`, `svc_finale` (with its text), `svc_cutscene`.
+    Intermission(u8, String),
+    /// `svc_cdtrack`: track and loop track.
+    CdTrack(i32, i32),
+    /// `svc_skybox`.
+    SkyBox(String),
+    /// `svc_precache`: a model (`false`) or sound (`true`) index and name.
+    Precache(bool, u32, String),
+    /// `svc_effect`, `svc_effect2`: origin, model, start frame, frame
+    /// count, frame rate.
+    Effect([f32; 3], u32, u32, i32, i32),
+    /// `svc_pointparticles`, `1`: effect, origin, velocity, count.
+    PointParticles(u32, [f32; 3], [f32; 3], i32),
+    /// `svc_trailparticles`: entity, effect, start, end.
+    TrailParticles(u32, u32, [f32; 3], [f32; 3]),
+    /// `svc_showlmp`: slot, picture, x, y; `svc_hidelmp`: slot.
+    ShowLmp(String, String, i32, i32),
+    HideLmp(String),
+    TempEntity(TempEntity),
+    /// `svc_killedmonster`, `svc_foundsecret`, `svc_sellscreen`.
+    Other(i32),
+}
+
+/// Why [`parse`] stopped before the end of a message.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Stop {
+    /// A message this port cannot read yet (or an unknown number, which
+    /// the engine takes as "Illegible server message").
+    Unported(i32),
+    /// A message ran past the end.
+    BadRead,
+}
+
+/// `CL_ParseServerMessage` for DarkPlaces protocols: the messages of one
+/// packet in order, and why it stopped early if it did. `protocol` is the
+/// one in use, `None` before `svc_serverinfo` (coordinates then read as
+/// DP7's). A `svc_serverinfo` changes it for the rest of the packet.
+pub fn parse(data: &[u8], mut protocol: Option<Protocol>) -> (Vec<Message>, Option<Stop>) {
+    let mut r = Reader::new(data);
+    let mut out = Vec::new();
+    while !r.done() {
+        let p = protocol.unwrap_or(Protocol::Dp7);
+        let cmd = r.byte();
+        // A set high bit is a NetQuake fast entity update, which DP7
+        // servers do not send.
+        if cmd & 128 != 0 {
+            return (out, Some(Stop::Unported(cmd)));
+        }
+        let m = match cmd {
+            svc::NOP => Message::Nop,
+            svc::TIME => Message::Time(r.float()),
+            svc::CLIENTDATA => Message::ClientData(client_data(&mut r, p)),
+            svc::VERSION => Message::Version(r.long()),
+            svc::DISCONNECT => Message::Disconnect,
+            svc::PRINT => Message::Print(r.string()),
+            svc::CENTERPRINT => Message::CenterPrint(r.string()),
+            svc::STUFFTEXT => Message::StuffText(r.string()),
+            svc::DAMAGE => {
+                let armor = r.byte();
+                let blood = r.byte();
+                Message::Damage(armor, blood, r.vector(p))
+            }
+            svc::SERVERINFO => match server_info(&mut r) {
+                Some(info) => {
+                    protocol = Some(info.protocol);
+                    Message::ServerInfo(info)
+                }
+                // "Server is unrecognized protocol number".
+                None => return (out, Some(Stop::BadRead)),
+            },
+            svc::SETANGLE => Message::SetAngle([r.angle(p), r.angle(p), r.angle(p)]),
+            svc::SETVIEW => Message::SetView(r.ushort()),
+            svc::LIGHTSTYLE => {
+                let i = r.byte();
+                Message::LightStyle(i as u8, r.string())
+            }
+            svc::SOUND => Message::Sound(sound(&mut r, p, false)),
+            svc::PRECACHE if p >= Protocol::Dp4 => {
+                let i = r.ushort();
+                let name = r.string();
+                if i < 32768 { Message::Precache(false, i, name) } else { Message::Precache(true, i - 32768, name) }
+            }
+            // `svc_sound2` up to DP3.
+            svc::PRECACHE => Message::Sound(sound(&mut r, p, true)),
+            svc::STOPSOUND => Message::StopSound(r.ushort()),
+            svc::UPDATENAME => {
+                let i = r.byte();
+                Message::UpdateName(i as u8, r.string())
+            }
+            svc::UPDATEFRAGS => {
+                let i = r.byte();
+                Message::UpdateFrags(i as u8, r.short())
+            }
+            svc::UPDATECOLORS => {
+                let i = r.byte();
+                Message::UpdateColors(i as u8, r.byte() as u8)
+            }
+            svc::PARTICLE => {
+                let origin = r.vector(p);
+                let dir = [r.char() as f32 / 16.0, r.char() as f32 / 16.0, r.char() as f32 / 16.0];
+                let count = r.byte();
+                // A count of 255 means 1024 (`CL_ParseParticleEffect`).
+                Message::Particle(origin, dir, if count == 255 { 1024 } else { count }, r.byte())
+            }
+            svc::EFFECT => {
+                let origin = r.vector(p);
+                Message::Effect(origin, r.byte() as u32, r.byte() as u32, r.byte(), r.byte())
+            }
+            svc::EFFECT2 => {
+                let origin = r.vector(p);
+                Message::Effect(origin, r.ushort(), r.ushort(), r.byte(), r.byte())
+            }
+            svc::SPAWNBASELINE | svc::SPAWNBASELINE2 => {
+                let entity = r.ushort();
+                Message::SpawnBaseline(entity, baseline(&mut r, p, cmd == svc::SPAWNBASELINE2))
+            }
+            svc::SPAWNSTATIC | svc::SPAWNSTATIC2 => Message::SpawnStatic(baseline(&mut r, p, cmd == svc::SPAWNSTATIC2)),
+            svc::SETPAUSE => Message::SetPause(r.byte() != 0),
+            svc::TEMP_ENTITY => match temp_entity(&mut r, p) {
+                Some(t) => Message::TempEntity(t),
+                None => return (out, Some(Stop::BadRead)),
+            },
+            svc::SIGNONNUM => Message::SignonNum(r.byte()),
+            svc::KILLEDMONSTER | svc::FOUNDSECRET | svc::SELLSCREEN => Message::Other(cmd),
+            svc::UPDATESTAT => {
+                let i = r.byte();
+                Message::Stat(i as u8, r.long())
+            }
+            svc::UPDATESTATUBYTE => {
+                let i = r.byte();
+                Message::Stat(i as u8, r.byte())
+            }
+            svc::SPAWNSTATICSOUND | svc::SPAWNSTATICSOUND2 => {
+                let origin = r.vector(p);
+                let sound = if cmd == svc::SPAWNSTATICSOUND2 { r.ushort() } else { r.byte() as u32 };
+                let volume = r.byte();
+                Message::StaticSound(origin, sound, volume, r.byte())
+            }
+            svc::CDTRACK => {
+                let track = r.byte();
+                Message::CdTrack(track, r.byte())
+            }
+            svc::INTERMISSION => Message::Intermission(1, String::new()),
+            svc::FINALE => Message::Intermission(2, r.string()),
+            svc::CUTSCENE => Message::Intermission(3, r.string()),
+            svc::SHOWLMP => {
+                let slot = r.string();
+                let picture = r.string();
+                // `SHOWLMP_decodeshow`: bytes for Quake-like servers,
+                // shorts otherwise.
+                let (x, y) = if p.quake_like() { (r.byte(), r.byte()) } else { (r.short(), r.short()) };
+                Message::ShowLmp(slot, picture, x, y)
+            }
+            svc::HIDELMP => Message::HideLmp(r.string()),
+            svc::SKYBOX => Message::SkyBox(r.string()),
+            svc::POINTPARTICLES => {
+                let effect = r.ushort();
+                let origin = r.vector(p);
+                let velocity = r.vector(p);
+                Message::PointParticles(effect, origin, velocity, r.ushort() as i32)
+            }
+            svc::POINTPARTICLES1 => {
+                let effect = r.ushort();
+                Message::PointParticles(effect, r.vector(p), [0.0; 3], 1)
+            }
+            svc::TRAILPARTICLES => {
+                let entity = r.ushort();
+                let effect = r.ushort();
+                let start = r.vector(p);
+                Message::TrailParticles(entity, effect, start, r.vector(p))
+            }
+            _ => return (out, Some(Stop::Unported(cmd))),
+        };
+        if r.bad {
+            return (out, Some(Stop::BadRead));
+        }
+        out.push(m);
+    }
+    (out, None)
+}
+
+/// `CL_ParseServerInfo` for protocols other than QuakeWorld; `None` for an
+/// unknown protocol.
+fn server_info(r: &mut Reader) -> Option<ServerInfo> {
+    let protocol = Protocol::from_number(r.long())?;
+    let max_clients = r.byte();
+    let game_type = r.byte();
+    let level_name = r.string();
+    let mut list = || {
+        let mut names = Vec::new();
+        loop {
+            let s = r.string();
+            if s.is_empty() || r.bad {
+                return names;
+            }
+            names.push(s);
+        }
+    };
+    let models = list();
+    let sounds = list();
+    Some(ServerInfo { protocol, max_clients, game_type, level_name, models, sounds })
+}
+
+/// `CL_ParseBaseline`.
+fn baseline(r: &mut Reader, p: Protocol, large: bool) -> Baseline {
+    let (model, frame) = if large { (r.ushort(), r.ushort()) } else { (r.byte() as u32, r.byte() as u32) };
+    let colormap = r.byte();
+    let skin = r.byte();
+    let mut b = Baseline { model, frame, colormap, skin, ..Default::default() };
+    for i in 0..3 {
+        b.origin[i] = r.coord(p);
+        b.angles[i] = r.angle(p);
+    }
+    b
+}
+
+/// `CL_ParseStartSoundPacket` for protocols other than QuakeWorld.
+fn sound(r: &mut Reader, p: Protocol, large_sound: bool) -> Sound {
+    const SND_VOLUME: i32 = 1;
+    const SND_ATTENUATION: i32 = 2;
+    const SND_LARGEENTITY: i32 = 8;
+    const SND_LARGESOUND: i32 = 16;
+    const SND_SPEEDUSHORT4000: i32 = 32;
+    let mask = r.byte();
+    let volume = if mask & SND_VOLUME != 0 { r.byte() } else { 255 };
+    let attenuation = if mask & SND_ATTENUATION != 0 { r.byte() as f32 / 64.0 } else { 1.0 };
+    let speed = if mask & SND_SPEEDUSHORT4000 != 0 { r.ushort() as f32 / 4000.0 } else { 1.0 };
+    let (entity, channel) = if mask & SND_LARGEENTITY != 0 {
+        let entity = r.ushort();
+        (entity, r.char())
+    } else {
+        // Entity × 8 + channel (0 to 7) in one short.
+        let both = r.ushort();
+        (both >> 3, (both & 7) as i32)
+    };
+    let sound = if large_sound || mask & SND_LARGESOUND != 0 { r.ushort() } else { r.byte() as u32 };
+    Sound { entity, channel, sound, volume, attenuation, speed, origin: r.vector(p) }
+}
+
+/// `CL_ParseClientdata` for DP6 and DP7 (the older protocols add the
+/// Quake stats, which no Rexuiz server sends).
+fn client_data(r: &mut Reader, p: Protocol) -> ClientData {
+    const SU_VIEWHEIGHT: u32 = 1 << 0;
+    const SU_IDEALPITCH: u32 = 1 << 1;
+    const SU_PUNCH1: u32 = 1 << 2;
+    const SU_VELOCITY1: u32 = 1 << 5;
+    const SU_ITEMS: u32 = 1 << 9;
+    const SU_ONGROUND: u32 = 1 << 10;
+    const SU_INWATER: u32 = 1 << 11;
+    const SU_EXTEND1: u32 = 1 << 15;
+    const SU_PUNCHVEC1: u32 = 1 << 16;
+    const SU_VIEWZOOM: u32 = 1 << 19;
+    const SU_EXTEND2: u32 = 1 << 23;
+    let mut bits = r.ushort();
+    if bits & SU_EXTEND1 != 0 {
+        bits |= (r.byte() as u32) << 16;
+    }
+    if bits & SU_EXTEND2 != 0 {
+        bits |= (r.byte() as u32) << 24;
+    }
+    let mut d = ClientData::default();
+    if bits & SU_VIEWHEIGHT != 0 {
+        d.view_height = Some(r.char());
+    }
+    if bits & SU_IDEALPITCH != 0 {
+        d.ideal_pitch = r.char();
+    }
+    for i in 0..3 {
+        if bits & (SU_PUNCH1 << i) != 0 {
+            d.punch_angle[i] = r.angle16();
+        }
+        if bits & (SU_PUNCHVEC1 << i) != 0 {
+            d.punch_vector[i] = r.float();
+        }
+        if bits & (SU_VELOCITY1 << i) != 0 {
+            d.velocity[i] = r.float();
+        }
+    }
+    if bits & SU_ITEMS != 0 || p <= Protocol::Dp5 {
+        d.items = Some(r.long());
+    }
+    d.on_ground = bits & SU_ONGROUND != 0;
+    d.in_water = bits & SU_INWATER != 0;
+    if bits & SU_VIEWZOOM != 0 {
+        d.view_zoom = Some(r.ushort());
+    }
+    d
+}
+
+/// C's `atoi`.
+fn atoi(s: &str) -> i32 {
+    let s = s.trim_start();
+    let (neg, digits) = match s.strip_prefix('-') {
+        Some(d) => (true, d),
+        None => (false, s.strip_prefix('+').unwrap_or(s)),
+    };
+    let n = digits.bytes().take_while(u8::is_ascii_digit).fold(0i64, |n, b| (n * 10 + (b - b'0') as i64).min(i32::MAX as i64));
+    (if neg { -n } else { n }) as i32
+}
+
+/// The player settings `CL_SendPlayerInfo` sends at sign-on stage 1, with
+/// the engine's defaults.
+#[derive(Debug, Clone)]
+pub struct PlayerInfo {
+    /// `_cl_name`, "player".
+    pub name: String,
+    /// `_cl_color`: shirt × 16 + pants, 0.
+    pub color: i32,
+    /// `_cl_rate` 40000 and `_cl_rate_burstsize` 1024, bytes.
+    pub rate: i32,
+    pub rate_burstsize: i32,
+    /// `_cl_playermodel`, `_cl_playerskin`: sent only when set.
+    pub model: String,
+    pub skin: String,
+}
+
+impl Default for PlayerInfo {
+    fn default() -> Self {
+        Self { name: "player".into(), color: 0, rate: 40000, rate_burstsize: 1024, model: String::new(), skin: String::new() }
+    }
+}
+
+/// Split console text into commands (`Cbuf_Execute`): a new line or a
+/// `;` outside quotes ends one; then each into words (`Cmd_TokenizeString`):
+/// spaces split them, quotes keep a word whole (without the quotes), and
+/// `//` starts a comment.
+pub fn commands(text: &str) -> Vec<Vec<String>> {
+    let mut out = Vec::new();
+    let mut words: Vec<String> = Vec::new();
+    let mut word: Option<String> = None;
+    let mut quoted = false;
+    let mut chars = text.chars().peekable();
+    let end_word = |word: &mut Option<String>, words: &mut Vec<String>| {
+        if let Some(w) = word.take() {
+            words.push(w);
+        }
+    };
+    while let Some(c) = chars.next() {
+        if quoted {
+            if c == '"' {
+                quoted = false;
+                end_word(&mut word, &mut words);
+            } else if c == '\n' {
+                quoted = false;
+                end_word(&mut word, &mut words);
+                out.push(std::mem::take(&mut words));
+            } else {
+                word.get_or_insert_with(String::new).push(c);
+            }
+            continue;
+        }
+        match c {
+            '"' => {
+                end_word(&mut word, &mut words);
+                quoted = true;
+                word = Some(String::new());
+            }
+            '\n' | '\r' | ';' => {
+                end_word(&mut word, &mut words);
+                out.push(std::mem::take(&mut words));
+            }
+            '/' if chars.peek() == Some(&'/') => {
+                // A comment runs to the end of the line.
+                while chars.peek().is_some_and(|c| *c != '\n') {
+                    chars.next();
+                }
+            }
+            c if c.is_whitespace() => end_word(&mut word, &mut words),
+            c => word.get_or_insert_with(String::new).push(c),
+        }
+    }
+    end_word(&mut word, &mut words);
+    out.push(words);
+    out.retain(|w| !w.is_empty());
+    out
+}
+
+/// `SIGNONS`: the stage of a client in the game.
+pub const SIGNONS: i32 = 4;
+
+/// The client's side of the game state it keeps for the sign-on.
+#[derive(Debug, Default)]
+pub struct Session {
+    pub player: PlayerInfo,
+    pub info: Option<ServerInfo>,
+    /// `cls.signon`: 0 to [`SIGNONS`].
+    pub signon: i32,
+    /// `cl.mtime[0]`: the last `svc_time`.
+    pub server_time: f32,
+    /// What to send reliably (`cls.netcon->message`), taken by the caller.
+    pub reliable: Writer,
+    /// Console text and commands from the server, in order.
+    pub console: Vec<String>,
+    /// The first unported message met, if any.
+    pub unported: Option<i32>,
+    /// The console variables the server may ask for or set, by name.
+    /// Seeded with the engine's values of those it reads; one not here
+    /// is answered as missing, as the engine does for an unknown cvar.
+    pub cvars: std::collections::HashMap<String, String>,
+    /// Commands from the server this port does not run, in order.
+    pub ignored: Vec<String>,
+}
+
+impl Session {
+    pub fn new(player: PlayerInfo) -> Self {
+        let mut cvars = std::collections::HashMap::new();
+        for (name, value) in [
+            ("_cl_name", player.name.clone()),
+            ("_cl_color", player.color.to_string()),
+            ("_cl_rate", player.rate.to_string()),
+            ("_cl_rate_burstsize", player.rate_burstsize.to_string()),
+            ("_cl_playermodel", player.model.clone()),
+            ("_cl_playerskin", player.skin.clone()),
+            ("cl_netfps", "72".to_string()),
+        ] {
+            cvars.insert(name.to_string(), value);
+        }
+        Self { player, cvars, ..Self::default() }
+    }
+
+    /// Run console text the server stuffed (`svc_stufftext`), as far as
+    /// the connection needs: `sendcvar` answers with `sentcvar NAME
+    /// "VALUE"` (or `sentcvar NAME` for a missing one, `Host_SendCvar_f`),
+    /// `set` and `seta` store a value, and `rate` stores `_cl_rate`, at
+    /// least `NET_MINRATE` 1000, and tells the server (`CL_SetInfo`).
+    /// Others are kept in [`Session::ignored`].
+    pub fn stuff(&mut self, text: &str) {
+        for words in commands(text) {
+            match words[0].as_str() {
+                "sendcvar" if words.len() == 2 => {
+                    let reply = match self.cvars.get(&words[1]) {
+                        Some(v) => format!("sentcvar {} \"{}\"", words[1], v),
+                        None => format!("sentcvar {}", words[1]),
+                    };
+                    self.command(&reply);
+                }
+                "set" | "seta" if words.len() >= 3 => {
+                    self.cvars.insert(words[1].clone(), words[2].clone());
+                }
+                "rate" if words.len() == 2 => {
+                    let rate = atoi(&words[1]).max(1000);
+                    self.cvars.insert("_cl_rate".into(), rate.to_string());
+                    self.command(&format!("rate \"{rate}\""));
+                }
+                _ => self.ignored.push(words.join(" ")),
+            }
+        }
+    }
+
+    /// The value of a cvar, if set.
+    pub fn cvar(&self, name: &str) -> Option<&str> {
+        self.cvars.get(name).map(String::as_str)
+    }
+
+    /// `Cmd_ForwardStringToServer`: a `clc_stringcmd`.
+    pub fn command(&mut self, text: &str) {
+        self.reliable.byte(clc::STRINGCMD);
+        self.reliable.string(text);
+    }
+
+    /// `CL_SignonReply` for a new `signon` stage. Stage 1 sends the player
+    /// settings, then `prespawn` (the engine first runs
+    /// `cl_begindownloads`, which fetches missing files and sends
+    /// `prespawn` when done; here the files are expected to be there).
+    fn signon_reply(&mut self) {
+        match self.signon {
+            1 => {
+                let p = self.player.clone();
+                self.command(&format!("name \"{}\"", p.name));
+                self.command(&format!("color {} {}", p.color >> 4, p.color & 15));
+                self.command(&format!("rate {}", p.rate));
+                self.command(&format!("rate_burstsize {}", p.rate_burstsize));
+                if !p.model.is_empty() {
+                    self.command(&format!("playermodel {}", p.model));
+                }
+                if !p.skin.is_empty() {
+                    self.command(&format!("playerskin {}", p.skin));
+                }
+                self.command("prespawn");
+            }
+            2 => self.command("spawn"),
+            3 => self.command("begin"),
+            _ => {}
+        }
+    }
+
+    /// Read one message from the server and act on what the sign-on
+    /// needs. Returns the decoded messages.
+    pub fn receive(&mut self, data: &[u8]) -> Vec<Message> {
+        let protocol = self.info.as_ref().map(|i| i.protocol);
+        let (messages, stop) = parse(data, protocol);
+        for m in &messages {
+            match m {
+                Message::ServerInfo(info) => {
+                    self.info = Some(info.clone());
+                    self.signon = 0;
+                }
+                Message::SignonNum(i) => {
+                    // "Received signon %i when at %i" is a host error in
+                    // the engine; here the stage is taken anyway, except
+                    // that 1 may repeat on a reconnect.
+                    self.signon = *i;
+                    self.signon_reply();
+                }
+                Message::Time(t) => self.server_time = *t,
+                Message::Print(s) => self.console.push(s.clone()),
+                Message::StuffText(s) => {
+                    self.console.push(s.clone());
+                    self.stuff(s);
+                }
+                _ => {}
+            }
+        }
+        if let Some(Stop::Unported(cmd)) = stop {
+            // The first entity frame is the last sign-on stage.
+            if cmd == svc::ENTITIES && self.signon == SIGNONS - 1 {
+                self.signon = SIGNONS;
+            }
+            self.unported.get_or_insert(cmd);
+        }
+        messages
+    }
+
+    /// `CL_SendMove` for DP7, with no input: one `clc_move` stamped with
+    /// the server time and the view angles, `sequence` 0 (not predicted).
+    /// The server needs these to keep the client and to carry its
+    /// replies.
+    pub fn idle_move(&self, angles: [f32; 3]) -> Vec<u8> {
+        let mut w = Writer::default();
+        w.byte(clc::MOVE);
+        w.long(0);
+        w.float(self.server_time);
+        for a in angles {
+            w.angle16(a);
+        }
+        for _ in 0..3 {
+            w.coord16(0.0);
+        }
+        w.long(0); // buttons
+        w.byte(0); // impulse
+        w.short(0); // cursor_screen
+        w.short(0);
+        for _ in 0..6 {
+            w.float(0.0); // cursor_start, cursor_impact
+        }
+        w.short(0); // cursor_entitynumber
+        w.0
+    }
+}
+
+/// What [`join`] saw.
+#[derive(Debug, Default)]
+pub struct Joined {
+    /// How the handshake ended.
+    pub handshake: Option<crate::netchan::Handshake>,
+    /// The session at the end: server info, sign-on stage, console text.
+    pub session: Session,
+    /// How many messages came, and the numbers of the unported ones met.
+    pub messages: usize,
+    pub unported: Vec<i32>,
+}
+
+/// Join `server` over UDP for `seconds`: the handshake, then the
+/// sign-on, sending an input packet with no input `cl_netfps` (72) times
+/// a second as `CL_SendMove` does. Stops early on a refusal, a failed
+/// handshake or `svc_disconnect`.
+pub fn join(server: std::net::SocketAddr, player: PlayerInfo, seconds: f64) -> std::io::Result<Joined> {
+    use crate::netchan::{Channel, Connect, Handshake, NET_HEADERSIZE, NET_MAXMESSAGE};
+    use std::net::UdpSocket;
+    use std::time::{Duration, Instant};
+    const NET_FPS: f64 = 72.0;
+    let socket = UdpSocket::bind(if server.is_ipv6() { "[::]:0" } else { "0.0.0.0:0" })?;
+    socket.set_nonblocking(true)?;
+    let start = Instant::now();
+    let mut connect = Connect::new("");
+    let mut channel: Option<Channel> = None;
+    let mut out = Joined { session: Session::new(player), ..Joined::default() };
+    let mut buffer = vec![0u8; NET_HEADERSIZE + NET_MAXMESSAGE];
+    let mut last_packet = 0.0;
+    loop {
+        let now = start.elapsed().as_secs_f64();
+        if now >= seconds {
+            return Ok(out);
+        }
+        loop {
+            let n = match socket.recv_from(&mut buffer) {
+                Ok((n, from)) if from == server => n,
+                Ok(_) => continue,
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
+                Err(e) if e.kind() == std::io::ErrorKind::ConnectionRefused => continue,
+                Err(e) => return Err(e),
+            };
+            let packet = &buffer[..n];
+            if packet.starts_with(&crate::serverlist::CONNECTIONLESS) {
+                match connect.receive(packet) {
+                    Some(Handshake::Send(p)) => {
+                        socket.send_to(&p, server)?;
+                    }
+                    Some(Handshake::Accepted) => {
+                        channel = Some(Channel::new(now));
+                        out.handshake = Some(Handshake::Accepted);
+                    }
+                    Some(h) => {
+                        out.handshake = Some(h);
+                        return Ok(out);
+                    }
+                    None => {}
+                }
+            } else if let Some(c) = &mut channel {
+                let r = c.receive(now, packet);
+                for p in r.send {
+                    socket.send_to(&p, server)?;
+                }
+                if let Some(message) = r.message {
+                    out.messages += 1;
+                    let decoded = out.session.receive(&message);
+                    let (_, stop) = parse(&message, out.session.info.as_ref().map(|i| i.protocol));
+                    if std::env::var_os("REXUIZ_NET_DEBUG").is_some() {
+                        let head: Vec<String> = message.iter().take(12).map(|b| format!("{b:02x}")).collect();
+                        eprintln!("{:6} bytes, signon {}, stop {:?}: {}", message.len(), out.session.signon, stop, head.join(" "));
+                    }
+                    // A bad read counts as -1.
+                    let stopped = match stop {
+                        Some(Stop::Unported(cmd)) => Some(cmd),
+                        Some(Stop::BadRead) => Some(-1),
+                        None => None,
+                    };
+                    if let Some(cmd) = stopped
+                        && !out.unported.contains(&cmd)
+                    {
+                        out.unported.push(cmd);
+                    }
+                    if decoded.contains(&Message::Disconnect) {
+                        return Ok(out);
+                    }
+                }
+            }
+        }
+        match &mut channel {
+            None => match connect.frame(now) {
+                Some(Handshake::Send(p)) => {
+                    socket.send_to(&p, server)?;
+                }
+                Some(h) => {
+                    out.handshake = Some(h);
+                    return Ok(out);
+                }
+                None => {}
+            },
+            // `CL_SendMove`: at most `cl_netfps` packets a second, the
+            // reliable commands riding along.
+            Some(c) if now >= last_packet + 1.0 / NET_FPS => {
+                last_packet = (now * NET_FPS).floor() / NET_FPS;
+                c.reliable.append(&mut out.session.reliable.0);
+                let unreliable = out.session.idle_move([0.0; 3]);
+                for p in c.send(now, &unreliable, false).unwrap_or_default() {
+                    socket.send_to(&p, server)?;
+                }
+            }
+            Some(_) => {}
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stuffed_text_splits_into_commands_and_words() {
+        assert_eq!(
+            commands("sendcvar a\nset b \"x y\"; seta c 1 // note\ndisconnect;reconnect"),
+            [vec!["sendcvar", "a"], vec!["set", "b", "x y"], vec!["seta", "c", "1"], vec!["disconnect"], vec!["reconnect"]]
+        );
+        // A quote keeps a ; inside.
+        assert_eq!(commands("echo \"a;b\""), [vec!["echo", "a;b"]]);
+    }
+
+    #[test]
+    fn the_server_s_cvar_requests_get_answers() {
+        let mut s = Session::new(PlayerInfo::default());
+        s.stuff("sendcvar cl_netfps\nsendcvar _cl_id\n");
+        s.stuff("seta _cl_id 2612141200001A2B\nsendcvar _cl_id\nrate 500\ncurl --clear_autodownload\n");
+        let mut r = Reader::new(&s.reliable.0);
+        let mut sent = Vec::new();
+        while !r.done() {
+            assert_eq!(r.byte(), clc::STRINGCMD);
+            sent.push(r.string());
+        }
+        assert_eq!(sent, ["sentcvar cl_netfps \"72\"", "sentcvar _cl_id", "sentcvar _cl_id \"2612141200001A2B\"", "rate \"1000\""]);
+        assert_eq!(s.cvar("_cl_rate"), Some("1000"));
+        assert_eq!(s.ignored, ["curl --clear_autodownload"]);
+    }
+
+    #[test]
+    fn temp_entities_read_by_type() {
+        let mut w = Writer::default();
+        // TE_EXPLOSION at (1, 2, 3), then a TE_BEAM from entity 4.
+        w.byte(svc::TEMP_ENTITY);
+        w.byte(3);
+        for c in [1.0, 2.0, 3.0] {
+            w.float(c);
+        }
+        w.byte(svc::TEMP_ENTITY);
+        w.byte(13);
+        w.short(4);
+        for c in [0.0, 0.0, 0.0, 8.0, 0.0, 0.0] {
+            w.float(c);
+        }
+        w.byte(svc::TEMP_ENTITY);
+        w.byte(51);
+        for c in [0.0, 0.0, 0.0] {
+            w.float(c);
+        }
+        w.0.extend_from_slice(&[0xff, 2, 3, 40]);
+        let (m, stop) = parse(&w.0, Some(Protocol::Dp7));
+        assert_eq!(stop, None);
+        assert_eq!(m[0], Message::TempEntity(TempEntity { kind: 3, vectors: vec![[1.0, 2.0, 3.0]], ..Default::default() }));
+        let Message::TempEntity(beam) = &m[1] else { panic!() };
+        assert_eq!((beam.entity, beam.vectors.len()), (Some(4), 2));
+        let Message::TempEntity(spark) = &m[2] else { panic!() };
+        assert_eq!(spark.numbers, [-1.0, 2.0, 3.0, 40.0]);
+        // An unknown type stops the parse.
+        assert_eq!(parse(&[svc::TEMP_ENTITY as u8, 99], Some(Protocol::Dp7)).1, Some(Stop::BadRead));
+    }
+
+    #[test]
+    fn reads_past_the_end_give_minus_one_and_mark_the_read_bad() {
+        let mut r = Reader::new(&[0x34, 0x12, 0xff]);
+        assert_eq!(r.short(), 0x1234);
+        assert_eq!(r.char(), -1);
+        assert!(!r.bad);
+        assert_eq!(r.byte(), -1);
+        assert!(r.bad);
+        let mut r = Reader::new(b"abc");
+        assert_eq!(r.string(), "abc");
+        let mut r = Reader::new(&[0x00, 0x40]);
+        assert!((r.angle16() - 90.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn angles_and_moves_are_written_as_the_engine_does() {
+        let mut w = Writer::default();
+        w.angle16(90.0);
+        w.angle16(-90.0);
+        w.coord16(-1.5);
+        assert_eq!(w.0, [0x00, 0x40, 0x00, 0xc0, 0xfe, 0xff]);
+        // A DP7 move is 1 + 4 + 4 + 6 + 6 + 4 + 1 + 4 + 24 + 2 bytes.
+        assert_eq!(Session::default().idle_move([0.0; 3]).len(), 56);
+    }
+
+    fn server_info_message() -> Vec<u8> {
+        let mut w = Writer::default();
+        w.byte(svc::PRINT);
+        w.string("hello\n");
+        w.byte(svc::SERVERINFO);
+        w.long(3504);
+        w.byte(16);
+        w.byte(1);
+        w.string("Aggressor");
+        for m in ["maps/aggressor.bsp", "*1", ""] {
+            w.string(m);
+        }
+        for s in ["weapons/rocket_fire.wav", ""] {
+            w.string(s);
+        }
+        w.byte(svc::SIGNONNUM);
+        w.byte(1);
+        w.0
+    }
+
+    #[test]
+    fn server_info_and_the_sign_on_stages_get_their_replies() {
+        let mut s = Session::new(PlayerInfo::default());
+        let messages = s.receive(&server_info_message());
+        assert_eq!(messages.len(), 3);
+        let info = s.info.clone().unwrap();
+        assert_eq!((info.protocol, info.max_clients, info.level_name.as_str()), (Protocol::Dp7, 16, "Aggressor"));
+        assert_eq!(info.models, ["maps/aggressor.bsp", "*1"]);
+        assert_eq!(info.sounds, ["weapons/rocket_fire.wav"]);
+        assert_eq!(s.signon, 1);
+        // The player settings, then `prespawn`.
+        let mut r = Reader::new(&s.reliable.0);
+        let mut commands = Vec::new();
+        while !r.done() {
+            assert_eq!(r.byte(), clc::STRINGCMD);
+            commands.push(r.string());
+        }
+        assert_eq!(commands, ["name \"player\"", "color 0 0", "rate 40000", "rate_burstsize 1024", "prespawn"]);
+        s.reliable.0.clear();
+        s.receive(&[svc::SIGNONNUM as u8, 2]);
+        s.receive(&[svc::SIGNONNUM as u8, 3]);
+        assert_eq!(s.reliable.0, b"\x04spawn\0\x04begin\0");
+        // The first entity frame ends the sign-on.
+        s.receive(&[svc::TIME as u8, 0, 0, 0x80, 0x3f, svc::ENTITIES as u8, 1, 2, 3]);
+        assert_eq!((s.signon, s.server_time, s.unported), (SIGNONS, 1.0, Some(svc::ENTITIES)));
+    }
+
+    #[test]
+    fn sounds_baselines_and_client_data_read_their_fields() {
+        let mut w = Writer::default();
+        // A sound on entity 5, channel 3, sound 7, volume 128.
+        w.byte(svc::SOUND);
+        w.byte(1);
+        w.byte(128);
+        w.short(5 * 8 + 3);
+        w.byte(7);
+        for c in [1.0, 2.0, 3.0] {
+            w.float(c);
+        }
+        // A large baseline for entity 9.
+        w.byte(svc::SPAWNBASELINE2);
+        w.short(9);
+        w.short(300);
+        w.short(2);
+        w.byte(0);
+        w.byte(1);
+        for i in 0..3 {
+            w.float(i as f32 * 10.0);
+            w.angle16(45.0);
+        }
+        // Client data: on the ground, view height 35, velocity x 100.
+        w.byte(svc::CLIENTDATA);
+        w.short(1 | 1 << 5 | 1 << 10);
+        w.byte(35);
+        w.float(100.0);
+        let (m, stop) = parse(&w.0, Some(Protocol::Dp7));
+        assert_eq!(stop, None);
+        let Message::Sound(snd) = &m[0] else { panic!() };
+        assert_eq!((snd.entity, snd.channel, snd.sound, snd.volume, snd.attenuation, snd.origin), (5, 3, 7, 128, 1.0, [1.0, 2.0, 3.0]));
+        let Message::SpawnBaseline(9, b) = &m[1] else { panic!() };
+        assert_eq!((b.model, b.frame, b.skin, b.origin), (300, 2, 1, [0.0, 10.0, 20.0]));
+        assert!((b.angles[1] - 45.0).abs() < 0.01);
+        let Message::ClientData(d) = &m[2] else { panic!() };
+        assert_eq!((d.view_height, d.velocity, d.on_ground, d.items), (Some(35), [100.0, 0.0, 0.0], true, None));
+        // Cut short: a bad read.
+        assert_eq!(parse(&w.0[..w.0.len() - 2], Some(Protocol::Dp7)).1, Some(Stop::BadRead));
+        // DP7 precache: models under 32768, sounds above.
+        let mut w = Writer::default();
+        w.byte(svc::PRECACHE);
+        w.short(32768 + 4);
+        w.string("misc/hit.wav");
+        assert_eq!(parse(&w.0, Some(Protocol::Dp7)).0, [Message::Precache(true, 4, "misc/hit.wav".into())]);
+    }
+}

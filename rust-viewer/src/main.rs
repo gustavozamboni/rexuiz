@@ -52,6 +52,7 @@ mod announcer;
 mod audio;
 mod audio_out;
 mod beams;
+mod client;
 mod fire;
 mod health;
 mod hud;
@@ -1904,12 +1905,23 @@ fn main() -> Result<()> {
             "--connect" => {
                 let a = args.next().context("--connect needs HOST:PORT")?;
                 let server = std::net::ToSocketAddrs::to_socket_addrs(&a)?.next().context("--connect: no address")?;
-                // Join and list what the server sends first.
-                let probe = netchan::probe(server, 5.0)?;
-                println!("handshake: {:?}", probe.handshake);
-                for m in &probe.messages {
-                    let head: Vec<String> = m.iter().take(24).map(|b| format!("{b:02x}")).collect();
-                    println!("{:6} bytes: {}", m.len(), head.join(" "));
+                // Join, go through the sign-on and report it.
+                let joined = client::join(server, client::PlayerInfo::default(), 8.0)?;
+                println!("handshake: {:?}", joined.handshake);
+                let s = &joined.session;
+                if let Some(info) = &s.info {
+                    println!("server: {:?} protocol, {} slots, \"{}\", map {}", info.protocol, info.max_clients, info.level_name, info.models.first().map_or("?", |m| m.as_str()));
+                    println!("{} models, {} sounds", info.models.len(), info.sounds.len());
+                }
+                println!("sign-on stage {} of {}, {} messages, server time {:.2}", s.signon, client::SIGNONS, joined.messages, s.server_time);
+                println!("not read yet: {:?}", joined.unported);
+                println!("cl_id from the server: {:?}", s.cvar("_cl_id"));
+                println!("commands not run: {}", s.ignored.len());
+                for text in s.console.iter().filter(|t| !t.starts_with("sendcvar") && !t.starts_with("curl")) {
+                    print!("> {text}");
+                    if !text.ends_with('\n') {
+                        println!();
+                    }
                 }
                 return Ok(());
             }

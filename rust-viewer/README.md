@@ -530,14 +530,26 @@ a second, at most 4 a frame, after a 0.25 s pause following each master
 reply, asks again after 4 s and gives up after 3 tries. The list stops
 after 8 s, or once no server is left to hear from. `--query` adds a
 server, as `net_slist_extra` does, and `--no-masters` skips the masters.
-`rexuiz-viewer --connect HOST:PORT` joins a server (`netchan.rs`):
+`rexuiz-viewer --connect HOST:PORT` joins a server for 8 s and reports how
+far it got. The handshake and channel are in `netchan.rs`:
 `getchallenge` once a second, at most 12 times, then `connect` with the
-challenge, then the message channel, which acknowledges each reliable
-fragment, puts the fragments back together and drops late unreliable
-messages. It listens for 5 s and prints the size and first bytes of each
-message the server sends. Encryption (`d0_blind_id`) and the old NetQuake
-connect request are not ported. Reading the messages, answering the
-sign-on and the menus come next.
+challenge; reliable fragments are acknowledged and put back together, and
+late unreliable messages dropped. `client.rs` reads the server's messages
+(`CL_ParseServerMessage` for DarkPlaces protocols: server info, sign-on
+stages, prints, console text, sounds, baselines, client data, the
+engine's temporary entities and more) and answers the sign-on stages:
+the player settings (name "player", colour 0, rate 40000) and `prespawn`,
+then `spawn`, then `begin`. It sends an empty input packet 72 times a
+second (`cl_netfps`), as `CL_SendMove` does. The server's console text
+runs as far as the connection needs: `sendcvar` gets its `sentcvar`
+answer (Rexuiz drops a client that does not send `_cl_id`), `set` and
+`seta` store a value, `rate` is stored and passed on; other commands are
+listed. Set `REXUIZ_NET_DEBUG` to print each message's size and where its
+reading stopped. Against a Rexuiz server the join reaches stage 2: the
+rest is held up by the temporary entities only Rexuiz's client QuakeC
+reads (types 100 to 134), which come next, then the entity frames.
+Encryption (`d0_blind_id`), downloads, the old NetQuake connect request
+and the QuakeWorld protocol are not ported.
 
 `cargo test -p rexuiz-viewer -- --ignored` (needs the game data installed)
 makes a player walk and jump from each spawn point of `accident`, tries
