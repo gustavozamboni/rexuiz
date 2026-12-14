@@ -387,8 +387,8 @@ impl Particles {
     /// The same with a count of `count` rather than 1 (`CL_ParticleTrail`'s
     /// `pcount`): `EF_FLAME` asks for the frame's duration each frame, so
     /// its `count` is per second.
-    pub fn effect_count(&mut self, name: &str, origin: Vec3, underwater: bool, count: f32) -> Spawned {
-        self.spawn_effect(name, origin, origin, Vec3::ZERO, underwater, false, count)
+    pub fn effect_count(&mut self, name: &str, origin: Vec3, velocity: Vec3, underwater: bool, count: f32) -> Spawned {
+        self.spawn_effect(name, origin, origin, velocity, underwater, false, count)
     }
 
     /// `trailparticles(entity, effect, from, to)`, for an entity moving at

@@ -67,7 +67,7 @@ use glam::{Mat4, Vec3};
 use std::collections::HashMap;
 
 use rexuiz_assets::bsp::CONTENTS_SOLID;
-use rexuiz_assets::collision::{CONTENTS_BODY, CONTENTS_LAVA, CONTENTS_LIQUID, CONTENTS_PLAYERCLIP, CONTENTS_SLIME, CONTENTS_WATER};
+use rexuiz_assets::collision::{CONTENTS_BODY, CONTENTS_LAVA, CONTENTS_LIQUID, CONTENTS_PLAYERCLIP, CONTENTS_SLIME, CONTENTS_WATER, SURF_NOIMPACT};
 use rexuiz_assets::colormap::{team_colormap, Colormap, DEFAULT_COLORMAP, TEAM_BLUE, TEAM_PINK, TEAM_RED, TEAM_YELLOW};
 use rexuiz_assets::{attach, load_animated_model, load_model, AnimatedModel, Map, ModelPart, ShaderLibrary, Vfs};
 use winit::application::ApplicationHandler;
@@ -335,6 +335,9 @@ struct App {
     beam_copies: Vec<(&'static str, beams::Blend, usize)>,
     /// Varies the rope's texture offset every frame (`random()`).
     beam_seed: u32,
+    /// The zapper's lightning on screen: from, to and its fading alpha
+    /// (`zapper_lightning_arc_draw`).
+    arcs: Vec<(Vec3, Vec3, f32)>,
     /// Scorch marks and the model copy that draws them.
     decals: Option<(decals::Decals, usize)>,
     /// Light flashes of explosions and impacts.
@@ -673,10 +676,40 @@ impl App {
             let rope = beams::Beam { from, to, thickness: 8.0, aspect: 0.25, shift, rgb: Vec3::ONE, alpha: 1.0 };
             out.push((HOOK_ROPE_TEXTURE, beams::Blend::Alpha, rope));
         }
+        // `zapper_draw`: 8 units wide in first person (12 otherwise), the
+        // texture moving along it at 5 repeats a second, blue-white without
+        // teams; in first person a stub from the eyes' plane to the barrel
+        // first.
+        if let Some(hit) = self.arsenal.zapper_end() {
+            let first_person = !self.third_person;
+            let tag = self.weapon_params.zapper_shot_tag;
+            let (start, end) = zapper_beam_ends(aim.eye, aim.forward, tag, hit, first_person);
+            let width = if first_person { 8.0 } else { 12.0 };
+            let mut shift = -self.started.elapsed().as_secs_f32() * 5.0;
+            let rgb = Vec3::new(0.5, 1.0, 5.0);
+            let stub = first_person.then(|| (start - aim.forward * tag.x, start));
+            for (from, to) in stub.into_iter().chain([(start, end)]) {
+                out.push((ZAPPER_TEXTURE, beams::Blend::Add, beams::Beam { from, to, thickness: width, aspect: 0.03, shift, rgb, alpha: 1.0 }));
+                shift += 0.03 * (from - to).length() / width;
+            }
+        }
+        // The lightning: 5 lines 25 units wide, narrowing as it fades.
+        for &(from, to, alpha) in &self.arcs {
+            for _ in 0..5 {
+                let shift = random(&mut self.beam_seed);
+                let line = beams::Beam { from, to, thickness: 25.0 * alpha, aspect: 0.02, shift, rgb: Vec3::ONE, alpha };
+                out.push((HOOK_ROPE_TEXTURE, beams::Blend::Add, line));
+            }
+        }
         out
     }
 
     fn update(&mut self, dt: f32) {
+        // `zapper_lightning_arc_draw`: alpha down by 3 a second.
+        self.arcs.retain_mut(|a| {
+            a.2 -= dt * 3.0;
+            a.2 >= 0.0
+        });
         // The standing players regenerate, die and come back.
         self.update_figures(dt);
         let k = &self.keys;
@@ -839,6 +872,9 @@ impl App {
                     crouch_key: k.down,
                 });
                 let liquid = |p: Vec3| collision.point_contents(p.into()) & CONTENTS_LIQUID != 0;
+                let sky = |s: Vec3, e: Vec3| {
+                    movers.trace_mask(collision, s, e, Vec3::ZERO, Vec3::ZERO, CONTENTS_SOLID).surface_flags & SURF_NOIMPACT != 0
+                };
                 self.arsenal.porto_flying = self.portals.flying();
                 let mut hits = self.arsenal.think(
                     step,
@@ -851,8 +887,20 @@ impl App {
                     &world,
                     &bodies,
                     &liquid,
+                    &sky,
                 );
                 hits.extend(telefrags);
+                // The zapper's lightning fades from the screen in 1/3 s.
+                self.arcs.extend(self.arsenal.take_lightning().into_iter().map(|(from, to)| (from, to, 1.0)));
+                // `zapper_draw`'s particles where the beam ends and leaves,
+                // a count per second.
+                if let (Some(hit), Some((particles, _))) = (self.arsenal.zapper_end(), &mut self.particles) {
+                    let (start, end) = zapper_beam_ends(player.eye(), self.camera.forward(), self.weapon_params.zapper_shot_tag, hit, !self.third_person);
+                    let v = (end - start).normalize_or_zero();
+                    let under = |p: Vec3| collision.point_contents(p.into()) & (CONTENTS_WATER | CONTENTS_SLIME) != 0;
+                    particles.effect_count("RM_ZAPPER_TEAM2", end - v, v, under(end - v), step * 300.0);
+                    particles.effect_count("RM_ZAPPER_MUZZLEFLASH_TEAM2", start, Vec3::ZERO, under(start), step * 300.0);
+                }
                 for shot in self.arsenal.take_porto_shots() {
                     self.portals.throw(shot.origin, shot.velocity, shot.out, &self.portal_params);
                 }
@@ -895,7 +943,7 @@ impl App {
                 // `EF_FLAME` on whoever burns: its count is per second.
                 if let Some((particles, _)) = &mut self.particles {
                     for at in burning_origins(player, dead, self.player_fire, &self.figures, &self.figure_fire) {
-                        particles.effect_count("EF_FLAME", at, underwater(at), step.min(0.1));
+                        particles.effect_count("EF_FLAME", at, Vec3::ZERO, underwater(at), step.min(0.1));
                     }
                 }
                 for impact in self.arsenal.take_impacts() {
@@ -928,7 +976,7 @@ impl App {
                     }
                     // `EF_STARDUST` of the way out, a count per second.
                     for portal in self.portals.portals().filter(|p| p.look == portals::Look::Out) {
-                        particles.effect_count("EF_STARDUST", portal.origin, underwater(portal.origin), step.min(0.1));
+                        particles.effect_count("EF_STARDUST", portal.origin, Vec3::ZERO, underwater(portal.origin), step.min(0.1));
                     }
                     // Bouncing particles stop at brushes and movers, not
                     // at players (`MOVE_NOMONSTERS`).
@@ -1793,6 +1841,7 @@ fn main() -> Result<()> {
         supershotgun_shot_tag: shot_tag(&vfs, "supershotgun"),
         chainsaw_shot_tag: shot_tag(&vfs, "chainsaw"),
         hook_shot_tag: shot_tag(&vfs, "hook"),
+        zapper_shot_tag: shot_tag(&vfs, "zapper"),
         porto_shot_tag: shot_tag(&vfs, "porto"),
         rifle_shot_tag: shot_tag(&vfs, "campingrifle"),
         ..weapons::Params::default()
@@ -1813,6 +1862,7 @@ fn main() -> Result<()> {
         particles,
         beam_copies,
         beam_seed: 0x2545_f491,
+        arcs: Vec::new(),
         decals,
         flashes: Vec::new(),
         benchmark: benchmark.then(|| Benchmark { frame: 0, round_start: Instant::now(), rounds_left: 3 }),
@@ -1924,7 +1974,10 @@ const PORTAL_MODEL: &str = "models/portal.md3";
 /// Copies of each portal skin: two portals and those fading out.
 const PORTAL_POOL: usize = 4;
 
-const BEAM_TEXTURES: [(&str, beams::Blend); 1] = [(HOOK_ROPE_TEXTURE, beams::Blend::Alpha)];
+const BEAM_TEXTURES: [(&str, beams::Blend); 3] =
+    [(HOOK_ROPE_TEXTURE, beams::Blend::Alpha), (HOOK_ROPE_TEXTURE, beams::Blend::Add), (ZAPPER_TEXTURE, beams::Blend::Add)];
+/// The zapper's beam, from the `rm_effects_v2` and `zapper_v2` DLCs.
+const ZAPPER_TEXTURE: &str = "particles/zapper";
 /// The rope of a player without a team (`hook_draw`).
 const HOOK_ROPE_TEXTURE: &str = "particles/hook_green";
 
@@ -2014,6 +2067,21 @@ fn place_shots(
             }
         }
     }
+}
+
+/// Where `zapper_draw` draws the beam: from the barrel, the shot tag's
+/// place before the eyes; in first person along the view for as long as
+/// the beam reaches `hit` (the client's `vlen(start - self.origin)`), in
+/// third person to `hit` itself. The game starts a third-person beam at
+/// the outside model's barrel, which the viewer approximates with the
+/// same point.
+fn zapper_beam_ends(eye: Vec3, forward: Vec3, tag: Vec3, hit: Vec3, first_person: bool) -> (Vec3, Vec3) {
+    let right = forward.cross(Vec3::Z).try_normalize().unwrap_or(Vec3::Y);
+    let up = right.cross(forward).normalize_or(Vec3::Z);
+    // The tag's Y points left.
+    let start = eye + forward * tag.x - right * tag.y + up * tag.z;
+    let end = if first_person { eye + forward * (start - hit).length() } else { hit };
+    (start, end)
 }
 
 /// The vertex colour of a shot: `colormod '2 1 1'` and `'1 1 2'` for the
@@ -2116,13 +2184,23 @@ mod tests {
             assert!(tag.x > 0.0, "{weapon}: {tag}");
         }
         // DLC weapons, whose files are in `rexdlc`.
-        for weapon in ["supershotgun", "chainsaw"] {
+        for weapon in ["supershotgun", "chainsaw", "zapper"] {
             let mut dlc = Vfs::new();
             for name in rexuiz_assets::items::weapon_dlcs(weapon) {
                 dlc.mount_game_dir(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../rexdlc").join(name)).unwrap();
             }
             let tag = shot_tag(&dlc, weapon);
             assert!(tag.x > 0.0, "{weapon}: {tag}");
+            if weapon == "zapper" {
+                // Its beam's texture, and the effects of `rm_effects_v2`'s
+                // `effectinfo.txt`, which replaces the game's.
+                assert!(rexuiz_assets::image::load(&dlc, ZAPPER_TEXTURE).is_some());
+                let text = String::from_utf8_lossy(&dlc.read(particles::EFFECT_INFO).unwrap()).into_owned();
+                let info = particles::EffectInfo::parse(&text);
+                for name in ["RM_ZAPPER_TEAM2", "RM_ZAPPER_MUZZLEFLASH_TEAM2", "RM_HG_PLASMA_SHARD_EXPLODE_TEAM2", "RM_LIGHTNING_TEAM2", "electro_muzzleflash"] {
+                    assert!(info.has(name), "{name}");
+                }
+            }
         }
         // The nails box, for the uzi: an MD3 named `.mdl`.
         let shaders = rexuiz_assets::ShaderLibrary::load(&vfs);

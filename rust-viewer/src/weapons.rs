@@ -327,6 +327,11 @@ pub struct Params {
     pub porto_shot_tag: Vec3,
     /// `g_balance_porto_primary_*`, for both balls.
     pub porto: Porto,
+    /// The `shot` tag of `models/weapons/h_zapper.dpm`, from the
+    /// `zapper_v2` DLC.
+    pub zapper_shot_tag: Vec3,
+    /// `g_balance_zapper_*`.
+    pub zapper: Zapper,
     /// The `shot` tag of `models/weapons/h_fireball.dpm`.
     pub fireball_shot_tag: Vec3,
     /// `g_balance_fireball_primary_*`: fire mines.
@@ -580,6 +585,30 @@ pub struct Porto {
     pub animtime: f32,
     /// Units per second.
     pub speed: f32,
+}
+
+/// The zapper (`weapon/zapper.qc`), with `g_balance_zapper_secondary_shield
+/// 0`, `_accumulate 0`, `_arc 0`, no heat and no damage falloff, the
+/// defaults.
+#[derive(Debug, Clone, Copy)]
+pub struct Zapper {
+    /// Cells, damage and force of each tick of the beam, `refire` seconds
+    /// apart, out to `range` units.
+    pub ammo: f32,
+    pub damage: f32,
+    pub force: f32,
+    pub range: f32,
+    pub refire: f32,
+    /// The secondary's lightning, which also sets the primary's animation
+    /// time (`weapon_thinkf` with `secondary_animtime`).
+    pub secondary_animtime: f32,
+    pub secondary_ammo: f32,
+    /// Wall bounces after the first segment.
+    pub bounces: u32,
+    pub secondary_damage: f32,
+    pub secondary_force: f32,
+    pub secondary_range: f32,
+    pub secondary_refire: f32,
 }
 
 /// A Port-O-Launch ball thrown, for [`crate::portals::Portals::throw`].
@@ -971,6 +1000,21 @@ impl Default for Params {
             porto_shot_tag: Vec3::ZERO,
             // `g_balance_porto_primary_animtime` is not set: 0.
             porto: Porto { refire: 1.5, animtime: 0.0, speed: 2000.0 },
+            zapper_shot_tag: Vec3::ZERO,
+            zapper: Zapper {
+                ammo: 1.0,
+                damage: 13.0,
+                force: 65.0,
+                range: 900.0,
+                refire: 0.0625,
+                secondary_animtime: 0.3,
+                secondary_ammo: 7.0,
+                bounces: 5,
+                secondary_damage: 80.0,
+                secondary_force: 200.0,
+                secondary_range: 2000.0,
+                secondary_refire: 1.0,
+            },
             fireball_shot_tag: Vec3::ZERO,
             fire_mines: FireMines {
                 speed: 1000.0,
@@ -1210,7 +1254,7 @@ pub struct Aim {
 
 /// Weapons this module can fire.
 fn fires(name: &str) -> bool {
-    matches!(name, "laser" | "shotgun" | "uzi" | "campingrifle" | "grenadelauncher" | "electro" | "crylink" | "hlac" | "nex" | "hagar" | "rocketlauncher" | "fireball" | "supershotgun" | "chainsaw" | "tuba" | "hook" | "porto")
+    matches!(name, "laser" | "shotgun" | "uzi" | "campingrifle" | "grenadelauncher" | "electro" | "crylink" | "hlac" | "nex" | "hagar" | "rocketlauncher" | "fireball" | "supershotgun" | "chainsaw" | "tuba" | "hook" | "porto" | "zapper")
 }
 
 /// Weapon slot keys (`i` in `WEAPON_REGISTER`): `1` laser, `2` shotgun,
@@ -1473,6 +1517,12 @@ pub struct Arsenal {
     pub porto_flying: (bool, bool),
     /// Balls thrown, not yet taken by [`Arsenal::take_porto_shots`].
     porto_shots: Vec<PortoShot>,
+    /// The zapper's beam (`zapper_beam`): when it last hurt
+    /// (`lastdamage`) and where it ends.
+    zapper_beam: Option<(f32, Vec3)>,
+    /// Zapper lightning segments not yet taken by
+    /// [`Arsenal::take_lightning`].
+    lightning: Vec<(Vec3, Vec3)>,
     /// `g_balance_weaponswitchdelay`.
     switch_delay: f32,
     time: f32,
@@ -1503,6 +1553,7 @@ fn ammo_per_shot(name: &str, p: &Params, secondary: bool) -> Option<(usize, f32)
         "supershotgun" => Some((Ammo::Shells as usize, if secondary { p.supershotgun_secondary.ammo } else { p.supershotgun_primary.ammo })),
         "uzi" => Some((Ammo::Nails as usize, p.uzi_first.ammo)),
         "hook" => Some((Ammo::Cells as usize, if secondary { p.hook.bomb_ammo } else { p.hook.fuel })),
+        "zapper" => Some((Ammo::Cells as usize, if secondary { p.zapper.secondary_ammo } else { p.zapper.ammo })),
         "campingrifle" => Some((Ammo::Nails as usize, if secondary { p.rifle_secondary.ammo } else { p.rifle_primary.ammo })),
         "rocketlauncher" => Some((Ammo::Rockets as usize, p.rocket.ammo)),
         "grenadelauncher" => Some((Ammo::Rockets as usize, p.grenade_primary.ammo)),
@@ -1535,6 +1586,8 @@ impl Arsenal {
             pulls: Vec::new(),
             porto_flying: (false, false),
             porto_shots: Vec::new(),
+            zapper_beam: None,
+            lightning: Vec::new(),
             hagar_burst: None,
             hlac_stream: None,
             // `weapon_clip_reset`: full at spawn.
@@ -1561,6 +1614,17 @@ impl Arsenal {
     /// call, for the impact effects.
     pub fn take_impacts(&mut self) -> Vec<Impact> {
         std::mem::take(&mut self.impacts)
+    }
+
+    /// Where the zapper's beam ends while it is on.
+    pub fn zapper_end(&self) -> Option<Vec3> {
+        self.zapper_beam.map(|(_, end)| end)
+    }
+
+    /// The zapper's lightning segments since the last call, from and to
+    /// (`NET_TE_CSQC_ZAPPERLIGHTNING`).
+    pub fn take_lightning(&mut self) -> Vec<(Vec3, Vec3)> {
+        std::mem::take(&mut self.lightning)
     }
 
     /// Port-O-Launch balls thrown since the last call.
@@ -1701,6 +1765,7 @@ impl Arsenal {
         world: &WorldTrace,
         bodies: &[Body],
         liquid: &dyn Fn(Vec3) -> bool,
+        sky: &dyn Fn(Vec3, Vec3) -> bool,
     ) -> Vec<Hit> {
         self.last_think = self.time;
         self.time += dt;
@@ -1739,8 +1804,12 @@ impl Arsenal {
         if self.current != "hook" || aim.is_none() {
             self.grapple = None;
         }
+        // `weapon_zapper_beam_expired`: another weapon, or dead.
+        if self.current != "zapper" || aim.is_none() {
+            self.zapper_beam = None;
+        }
         if let Some(aim) = aim {
-            self.fire(primary, secondary, aim, ammo, p, gravity, world, bodies, &mut hits);
+            self.fire(primary, secondary, aim, ammo, p, gravity, world, bodies, sky, &mut hits);
         } else {
             self.burst = None;
             self.uzi_stream = None;
@@ -1768,6 +1837,7 @@ impl Arsenal {
         gravity: f32,
         world: &WorldTrace,
         bodies: &[Body],
+        sky: &dyn Fn(Vec3, Vec3) -> bool,
         hits: &mut Vec<Hit>,
     ) {
         // Swings go on whatever the weapon does.
@@ -1941,11 +2011,13 @@ impl Arsenal {
         // weapon left, the laser.
         // The hook checks its primary's fuel only when it throws.
         let uses_ammo = (primary && self.current != "hook")
-            || (secondary && matches!(self.current.as_str(), "shotgun" | "uzi" | "grenadelauncher" | "electro" | "crylink" | "hagar" | "hlac" | "campingrifle" | "fireball" | "supershotgun" | "hook"));
+            || (secondary && matches!(self.current.as_str(), "shotgun" | "uzi" | "grenadelauncher" | "electro" | "crylink" | "hagar" | "hlac" | "campingrifle" | "fireball" | "supershotgun" | "hook" | "zapper"));
         if let Some((kind, needed)) = ammo_per_shot(&self.current, p, !primary)
             && uses_ammo
             && ammo[kind] < needed
         {
+            // `weapon_zapper_beam_expired`: no beam without cells.
+            self.zapper_beam = None;
             if self.prepare_check_only() {
                 self.switch_to("laser");
             }
@@ -2194,6 +2266,29 @@ impl Arsenal {
                     self.grapple = None;
                 }
             }
+            "zapper" => {
+                let z = &p.zapper;
+                if primary {
+                    // `weapon_prepareattack(0, beam ? -1 : 0)`: a beam on
+                    // only needs the weapon in hand.
+                    let ready = if self.zapper_beam.is_some() { self.switching.is_none() } else { self.prepare_attack(0.0) };
+                    if ready {
+                        if self.zapper_beam.is_none() {
+                            // `weapon_zapper_attack1`: the first tick at once.
+                            self.zapper_beam = Some((self.time - z.refire, Vec3::ZERO));
+                        }
+                        self.ready_at = self.time + z.secondary_animtime;
+                    }
+                } else if secondary && self.prepare_attack(z.secondary_refire) {
+                    self.zapper_lightning(aim, p, world, bodies, sky, hits);
+                    ammo[CELLS] -= z.secondary_ammo;
+                    self.ready_at = self.time + z.secondary_animtime;
+                }
+                if !primary {
+                    self.zapper_beam = None;
+                }
+                self.zapper_tick(aim, ammo, p, world, bodies, hits);
+            }
             "porto" => {
                 // The primary throws a red ball, the secondary a blue one
                 // (`g_balance_porto_old 0`), one of each at a time.
@@ -2376,6 +2471,76 @@ impl Arsenal {
                 self.swings[i] = s;
                 i += 1;
             }
+        }
+    }
+
+    /// `weapon_zapper_beam_think`: the beam hurts what it meets first,
+    /// once for each `refire` since it last did, each tick taking its
+    /// cells; the next shot is booked a tick after the last.
+    fn zapper_tick(&mut self, aim: Aim, ammo: &mut [f32], p: &Params, world: &WorldTrace, bodies: &[Body], hits: &mut Vec<Hit>) {
+        let z = &p.zapper;
+        let Some((mut last_damage, _)) = self.zapper_beam else { return };
+        if ammo[CELLS] < z.ammo {
+            self.zapper_beam = None;
+            return;
+        }
+        let (start, dir) = shot_setup(aim, p.zapper_shot_tag, p, world);
+        let (_, wall, _) = world(start, start + dir * z.range);
+        let others: Vec<Body> = bodies.iter().copied().filter(|b| b.target != Target::Player).collect();
+        let (end, target) = match first_body(start, wall, &others) {
+            Some((t, b)) => (start + (wall - start) * t, Some(b.target)),
+            None => (wall, None),
+        };
+        let mut dt = self.time - last_damage;
+        while dt >= z.refire {
+            if let Some(target) = target {
+                hits.push(Hit { target, damage: z.damage, force: dir * z.force });
+            }
+            ammo[CELLS] -= z.ammo;
+            last_damage += z.refire;
+            dt -= z.refire;
+        }
+        self.attack_finished = last_damage + z.refire;
+        self.zapper_beam = Some((last_damage, end));
+    }
+
+    /// `weapon_zapper_attack2_beam`: lightning that hurts the first body it
+    /// meets, or else bounces off the wall, up to `bounces` times, with
+    /// what is left of its range; not off the sky. Only its first segment
+    /// spares you.
+    #[allow(clippy::too_many_arguments)]
+    fn zapper_lightning(&mut self, aim: Aim, p: &Params, world: &WorldTrace, bodies: &[Body], sky: &dyn Fn(Vec3, Vec3) -> bool, hits: &mut Vec<Hit>) {
+        let z = &p.zapper;
+        let (mut from, dir) = shot_setup(aim, p.zapper_shot_tag, p, world);
+        let mut to = from + dir * z.secondary_range;
+        let others: Vec<Body> = bodies.iter().copied().filter(|b| b.target != Target::Player).collect();
+        let mut fraction = 0.0f32;
+        let mut bounces = z.bounces;
+        loop {
+            let dir = (to - from).normalize_or_zero();
+            let (wall_fraction, wall, normal) = world(from, to);
+            let targets = if fraction == 0.0 { &others[..] } else { bodies };
+            let (end, segment, target) = match first_body(from, wall, targets) {
+                Some((t, b)) => (from + (wall - from) * t, wall_fraction * t, Some(b.target)),
+                None => (wall, wall_fraction, None),
+            };
+            fraction += (1.0 - fraction) * segment;
+            if let Some(target) = target {
+                hits.push(Hit { target, damage: z.secondary_damage, force: dir * z.secondary_force });
+            }
+            // `zapper_lightning_read`.
+            self.lightning.push((from, end));
+            self.effects.push(PointEffect { name: "RM_HG_PLASMA_SHARD_EXPLODE_TEAM2", at: end, velocity: Vec3::ZERO });
+            self.effects.push(PointEffect { name: "electro_muzzleflash", at: from, velocity: (end - from).normalize_or_zero() * 1000.0 });
+            self.trails.push(TrailStep { effect: "RM_LIGHTNING_TEAM2", from, to: end, velocity: Vec3::ZERO });
+            let bounce = target.is_none() && normal != Vec3::ZERO && fraction < 1.0 && !sky(from, to);
+            if !bounce || bounces == 0 {
+                break;
+            }
+            bounces -= 1;
+            let reflected = dir - normal * (2.0 * dir.dot(normal));
+            from = end;
+            to = end + reflected * z.secondary_range * (1.0 - fraction);
         }
     }
 
@@ -3378,7 +3543,7 @@ mod tests {
         let mut hits = Vec::new();
         let dt = 1.0 / 125.0;
         for _ in 0..(seconds / dt).round() as usize {
-            hits.extend(a.think(dt, primary, secondary, Some(aim), ammo, &p, 800.0, world, bodies, &|_| false));
+            hits.extend(a.think(dt, primary, secondary, Some(aim), ammo, &p, 800.0, world, bodies, &|_| false, &|_, _| false));
         }
         hits
     }
@@ -3628,7 +3793,7 @@ mod tests {
                     let mut hits = Vec::new();
                     for i in 0..400 {
                         // One click, then 3.2 s.
-                        hits.extend(a.think(0.008, primary && i == 0, !primary && i == 0, Some(aim), &mut ammo, &params, 800.0, &world, &[], &|_| false));
+                        hits.extend(a.think(0.008, primary && i == 0, !primary && i == 0, Some(aim), &mut ammo, &params, 800.0, &world, &[], &|_| false, &|_, _| false));
                     }
                     // Within 3.2 s, the left click explodes on the first
                     // wall or floor and the right click after 2.5 s.
@@ -4319,9 +4484,9 @@ mod tests {
         // And at once in a liquid.
         let mut a = Arsenal::new("fireball", &p);
         let mut ammo = rockets(8.0);
-        a.think(0.008, true, false, Some(aim_x()), &mut ammo, &p, 800.0, &floor, &[], &|_| false);
+        a.think(0.008, true, false, Some(aim_x()), &mut ammo, &p, 800.0, &floor, &[], &|_| false, &|_, _| false);
         assert_eq!(a.projectiles().count(), 1);
-        a.think(0.1, false, false, Some(aim_x()), &mut ammo, &p, 800.0, &floor, &[], &|at: Vec3| at.z < 100.0);
+        a.think(0.1, false, false, Some(aim_x()), &mut ammo, &p, 800.0, &floor, &[], &|at: Vec3| at.z < 100.0, &|_, _| false);
         assert_eq!(a.projectiles().count(), 0);
     }
 
@@ -4573,6 +4738,82 @@ mod tests {
     }
 
     #[test]
+    fn the_zappers_beam_hurts_sixteen_times_a_second_while_held() {
+        let p = Params::default();
+        let target = body(Target::Figure(0), Vec3::new(300.0, 0.0, 24.0));
+        // Beyond its 900 units.
+        let far = body(Target::Figure(1), Vec3::new(1000.0, 0.0, 24.0));
+        let mut a = Arsenal::new("zapper", &p);
+        let mut ammo = cells(100.0);
+        // The first tick at once, then every 1/16 s.
+        let hits = run_with(&mut a, 1.0, true, false, &mut ammo, aim_x(), &open, &[target, far]);
+        assert_eq!(hits.len(), 16, "{hits:?}");
+        assert!(hits.iter().all(|h| *h == Hit { target: Target::Figure(0), damage: 13.0, force: Vec3::new(65.0, 0.0, 0.0) }));
+        assert_eq!(ammo[CELLS], 84.0);
+        let end = a.zapper_end().unwrap();
+        assert!((end.x - 284.0).abs() < 1e-3, "{end}");
+        // Released: off; pressed again, back on 0.3 s after it was last held.
+        run_with(&mut a, 0.1, false, false, &mut ammo, aim_x(), &open, &[target]);
+        assert!(a.zapper_end().is_none());
+        assert!(run_with(&mut a, 0.15, true, false, &mut ammo, aim_x(), &open, &[target]).is_empty());
+        assert!(!run_with(&mut a, 0.2, true, false, &mut ammo, aim_x(), &open, &[target]).is_empty());
+        // Out of cells: off, and the laser comes out.
+        let mut ammo = cells(1.0);
+        let mut a = Arsenal::new("zapper", &p);
+        assert_eq!(run_with(&mut a, 0.5, true, false, &mut ammo, aim_x(), &open, &[target]).len(), 1);
+        assert!(a.zapper_end().is_none());
+        assert_eq!(a.wanted(), "laser");
+    }
+
+    #[test]
+    fn the_zappers_lightning_bounces_off_walls_and_can_come_back_at_you() {
+        let p = Params::default();
+        let me = body(Target::Player, Vec3::new(0.0, 0.0, 24.0));
+        let mut a = Arsenal::new("zapper", &p);
+        let mut ammo = cells(100.0);
+        // Off the wall 100 units ahead and back into you: only its first
+        // segment spares you.
+        let hits = run_with(&mut a, 0.5, false, true, &mut ammo, aim_x(), &wall_at(100.0), &[me]);
+        assert_eq!(hits, [Hit { target: Target::Player, damage: 80.0, force: Vec3::new(-200.0, 0.0, 0.0) }]);
+        assert_eq!(ammo[CELLS], 93.0);
+        let segments = a.take_lightning();
+        assert_eq!(segments.len(), 2, "{segments:?}");
+        assert!((segments[0].1.x - 100.0).abs() < 1e-3 && (segments[1].1.x - 16.0).abs() < 1e-3, "{segments:?}");
+        let effects = a.take_effects();
+        assert_eq!(effects.iter().filter(|e| e.name == "RM_HG_PLASMA_SHARD_EXPLODE_TEAM2").count(), 2);
+        // Once a second.
+        assert!(run_with(&mut a, 0.4, false, true, &mut ammo, aim_x(), &wall_at(100.0), &[me]).is_empty());
+        assert_eq!(run_with(&mut a, 0.2, false, true, &mut ammo, aim_x(), &wall_at(100.0), &[me]).len(), 1);
+        // Someone before the wall takes it all: no bounce.
+        let front = body(Target::Figure(0), Vec3::new(60.0, 0.0, 24.0));
+        let mut a = Arsenal::new("zapper", &p);
+        let hits = run_with(&mut a, 0.1, false, true, &mut ammo, aim_x(), &wall_at(100.0), &[me, front]);
+        assert_eq!(hits, [Hit { target: Target::Figure(0), damage: 80.0, force: Vec3::new(200.0, 0.0, 0.0) }]);
+        assert_eq!(a.take_lightning().len(), 1);
+    }
+
+    #[test]
+    fn the_zappers_lightning_bounces_five_times_but_not_off_the_sky() {
+        let p = Params::default();
+        // Walls at x = 100 and x = -100.
+        let corridor = |s: Vec3, e: Vec3| {
+            for (x, n) in [(100.0, Vec3::NEG_X), (-100.0, Vec3::X)] {
+                let f = (x - s.x) / (e.x - s.x);
+                if e.x != s.x && f > 1e-4 && f <= 1.0 {
+                    return (f, s + (e - s) * f, n);
+                }
+            }
+            (1.0, e, Vec3::ZERO)
+        };
+        for (sky, segments) in [(false, 6), (true, 1)] {
+            let mut a = Arsenal::new("zapper", &p);
+            let mut ammo = cells(100.0);
+            a.think(0.008, false, true, Some(aim_x()), &mut ammo, &p, 800.0, &corridor, &[], &|_| false, &|_, _| sky);
+            assert_eq!(a.take_lightning().len(), segments, "sky {sky}");
+        }
+    }
+
+    #[test]
     fn the_porto_throws_one_ball_of_each_colour_at_a_time() {
         let p = Params::default();
         let mut a = Arsenal::new("porto", &p);
@@ -4758,7 +4999,7 @@ mod tests {
         let mut a = Arsenal::new("laser", &p);
         let shells = 0.0;
         let mut ammo = [shells; 5];
-        a.think(0.008, true, false, Some(aim_x()), &mut ammo, &p, 800.0, &wall, &[], &|_| false);
+        a.think(0.008, true, false, Some(aim_x()), &mut ammo, &p, 800.0, &wall, &[], &|_| false, &|_, _| false);
         let Flying { origin, velocity, start, .. } = a.projectiles().next().unwrap();
         // Fired 14 forward, 8.3 right (-Y looking along +X) and 12.7 down.
         assert!((start - Vec3::new(14.0, -8.3, 35.0 - 12.7)).length() < 1e-3, "{start:?}");

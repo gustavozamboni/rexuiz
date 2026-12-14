@@ -112,7 +112,7 @@ and the mouse wheel to switch weapons. A key cycles through the weapons of
 its slot that have ammunition, in the default `cl_weaponpriority` order. Only the laser, the shotgun, the
 uzi, the rifle, the grenade launcher, the electro, the crylink, the HLAC,
 the nex, the hagar, the super shotgun, the rocket launcher, the fireball,
-the chainsaw, the tuba, the hook and the Port-O-Launch fire. As in `weapon_setup_shotdir`, the shot leaves 14
+the chainsaw, the tuba, the hook, the Port-O-Launch and the zapper fire. As in `weapon_setup_shotdir`, the shot leaves 14
 units in front of the eyes, shifted right and down by the `shot` tag of
 `models/weapons/h_<weapon>.dpm`, and aims at the point under the crosshair.
 Laser projectiles are drawn with `models/laser.mdl` (an MD3 despite its
@@ -244,6 +244,26 @@ portal instead. Not ported: damaging portals (200 health), projectiles and
 the standing players going through, `g_portal_bidirectional`, the
 additive look of a waiting portal, the fade of a closing one (it shows for
 0.5 s, then goes), the balls' half transparency, and the sounds.
+The zapper (to pick up on the map with `--dlc rexdlc`: it needs the
+`rm_effects_v2`, `pryaxe_balls`, `rm_arc` and `zapper_v2` DLCs;
+`weapon/zapper.qc`) uses cells. Held, the left click keeps a beam on, out
+to 900 units: every 1/16 s it hurts the first player or corpse it meets for
+13 damage, pushing 65, and takes a cell (`weapon_zapper_beam_think`); the
+first tick comes at once. Released, it is ready again 0.3 s later. The beam
+is drawn with `particles/zapper`, blue-white and additive, 8 units wide in
+first person along the view, with the `RM_ZAPPER_TEAM2` and
+`RM_ZAPPER_MUZZLEFLASH_TEAM2` particles at its ends. Right click (every
+1 s, 7 cells) casts lightning out to 2000 units: 80 damage and a push of
+200 to the first body it meets, or else it bounces off the wall with what
+is left of its range, up to 5 times, but not off the sky; after the first
+bounce it can hit you. Each segment flashes 5 additive `hook_green` lines
+fading in 1/3 s, with `RM_LIGHTNING_TEAM2`, `electro_muzzleflash` and
+`RM_HG_PLASMA_SHARD_EXPLODE_TEAM2`. Settings left at their defaults and not
+ported: the shield, charging, arcs, heat and damage falloff
+(`g_balance_zapper_secondary_shield`, `_accumulate`, `_arc`, `_heatup`,
+`_damagefalloff_*`), the spinning barrel, the recoil and the sounds. A
+third-person beam starts where a first-person one does, not at the
+outside model's barrel.
 The electro (key 5, to pick up on the map; `weapon/electro.qc`) uses cells.
 Left click (refire 0.6 s, 3 cells): a beam at 2000 units/s, drawn with
 `models/elaser.mdl` (a Quake 1 model), that explodes on any contact: 65

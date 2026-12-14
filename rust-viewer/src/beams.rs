@@ -45,7 +45,6 @@ pub enum Blend {
     /// `VM_DRAWFLAG_NORMAL`: source alpha over what is behind.
     Alpha,
     /// `VM_DRAWFLAG_ADDITIVE`: source alpha times the colour added.
-    #[allow(dead_code, reason = "for the zapper's beams")]
     Add,
 }
 
