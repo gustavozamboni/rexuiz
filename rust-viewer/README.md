@@ -46,9 +46,10 @@ rifle and the flak, the current ammunition above the magazine; the weapon
 bar on the right for 2 s after a switch or a weapon pickup; the
 powerups' icons and seconds, blinking over the last 5; the elapsed time
 at the top right; and the red crosshair in the middle (the engine's own
-`gfx/crosshair1`, which Rexuiz's data does not have). Not drawn yet: the
-weapon numbers under the bar (they need the font), the scores and the
-scoreboard, and the RM mode's HUD.
+`gfx/crosshair1`, which Rexuiz's data does not have). Each slot's key shows on its
+first weapon in the bar, in the engine's default font (`gfx/conchars`, a
+16 by 16 character sheet). Not drawn yet: the scores and the scoreboard,
+and the RM mode's HUD.
 
 In first person you hold the weapon in hand: its `h_<name>.dpm` plays the
 fire, idle and reload scenes of its framegroups, with the `v_<name>.md3`

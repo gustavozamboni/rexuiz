@@ -13,8 +13,8 @@
 //! (`sbar_showcurrentammo 0`) or the current one with its magazine, the
 //! weapon bar for 2 s after a switch or a weapon pickup, the powerups'
 //! timers, the elapsed time (no `timelimit`), and the red crosshair 1.
-//! Not drawn: the weapon numbers under the weapon bar (they need a font),
-//! the scores, the scoreboard, team colours and backgrounds (only drawn
+//! Each slot's key is written on its first weapon in the default font.
+//! Not drawn: the scores, the scoreboard, team colours and backgrounds (only drawn
 //! in team games), nadgets, runes and keys.
 
 use glam::{Vec2, Vec3};
@@ -33,6 +33,9 @@ pub struct Pic {
     pub color: Vec3,
     pub alpha: f32,
     pub additive: bool,
+    /// A character of the picture taken as a 16 by 16 font sheet, instead
+    /// of the whole picture.
+    pub glyph: Option<u8>,
 }
 
 /// What the HUD shows.
@@ -167,6 +170,7 @@ pub fn weapon_icons(name: &str) -> [String; 2] {
 /// icons come from [`weapon_icons`].
 pub fn pictures() -> Vec<String> {
     let mut names: Vec<String> = [
+        FONT,
         "gfx/hud/sb_armor",
         "gfx/hud/sb_health",
         "gfx/hud/sb_ammobg",
@@ -206,6 +210,11 @@ fn impulse(name: &str) -> u8 {
 /// Ammunition pictures, by `ammo` index.
 const AMMO_PICS: [&str; 4] = ["gfx/hud/sb_shells", "gfx/hud/sb_bullets", "gfx/hud/sb_rocket", "gfx/hud/sb_cells"];
 
+/// The default font (`drawfont` 0, DarkPlacesRM's `FONT_DEFAULT`): a 16
+/// by 16 character sheet. Without a `gfx/conchars.width` file every
+/// character is as wide as the font size.
+pub const FONT: &str = "gfx/conchars";
+
 struct Canvas {
     width: f32,
     pics: Vec<Pic>,
@@ -213,7 +222,16 @@ struct Canvas {
 
 impl Canvas {
     fn pic(&mut self, name: &str, pos: Vec2, size: Vec2, color: Vec3, alpha: f32) {
-        self.pics.push(Pic { name: name.to_string(), pos, size, color, alpha, additive: false });
+        self.pics.push(Pic { name: name.to_string(), pos, size, color, alpha, additive: false, glyph: None });
+    }
+
+    /// `drawstring` in the default font: characters `size` big, from
+    /// `pos` rightwards.
+    fn string(&mut self, pos: Vec2, text: &str, size: Vec2, color: Vec3, alpha: f32) {
+        for (i, ch) in text.bytes().enumerate() {
+            let at = pos + Vec2::new(size.x * i as f32, 0.0);
+            self.pics.push(Pic { name: FONT.into(), pos: at, size, color, alpha, additive: false, glyph: Some(ch) });
+        }
     }
 
     /// `sbar_position` without backgrounds: the top left corner of a box
@@ -334,7 +352,8 @@ fn weapons(c: &mut Canvas, s: &Status) {
         let idx = if imp == 0 { 9 } else { usize::from(imp) - 1 };
         let active = name == s.current;
         let value = if active { 2.0 } else { 0.75 };
-        let pos = origin + shift2 * idx as f32 + shift * space[idx] as f32;
+        let sp = space[idx];
+        let pos = origin + shift2 * idx as f32 + shift * sp as f32;
         space[idx] += 1;
         if active {
             c.pic("gfx/hud/sb_ammobg", pos, w_size, Vec3::ONE, fade * ALPHA_FG);
@@ -342,6 +361,11 @@ fn weapons(c: &mut Canvas, s: &Status) {
         // The renderer draws the first icon it has.
         let [named, numbered] = weapon_icons(name);
         c.pic(&format!("{named}|{numbered}"), pos, w_size, Vec3::splat(value), fade * ALPHA_FG);
+        // `sbar_weapons_show_ammo 0`: the slot's key on its first weapon,
+        // `w_space` (2) from the icon's left edge.
+        if sp == 0 {
+            c.string(pos + Vec2::new(2.0, 0.0), &imp.to_string(), Vec2::splat(12.0), Vec3::ONE, fade * ALPHA_FG);
+        }
     }
 }
 
@@ -413,9 +437,9 @@ fn powerups(c: &mut Canvas, s: &Status) {
             if dt < 5.0 {
                 let lerp = ((dt.ceil() - dt) / 0.5).clamp(0.0, 1.0);
                 expanding(c, pos, image, size, lerp);
-                c.pics.push(Pic { name: image.into(), pos, size, color: Vec3::ONE, alpha: ALPHA_FG * lerp, additive: true });
+                c.pics.push(Pic { name: image.into(), pos, size, color: Vec3::ONE, alpha: ALPHA_FG * lerp, additive: true, glyph: None });
             } else {
-                c.pics.push(Pic { name: image.into(), pos, size, color: Vec3::ONE, alpha: ALPHA_FG, additive: true });
+                c.pics.push(Pic { name: image.into(), pos, size, color: Vec3::ONE, alpha: ALPHA_FG, additive: true, glyph: None });
             }
             c.num(pos - Vec2::new(40.0, -2.0), dt.min(99.0).ceil(), 2, 18.0, Vec3::ONE, ALPHA_FG);
         }
@@ -428,7 +452,7 @@ fn powerups(c: &mut Canvas, s: &Status) {
 fn expanding(c: &mut Canvas, pos: Vec2, image: &str, size: Vec2, lerp: f32) {
     let factor = 1.2 / (1.2 - lerp);
     let offset = size * (0.5 * (1.0 - factor));
-    c.pics.push(Pic { name: image.into(), pos: pos + offset, size: size * factor, color: Vec3::ONE, alpha: ALPHA_FG * (1.0 - lerp), additive: true });
+    c.pics.push(Pic { name: image.into(), pos: pos + offset, size: size * factor, color: Vec3::ONE, alpha: ALPHA_FG * (1.0 - lerp), additive: true, glyph: None });
 }
 
 #[cfg(test)]
@@ -516,6 +540,13 @@ mod tests {
         assert_eq!(icon("uzi").pos, icon("laser").pos - Vec2::new(0.0, 48.0));
         assert_eq!(icon("campingrifle").pos, icon("uzi").pos - Vec2::new(48.0, 0.0));
         assert_eq!(icon("shotgun").color, Vec3::splat(2.0));
+        // Each slot's key on its first weapon only: 1, 2 and 3, 2 units
+        // into the icon, 12 units big.
+        let keys: Vec<(u8, Vec2)> = pics.iter().filter(|p| p.name == FONT).map(|p| (p.glyph.unwrap(), p.pos)).collect();
+        assert_eq!(keys.len(), 3);
+        assert!(keys.contains(&(b'1', icon("laser").pos + Vec2::new(2.0, 0.0))));
+        assert!(keys.contains(&(b'3', icon("uzi").pos + Vec2::new(2.0, 0.0))));
+        assert!(pics.iter().filter(|p| p.name == FONT).all(|p| p.size == Vec2::splat(12.0)));
         // 1:15 at the top right.
         let timer: Vec<&str> = pics.iter().map(|p| p.name.as_str()).filter(|n| n.starts_with("gfx/hud/num_") && !n.contains("colon")).collect();
         assert!(timer.ends_with(&["gfx/hud/num_1", "gfx/hud/num_1", "gfx/hud/num_5"]));

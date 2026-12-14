@@ -47,6 +47,8 @@ fn fs_main(v: Out) -> @location(0) vec4<f32> {
 /// A loaded picture: its texture's bind group.
 struct Picture {
     group: wgpu::BindGroup,
+    /// In texels.
+    size: Vec2,
 }
 
 pub struct Overlay {
@@ -157,7 +159,7 @@ impl Overlay {
                     wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.sampler) },
                 ],
             });
-            self.pictures.insert(name.clone(), Picture { group });
+            self.pictures.insert(name.clone(), Picture { group, size: Vec2::new(image.width as f32, image.height as f32) });
         }
     }
 
@@ -175,11 +177,15 @@ impl Overlay {
         }
         let ndc = |p: Vec2| [p.x / width * 2.0 - 1.0, 1.0 - p.y / CONSOLE_HEIGHT * 2.0];
         let mut vertices = Vec::with_capacity(drawn.len() * 6);
-        for (pic, _) in &drawn {
+        for (pic, picture) in &drawn {
             let color = [pic.color.x, pic.color.y, pic.color.z, pic.alpha];
             let (a, b) = (pic.pos, pic.pos + pic.size);
+            let (lo, hi) = match pic.glyph {
+                Some(ch) => glyph_cell(ch, picture.size),
+                None => (Vec2::ZERO, Vec2::ONE),
+            };
             let corner = |x: f32, y: f32, u: f32, v: f32| Vertex { position: ndc(Vec2::new(x, y)), texcoord: [u, v], color };
-            let (tl, tr, bl, br) = (corner(a.x, a.y, 0.0, 0.0), corner(b.x, a.y, 1.0, 0.0), corner(a.x, b.y, 0.0, 1.0), corner(b.x, b.y, 1.0, 1.0));
+            let (tl, tr, bl, br) = (corner(a.x, a.y, lo.x, lo.y), corner(b.x, a.y, hi.x, lo.y), corner(a.x, b.y, lo.x, hi.y), corner(b.x, b.y, hi.x, hi.y));
             vertices.extend([tl, bl, tr, tr, bl, br]);
         }
         let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -204,5 +210,27 @@ impl Overlay {
             let first = i as u32 * 6;
             pass.draw(first..first + 6, 0..1);
         }
+    }
+}
+
+/// The texture coordinates of character `ch` in a 16 by 16 font sheet of
+/// `size` texels (`DrawQ_String_Scale`): its cell shrunk by half a texel
+/// on each side, so linear filtering never reads the next character.
+fn glyph_cell(ch: u8, size: Vec2) -> (Vec2, Vec2) {
+    let inset = Vec2::splat(0.5) / size.max(Vec2::ONE);
+    let lo = Vec2::new(f32::from(ch & 15), f32::from(ch >> 4)) * 0.0625 + inset;
+    (lo, lo + Vec2::splat(0.0625) - 2.0 * inset)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn characters_come_from_their_cell_of_the_font_sheet() {
+        let (lo, hi) = glyph_cell(b'1', Vec2::splat(256.0));
+        // '1' is 0x31: column 1, row 3.
+        assert!((lo - Vec2::new(1.0 / 16.0 + 0.5 / 256.0, 3.0 / 16.0 + 0.5 / 256.0)).length() < 1e-6);
+        assert!((hi - lo - Vec2::splat(1.0 / 16.0 - 1.0 / 256.0)).length() < 1e-6);
     }
 }
