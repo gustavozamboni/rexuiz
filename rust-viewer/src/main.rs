@@ -1040,6 +1040,7 @@ impl App {
                     in_water: player.water_level > 0,
                     speed: player.velocity.length(),
                     jumped: player.jumped,
+                    voiced: player.jump_voice,
                     ladder: self.ladder_time > 0.0,
                     dead,
                     floor_flags: if floor.fraction < 1.0 { floor.surface_flags } else { 0 },
@@ -1049,6 +1050,13 @@ impl App {
                 for sound in self.move_sounds.frame(&frame, &self.move_sound_settings, &mut || random(rng)) {
                     if let Some(file) = sound.file(&self.voices, random(&mut self.rng)) {
                         self.sounds.play(audio::VIEW_ENTITY, audio::CHAN_PLAYER, &file, player.eye(), audio::VOL_BASE, audio::ATTN_NORM);
+                    }
+                }
+                // The wall and double jumps' `smoke_ring`.
+                for (at, dir, count) in player.smoke.into_iter().flatten() {
+                    if let Some((particles, _)) = &mut self.particles {
+                        let underwater = collision.point_contents(at.into()) & (CONTENTS_WATER | CONTENTS_SLIME) != 0;
+                        particles.effect_count("smoke_ring", at, dir, underwater, count);
                     }
                 }
                 // `hook_pull_aiment`: the rope takes from a hooked player
@@ -1868,6 +1876,8 @@ fn main() -> Result<()> {
     let mut dlc_dir: Option<PathBuf> = None;
     let mut rm = false;
     let mut move_sound_settings = player_sounds::Settings::default();
+    // `g_doublejump`, `g_walljump` and `g_dodging`, off as in the game.
+    let mut physics = player::Params::default();
     let mut vsync = true;
     let mut culling = true;
     let mut camera_start: Option<[f32; 5]> = None;
@@ -1885,6 +1895,9 @@ fn main() -> Result<()> {
             "--rm" => rm = true,
             "--jump-grunt" => move_sound_settings.jump_grunt = true,
             "--footsteps" => move_sound_settings.footsteps = true,
+            "--doublejump" => physics.doublejump = true,
+            "--walljump" => physics.walljump = true,
+            "--dodging" => physics.dodging = true,
             "--no-vsync" => vsync = false,
             "--no-culling" => culling = false,
             "--benchmark" => benchmark = true,
@@ -1913,7 +1926,7 @@ fn main() -> Result<()> {
                 camera_start = Some(values);
             }
             "-h" | "--help" => {
-                println!("usage: rexuiz-viewer [MAP] [--data DIR]... [--no-vsync] [--no-culling] [--camera X Y Z YAW PITCH] [--benchmark] [--picmip N] [--picmip-world N] [--no-lightmaps] [--no-sky] [--low] [--anisotropy N] [--no-players] [--player-model PATH] [--player-weapon NAME] [--laser-trace UNITS] [--dlc DIR] [--rm]");
+                println!("usage: rexuiz-viewer [MAP] [--data DIR]... [--no-vsync] [--no-culling] [--camera X Y Z YAW PITCH] [--benchmark] [--picmip N] [--picmip-world N] [--no-lightmaps] [--no-sky] [--low] [--anisotropy N] [--no-players] [--player-model PATH] [--player-weapon NAME] [--laser-trace UNITS] [--jump-grunt] [--footsteps] [--doublejump] [--walljump] [--dodging] [--dlc DIR] [--rm]");
                 return Ok(());
             }
             _ => map_name = Some(arg),
@@ -2473,7 +2486,7 @@ fn main() -> Result<()> {
         window: None,
         camera,
         player,
-        physics: player::Params::default(),
+        physics,
         health: Health::spawn(&health::Params::default()),
         arsenal: weapons::Arsenal::new(PLAYER_WEAPON, &weapon_params),
         weapon_params,

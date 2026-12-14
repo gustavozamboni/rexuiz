@@ -1,6 +1,6 @@
 # Rexuiz map viewer
 
-`cargo run --release -p rexuiz-viewer -- [MAP] [--data DIRECTORY]... [--dlc DIRECTORY] [--rm] [--jump-grunt] [--footsteps] [--no-vsync] [--no-culling] [--camera X Y Z YAW PITCH]`
+`cargo run --release -p rexuiz-viewer -- [MAP] [--data DIRECTORY]... [--dlc DIRECTORY] [--rm] [--jump-grunt] [--footsteps] [--doublejump] [--walljump] [--dodging] [--no-vsync] [--no-culling] [--camera X Y Z YAW PITCH]`
 
 Without `--data`, the viewer mounts `~/Rexuiz/data`, then `~/.rexuiz/data`.
 A map missing from that data but downloaded from a server is looked for in
@@ -501,8 +501,20 @@ from their model's `shell` tag, to the right and back, which clink on
 landing and stay 5 s, at most 30 at once. A sky takes any piece away.
 Only human gibs are drawn.
 
-Not ported yet: double jumps, wall jumps and dodging (off by default,
-`g_walljump 0`, `g_dodging 0`), CPMA air control, lava's fire, the spawn
+Double jumps, wall jumps and dodging are ported but off, as in Rexuiz
+(`g_doublejump 0`, `g_walljump 0`, `g_dodging 0`); `--doublejump`,
+`--walljump` and `--dodging` turn each on alone, with the game's other
+settings. A double jump takes the jump key pressed again in the air
+while rising slower than 150 units/s and sets the upward speed to 400,
+once until the ground. A wall jump, jumping in the air within 10 units
+of a wall, cancels the speed into it, pushes 133.7 units/s out of it,
+divides the horizontal speed by 1.15 and jumps at 1.5 times the jump
+speed (down when crouching), once a second from the same wall and after
+0.5 s from another. A dodge, tapping a movement key twice within 0.2 s
+on the ground, throws you that way at 600 units/s and up by 200, at most
+every 0.5 s. All three play the jump sound, and the wall and double
+jumps a `smoke_ring`. Not ported yet: `g_q2doublejump`,
+`g_cpmdoublejump`, CPMA air control, lava's fire, the spawn
 shield (`g_spawnshieldtime 0`), buttons and doors opened by shooting, keys,
 `func_train`, `func_water` (no map uses it), secret doors and trigger
 teams.

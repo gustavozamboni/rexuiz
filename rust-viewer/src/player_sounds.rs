@@ -119,6 +119,10 @@ pub struct Frame {
     pub speed: f32,
     /// A jump off the ground this frame (`physics_on_jump_hook`).
     pub jumped: bool,
+    /// A wall jump, double jump or dodge this frame, which always plays
+    /// the jump sound (`player_sound` in `physics_player_jump` and
+    /// `physics_dodging`).
+    pub voiced: bool,
     /// On a ladder (`time < ladder_time`).
     pub ladder: bool,
     pub dead: bool,
@@ -147,7 +151,7 @@ impl MoveSounds {
         let mut sounds = Vec::new();
         // `physics_on_jump_hook`. Starting a ledge climb (`FLAG_CLIMB`)
         // grunts too, but `g_climb` is 0 and not ported.
-        if f.jumped && s.jump_grunt {
+        if (f.jumped && s.jump_grunt) || f.voiced {
             sounds.push(MoveSound::Jump);
         }
         // `physics_check_ground_hook`: after more than 0.3 s in the air.
@@ -201,6 +205,13 @@ mod tests {
 
     fn air(dt: f32) -> Frame {
         Frame { dt, max_speed: 400.0, ..Default::default() }
+    }
+
+    #[test]
+    fn a_wall_jump_double_jump_or_dodge_always_speaks() {
+        let mut m = MoveSounds::default();
+        let frame = Frame { voiced: true, ..air(0.1) };
+        assert!(m.frame(&frame, &Settings::default(), &mut || 0.5) == [MoveSound::Jump]);
     }
 
     #[test]

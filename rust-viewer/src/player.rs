@@ -4,13 +4,16 @@
 //! Only the default rules are kept: ground friction and acceleration,
 //! QuakeWorld-style air acceleration, jumping (with `g_pogostick 1`, the
 //! jump key can stay down), crouching, stepping up stairs, sliding along
-//! walls, swimming and jumping out of water. Not ported yet: ladders,
-//! double/wall jumps, dodging, skimming, CPMA air control and moving
-//! platforms. Everything here takes an [`Env`] so it can be tested without
-//! a map.
+//! walls, swimming and jumping out of water. The double jump, wall jump
+//! and dodging (`physics_player_jump`, `physics_player_touch_wall`,
+//! `physics_dodging`) are ported but off, as in the game (`g_doublejump
+//! 0`, `g_walljump 0`, `g_dodging 0`); [`Params`] turns each on alone.
+//! Not ported yet: `g_q2doublejump`, `g_cpmdoublejump`, skimming, CPMA air
+//! control and moving platforms. Everything here takes an [`Env`] so it
+//! can be tested without a map.
 
 use glam::Vec3;
-use rexuiz_assets::collision::{Trace, CONTENTS_LIQUID};
+use rexuiz_assets::collision::{CONTENTS_LIQUID, SURF_NOIMPACT, Trace};
 
 /// Movement settings, defaults from `1vs1/cfg/physics.in` (the `g_*` cvars
 /// copied into `sv_*`).
@@ -48,6 +51,33 @@ pub struct Params {
     pub hook_force_rubber: f32,
     pub hook_force_rubber_overstretch: f32,
     pub hook_air_friction: f32,
+    /// `g_doublejump` (off by default): once in the air, with the jump
+    /// key pressed again and rising slower than half a jump, the upward
+    /// speed becomes `doublejump_speed` (`g_doublejump_speed 400`).
+    pub doublejump: bool,
+    pub doublejump_speed: f32,
+    /// `g_walljump` (off by default) and its `g_walljump_*` settings: in
+    /// the air, jumping next to a wall pushes off it, at most every
+    /// `walljump_delay` seconds and from another wall after
+    /// `walljump_delay - walljump_delay_other_plane`.
+    pub walljump: bool,
+    pub walljump_delay: f32,
+    pub walljump_delay_other_plane: f32,
+    pub walljump_force: f32,
+    pub walljump_velocity_xy_factor: f32,
+    pub walljump_velocity_z_factor: f32,
+    pub walljump_smokeparticle_num: f32,
+    pub walljump_velocity_reflection: f32,
+    pub walljump_other_plane_cos: f32,
+    /// `g_dodging` (off by default): tapping a movement key twice within
+    /// 0.2 s on the ground throws you that way at `dodging_horiz_speed`
+    /// and up by `dodging_up_speed`, at most every `dodging_delay`
+    /// seconds, with the jump sound when `dodging_sound`.
+    pub dodging: bool,
+    pub dodging_delay: f32,
+    pub dodging_up_speed: f32,
+    pub dodging_horiz_speed: f32,
+    pub dodging_sound: bool,
 }
 
 impl Default for Params {
@@ -75,6 +105,22 @@ impl Default for Params {
             hook_force_rubber: 2000.0,
             hook_force_rubber_overstretch: 1000.0,
             hook_air_friction: 0.2,
+            doublejump: false,
+            doublejump_speed: 400.0,
+            walljump: false,
+            walljump_delay: 1.0,
+            walljump_delay_other_plane: 0.5,
+            walljump_force: 133.7,
+            walljump_velocity_xy_factor: 1.15,
+            walljump_velocity_z_factor: 1.5,
+            walljump_smokeparticle_num: 10.0,
+            walljump_velocity_reflection: 1.0,
+            walljump_other_plane_cos: 0.0,
+            dodging: false,
+            dodging_delay: 0.5,
+            dodging_up_speed: 200.0,
+            dodging_horiz_speed: 600.0,
+            dodging_sound: true,
         }
     }
 }
@@ -147,6 +193,27 @@ pub struct Player {
     /// This frame jumped off the ground (`physics_on_jump_hook`), for the
     /// sounds.
     pub jumped: bool,
+    /// This frame made a wall jump, a double jump or a dodge, which play
+    /// the jump sound whatever `g_jump_grunt` says.
+    pub jump_voice: bool,
+    /// `smoke_ring` effects of this frame's wall or double jump: where,
+    /// along what and how many; a frame makes at most one of each.
+    pub smoke: [Option<(Vec3, Vec3, f32)>; 2],
+    /// `FLAG_JUMPRELEASED`: the jump key was up since the last jump.
+    jump_released: bool,
+    /// `FLAG_DOUBLEJUMP`: the double jump (or a dodge) is spent until the
+    /// ground.
+    double_jumped: bool,
+    /// `lastwj`, `lastwjplane`: seconds until the next wall jump, and the
+    /// last wall's normal.
+    last_wj: f32,
+    last_wj_plane: Vec3,
+    /// `physics_dodging`'s key memory: which of forward, back, right and
+    /// left were down (`lastkeys`), the seconds left to tap each again
+    /// (`last_*_KEY_time`) and until the next dodge (`last_dodging_time`).
+    dodge_keys: [bool; 4],
+    dodge_taps: [f32; 4],
+    dodge_wait: f32,
 }
 
 impl Player {
@@ -163,6 +230,15 @@ impl Player {
             rope_length: -1.0,
             rope_pull: Vec3::ZERO,
             jumped: false,
+            jump_voice: false,
+            smoke: [None; 2],
+            jump_released: true,
+            double_jumped: false,
+            last_wj: 0.0,
+            last_wj_plane: Vec3::ZERO,
+            dodge_keys: [false; 4],
+            dodge_taps: [0.0; 4],
+            dodge_wait: 0.0,
         }
     }
 
@@ -228,8 +304,24 @@ impl Player {
     pub fn frame(&mut self, input: &Input, dt: f32, p: &Params, env: &Env) {
         let trace = env.trace;
         self.teleport_time -= dt;
+        self.jump_voice = false;
+        self.smoke = [None; 2];
+        if self.last_wj > 0.0 {
+            self.last_wj -= dt;
+        }
+        if p.dodging {
+            for t in self.dodge_taps.iter_mut().filter(|t| **t > 0.0) {
+                *t -= dt;
+            }
+        }
+        if self.dodge_wait > 0.0 {
+            self.dodge_wait -= dt;
+        }
         self.update_water(env);
         self.update_ground(trace);
+        if self.on_ground {
+            self.double_jumped = false;
+        }
         if input.crouch {
             self.crouched = true;
         } else if self.crouched {
@@ -240,11 +332,12 @@ impl Player {
                 self.crouched = false;
             }
         }
-        // `physics_player_jump` with `g_pogostick 1` and no double jump.
-        self.jumped = input.jump && self.on_ground && self.water_level < WATER_SWIMMING;
-        if self.jumped {
-            self.velocity.z += p.jump_velocity;
-            self.on_ground = false;
+        self.jumped = false;
+        if input.jump {
+            self.player_jump(input, p, trace);
+        } else {
+            self.jump_released = true;
+            self.dodge(input, p);
         }
         if self.water_level == WATER_SWIMMING {
             self.check_water_jump(input.yaw, p, trace);
@@ -334,6 +427,133 @@ impl Player {
             }
         }
         self.slide_move(dt, gravity, p, trace);
+    }
+
+    /// `physics_player_jump` with `g_pogostick 1`: a wall jump or a double
+    /// jump in the air when enabled, else a jump off the ground.
+    fn player_jump(&mut self, input: &Input, p: &Params, trace: &TraceFn) {
+        if self.water_level >= WATER_SWIMMING {
+            return;
+        }
+        let wait = if p.walljump_delay_other_plane != 0.0 { p.walljump_delay - p.walljump_delay_other_plane } else { 0.0 };
+        if p.walljump
+            && !self.on_ground
+            && self.last_wj <= wait
+            && let Some((normal, at)) = self.touch_wall(p, trace)
+            && (self.last_wj <= 0.0 || self.last_wj_plane.dot(normal) <= p.walljump_other_plane_cos)
+        {
+            self.last_wj = p.walljump_delay;
+            self.last_wj_plane = normal;
+            self.velocity -= normal * self.velocity.dot(normal) * p.walljump_velocity_reflection;
+            self.velocity.x = (self.velocity.x + normal.x * p.walljump_force) / p.walljump_velocity_xy_factor;
+            self.velocity.y = (self.velocity.y + normal.y * p.walljump_force) / p.walljump_velocity_xy_factor;
+            self.velocity.z = p.jump_velocity * p.walljump_velocity_z_factor;
+            // "thanks Synap for the idea": crouching jumps down the wall.
+            if input.crouch {
+                self.velocity.z = -self.velocity.z;
+            }
+            self.smoke[0] = Some((at, normal, p.walljump_smokeparticle_num));
+            self.jump_voice = true;
+        }
+        if p.doublejump && !self.double_jumped && self.jump_released && !self.on_ground && self.velocity.z < p.jump_velocity * 0.5 {
+            self.double_jumped = true;
+            self.velocity.z = p.doublejump_speed;
+            self.smoke[1] = Some((self.origin, Vec3::Z, 10.0));
+            self.jump_voice = true;
+        }
+        if !self.on_ground {
+            return;
+        }
+        self.velocity.z += p.jump_velocity;
+        self.on_ground = false;
+        self.jump_released = false;
+        self.jumped = true;
+    }
+
+    /// `physics_player_touch_wall`: a wall (normal z under 0.2, not sky)
+    /// within 10 units along the horizontal speed, then along +X, -X, +Y
+    /// and -Y, for a box raised by the step height; a wall like the last
+    /// one jumped from counts only once `lastwj` is over. Returns its
+    /// normal and where the box stopped.
+    fn touch_wall(&self, p: &Params, trace: &TraceFn) -> Option<(Vec3, Vec3)> {
+        let mins = STAND_MINS + Vec3::Z * p.step_height;
+        let maxs = self.maxs();
+        let flat = Vec3::new(self.velocity.x, self.velocity.y, 0.0);
+        let along = (flat != Vec3::ZERO).then(|| flat.normalize());
+        along.into_iter().chain([Vec3::X, Vec3::NEG_X, Vec3::Y, Vec3::NEG_Y]).find_map(|dir| {
+            let t = trace(self.origin, self.origin + dir * 10.0, mins, maxs);
+            let normal = Vec3::from(t.normal);
+            let ok = t.fraction < 1.0
+                && normal.z < 0.2
+                && t.surface_flags & SURF_NOIMPACT == 0
+                && (self.last_wj <= 0.0 || self.last_wj_plane.dot(normal) <= p.walljump_other_plane_cos);
+            ok.then(|| (normal, Vec3::from(t.end)))
+        })
+    }
+
+    /// `physics_dodging`, while the jump key is up: on the ground, a key
+    /// pressed again within 0.2 s of its last press throws you along it.
+    /// As in QuakeC, a forward tap counts only when it is the double one,
+    /// while back, right and left set their direction on any press.
+    fn dodge(&mut self, input: &Input, p: &Params) {
+        const TIMEOUT: f32 = 0.2;
+        if !p.dodging || self.dodge_wait > 0.0 || !self.on_ground {
+            return;
+        }
+        let mut tap = Vec3::ZERO;
+        let mut detected = false;
+        // Forward, back, right, left: the key down, its direction and the
+        // opposite key.
+        let keys = [(input.forward > 0.0, 0, 1), (input.forward < 0.0, 1, 0), (input.side > 0.0, 2, 3), (input.side < 0.0, 3, 2)];
+        for (down, k, opposite) in keys {
+            if !down {
+                self.dodge_keys[k] = false;
+                continue;
+            }
+            if !self.dodge_keys[k] {
+                let value = if k % 2 == 0 { 1.0 } else { -1.0 };
+                let tapped = self.dodge_taps[k] > 0.0;
+                if k == 0 {
+                    if tapped {
+                        tap.x = value;
+                        detected = true;
+                    }
+                } else {
+                    if k == 1 {
+                        tap.x = value;
+                    } else {
+                        tap.y = value;
+                    }
+                    detected |= tapped;
+                }
+                self.dodge_taps[k] = TIMEOUT;
+            }
+            self.dodge_keys[k] = true;
+            self.dodge_keys[opposite] = false;
+        }
+        if !detected || self.water_level >= WATER_SWIMMING {
+            return;
+        }
+        // `makevectors(self.angles)`: the body's pitch is a third of the
+        // view's, read with the model pitch sign, so looking up tilts the
+        // throw down a little.
+        let pitch = input.pitch / 3.0;
+        let (sy, cy) = input.yaw.sin_cos();
+        let (sp, cp) = pitch.sin_cos();
+        let forward = Vec3::new(cp * cy, cp * sy, -sp);
+        let right = Vec3::new(sy, -cy, 0.0);
+        let up = Vec3::new(sp * cy, sp * sy, cp);
+        self.on_ground = false;
+        self.double_jumped = true;
+        if tap.x != 0.0 && tap.y != 0.0 {
+            tap *= 0.5f32.sqrt();
+        }
+        let v = forward * p.dodging_horiz_speed * tap.x + right * p.dodging_horiz_speed * tap.y + up * p.dodging_up_speed;
+        self.velocity.x = v.x;
+        self.velocity.y = v.y;
+        self.velocity.z += v.z;
+        self.jump_voice = p.dodging_sound;
+        self.dodge_wait = p.dodging_delay;
     }
 
     /// `physics_hook` with `g_grappling_hook_tarzan 2`: reel the rope in
@@ -592,6 +812,105 @@ mod tests {
         let dt = 1.0 / 125.0;
         for _ in 0..(seconds / dt) as usize {
             player.frame(&input, dt, &Params::default(), env);
+        }
+    }
+
+    /// A floor at z = 0 and a wall whose face looks down -X at x = 100.
+    fn floor_and_wall() -> rexuiz_assets::collision::Collision {
+        use rexuiz_assets::bsp::CONTENTS_SOLID;
+        let mut c = rexuiz_assets::collision::Collision::default();
+        c.add_box([-4096.0, -4096.0, -64.0], [4096.0, 4096.0, 0.0], CONTENTS_SOLID);
+        c.add_box([100.0, -4096.0, 0.0], [200.0, 4096.0, 4096.0], CONTENTS_SOLID);
+        c
+    }
+
+    /// `frames` frames of 8 ms with `input`.
+    fn hold(player: &mut Player, input: Input, frames: usize, p: &Params, env: &Env) {
+        for _ in 0..frames {
+            player.frame(&input, 0.008, p, env);
+        }
+    }
+
+    #[test]
+    fn a_double_jump_needs_the_key_pressed_again_and_works_once() {
+        let c = floor_and_wall();
+        let trace = |s: Vec3, e: Vec3, mins: Vec3, maxs: Vec3| c.trace(s.into(), e.into(), mins.into(), maxs.into(), crate::movers::PLAYER_MASK);
+        let env = Env { trace: &trace, contents: &dry };
+        let jump = Input { jump: true, ..Default::default() };
+        for on in [false, true] {
+            let p = Params { doublejump: on, ..Params::default() };
+            let mut player = Player::new(Vec3::new(0.0, 0.0, 24.03));
+            hold(&mut player, Input::default(), 5, &p, &env);
+            assert!(player.on_ground);
+            // Holding the key after the jump does nothing.
+            hold(&mut player, jump, 30, &p, &env);
+            assert!(!player.on_ground && player.velocity.z < 150.0);
+            hold(&mut player, Input::default(), 1, &p, &env);
+            hold(&mut player, jump, 1, &p, &env);
+            if on {
+                assert!(player.jump_voice && player.smoke[1].is_some());
+                assert!((player.velocity.z - (400.0 - 800.0 * 0.008)).abs() < 0.01, "{}", player.velocity.z);
+                // Once until the ground: rising under 150 again, refused.
+                hold(&mut player, Input::default(), 50, &p, &env);
+                hold(&mut player, jump, 1, &p, &env);
+                assert!(!player.jump_voice && player.velocity.z < 150.0, "{}", player.velocity.z);
+            } else {
+                assert!(!player.jump_voice && player.velocity.z < 150.0);
+            }
+        }
+    }
+
+    #[test]
+    fn a_wall_jump_pushes_off_the_wall_once_a_second() {
+        let c = floor_and_wall();
+        let trace = |s: Vec3, e: Vec3, mins: Vec3, maxs: Vec3| c.trace(s.into(), e.into(), mins.into(), maxs.into(), crate::movers::PLAYER_MASK);
+        let env = Env { trace: &trace, contents: &dry };
+        let p = Params { walljump: true, ..Params::default() };
+        // In the air, 5 units from the wall, falling and moving into it.
+        let mut player = Player::new(Vec3::new(79.0, 0.0, 200.0));
+        player.velocity = Vec3::new(100.0, 50.0, -100.0);
+        player.frame(&Input { jump: true, ..Default::default() }, 0.008, &p, &env);
+        assert!(player.jump_voice);
+        let (at, normal, count) = player.smoke[0].unwrap();
+        assert!((normal + Vec3::X).length() < 1e-4 && count == 10.0 && at.x > 79.0, "{at} {normal}");
+        // The speed into the wall is gone, then 133.7 out of it, all / 1.15
+        // across, and 1.5 jumps up.
+        assert!((player.velocity.x + 133.7 / 1.15).abs() < 0.5, "{}", player.velocity);
+        assert!((player.velocity.y - 50.0 / 1.15).abs() < 0.5, "{}", player.velocity);
+        assert!((player.velocity.z - (450.0 - 800.0 * 0.008)).abs() < 0.01, "{}", player.velocity);
+        // Back at the wall at once: the same wall waits a whole second.
+        player.origin.x = 79.0;
+        player.frame(&Input { jump: true, ..Default::default() }, 0.008, &p, &env);
+        assert!(!player.jump_voice);
+        // Off unless enabled.
+        let mut player = Player::new(Vec3::new(79.0, 0.0, 200.0));
+        player.frame(&Input { jump: true, ..Default::default() }, 0.008, &Params::default(), &env);
+        assert!(!player.jump_voice && player.velocity.x == 0.0);
+    }
+
+    #[test]
+    fn a_double_tap_dodges_that_way() {
+        let c = floor_and_wall();
+        let trace = |s: Vec3, e: Vec3, mins: Vec3, maxs: Vec3| c.trace(s.into(), e.into(), mins.into(), maxs.into(), crate::movers::PLAYER_MASK);
+        let env = Env { trace: &trace, contents: &dry };
+        let p = Params { dodging: true, ..Params::default() };
+        let right = Input { side: 350.0, ..Default::default() };
+        let tap = |player: &mut Player, p: &Params, gap: usize| {
+            hold(player, Input::default(), 5, p, &env);
+            hold(player, right, 2, p, &env);
+            hold(player, Input::default(), gap, p, &env);
+            player.frame(&right, 0.008, p, &env);
+        };
+        let mut player = Player::new(Vec3::new(-500.0, 0.0, 24.03));
+        tap(&mut player, &p, 10);
+        // Yaw 0: right is -Y.
+        assert!(player.jump_voice && !player.on_ground);
+        assert!((player.velocity.y + 600.0).abs() < 1.0 && player.velocity.z > 150.0, "{}", player.velocity);
+        // Too slow a second tap (over 0.2 s) does nothing, nor does it off.
+        for (p, gap) in [(p, 30), (Params::default(), 10)] {
+            let mut player = Player::new(Vec3::new(-500.0, 0.0, 24.03));
+            tap(&mut player, &p, gap);
+            assert!(!player.jump_voice && player.velocity.z <= 0.0, "{}", player.velocity);
         }
     }
 
