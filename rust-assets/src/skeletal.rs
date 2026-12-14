@@ -313,12 +313,27 @@ impl SkeletalModel {
     /// The blended rows are not renormalized: a bone shrinks slightly
     /// between two distant poses, as with any linear blend.
     pub fn bone_matrices(&self, a: usize, b: usize, lerp: f32) -> Vec<[f32; 12]> {
+        self.blended_bone_matrices(&[(a, 1.0 - lerp), (b, lerp)])
+    }
+
+    /// Each bone's matrix in model space for poses blended by weight
+    /// (`frameblend_t`: `(pose, lerp)`), as `Mod_Skeletal_AnimateVertices`
+    /// does: each bone's matrix relative to its parent is the weighted sum
+    /// of the poses', then the parents' are applied. The weights are used
+    /// as given (DarkPlacesRM's add up to 1). A pose past the last is the
+    /// last.
+    pub fn blended_bone_matrices(&self, blend: &[(usize, f32)]) -> Vec<[f32; 12]> {
         let n = self.bone_count();
-        let (a, b) = (a.min(self.pose_count - 1), b.min(self.pose_count - 1));
+        let last = self.pose_count.saturating_sub(1);
         let mut world: Vec<[f32; 12]> = Vec::with_capacity(n);
         for bone in 0..n {
-            let (pa, pb) = (&self.poses[a * n + bone], &self.poses[b * n + bone]);
-            let local: [f32; 12] = std::array::from_fn(|k| pa[k] + (pb[k] - pa[k]) * lerp);
+            let mut local = [0.0f32; 12];
+            for &(pose, weight) in blend.iter().filter(|(_, w)| *w > 0.0) {
+                let p = &self.poses[pose.min(last) * n + bone];
+                for (l, v) in local.iter_mut().zip(p) {
+                    *l += v * weight;
+                }
+            }
             let m = match usize::try_from(self.parents[bone]).ok().and_then(|p| world.get(p)) {
                 Some(parent) => concat(parent, &local),
                 None => local,
@@ -370,6 +385,33 @@ pub fn parse_framegroups(text: &str) -> Vec<Scene> {
             })
         })
         .collect()
+}
+
+/// `VM_FrameBlendFromFrameGroupBlend`: the poses and weights of scenes
+/// blended by weight, `(scene, seconds played, weight)`. Each scene
+/// gives its two poses ([`scene_frame`]) shared by its weight; a pose
+/// met twice adds up. A scene past the last is scene 0; weights of 0 or
+/// less are skipped.
+pub fn blend_scenes(scenes: &[Scene], groups: &[(usize, f32, f32)]) -> Vec<(usize, f32)> {
+    let mut out: Vec<(usize, f32)> = Vec::new();
+    let mut add = |pose: usize, weight: f32| {
+        if weight <= 0.0 {
+            return;
+        }
+        match out.iter_mut().find(|(p, _)| *p == pose) {
+            Some(entry) => entry.1 += weight,
+            None => out.push((pose, weight)),
+        }
+    };
+    for &(scene, seconds, weight) in groups.iter().filter(|g| g.2 > 0.0) {
+        let (a, b, lerp) = match scenes.get(scene).or(scenes.first()) {
+            Some(s) => scene_frame(s, seconds),
+            None => (0, 0, 0.0),
+        };
+        add(a, (1.0 - lerp) * weight);
+        add(b, lerp * weight);
+    }
+    out
 }
 
 /// Poses to blend for `scene` played for `seconds`: `(a, b, lerp)`. A
@@ -501,6 +543,21 @@ mod tests {
         assert!((turned[1][0]).abs() < 1e-6 && (turned[1][1] - 10.0).abs() < 1e-6, "{turned:?}");
         let half = zym.pose_vertices(0, 1, 0.5);
         assert!((half[1][0] - 5.0).abs() < 1e-5 && (half[1][1] - 5.0).abs() < 1e-5, "{half:?}");
+    }
+
+    #[test]
+    fn scenes_blend_by_weight() {
+        let zym = SkeletalModel::parse(&sample()).unwrap();
+        // Two one-pose scenes, a quarter of the second: the two-pose lerp.
+        let scenes = [Scene { first: 0, count: 1, fps: 10.0, looped: true }, Scene { first: 1, count: 1, fps: 10.0, looped: true }];
+        let blend = blend_scenes(&scenes, &[(1, 0.0, 0.25), (0, 0.0, 0.75)]);
+        assert_eq!(blend, [(1, 0.25), (0, 0.75)]);
+        assert_eq!(zym.blended_bone_matrices(&blend), zym.bone_matrices(0, 1, 0.25));
+        // A scene of both poses half way, half weighted, with scene 0:
+        // pose 0 met twice adds up. A scene past the last is scene 0, and
+        // weightless groups are left out.
+        let both = [Scene { first: 0, count: 2, fps: 10.0, looped: true }];
+        assert_eq!(blend_scenes(&both, &[(0, 0.05, 0.5), (7, 0.0, 0.5), (0, 0.0, 0.0)]), [(0, 0.75), (1, 0.25)]);
     }
 
     #[test]

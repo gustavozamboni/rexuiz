@@ -651,7 +651,17 @@ Static entities (`svc_spawnstatic`) are kept but not drawn yet; none of
 the maps tried has any. `--connect HOST:PORT [COMMAND...]` sends the
 commands at 2.5 s instead of pressing fire (`join kill` with a kill
 delay shows the countdown) and lists the sprite entities it saw.
-Not yet: blended animation, the client QuakeC's drawing (the timer
+Skeletal models animate by `cl.time` and blend as
+`CL_UpdateNetworkEntity` and `VM_FrameBlendFromFrameGroupBlend` do: when
+an entity's frame changes, the new scene fades in over the time since
+the change before, at most 0.1 s (`cl_lerpanim_maxdelta_server`) but at
+least one network frame, while the old one keeps playing; the bone
+matrices of the poses are summed by weight. A new entity starts on its
+frame without a blend (DarkPlacesRM blends from frame 0). `--connect`
+counts the players' body frame changes. Not ported: frames sent with
+`E5_COMPLEXANIMATION` (their four groups and skeletons) and MD3 and MDL
+vertex animation (the first frame is drawn).
+Not yet: the client QuakeC's drawing (the timer
 while dead, the other HUD panels, ping and packet loss, spectators and
 teams on the scoreboard), drawing static entities.
 

@@ -1984,7 +1984,7 @@ impl ApplicationHandler for App {
                             let s = &net.connection.joined.session;
                             let view = netview::View::new(s.view_entity, self.camera.position, self.camera.pitch, self.camera.yaw);
                             let (placed, retextures) =
-                                net.models.place(&s.state, &s.scores, &view, &self.map, clock, |i, parts| renderer.update_instance(i, parts));
+                                net.models.place(&s.state, &s.scores, &view, &self.map, |i, parts| renderer.update_instance(i, parts));
                             // Copies that changed skins or colours.
                             for (model, part, image) in &retextures {
                                 renderer.set_part_image(*model, *part, image);
@@ -2262,6 +2262,9 @@ fn main() -> Result<()> {
                 let mut walk_start = None;
                 // Sprite entities seen: model, frame and attachment.
                 let mut sprites: std::collections::BTreeSet<String> = Default::default();
+                // Player bodies' frames: entity to (frame, when it began,
+                // changes, frames seen, shortest gap between changes).
+                let mut frames: std::collections::BTreeMap<u32, (u32, f64, usize, std::collections::BTreeSet<u32>, f64)> = Default::default();
                 // What each player model entity looked like when seen.
                 let mut players: std::collections::BTreeMap<u32, String> = Default::default();
                 // Projectile types seen, with how many trails they left.
@@ -2288,6 +2291,13 @@ fn main() -> Result<()> {
                     }
                     for (n, e) in s.state.entities.iter().filter(|(_, e)| e.active) {
                         let Some(name) = model_names.get((e.model as usize).wrapping_sub(1)).filter(|m| m.contains("player/")) else { continue };
+                        let now = s.state.clock.time;
+                        let f = frames.entry(*n).or_insert((e.frame, now, 0, Default::default(), f64::INFINITY));
+                        f.3.insert(e.frame);
+                        if f.0 != e.frame {
+                            f.4 = f.4.min(now - f.1);
+                            (f.0, f.1, f.2) = (e.frame, now, f.2 + 1);
+                        }
                         let slot = usize::try_from(e.colormap).ok().and_then(|c| s.scores.get(c.wrapping_sub(1)));
                         players.insert(
                             *n,
@@ -2392,6 +2402,9 @@ fn main() -> Result<()> {
                     println!("  {t}");
                 }
                 println!("sprite entities seen: {sprites:?}");
+                for (n, (_, _, changes, seen, gap)) in &frames {
+                    println!("body {n}: {changes} frame changes, frames {seen:?}, shortest gap {gap:.3} s");
+                }
                 println!("static entities: {} ({})", s.statics.len(), static_models.join(", "));
                 let sprites: Vec<&String> = model_names.iter().filter(|m| m.to_ascii_lowercase().contains(".spr")).collect();
                 println!("sprite models: {sprites:?}");

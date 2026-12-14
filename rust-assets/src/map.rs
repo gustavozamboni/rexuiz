@@ -256,7 +256,21 @@ impl AnimatedModel {
             Some(s) => skeletal::scene_frame(s, seconds),
             None => (0, 0, 0.0),
         };
-        let bones = self.skeleton.bone_matrices(a, b, lerp);
+        self.posed(self.skeleton.bone_matrices(a, b, lerp))
+    }
+
+    /// [`Self::pose_with_bones`] for scenes blended by weight, `(scene,
+    /// seconds played, weight)`: see [`skeletal::blend_scenes`].
+    pub fn blend_with_bones(&self, groups: &[(usize, f32, f32)]) -> (Vec<Vec<Vertex>>, Vec<[f32; 12]>) {
+        let blend = skeletal::blend_scenes(&self.scenes, groups);
+        if blend.is_empty() {
+            return self.pose_with_bones(0, 0.0);
+        }
+        self.posed(self.skeleton.blended_bone_matrices(&blend))
+    }
+
+    /// The parts' vertices for bone matrices, and the matrices.
+    fn posed(&self, bones: Vec<[f32; 12]>) -> (Vec<Vec<Vertex>>, Vec<[f32; 12]>) {
         let positions = self.skeleton.skin(&bones);
         let mut normals = vec![[0.0f32; 3]; positions.len()];
         for triangle in self.skeleton.surfaces.iter().flat_map(|s| &s.triangles) {

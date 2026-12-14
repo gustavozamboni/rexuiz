@@ -9,9 +9,9 @@
 //! with skins or colour masks gets [`VARIANTS`] sets of copies, each
 //! wearing one look at a time and retextured when a look it does not
 //! wear is needed: more looks than that at once draw with another's.
-//! Approximations for now, against DarkPlacesRM: no blended or skeletal
-//! animation from `E5_COMPLEXANIMATION` (the entity's `frame` picks the
-//! scene), no MD3 tags and no model effects.
+//! Approximations for now, against DarkPlacesRM: no animation from
+//! `E5_COMPLEXANIMATION`, no MD3 or MDL vertex animation, no MD3 tags and
+//! no model effects.
 
 use crate::client::Score;
 use crate::entframe::{Entities, NetEntity};
@@ -39,6 +39,51 @@ const RENDER_VIEWMODEL: i32 = 4;
 const RENDER_EXTERIORMODEL: i32 = 8;
 /// `CL_UpdateNetworkEntity`'s recursion limit for attachments.
 const RECURSION_LIMIT: usize = 32;
+
+/// `cl_lerpanim_maxdelta_server` and `cl_lerpanim_maxdelta_framegroups`
+/// (both 0.1 s): the longest a frame change blends.
+const LERPANIM_MAXDELTA: f64 = 0.1;
+
+/// An entity's `framegroupblend[0..2]` (`CL_UpdateNetworkEntity` for an
+/// entity without `RENDER_COMPLEXANIMATION`): its frame (scene) and when
+/// it began, then the frame before. A new entity starts with both the
+/// same, so nothing blends (DarkPlacesRM blends from frame 0 there).
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct FrameGroups {
+    frame: [u32; 2],
+    start: [f64; 2],
+}
+
+impl FrameGroups {
+    fn new(frame: u32, time: f64) -> Self {
+        Self { frame: [frame; 2], start: [time; 2] }
+    }
+
+    /// A frame seen at `time`: a new one begins a blend from the last.
+    fn see(&mut self, frame: u32, time: f64) {
+        if frame != self.frame[0] {
+            self.frame = [frame, self.frame[0]];
+            self.start = [time, self.start[0]];
+        }
+    }
+
+    /// The two groups as `(scene, seconds played, weight)` at `time`.
+    /// The new frame fades in over the time between the last two
+    /// changes, at most [`LERPANIM_MAXDELTA`] but at least one network
+    /// frame (`interval`, `cl.mtime[0] - cl.mtime[1]`).
+    fn blend(&self, time: f64, interval: f64) -> [(usize, f32, f32); 2] {
+        let lerp = if self.start[0] > self.start[1] {
+            let delta = LERPANIM_MAXDELTA.max(interval);
+            ((time - self.start[0]) / (self.start[0] - self.start[1]).min(delta)).clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        [
+            (self.frame[0] as usize, (time - self.start[0]) as f32, lerp as f32),
+            (self.frame[1] as usize, (time - self.start[1]) as f32, (1.0 - lerp) as f32),
+        ]
+    }
+}
 
 /// A skeletal entity posed this frame: its parts and its bones' matrices
 /// (3×4, rows, in model space).
@@ -261,15 +306,15 @@ impl NetModel {
 pub type Retexture = (usize, usize, Image);
 
 /// The models of a server's precache list that loaded, by model index
-/// (`cl.model_precache`, from 1), and when each entity's frame started.
+/// (`cl.model_precache`, from 1), and each entity's animation.
 pub struct NetModels {
     models: Vec<Option<NetModel>>,
     /// The models' names, by index (0: none).
     names: Vec<String>,
     /// The players' colours (`gfx/colormap_palette.lmp`), if found.
     palette: Option<Colormap>,
-    /// Entity number to its frame and the clock when that frame began.
-    started: HashMap<u32, (u32, f32)>,
+    /// Entity number to its frame groups.
+    started: HashMap<u32, FrameGroups>,
 }
 
 /// Where a copy goes this frame: its number, and its origin and bounds
@@ -444,7 +489,8 @@ impl NetModels {
 
     /// Place the drawn entities, all but `view_entity` (seen from
     /// inside), on copies of their models in their looks (`scores`: the
-    /// player slots their colours come from), at `clock` seconds. Returns
+    /// player slots their colours come from), at the client's time
+    /// (`cl.time`, which animations play by). Returns
     /// every copy's placement, the caller showing the placed ones and
     /// hiding the rest, and the parts to retexture for a set of copies
     /// that changed looks. An entity past its model's copies is not drawn.
@@ -454,11 +500,11 @@ impl NetModels {
         scores: &[Score],
         view: &View,
         map: &Map,
-        clock: f32,
         mut update: impl FnMut(usize, &[Vec<Vertex>]),
     ) -> (Vec<Placement>, Vec<Retexture>) {
         let entities = &state.entities;
         let view_entity = view.entity;
+        let (time, interval) = (state.clock.time, state.clock.mtime[0] - state.clock.mtime[1]);
         let mut out = Vec::new();
         self.started.retain(|n, _| entities.get(n).is_some_and(|e| e.active));
         let candidates: Vec<u32> = entities.iter().filter(|(n, e)| **n != view_entity && drawn(e)).map(|(n, _)| *n).collect();
@@ -470,7 +516,7 @@ impl NetModels {
                 let Some(k) = at else { break };
                 let Some(e) = entities.get(&k).filter(|e| e.active) else { break };
                 if !poses.contains_key(&k)
-                    && let Some(posed) = self.pose(k, e, clock)
+                    && let Some(posed) = self.pose(k, e, time, interval)
                 {
                     poses.insert(k, posed);
                 }
@@ -504,11 +550,11 @@ impl NetModels {
                 (Shape::Static(base), None) => place_entity(map, base, e, m),
                 (Shape::Animated(_), None) => continue,
                 (Shape::Sprite(sprite), None) => {
-                    let start = self.started.entry(n).or_insert((e.frame, clock));
-                    if start.0 != e.frame {
-                        *start = (e.frame, clock);
-                    }
-                    sprite.place(m, e.scale as f32 / 16.0, view, e.frame as usize, clock - start.1, e.alpha.clamp(0, 255) as u8)
+                    let groups = self.started.entry(n).or_insert(FrameGroups::new(e.frame, time));
+                    groups.see(e.frame, time);
+                    // `r_lerpsprites 0`: the current frame alone.
+                    let (scene, seconds, _) = groups.blend(time, interval)[0];
+                    sprite.place(m, e.scale as f32 / 16.0, view, scene, seconds, e.alpha.clamp(0, 255) as u8)
                 }
             };
             let origin = Vec3::from(m.translation);
@@ -534,16 +580,14 @@ impl NetModels {
         (out, retextures)
     }
 
-    /// A skeletal entity's pose at `clock`: its frame picks the scene,
+    /// A skeletal entity's pose at `time`: its frame groups blended,
     /// played from when that frame began.
-    fn pose(&mut self, n: u32, e: &NetEntity, clock: f32) -> Option<Posed> {
+    fn pose(&mut self, n: u32, e: &NetEntity, time: f64, interval: f64) -> Option<Posed> {
         let Some(Some(model)) = self.models.get(e.model as usize) else { return None };
         let Shape::Animated(m) = &model.shape else { return None };
-        let start = self.started.entry(n).or_insert((e.frame, clock));
-        if start.0 != e.frame {
-            *start = (e.frame, clock);
-        }
-        let (parts, bones) = m.pose_with_bones(e.frame as usize, clock - start.1);
+        let groups = self.started.entry(n).or_insert(FrameGroups::new(e.frame, time));
+        groups.see(e.frame, time);
+        let (parts, bones) = m.blend_with_bones(&groups.blend(time, interval));
         Some(Posed { parts, bones })
     }
 
@@ -833,6 +877,30 @@ mod tests {
             assert!(parts[0].material.image.as_ref().is_some_and(|i| i.rgba.chunks(4).any(|p| p[3] == 255)));
             println!("{name}: {:?}", shape.frames[0]);
         }
+    }
+
+    #[test]
+    fn frame_changes_fade_in() {
+        let weights = |g: &FrameGroups, t: f64, interval: f64| g.blend(t, interval).map(|(scene, _, w)| (scene, (w * 1000.0).round() / 1000.0));
+        // A new entity shows its frame alone.
+        let mut g = FrameGroups::new(3, 10.0);
+        assert_eq!(weights(&g, 10.5, 0.05), [(3, 1.0), (3, 0.0)]);
+        // A change long after fades in over 0.1 s.
+        g.see(5, 11.0);
+        assert_eq!(weights(&g, 11.0, 0.05), [(5, 0.0), (3, 1.0)]);
+        assert_eq!(weights(&g, 11.025, 0.05), [(5, 0.25), (3, 0.75)]);
+        assert_eq!(weights(&g, 11.2, 0.05), [(5, 1.0), (3, 0.0)]);
+        // A change soon after the last fades over the time between them;
+        // a slow network frame stretches the longest fade.
+        g.see(6, 11.04);
+        assert_eq!(weights(&g, 11.06, 0.05), [(6, 0.5), (5, 0.5)]);
+        let mut slow = FrameGroups::new(0, 0.0);
+        slow.see(1, 1.0);
+        assert_eq!(weights(&slow, 1.1, 0.2), [(1, 0.5), (0, 0.5)]);
+        // Each group plays from its own start; seeing the same frame
+        // changes nothing.
+        g.see(6, 11.1);
+        assert_eq!(g.blend(11.14, 0.05).map(|(_, t, _)| (t * 100.0).round()), [10.0, 14.0]);
     }
 
     #[test]
