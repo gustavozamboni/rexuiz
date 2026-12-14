@@ -110,8 +110,8 @@ click to fire, right click for the secondary fire (burst of 3 with the
 shotgun, back to the previous weapon with the laser), keys 1 to 9 (top row)
 and the mouse wheel to switch weapons. Only the laser, the shotgun, the
 uzi, the rifle, the grenade launcher, the electro, the crylink, the HLAC,
-the nex, the hagar, the super shotgun, the rocket launcher, the fireball
-and the chainsaw fire. As in `weapon_setup_shotdir`, the shot leaves 14
+the nex, the hagar, the super shotgun, the rocket launcher, the fireball,
+the chainsaw and the tuba fire. As in `weapon_setup_shotdir`, the shot leaves 14
 units in front of the eyes, shifted right and down by the `shot` tag of
 `models/weapons/h_<weapon>.dpm`, and aims at the point under the crosshair.
 Laser projectiles are drawn with `models/laser.mdl` (an MD3 despite its
@@ -201,6 +201,11 @@ units every 0.05 s, for 100 damage at most every 0.5 s. The right click,
 or R, swings (every 1.2 s): from 0.2 s on, 6 hits 0.1 s apart along your
 aim, 60 damage each (`weapon_melee_attack`: 300 damage over a `count` of
 5, which hits once more than its count). Not ported: its sounds.
+The tuba (key 1 too, to pick up on the map; `weapon/tuba.qc`) needs no
+ammunition. Each note (either click, every 0.25 s) hurts everyone else
+within 200 units of you, walls or not: 25 damage, less with distance, and
+a push away from you. A smoke ring (`smoke_ring`) rises from it. The notes
+themselves are sounds, which the viewer does not play.
 The electro (key 5, to pick up on the map; `weapon/electro.qc`) uses cells.
 Left click (refire 0.6 s, 3 cells): a beam at 2000 units/s, drawn with
 `models/elaser.mdl` (a Quake 1 model), that explodes on any contact: 65

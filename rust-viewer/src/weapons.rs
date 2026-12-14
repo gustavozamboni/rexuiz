@@ -194,6 +194,13 @@
 //!   It does so 6 times, not 5: the swing counts down from `count` 5
 //!   down to 0 included, each time with `1 / count` of the damage.
 //!
+//! - `weapon_tuba` (`server/weapon/tuba.qc`), without ammunition. Each
+//!   note (either button, every 0.25 s) is a blast centred on the player's
+//!   box, which spares the player (the inflictor): 25 damage, none at the
+//!   edge of 200 units, force 200; and a `smoke_ring` rising from the
+//!   instrument. The note itself, chosen from the movement keys, is a
+//!   sound and is not played.
+//!
 //! Bullets of the shotgun and the uzi never go through walls or players
 //! with the default cvars:
 //! `bullet_leave_solid` lets one through only when it could go deeper than
@@ -290,6 +297,10 @@ pub struct Params {
     pub chainsaw: Chainsaw,
     /// `g_balance_melee_*`, for the chainsaw's secondary.
     pub melee: Melee,
+    /// `g_balance_tuba_*`.
+    pub tuba: Splash,
+    pub tuba_refire: f32,
+    pub tuba_animtime: f32,
     /// The `shot` tag of `models/weapons/h_fireball.dpm`.
     pub fireball_shot_tag: Vec3,
     /// `g_balance_fireball_primary_*`: fire mines.
@@ -847,6 +858,9 @@ impl Default for Params {
             chainsaw_shot_tag: Vec3::ZERO,
             chainsaw: Chainsaw { damage: 100.0, force: 100.0, refire: 0.5, secondary_damage: 300.0 },
             melee: Melee { distance: 150.0, force: 120.0, delay: 0.2, ticrate: 0.1, time: 0.4, refire: 1.2, animtime: 1.0 },
+            tuba: Splash { damage: 25.0, edge_damage: 0.0, radius: 200.0, force: 200.0 },
+            tuba_refire: 0.25,
+            tuba_animtime: 0.25,
             fireball_shot_tag: Vec3::ZERO,
             fire_mines: FireMines {
                 speed: 1000.0,
@@ -1067,7 +1081,7 @@ pub struct Aim {
 
 /// Weapons this module can fire.
 fn fires(name: &str) -> bool {
-    matches!(name, "laser" | "shotgun" | "uzi" | "campingrifle" | "grenadelauncher" | "electro" | "crylink" | "hlac" | "nex" | "hagar" | "rocketlauncher" | "fireball" | "supershotgun" | "chainsaw")
+    matches!(name, "laser" | "shotgun" | "uzi" | "campingrifle" | "grenadelauncher" | "electro" | "crylink" | "hlac" | "nex" | "hagar" | "rocketlauncher" | "fireball" | "supershotgun" | "chainsaw" | "tuba")
 }
 
 /// Weapon slot keys (`i` in `WEAPON_REGISTER`): `1` laser, `2` shotgun,
@@ -1852,6 +1866,12 @@ impl Arsenal {
                     self.ready_at = self.time + m.animtime;
                 }
             }
+            "tuba" => {
+                if (primary || secondary) && self.prepare_attack(p.tuba_refire) {
+                    self.ready_at = self.time + p.tuba_animtime;
+                    self.tuba_note(aim, p, bodies, hits);
+                }
+            }
             "supershotgun" => {
                 let s = &p.supershotgun_primary;
                 if primary && self.prepare_attack(s.refire) {
@@ -2006,6 +2026,20 @@ impl Arsenal {
                 i += 1;
             }
         }
+    }
+
+    /// `weapon_tuba_attack`: a blast from the centre of the player's box
+    /// (the eyes when the player has no body here), sparing the player,
+    /// and a smoke ring 45 units above the instrument, taken to be at the
+    /// player's origin, rising at 100 units/s.
+    fn tuba_note(&mut self, aim: Aim, p: &Params, bodies: &[Body], hits: &mut Vec<Hit>) {
+        let me = bodies.iter().find(|b| b.target == Target::Player);
+        let blast = me.map_or(aim.eye, |b| (b.mins + b.maxs) * 0.5);
+        let others: Vec<Body> = bodies.iter().copied().filter(|b| b.target != Target::Player).collect();
+        hits.extend(radius_damage(blast, &p.tuba, &others, None));
+        let origin = me.map_or(aim.eye, |b| b.mins - crate::player::STAND_MINS);
+        let (right, up) = view_axes(aim.forward);
+        self.effects.push(PointEffect { name: "smoke_ring", at: origin + up * 45.0 - right * 6.0 + aim.forward * 8.0, velocity: up * 100.0 });
     }
 
     /// `weapon_supershotgun_attack` with `ballistic 0`: a barrel's pellets
@@ -4082,6 +4116,31 @@ mod tests {
         let mut a = Arsenal::new("chainsaw", &p);
         a.request_reload();
         assert_eq!(run_with(&mut a, 1.0, false, false, &mut ammo, aim_x(), &open, &[near]).len(), 6);
+    }
+
+    #[test]
+    fn each_tuba_note_hurts_those_around_but_not_the_player() {
+        let p = Params::default();
+        let me = body(Target::Player, Vec3::new(0.0, 0.0, 24.0));
+        let close = body(Target::Figure(0), Vec3::new(50.0, 0.0, 24.0));
+        let behind = body(Target::Figure(1), Vec3::new(-100.0, 0.0, 24.0));
+        let far = body(Target::Figure(2), Vec3::new(300.0, 0.0, 24.0));
+        let mut a = Arsenal::new("tuba", &p);
+        let mut ammo = [0.0; 5];
+        // Every 0.25 s, with either button, through walls.
+        let hits = run_with(&mut a, 0.6, true, true, &mut ammo, aim_x(), &wall_at(20.0), &[me, close, behind, far]);
+        assert_eq!(hits.iter().filter(|h| h.target == Target::Figure(0)).count(), 3, "{hits:?}");
+        assert!(hits.iter().all(|h| h.target != Target::Player && h.target != Target::Figure(2)));
+        // 25 damage less 1/200 a unit from the box's nearest point (34
+        // units away for the one in front, 2 rounded off).
+        let front = hits.iter().find(|h| h.target == Target::Figure(0)).unwrap();
+        assert!((front.damage - 25.0 * (1.0 - 32.0 / 200.0)).abs() < 1e-3, "{front:?}");
+        assert!(front.force.x > 0.0);
+        let back = hits.iter().find(|h| h.target == Target::Figure(1)).unwrap();
+        assert!(back.force.x < 0.0);
+        let effects = a.take_effects();
+        assert_eq!(effects.len(), 3);
+        assert!(effects.iter().all(|e| e.name == "smoke_ring" && e.at == Vec3::new(8.0, 6.0, 69.0) && e.velocity == Vec3::new(0.0, 0.0, 100.0)));
     }
 
     #[test]
