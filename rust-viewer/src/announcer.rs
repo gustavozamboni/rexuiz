@@ -1,5 +1,6 @@
 //! The announcer's voice for you (`announce` in `server/announce.qc`):
-//! kill sprees, `botlike` and airshots. Each line plays with
+//! kill sprees, `botlike`, airshots, and the rifle's head shots and hits
+//! on flying players (`awesome`). Each line plays with
 //! `sound_play2` (to you alone, `ATTN_NONE`), unless another played less
 //! than 0.8 s ago (`announcetime`). The extra lines
 //! (`sv_announcer_extra_*`: first blood, double kill, push and melee
@@ -33,6 +34,8 @@ pub const SOUNDS: &[&str] = &[
     BOTLIKE,
     "announcer/male/airshot.wav",
     "announcer/male/electrobitch.wav",
+    "announcer/male/headshot.wav",
+    "announcer/male/awesome.wav",
 ];
 
 /// Your announcer state.

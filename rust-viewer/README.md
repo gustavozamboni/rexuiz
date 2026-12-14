@@ -40,7 +40,8 @@ The announcer speaks to you
 alone, at most once every 0.8 s: kill sprees of 3, 5, 10, 15, 20, 25
 and 30 frags, `botlike` when your suicides bring your score to -5, and
 airshots (a rocket, grenade or electro direct hit on a player in the
-air; the extra lines and printed messages are off by default). A
+air), and the rifle's head shots and hits on a flying player
+(`awesome`; the extra lines and printed messages are off by default). A
 weapon switch sounds as the weapon in hand goes
 down, and a slot key complains (`weapons/unavailable.wav`) about the
 slot's weapon you lack or have no ammunition for, by turns among those

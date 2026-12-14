@@ -265,7 +265,7 @@
 //! Not ported: the other weapons (they can be carried and selected but
 //! do not fire), `g_shootfromeye` and `g_shootfromcenter` (modes only),
 //! recoil, the other magazines (`magazinecapacity 0` by default), the
-//! flak's charge indicator, headshots, shell casings, muzzle flashes, bullet tracers
+//! flak's charge indicator, shell casings, muzzle flashes, bullet tracers
 //! (`tr_bullet`), the rocket's `rocket_guide` particles, and the Nex
 //! whoosh (heard only near other players' beams).
 
@@ -800,15 +800,18 @@ const GRENADE_BOUNCES: [&str; 6] = [
     "weapons/grenade_bounce6.wav",
 ];
 
-/// A projectile's direct hit on another player: an airshot for the
-/// shooter if that player is flying (`physics_is_flying`: neither on the
-/// ground nor in water), and alive when `needs_alive`. The caller judges
-/// it before the hit's damage and push.
+/// A hit on another player the announcer may praise: an airshot (a
+/// projectile's direct hit), a head shot or a hit on a flying player
+/// (`damage_headshot`, `damage_yoda` of a rifle bullet). It is said if
+/// the player is alive when `needs_alive`, and flying when `needs_flying`
+/// (`physics_is_flying`: neither on the ground nor in water). The caller
+/// judges it before the hit's damage and push, in order.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Airshot {
+pub struct Praise {
     pub target: Target,
     pub sound: &'static str,
     pub needs_alive: bool,
+    pub needs_flying: bool,
 }
 
 /// The chainsaw running, played on each attack (`chainsaw_active_1`).
@@ -2116,8 +2119,8 @@ pub struct Arsenal {
     looping: Vec<u32>,
     /// The id the zapper's beam sounds from while on.
     zapper_sound: Option<u32>,
-    /// Direct hits since [`Arsenal::take_airshots`].
-    airshots: Vec<Airshot>,
+    /// Hits to praise since [`Arsenal::take_praises`].
+    praises: Vec<Praise>,
     /// Shots fired by weapon (`weapon_score_fires`' `maxhits`).
     fired: Vec<(&'static str, f32)>,
     /// The grapple out, if any (`self.hook`).
@@ -2221,7 +2224,7 @@ impl Arsenal {
             projectile_id: 0,
             looping: Vec::new(),
             zapper_sound: None,
-            airshots: Vec::new(),
+            praises: Vec::new(),
             fired: Vec::new(),
             grapple: None,
             hook_waiting: false,
@@ -3623,9 +3626,9 @@ impl Arsenal {
         (self.flak_clip.shots, self.flak_clip.reload_until.is_some())
     }
 
-    /// The possible airshots since the last call, see [`Airshot`].
-    pub fn take_airshots(&mut self) -> Vec<Airshot> {
-        std::mem::take(&mut self.airshots)
+    /// The hits to praise since the last call, see [`Praise`].
+    pub fn take_praises(&mut self) -> Vec<Praise> {
+        std::mem::take(&mut self.praises)
     }
 
     /// The sounds played since the last call.
@@ -3976,6 +3979,15 @@ impl Arsenal {
                         let head = !body.corpse && head_hit(&body, at - velocity * 0.1, at + velocity * 0.1);
                         let damage = s.damage * f * if head { 1.0 + s.headshot_bonus } else { 1.0 };
                         hits.push(Hit { target: body.target, damage, force: velocity.normalize_or_zero() * s.force * f, weapon: None });
+                        // `bullet_hit` with a `dmg_edge` (head shot bonus):
+                        // a living player's head, or a flying player.
+                        if s.headshot_bonus != 0.0 && matches!(body.target, Target::Figure(_)) && damage > 0.0 {
+                            let target = body.target;
+                            if head {
+                                self.praises.push(Praise { target, sound: "announcer/male/headshot.wav", needs_alive: true, needs_flying: false });
+                            }
+                            self.praises.push(Praise { target, sound: "announcer/male/awesome.wav", needs_alive: true, needs_flying: true });
+                        }
                         enemy = Some(body.target);
                         if body.armored {
                             break 'checks;
@@ -4294,7 +4306,7 @@ impl Arsenal {
                 if let Some(target @ Target::Figure(_)) = direct
                     && let Some((sound, needs_alive)) = kind.airshot()
                 {
-                    self.airshots.push(Airshot { target, sound, needs_alive });
+                    self.praises.push(Praise { target, sound, needs_alive, needs_flying: true });
                 }
                 // `damage_radius`: the blast faces along the velocity, or
                 // down for a projectile at rest.
@@ -4795,7 +4807,7 @@ mod tests {
         assert_eq!(impacts[0].kind, ImpactKind::Rocket);
         assert!(!a.take_trails().is_empty());
         // A direct hit: maybe an airshot, even on a dead player.
-        assert_eq!(a.take_airshots(), [Airshot { target: Target::Figure(1), sound: "announcer/male/airshot.wav", needs_alive: false }]);
+        assert_eq!(a.take_praises(), [Praise { target: Target::Figure(1), sound: "announcer/male/airshot.wav", needs_alive: false, needs_flying: true }]);
         // Released, then pressed again: a second rocket.
         run_with(&mut a, 0.1, false, false, &mut ammo, aim_x(), &open, &[]);
         run_with(&mut a, 0.1, true, false, &mut ammo, aim_x(), &open, &[]);
@@ -5667,6 +5679,11 @@ mod tests {
         // (above 32): 60 + 100.
         let hits = shoot(&[body(Target::Figure(0), Vec3::ZERO.with_x(200.0))]);
         assert!((hits[0].damage - 160.0).abs() < 0.1, "{hits:?}");
+        // Praised: a head shot, and `awesome` if the player flies.
+        let mut a = Arsenal::new("campingrifle", &p);
+        run_with(&mut a, 0.05, true, false, &mut nails(100.0), aim_x(), &open, &[body(Target::Figure(0), Vec3::ZERO.with_x(200.0))]);
+        let said: Vec<(&str, bool)> = a.take_praises().iter().map(|r| (r.sound, r.needs_flying)).collect();
+        assert_eq!(said, [("announcer/male/headshot.wav", false), ("announcer/male/awesome.wav", true)]);
         // Not on a corpse.
         let hits = shoot(&[Body { corpse: true, ..body(Target::Figure(0), Vec3::ZERO.with_x(200.0)) }]);
         assert!((hits[0].damage - 60.0).abs() < 0.1, "{hits:?}");

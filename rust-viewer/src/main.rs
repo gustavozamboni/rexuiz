@@ -1243,12 +1243,13 @@ impl App {
                 }
                 self.flashes.retain_mut(|f| f.update(step));
                 let clock = self.started.elapsed().as_secs_f32();
-                // Airshots, judged before the hits push anyone.
-                for shot in self.arsenal.take_airshots() {
+                // Airshots, head shots and the like, judged before the hits
+                // push anyone.
+                for shot in self.arsenal.take_praises() {
                     let weapons::Target::Figure(i) = shot.target else { continue };
                     let f = &self.figures[i];
                     let flying = !f.body.on_ground && f.body.water_level == 0;
-                    if flying && !f.is_corpse && !(shot.needs_alive && self.figure_health[i].is_dead()) {
+                    if (flying || !shot.needs_flying) && !f.is_corpse && !(shot.needs_alive && self.figure_health[i].is_dead()) {
                         let line = self.announcer.announce(clock, shot.sound);
                         say(&mut self.sounds, self.camera.position, line);
                     }
