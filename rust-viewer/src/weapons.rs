@@ -851,6 +851,48 @@ fn recoil(weapon: &str) -> f32 {
     }
 }
 
+/// `weapon_flash`'s model at the barrel (`weapon_attach_to_shotorg`,
+/// on the gun's `shot` tag 5 units out, turned at random about it):
+/// additive and full bright.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FlashModel {
+    /// `WEAPON_FLASH_SHOTGUN`: `models/uziflash.md3`, frame 0, 0.06 s.
+    Shotgun,
+    /// `WEAPON_FLASH_UZI`: the same model from frame 2, 2 frames and 0.2
+    /// alpha less every 0.02 s, gone past frame 10.
+    Uzi,
+    /// `WEAPON_FLASH_ROCKET`: `models/flash.md3`, fading out in 0.1 s.
+    Rocket,
+}
+
+impl FlashModel {
+    pub const ALL: [FlashModel; 3] = [FlashModel::Shotgun, FlashModel::Uzi, FlashModel::Rocket];
+
+    pub fn path(self) -> &'static str {
+        match self {
+            FlashModel::Shotgun | FlashModel::Uzi => "models/uziflash.md3",
+            FlashModel::Rocket => "models/flash.md3",
+        }
+    }
+
+    /// The model frame and alpha `t` seconds after the shot, or `None`
+    /// once it is gone.
+    pub fn at(self, t: f32) -> Option<(usize, f32)> {
+        match self {
+            FlashModel::Shotgun => (t < 0.06).then_some((0, 1.0)),
+            FlashModel::Uzi => {
+                let step = (t / 0.02).floor().max(0.0);
+                let alpha = 1.0 - 0.2 * step;
+                (alpha > 0.001).then_some((2 + 2 * step as usize, alpha))
+            }
+            FlashModel::Rocket => {
+                let alpha = 1.0 - t / 0.1;
+                (alpha >= 0.01).then_some((0, alpha))
+            }
+        }
+    }
+}
+
 /// The `shell` tags (`tag_shell`) of the `h_` models of the weapons that
 /// throw casings, in the shot tags' frame; zero for a missing one.
 #[derive(Debug, Clone, Copy, Default)]
@@ -2172,6 +2214,9 @@ pub struct Arsenal {
     effects: Vec<PointEffect>,
     /// The casings thrown since the last [`Arsenal::take_casings`].
     casings: Vec<Casing>,
+    /// The flash models shown since the last
+    /// [`Arsenal::take_flash_models`].
+    flash_models: Vec<FlashModel>,
     /// The blasts (`damage_radius`) since the last
     /// [`Arsenal::take_blasts`]: where and how strong.
     blasts: Vec<(Vec3, Splash)>,
@@ -2328,6 +2373,7 @@ impl Arsenal {
             burns: Vec::new(),
             effects: Vec::new(),
             casings: Vec::new(),
+            flash_models: Vec::new(),
             blasts: Vec::new(),
             time: 0.0,
             last_think: 0.0,
@@ -2746,6 +2792,7 @@ impl Arsenal {
                     self.muzzle("shotgun_muzzleflash", aim, p.shotgun_shot_tag, p, world, 1000.0, p.shotgun_primary.ammo);
                     self.bullets(aim, &p.shotgun_secondary, p.shotgun_shot_tag, ImpactKind::Pellet, p, gravity, world, bodies, hits);
                     self.casing(aim, p.shotgun_shot_tag, p.shell_tags.shotgun, true);
+                    self.flash_models.push(FlashModel::Shotgun);
                 }
             }
             return;
@@ -2893,6 +2940,7 @@ impl Arsenal {
             self.muzzle("uzi_muzzleflash", aim, p.uzi_shot_tag, p, world, 1000.0, 1.0);
             self.bullets(aim, s, p.uzi_shot_tag, ImpactKind::Bullet, p, gravity, world, bodies, hits);
             self.casing(aim, p.uzi_shot_tag, p.shell_tags.uzi, false);
+            self.flash_models.push(FlashModel::Uzi);
             return;
         }
         if !fires(&self.current) {
@@ -2954,6 +3002,7 @@ impl Arsenal {
                     self.muzzle("shotgun_muzzleflash", aim, p.shotgun_shot_tag, p, world, 1000.0, p.shotgun_primary.ammo);
                     self.bullets(aim, &p.shotgun_primary, p.shotgun_shot_tag, ImpactKind::Pellet, p, gravity, world, bodies, hits);
                     self.casing(aim, p.shotgun_shot_tag, p.shell_tags.shotgun, true);
+                    self.flash_models.push(FlashModel::Shotgun);
                 } else if secondary && self.prepare_attack(p.shotgun_secondary.refire) {
                     self.ready_at = self.time + p.shotgun_secondary.animtime;
                     ammo[SHELLS] -= p.shotgun_secondary.ammo;
@@ -2961,6 +3010,7 @@ impl Arsenal {
                     self.muzzle("shotgun_muzzleflash", aim, p.shotgun_shot_tag, p, world, 1000.0, p.shotgun_primary.ammo);
                     self.bullets(aim, &p.shotgun_secondary, p.shotgun_shot_tag, ImpactKind::Pellet, p, gravity, world, bodies, hits);
                     self.casing(aim, p.shotgun_shot_tag, p.shell_tags.shotgun, true);
+                    self.flash_models.push(FlashModel::Shotgun);
                     self.burst = Some((BURST_EXTRA, self.time + p.shotgun_secondary.animtime));
                 }
             }
@@ -2982,6 +3032,7 @@ impl Arsenal {
                     self.muzzle("uzi_muzzleflash", aim, p.uzi_shot_tag, p, world, 1000.0, 1.0);
                     self.bullets(aim, first, p.uzi_shot_tag, ImpactKind::Bullet, p, gravity, world, bodies, hits);
                     self.casing(aim, p.uzi_shot_tag, p.shell_tags.uzi, false);
+                    self.flash_models.push(FlashModel::Uzi);
                 }
             }
             "rocketlauncher" => {
@@ -2991,6 +3042,7 @@ impl Arsenal {
                     self.rl_release = false;
                     ammo[ROCKETS] -= r.ammo;
                     self.fire_sound("weapons/rocket_fire.wav");
+                    self.flash_models.push(FlashModel::Rocket);
                     // `weapon_rocketlauncher_attack`: 3 units back so that
                     // it hits a close wall at the right point.
                     let (origin, dir) = shot_setup(aim, p.rocket_shot_tag, p, world);
@@ -3681,6 +3733,7 @@ impl Arsenal {
     fn scatter(&mut self, aim: Aim, s: &Scatter, barrels: Barrels, p: &Params, world: &WorldTrace) {
         self.fire_sound("weapons/shotgun_fire.wav");
         self.muzzle("shotgun_muzzleflash", aim, p.supershotgun_shot_tag, p, world, 1000.0, p.shotgun_primary.ammo);
+        self.flash_models.push(FlashModel::Shotgun);
         // Two shells for both barrels, one for each of the secondary's.
         for _ in 0..if matches!(barrels, Barrels::All) { 2 } else { 1 } {
             self.casing(aim, p.supershotgun_shot_tag, p.shell_tags.supershotgun, true);
@@ -3825,6 +3878,11 @@ impl Arsenal {
         let f = aim.forward;
         let angles = Vec3::new(f.z.clamp(-1.0, 1.0).asin().to_degrees(), f.y.atan2(f.x).to_degrees(), 0.0);
         self.casings.push(Casing { shell, at, velocity, angles });
+    }
+
+    /// The flash models shown since the last call.
+    pub fn take_flash_models(&mut self) -> Vec<FlashModel> {
+        std::mem::take(&mut self.flash_models)
     }
 
     /// The casings thrown since the last call.
@@ -4040,6 +4098,7 @@ impl Arsenal {
         self.fire_sound("weapons/shotgun_fire.wav");
         self.muzzle("shotgun_muzzleflash", aim, p.flak_shot_tag, p, world, 1000.0, p.shotgun_primary.ammo);
         self.casing(aim, p.flak_shot_tag, p.shell_tags.flak, true);
+        self.flash_models.push(FlashModel::Shotgun);
         let mut pellets = f.primary;
         if f.charge > 0.0 {
             let c = self.flak_charge.clamp(0.0, 1.0);
@@ -6943,6 +7002,26 @@ mod tests {
         assert!(c.shell && c.at == Vec3::new(25.0, -12.0, 20.0), "{c:?}");
         assert!(c.velocity.y <= -50.0 && c.velocity.y >= -100.0 && c.velocity.x <= -25.0 && c.velocity.z > 24.0, "{c:?}");
         assert_eq!(c.angles, Vec3::ZERO);
+    }
+
+    #[test]
+    fn the_flash_models_play_and_go() {
+        assert_eq!(FlashModel::Shotgun.at(0.05), Some((0, 1.0)));
+        assert_eq!(FlashModel::Shotgun.at(0.06), None);
+        assert_eq!(FlashModel::Uzi.at(0.0), Some((2, 1.0)));
+        let (frame, alpha) = FlashModel::Uzi.at(0.085).unwrap();
+        assert!(frame == 10 && (alpha - 0.2).abs() < 1e-5);
+        assert_eq!(FlashModel::Uzi.at(0.1), None);
+        assert!((FlashModel::Rocket.at(0.05).unwrap().1 - 0.5).abs() < 1e-5);
+        assert_eq!(FlashModel::Rocket.at(0.1), None);
+        // A shot shows its weapon's.
+        let p = Params::default();
+        let mut a = Arsenal::new("shotgun", &p);
+        let mut ammo = [100.0, 0.0, 0.0, 0.0, 0.0];
+        for _ in 0..50 {
+            a.think(0.008, true, false, Some(aim_x()), &mut ammo, &p, 800.0, &open, &[], &|_| false, &|_, _| false);
+        }
+        assert_eq!(a.take_flash_models(), [FlashModel::Shotgun]);
     }
 
     #[test]

@@ -106,6 +106,12 @@ pub fn load_model(vfs: &Vfs, shaders: &ShaderLibrary, path: &str) -> Result<Vec<
 /// `Mod_BuildAliasSkinsFromSkinFiles`; without that file it keeps the
 /// shaders inside the model. A Quake 1 model ignores it.
 pub fn load_model_skin(vfs: &Vfs, shaders: &ShaderLibrary, path: &str, skin: usize) -> Result<Vec<ModelPart>> {
+    load_model_frame(vfs, shaders, path, skin, 0)
+}
+
+/// [`load_model_skin`] in the MD3's pose `frame` (the entity's `frame`;
+/// past the last one, the last). A Quake 1 model keeps its first pose.
+pub fn load_model_frame(vfs: &Vfs, shaders: &ShaderLibrary, path: &str, skin: usize, frame: usize) -> Result<Vec<ModelPart>> {
     let data = vfs.read(path).with_context(|| format!("{path} not found"))?;
     if crate::mdl::is_mdl(&data) {
         return load_mdl(vfs, shaders, path, &data);
@@ -117,7 +123,8 @@ pub fn load_model_skin(vfs: &Vfs, shaders: &ShaderLibrary, path: &str, skin: usi
 
     let mut parts = Vec::new();
     for surface in &model.surfaces {
-        let (Some(positions), Some(normals)) = (surface.positions.first(), surface.normals.first()) else { continue };
+        let pose = frame.min(surface.positions.len().saturating_sub(1));
+        let (Some(positions), Some(normals)) = (surface.positions.get(pose), surface.normals.get(pose)) else { continue };
         let name = skin
             .iter()
             .find(|(s, _)| s.eq_ignore_ascii_case(&surface.name))

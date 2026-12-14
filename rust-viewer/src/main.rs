@@ -363,6 +363,12 @@ struct App {
     /// Each weapon's first-person models and their copies: the hand's
     /// and the gun's.
     view_weapons: Vec<(viewmodel::WeaponModel, usize, Option<usize>)>,
+    /// One copy of each flash model in each of its frames: the kind, the
+    /// frame, the copy and its parts.
+    flash_copies: Vec<(weapons::FlashModel, usize, usize, Vec<ModelPart>)>,
+    /// The last flash at the barrel: its kind, the clock of its shot and
+    /// its turn about the barrel, degrees.
+    muzzle_flash: Option<(weapons::FlashModel, f32, f32)>,
     gun_bob: viewmodel::GunBob,
     /// Varies the rope's texture offset every frame (`random()`).
     beam_seed: u32,
@@ -446,6 +452,7 @@ struct App {
 /// their vertices.
 fn show_view_weapon(
     copies: &[(viewmodel::WeaponModel, usize, Option<usize>)],
+    flashes: &[(weapons::FlashModel, usize, usize, Vec<ModelPart>)],
     posed: &[(usize, Vec<Vec<rexuiz_assets::bsp::Vertex>>)],
     renderer: &mut Renderer,
     visible: &mut [bool],
@@ -454,6 +461,9 @@ fn show_view_weapon(
         for i in std::iter::once(*hand).chain(*gun) {
             visible[i] = false;
         }
+    }
+    for flash in flashes {
+        visible[flash.2] = false;
     }
     for (instance, parts) in posed {
         renderer.update_instance(*instance, parts);
@@ -497,6 +507,27 @@ impl App {
         let mut posed = vec![(*hand, viewmodel::place(&self.map, &hand_parts, eye + bob, axes, eye))];
         if let Some(gun) = gun {
             posed.push((*gun, viewmodel::place(&self.map, &gun_parts, eye + bob, axes, eye)));
+        }
+        // `weapon_attach_to_shotorg`: the flash on the `shot` bone, 5 units
+        // out along it and turned about it, full bright.
+        if let Some((kind, shot_at, roll)) = self.muzzle_flash
+            && let Some((frame, alpha)) = kind.at(clock - shot_at)
+            && let Some((_, _, copy, parts)) = self.flash_copies.iter().find(|c| c.0 == kind && c.1 == frame)
+            && let Some(bone) = model.hand.skeleton.bone("shot").or_else(|| model.hand.skeleton.bone("tag_shot"))
+        {
+            let (_, bones) = model.hand.pose_with_bones(view.scene as usize, view.seconds);
+            let b = bones[bone];
+            let turn = glam::Mat3::from_cols(Vec3::new(b[0], b[4], b[8]), Vec3::new(b[1], b[5], b[9]), Vec3::new(b[2], b[6], b[10]));
+            let m = turn * glam::Mat3::from_rotation_x(roll.to_radians());
+            let t = Vec3::new(b[3], b[7], b[11]) + turn * Vec3::new(5.0, 0.0, 0.0);
+            let rows = [m.row(0), m.row(1), m.row(2)];
+            let at: [f32; 12] = std::array::from_fn(|i| if i % 4 == 3 { t[i / 4] } else { rows[i / 4][i % 4] });
+            let mut placed = viewmodel::place(&self.map, &rexuiz_assets::attach(parts, &at), eye + bob, axes, eye);
+            let c = (alpha.clamp(0.0, 1.0) * 255.0) as u8;
+            for v in placed.iter_mut().flatten() {
+                v.color = [c, c, c, 255];
+            }
+            posed.push((*copy, placed));
         }
         posed
     }
@@ -1227,6 +1258,10 @@ impl App {
                 for c in self.arsenal.take_casings() {
                     self.debris.casing(&c);
                 }
+                for kind in self.arsenal.take_flash_models() {
+                    let roll = random(&mut self.rng) * 360.0;
+                    self.muzzle_flash = Some((kind, self.started.elapsed().as_secs_f32(), roll));
+                }
                 // `damage_radius` reaches the portals too, with your
                 // strength.
                 let scale = if self.arsenal.strength { self.weapon_params.strength_damage } else { 1.0 };
@@ -1511,7 +1546,12 @@ impl ApplicationHandler for App {
         match Renderer::new(window.clone(), &self.map, &self.models, self.vsync, self.quality, &mover_models) {
             Ok(mut renderer) => {
                 println!("GPU: {}, {} draw calls per frame", renderer.adapter_name, renderer.draw_count());
-                let view_copies: Vec<usize> = self.view_weapons.iter().flat_map(|(_, hand, gun)| std::iter::once(*hand).chain(*gun)).collect();
+                let view_copies: Vec<usize> = self
+                    .view_weapons
+                    .iter()
+                    .flat_map(|(_, hand, gun)| std::iter::once(*hand).chain(*gun))
+                    .chain(self.flash_copies.iter().map(|c| c.2))
+                    .collect();
                 renderer.mark_view_model(&view_copies);
                 renderer.load_pictures(&self.hud_pictures);
                 self.renderer = Some(renderer);
@@ -1655,7 +1695,7 @@ impl ApplicationHandler for App {
                         place_particles(self.particles.as_ref(), shots::View::looking(self.camera.forward()), self.settings.overbright, renderer, &mut instances);
                         place_beams(&self.beam_copies, &beam_list, self.camera.position, self.settings.overbright, renderer, &mut instances);
                         place_decals(self.decals.as_mut(), renderer, &mut instances);
-                        show_view_weapon(&self.view_weapons, &view_weapon, renderer, &mut instances);
+                        show_view_weapon(&self.view_weapons, &self.flash_copies, &view_weapon, renderer, &mut instances);
                         renderer.set_visible(Some(&faces), Some(&instances));
                         animate(&mut self.figures, &self.map, self.player_model.as_ref(), self.player_weapon.as_ref(), renderer, clock, &instances);
                     } else {
@@ -1676,7 +1716,7 @@ impl ApplicationHandler for App {
                         place_particles(self.particles.as_ref(), shots::View::looking(self.camera.forward()), self.settings.overbright, renderer, &mut instances);
                         place_beams(&self.beam_copies, &beam_list, self.camera.position, self.settings.overbright, renderer, &mut instances);
                         place_decals(self.decals.as_mut(), renderer, &mut instances);
-                        show_view_weapon(&self.view_weapons, &view_weapon, renderer, &mut instances);
+                        show_view_weapon(&self.view_weapons, &self.flash_copies, &view_weapon, renderer, &mut instances);
                         renderer.set_visible(None, Some(&instances));
                         animate(&mut self.figures, &self.map, self.player_model.as_ref(), self.player_weapon.as_ref(), renderer, clock, &instances);
                     }
@@ -2290,6 +2330,35 @@ fn main() -> Result<()> {
             view_weapons.push((model, hand_copy, gun_copy));
         }
     }
+    // The flash models, in every frame shown (`EF_ADDITIVE`: added to
+    // what is behind, scaled by their alpha).
+    let mut flash_copies = Vec::new();
+    if !view_weapons.is_empty() {
+        for kind in weapons::FlashModel::ALL {
+            let frames: &[usize] = if kind == weapons::FlashModel::Uzi { &[2, 4, 6, 8, 10] } else { &[0] };
+            for &frame in frames {
+                match rexuiz_assets::map::load_model_frame(&vfs, &shaders, kind.path(), 0, frame) {
+                    Ok(mut parts) => {
+                        for part in &mut parts {
+                            let material = &mut part.material;
+                            let mut info = material.info.clone().unwrap_or_else(|| rexuiz_assets::shader::ShaderInfo { name: material.name.clone(), ..Default::default() });
+                            info.blend = rexuiz_assets::shader::Blend::Additive;
+                            info.two_sided = true;
+                            material.info = Some(info);
+                            if let Some(image) = &mut material.image {
+                                particles::premultiply(&mut image.rgba);
+                            }
+                        }
+                        let vertices: Vec<Vec<rexuiz_assets::bsp::Vertex>> = parts.iter().map(|p| p.vertices.clone()).collect();
+                        let instance = models.iter().map(|m| m.instances.len()).sum::<usize>();
+                        models.push(PlacedModel { parts: parts.clone(), instances: vec![Instance { origin: [0.0; 3], spins: false, parts: vertices }] });
+                        flash_copies.push((kind, frame, instance, parts));
+                    }
+                    Err(e) => eprintln!("{} will not be drawn: {e:#}", kind.path()),
+                }
+            }
+        }
+    }
     // Bounds of each copy, in the order the renderer numbers them. A
     // spinning copy covers every angle around its origin.
     let instance_bounds: Vec<InstanceBounds> = models
@@ -2388,6 +2457,8 @@ fn main() -> Result<()> {
         particles,
         beam_copies,
         view_weapons,
+        flash_copies,
+        muzzle_flash: None,
         gun_bob: viewmodel::GunBob::default(),
         beam_seed: 0x2545_f491,
         arcs: Vec::new(),
@@ -2836,6 +2907,11 @@ mod tests {
         // The gibs and casings, and the guns' `shell` tags.
         for model in debris::Model::ALL {
             assert!(!rexuiz_assets::map::load_model(&vfs, &shaders, model.path()).unwrap().is_empty(), "{}", model.path());
+        }
+        // The flash models, the uzi's in its frames 2 to 10.
+        for (kind, frame) in [(weapons::FlashModel::Shotgun, 0), (weapons::FlashModel::Uzi, 10), (weapons::FlashModel::Rocket, 0)] {
+            let parts = rexuiz_assets::map::load_model_frame(&vfs, &shaders, kind.path(), 0, frame).unwrap();
+            assert!(!parts.is_empty(), "{kind:?}");
         }
         for name in debris::SOUNDS.iter().chain(&["porto/explode.wav"]) {
             assert!(rexuiz_assets::sound::load(&vfs, name).is_some(), "{name}");

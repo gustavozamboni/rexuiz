@@ -255,7 +255,12 @@ Shotgun, uzi and rifle bullets draw their trails (`tr_bullet`,
 `tr_rifle`) over their first 8192 units. Each shot shows its weapon's
 muzzle flash (`<weapon>_muzzleflash`, from the shot tag 48 units ahead,
 `weapon_shotorg_visual`), and a rocket shows `rocket_guide` when its
-steering starts. Each shot kicks the drawn view up by its weapon's
+steering starts. The shotguns, the flak, the uzi and the rocket launcher
+also show a flash model on the barrel of the gun in hand (`weapon_flash`,
+on the `shot` tag 5 units out, turned at random, additive and full
+bright): `models/uziflash.md3` for 0.06 s, the uzi's playing its frames 2
+to 10 as it fades in 0.1 s, and `models/flash.md3` for the rocket,
+fading in 0.1 s. Each shot kicks the drawn view up by its weapon's
 `recoil` (`punchangle`, from 2 to 5 degrees; none for the uzi, melee
 weapons and the grapple), which settles at 10 degrees a second; the aim
 does not move (`g_norecoil 0`, `g_recoil_extra 0`).
