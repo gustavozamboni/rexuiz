@@ -69,7 +69,21 @@ Settings (`rexuiz-viewer.cfg`) and downloaded maps (`dlcache`) go in
 - When Android destroys the activity, the process ends: winit 0.30
   only logs it, and android-activity would hold Android's main thread
   until `android_main` returns (the app hung, then "isn't responding").
-  A log hook (`DestroyWatch` in `main.rs`) catches winit's warning.
+  A log hook (`DestroyWatch` in `main.rs`) catches winit's warning
+  (winit logs with `tracing`, whose `log` feature passes it on). The
+  manifest's `configChanges` lists every change the app takes in place,
+  so that a rotation or a keyboard plugged in does not restart it.
+
+## Menus by touch
+
+The menus work by touch alone: a tap clicks, a drag scrolls a list.
+A tap on a text field (the address, the filter, the player's name)
+brings up the phone's on-screen keyboard (winit asks Android for it);
+while a field has the focus, the menus are laid out in the top 45% of
+the screen, above a landscape keyboard (Android does not tell a
+full-screen app how much the keyboard covers; `visible_height` in
+`main.rs` uses it when it does), and the field is scrolled into view.
+Back closes the game menu and returns to the game.
 
 ## Controls
 
@@ -109,9 +123,17 @@ In the emulator (Android 14, x86_64, SwiftShader Vulkan):
   coming back;
 - from a fresh install: the download panel, the download (430 MB), then
   the maps listed and aggressor played;
+- taps, drag scrolling of the map list, the on-screen keyboard coming
+  up for the address and name fields with the menu laid out above it,
+  and typing into them (key events);
+- a cold start (the rotation to landscape no longer restarts the
+  activity), and the process ending when Android removes the task;
 - the W key, the gyroscope (rates set with `adb emu sensor set
   gyroscope`: yaw and pitch), Back opening and closing the game menu,
   and the gyro after it.
 
-Not yet on a phone: a real gyroscope's axes and feel, a Bluetooth
-keyboard.
+Not yet on a phone: a real gyroscope's axes and feel, a USB or
+Bluetooth keyboard, and taps on the on-screen keyboard (the headless
+emulator gives the keyboard a touch region that does not match where it
+draws it in landscape, so its taps reach the app; injected key events
+type fine).

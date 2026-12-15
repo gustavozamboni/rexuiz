@@ -41,6 +41,9 @@ winit = { version = "0.30.13", features = ["android-native-activity"] }
 ndk-sys = "0.6"
 # winit's warnings, to catch the activity's destruction (`DestroyWatch`).
 log = "0.4"
+# winit logs with `tracing`: its `log` feature passes the records on to
+# `log` (no tracing subscriber is set), where `DestroyWatch` sees them.
+tracing = { version = "0.1", features = ["log"] }
 
 [workspace]
 

@@ -2706,6 +2706,7 @@ fn main() -> Result<()> {
 #[unsafe(no_mangle)]
 fn android_main(app: winit::platform::android::activity::AndroidApp) {
     use winit::platform::android::EventLoopBuilderExtAndroid;
+    let _ = ANDROID_APP.set(app.clone());
     if let Some(home) = app.external_data_path().or_else(|| app.internal_data_path()) {
         let _ = std::fs::create_dir_all(home.join("Rexuiz/data"));
         let _ = std::fs::create_dir_all(home.join(".rexuiz/data"));
@@ -2713,7 +2714,7 @@ fn android_main(app: winit::platform::android::activity::AndroidApp) {
         unsafe { std::env::set_var("HOME", &home) };
     }
     // winit 0.30 does not pass the activity's destruction on (it only
-    // logs a warning), and android-activity holds Android's main thread
+    // logs a warning, through `tracing` and its `log` feature), and android-activity holds Android's main thread
     // in `onDestroy` until `android_main` returns: the app would hang, then
     // be reported as not responding (on Back, or when Android takes the
     // activity back). The warning ends the process instead, the settings
@@ -2727,6 +2728,28 @@ fn android_main(app: winit::platform::android::activity::AndroidApp) {
     let result = run(Vec::new(), move || Ok(EventLoop::builder().with_android_app(app).build()?));
     if let Err(e) = result {
         eprintln!("rexuiz-viewer: {e:#}");
+    }
+}
+
+/// The activity, for what winit does not pass on ([`visible_height`]).
+#[cfg(target_os = "android")]
+static ANDROID_APP: std::sync::OnceLock<winit::platform::android::activity::AndroidApp> = std::sync::OnceLock::new();
+
+/// How much of the window's height shows, in pixels from its top, when
+/// something covers its bottom: the on-screen keyboard (Android's content
+/// rectangle; winit only logs its changes). `None` when all of it shows,
+/// and always off Android.
+pub fn visible_height(window_height: u32) -> Option<u32> {
+    #[cfg(target_os = "android")]
+    {
+        let rect = ANDROID_APP.get()?.content_rect();
+        let bottom = u32::try_from(rect.bottom).ok()?;
+        (bottom > 0 && bottom < window_height).then_some(bottom)
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = window_height;
+        None
     }
 }
 

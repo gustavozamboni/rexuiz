@@ -1121,7 +1121,20 @@ impl Shell {
                 ctx.set_zoom_factor(zoom);
             }
         }
-        let input = ui.state.take_egui_input(&window);
+        let mut input = ui.state.take_egui_input(&window);
+        // The on-screen keyboard covers the window's bottom (Android): the
+        // menus are laid out above it, and egui scrolls the focused field
+        // into what shows. Android tells how much shows only to windows
+        // that are not full-screen; else, while a text field has the focus
+        // (the keyboard is up), the top 45%, what a landscape keyboard
+        // leaves.
+        let height = window.inner_size().height;
+        let fraction = crate::visible_height(height)
+            .map(|v| v as f32 / height as f32)
+            .or_else(|| (cfg!(target_os = "android") && ctx.egui_wants_keyboard_input()).then_some(0.45));
+        if let (Some(fraction), Some(rect)) = (fraction, input.screen_rect.as_mut()) {
+            rect.max.y = rect.min.y + rect.height() * fraction;
+        }
         let mut actions = Vec::new();
         if let Some(game) = &mut self.game {
             for line in game.take_console_lines() {

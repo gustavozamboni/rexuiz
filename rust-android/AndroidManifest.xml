@@ -1,7 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- A NativeActivity running libmain.so (`android_main` in
      rust-viewer/src/main.rs): no Java code. minSdk 26 (Android 8):
-     AAudio, which the sound output uses. -->
+     AAudio, which the sound output uses. configChanges lists every
+     change the app takes in place (the surface is resized or made again):
+     a restart would destroy the activity, which only ends the process
+     (`DestroyWatch`). -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="org.rexuiz.viewer"
     android:versionCode="1"
@@ -17,7 +20,7 @@
             android:name="android.app.NativeActivity"
             android:exported="true"
             android:screenOrientation="sensorLandscape"
-            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|keyboard|navigation|uiMode|density"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|keyboard|navigation|uiMode|density|fontScale|fontWeightAdjustment|locale|layoutDirection|colorMode|touchscreen"
             android:theme="@android:style/Theme.NoTitleBar.Fullscreen">
             <meta-data android:name="android.app.lib_name" android:value="main" />
             <intent-filter>
