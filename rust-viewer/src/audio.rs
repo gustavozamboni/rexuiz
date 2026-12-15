@@ -398,8 +398,10 @@ pub fn ambient_bytes(volume: f32, attenuation: f32) -> (f32, f32) {
 impl Sounds {
     /// Plays on `mixer` (none: silently), from a new map
     /// (`S_StopAllSounds`), and loads `precache` (`S_PrecacheSound` at
-    /// map load), so that the first shot does not wait for its sound.
-    pub fn open(vfs: rexuiz_assets::vfs::Vfs, mixer: Option<SharedMixer>, precache: &[&str]) -> Self {
+    /// map load), so that the first shot does not wait for its sound,
+    /// naming those not found; and `quiet` the same way, without naming
+    /// them (sounds of packages a server may not have).
+    pub fn open(vfs: rexuiz_assets::vfs::Vfs, mixer: Option<SharedMixer>, precache: &[&str], quiet: &[&str]) -> Self {
         if let Some(Ok(mut m)) = mixer.as_ref().map(|m| m.lock()) {
             m.clear();
         }
@@ -408,6 +410,9 @@ impl Sounds {
             let missing: Vec<&str> = precache.iter().copied().filter(|name| sounds.cache.get(&sounds.vfs, name).is_none()).collect();
             if !missing.is_empty() {
                 eprintln!("sounds not found: {}", missing.join(", "));
+            }
+            for name in quiet {
+                sounds.cache.get(&sounds.vfs, name);
             }
         }
         sounds

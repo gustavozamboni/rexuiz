@@ -3936,7 +3936,7 @@ fn build_game(o: &Options, mut vfs: Vfs, map_name: Option<String>, connection: O
         death_scored: false,
         map_short_name: map_name.rsplit('/').next().unwrap_or(&map_name).trim_end_matches(".bsp").to_string(),
         map_description: map_description(&vfs, &map_name),
-        sounds: audio::Sounds::open(vfs, mixer, &[weapons::SOUNDS, pickups::SOUNDS, announcer::SOUNDS, debris::SOUNDS].concat()),
+        sounds: audio::Sounds::open(vfs, mixer, &[weapons::SOUNDS, pickups::SOUNDS, announcer::SOUNDS, debris::SOUNDS].concat(), weapons::DLC_SOUNDS),
     };
     // The movers' sounds that play from the start.
     // The speakers nobody targets loop from the start (`ambientsound`);

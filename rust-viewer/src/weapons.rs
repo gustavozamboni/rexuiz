@@ -1883,9 +1883,7 @@ pub const SOUNDS: &[&str] = &[
     "weapons/fireball_prefire2.wav",
     "weapons/hookbomb_fire.wav",
     "weapons/hook_fire.wav",
-    "weapons/zapper_fire.wav",
     "porto/fire.wav",
-    "weapons/swing.wav",
     "weapons/laserimpact.wav",
     "weapons/ric1.wav",
     "weapons/ric2.wav",
@@ -1902,9 +1900,6 @@ pub const SOUNDS: &[&str] = &[
     "weapons/rocket_impact.wav",
     "weapons/hookbomb_impact.wav",
     "weapons/fireball_impact2.wav",
-    "weapons/pryaxe_impact1.wav",
-    "weapons/pryaxe_impact2.wav",
-    "weapons/pryaxe_impact3.wav",
     "weapons/hook_impact.wav",
     "weapons/rocket_fly.wav",
     "weapons/electro_fly.wav",
@@ -1928,10 +1923,21 @@ pub const SOUNDS: &[&str] = &[
     "weapons/campingrifle_reload.wav",
     "weapons/rocket_mode.wav",
     "weapons/strength_fire.wav",
+    CHAINSAW_ACTIVE,
+];
+
+/// Sounds of the DLC weapons (the Zapper, the Pry Axe): QuakeC loads them
+/// with `dlc_precache_sound`, only when the server's DLC packages are
+/// there, so they are loaded without a complaint when missing.
+pub const DLC_SOUNDS: &[&str] = &[
+    "weapons/zapper_fire.wav",
+    "weapons/swing.wav",
+    "weapons/pryaxe_impact1.wav",
+    "weapons/pryaxe_impact2.wav",
+    "weapons/pryaxe_impact3.wav",
     "weapons/zapper_fly.wav",
     "misc/arc1.wav",
     "misc/arc2.wav",
-    CHAINSAW_ACTIVE,
 ];
 
 const PRIORITY: [&str; 21] = [
@@ -6612,7 +6618,7 @@ mod tests {
             let sounds = a.take_sounds();
             assert!(sounds.iter().any(|s| s.name == sound), "{weapon}: {sounds:?}");
             for s in sounds {
-                assert!(SOUNDS.contains(&s.name), "{weapon}: {} is not precached", s.name);
+                assert!(SOUNDS.contains(&s.name) || DLC_SOUNDS.contains(&s.name), "{weapon}: {} is not precached", s.name);
                 // From the shooter, or from a projectile where it is.
                 assert_eq!((s.at.is_some(), s.volume, s.attenuation), (s.projectile.is_some(), VOL_BASE, ATTN_NORM));
             }
@@ -6639,7 +6645,7 @@ mod tests {
         ] {
             for r in [0.0, 0.07, 0.15, 0.5, 0.99] {
                 if let Some((name, _)) = kind.sound(r) {
-                    assert!(SOUNDS.contains(&name), "{kind:?}: {name}");
+                    assert!(SOUNDS.contains(&name) || DLC_SOUNDS.contains(&name), "{kind:?}: {name}");
                 }
             }
         }
