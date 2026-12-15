@@ -1242,7 +1242,9 @@ fn server_table(ui: &mut egui::Ui, servers: &[serverlist::Entry], max_height: f3
     let mut x = header.left();
     for (n, (title, w)) in ["Server", "Map", "Game", "Players", "Ping"].into_iter().zip(widths).enumerate() {
         let cell = egui::Rect::from_min_size(egui::pos2(x, header.top()), egui::vec2(w, header.height()));
-        let arrow = if sort.0 == n { if sort.1 { " ▼" } else { " ▲" } } else { "" };
+        // ⏷ and ⏶: in egui's `emoji-icon-font`, which the proportional
+        // font falls back to (▲ and ▼ are only in its monospace font).
+        let arrow = if sort.0 == n { if sort.1 { " ⏷" } else { " ⏶" } } else { "" };
         let response = ui.interact(cell, egui::Id::unique(("server column", n)), egui::Sense::click());
         if response.hovered() {
             ui.painter().rect_filled(cell, 2.0, ui.visuals().widgets.hovered.weak_bg_fill);
