@@ -59,6 +59,13 @@ pub struct Config {
     pub decals: bool,
     /// `cl_hitsound` (1): play `misc/hit.wav` when you hurt someone.
     pub hit_sound: bool,
+    /// `viewer_gyro` (1): aim by turning the phone ([`crate::gyro`];
+    /// Android only), `viewer_gyro_sensitivity` (1: the view turns as
+    /// much as the phone), `viewer_gyro_invert` (0: tilting the top edge
+    /// back looks up).
+    pub gyro: bool,
+    pub gyro_sensitivity: f32,
+    pub gyro_invert: bool,
     /// `viewer_binds_version`: the default binds the file was written
     /// with ([`BINDS_VERSION`]); 1 when the file does not say.
     pub binds_version: u32,
@@ -85,6 +92,9 @@ impl Default for Config {
             particles: true,
             decals: true,
             hit_sound: true,
+            gyro: true,
+            gyro_sensitivity: 1.0,
+            gyro_invert: false,
             binds_version: BINDS_VERSION,
         }
     }
@@ -131,6 +141,11 @@ pub fn default_binds() -> BTreeMap<String, String> {
         ("l", "r_lightingonly toggle"),
         ("v", "r_culling toggle"),
     ];
+    // Android: played with a keyboard and no mouse (the gyroscope aims),
+    // so firing gets keys too.
+    if cfg!(target_os = "android") {
+        b.extend([("ALT", "+attack"), ("c", "+attack2")]);
+    }
     let digits: Vec<(String, String)> = (1..=9).map(|n| (n.to_string(), format!("impulse {n}"))).collect();
     let mut out: BTreeMap<String, String> = b.drain(..).map(|(k, c)| (k.to_string(), c.to_string())).collect();
     out.extend(digits);
@@ -383,6 +398,9 @@ impl Config {
             "cl_particles" => self.particles = flag(value).unwrap_or(self.particles),
             "cl_decals" => self.decals = flag(value).unwrap_or(self.decals),
             "cl_hitsound" => self.hit_sound = flag(value).unwrap_or(self.hit_sound),
+            "viewer_gyro" => self.gyro = flag(value).unwrap_or(self.gyro),
+            "viewer_gyro_sensitivity" => self.gyro_sensitivity = number::<f32>(value).map_or(self.gyro_sensitivity, |n| n.clamp(0.1, 10.0)),
+            "viewer_gyro_invert" => self.gyro_invert = flag(value).unwrap_or(self.gyro_invert),
             "viewer_binds_version" => self.binds_version = number::<f32>(value).map_or(self.binds_version, |n| n.max(0.0) as u32),
             _ => {}
         }
@@ -485,6 +503,9 @@ impl Config {
             ("cl_particles", u8::from(self.particles).to_string()),
             ("cl_decals", u8::from(self.decals).to_string()),
             ("cl_hitsound", u8::from(self.hit_sound).to_string()),
+            ("viewer_gyro", u8::from(self.gyro).to_string()),
+            ("viewer_gyro_sensitivity", self.gyro_sensitivity.to_string()),
+            ("viewer_gyro_invert", u8::from(self.gyro_invert).to_string()),
             ("viewer_binds_version", self.binds_version.to_string()),
         ]
     }

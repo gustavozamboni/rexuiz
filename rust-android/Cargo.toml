@@ -27,11 +27,20 @@ glam = "0.34.3"
 pollster = "1.0.3"
 rexuiz-assets = { version = "0.1.0", path = "../rust-assets" }
 ureq = "3"
+# The base game data's checks (`gamedata`): the index's RSA signature
+# (SHA-256) and each package's MD5, as the Rexuiz launcher does.
+md-5 = "0.10"
+rsa = "0.9"
+sha2 = { version = "0.10", features = ["oid"] }
 wgpu = "30"
 egui = { version = "0.38", features = ["default_fonts"] }
 egui-wgpu = "0.38"
 egui-winit = { version = "0.38", default-features = false, features = ["links"] }
 winit = { version = "0.30.13", features = ["android-native-activity"] }
+# The gyroscope (`gyro`): the NDK's sensor API, as winit's glue has it.
+ndk-sys = "0.6"
+# winit's warnings, to catch the activity's destruction (`DestroyWatch`).
+log = "0.4"
 
 [workspace]
 

@@ -54,6 +54,8 @@ mod audio;
 mod audio_out;
 mod beams;
 mod chat;
+mod gamedata;
+mod gyro;
 mod client;
 mod config;
 mod csqc;
@@ -837,7 +839,9 @@ impl App {
             let grabbed = window
                 .set_cursor_grab(CursorGrabMode::Locked)
                 .or_else(|_| window.set_cursor_grab(CursorGrabMode::Confined));
-            if grabbed.is_err() {
+            // Android has no cursor to hold: the game takes the input
+            // anyway (keyboard, gyroscope).
+            if grabbed.is_err() && !cfg!(target_os = "android") {
                 return;
             }
         } else {
@@ -1602,6 +1606,14 @@ impl App {
     }
 
     fn update(&mut self, dt: f32) {
+        // The phone's turn (Android), while the game has the input; taken
+        // either way, so the view does not jump when it gets it back.
+        let turn = gyro::take();
+        if self.captured && self.config.gyro {
+            let sign = if self.config.gyro_invert { -1.0 } else { 1.0 };
+            self.camera.yaw += turn.yaw * self.config.gyro_sensitivity;
+            self.camera.pitch = (self.camera.pitch + sign * turn.pitch * self.config.gyro_sensitivity).clamp(-1.55, 1.55);
+        }
         // `zapper_lightning_arc_draw`: alpha down by 3 a second.
         self.arcs.retain_mut(|a| {
             a.2 -= dt * 3.0;
@@ -2227,6 +2239,11 @@ impl App {
         }
         self.window = Some(window);
         self.last_frame = Instant::now();
+        // A phone has no mouse to click into the game with: the game takes
+        // the keyboard and the gyroscope at once.
+        if cfg!(target_os = "android") {
+            self.set_capture(true);
+        }
         if let Some(bench) = &mut self.benchmark {
             bench.round_start = Instant::now();
         }
@@ -2359,6 +2376,8 @@ impl App {
                 }
             }
             WindowEvent::KeyboardInput { event, .. } => self.key(&event),
+            // A touch takes the input back after Escape (a phone: no mouse).
+            WindowEvent::Touch(touch) if touch.phase == winit::event::TouchPhase::Started && !self.captured => self.set_capture(true),
             // The first click captures the mouse; then the buttons run
             // their binds.
             WindowEvent::MouseInput { state, button, .. } => {
@@ -2693,10 +2712,50 @@ fn android_main(app: winit::platform::android::activity::AndroidApp) {
         // Single-threaded here: nothing else reads the environment yet.
         unsafe { std::env::set_var("HOME", &home) };
     }
+    // winit 0.30 does not pass the activity's destruction on (it only
+    // logs a warning), and android-activity holds Android's main thread
+    // in `onDestroy` until `android_main` returns: the app would hang, then
+    // be reported as not responding (on Back, or when Android takes the
+    // activity back). The warning ends the process instead, the settings
+    // being saved as they change.
+    let _ = log::set_logger(&DestroyWatch).map(|()| log::set_max_level(log::LevelFilter::Warn));
+    // The gyroscope's thread, for aiming ([`gyro`]); none on a phone
+    // without one.
+    if !gyro::start() {
+        eprintln!("no gyroscope: aim with a mouse");
+    }
     let result = run(Vec::new(), move || Ok(EventLoop::builder().with_android_app(app).build()?));
     if let Err(e) = result {
         eprintln!("rexuiz-viewer: {e:#}");
     }
+}
+
+/// The log hook that ends the process when winit reports the activity's
+/// destruction (see `android_main`); errors and winit's warnings go to
+/// stderr, which android-activity forwards to logcat.
+#[cfg(target_os = "android")]
+struct DestroyWatch;
+
+#[cfg(target_os = "android")]
+impl log::Log for DestroyWatch {
+    fn enabled(&self, metadata: &log::Metadata) -> bool {
+        metadata.level() <= log::Level::Warn
+    }
+
+    fn log(&self, record: &log::Record) {
+        let text = record.args().to_string();
+        if record.target().starts_with("winit") && text.contains("onDestroy") {
+            eprintln!("activity destroyed: exiting");
+            std::process::exit(0);
+        }
+        // Errors, and winit's warnings (wgpu's on downlevel devices are
+        // only noise).
+        if record.level() <= log::Level::Error || record.target().starts_with("winit") {
+            eprintln!("{}: {text}", record.target());
+        }
+    }
+
+    fn flush(&self) {}
 }
 
 /// The viewer with the command line `arguments` (without the program's

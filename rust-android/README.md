@@ -40,9 +40,18 @@ The app's external files folder,
 `/sdcard/Android/data/org.rexuiz.viewer/files`, stands for the home
 directory (`android_main` in `rust-viewer/src/main.rs`), and the app
 makes its `Rexuiz/data` and `.rexuiz/data` folders at its first start.
-Copy the game's packages (the `*.pk3` of `Rexuiz/data`, about 1.3 GB)
-into `Rexuiz/data`, over USB (a file manager on the computer shows the
-phone's `Android/data/org.rexuiz.viewer/files/Rexuiz/data`) or with
+
+The APK holds no game data (it would weigh 430 MB). When no map is
+found, the main menu offers **Download the game data**: the 12 base
+packages (`data/*.pk3`, 430 MB) from the Rexuiz launcher's mirrors,
+the same files and checks as the official launcher
+(`rust-viewer/src/gamedata.rs`, see the viewer's README). It starts on
+a tap only, not over a phone's data plan without asking; a failed
+download can be tried again and resumes the files already there.
+
+Instead, the packages can be copied into `Rexuiz/data`, over USB (a
+file manager on the computer shows the phone's
+`Android/data/org.rexuiz.viewer/files/Rexuiz/data`) or with
 
 ```sh
 adb push ~/Rexuiz/data/*.pk3 /sdcard/Android/data/org.rexuiz.viewer/files/Rexuiz/data/
@@ -57,18 +66,52 @@ Settings (`rexuiz-viewer.cfg`) and downloaded maps (`dlcache`) go in
   points high (the two-column menu), not below 0.6.
 - Back from the background, the drawing surface is made again
   (`Gpu::recreate_surface`).
+- When Android destroys the activity, the process ends: winit 0.30
+  only logs it, and android-activity would hold Android's main thread
+  until `android_main` returns (the app hung, then "isn't responding").
+  A log hook (`DestroyWatch` in `main.rs`) catches winit's warning.
+
+## Controls
+
+A keyboard (Bluetooth or USB) moves and fires, with the same binds as
+on a computer, and the phone's gyroscope aims; there are no on-screen
+buttons.
+
+- The game takes the input as soon as it shows, and again when its menu
+  closes (no click to give).
+- The Back button does what Esc does: the game menu, the chat line, the
+  console.
+- Without a mouse, firing gets keys too: Alt fires (`+attack`) and C is
+  the secondary fire (`+attack2`), on Android only. A mouse still works.
+- Gyro aiming (`rust-viewer/src/gyro.rs`): turning the phone left turns
+  the view left, and tilting its top edge back looks up, whichever way
+  up the landscape screen is (the accelerometer tells). Settings, in
+  Player:
+
+  | cvar | default | meaning |
+  | --- | --- | --- |
+  | `viewer_gyro` | 1 | aim with the gyroscope; 0 turns it off |
+  | `viewer_gyro_sensitivity` | 1 | view turn per phone turn (0.1 to 10) |
+  | `viewer_gyro_invert` | 0 | 1: tilting back looks down |
+
+  The rates are read at 200 Hz in a thread of their own, summed, and
+  applied each frame while the game has the input.
 
 ## Not yet
 
-- Touch controls: moving, looking, firing and the weapons need a
-  keyboard and mouse (a Bluetooth one works) or later a touch layout.
-- Gyro aiming.
 - The system navigation bar stays on screen (no immersive mode).
-- Downloading the base game data from the app.
 
 ## Tested
 
-In the emulator (Android 14, x86_64, SwiftShader Vulkan): the menus,
-the public server list with pings, leaving the app and coming back, and
-playing a map (aggressor) from data copied with `adb push`. Not yet on
-a phone.
+In the emulator (Android 14, x86_64, SwiftShader Vulkan):
+
+- the menus, the public server list with pings, and leaving the app and
+  coming back;
+- from a fresh install: the download panel, the download (430 MB), then
+  the maps listed and aggressor played;
+- the W key, the gyroscope (rates set with `adb emu sensor set
+  gyroscope`: yaw and pitch), Back opening and closing the game menu,
+  and the gyro after it.
+
+Not yet on a phone: a real gyroscope's axes and feel, a Bluetooth
+keyboard.

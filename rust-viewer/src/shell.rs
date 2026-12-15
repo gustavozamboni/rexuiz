@@ -275,6 +275,18 @@ fn player_settings(ui: &mut egui::Ui, c: &mut crate::config::Config) {
         ui.label("");
         ui.checkbox(&mut c.hit_sound, "Beep when you hit someone").on_hover_text("cl_hitsound");
         ui.end_row();
+        // Aiming by turning the phone, where there is a gyroscope.
+        if cfg!(target_os = "android") {
+            ui.label("Gyroscope");
+            ui.checkbox(&mut c.gyro, "Aim by turning the phone");
+            ui.end_row();
+            ui.label("Gyro sensitivity");
+            ui.add(egui::Slider::new(&mut c.gyro_sensitivity, 0.2..=4.0).step_by(0.1));
+            ui.end_row();
+            ui.label("");
+            ui.checkbox(&mut c.gyro_invert, "Invert gyro pitch");
+            ui.end_row();
+        }
     });
     ui.small("The name and colours are sent when you next join a server.");
 }
@@ -331,6 +343,52 @@ fn presets() -> [(&'static str, crate::render::Quality, bool, bool); 4] {
 
 /// The graphics settings, applied when the next map loads (the renderer
 /// is built with them): a preset, then each setting.
+/// No game data found (no map in the game directories): the base
+/// packages from the Rexuiz mirrors ([`crate::gamedata`]), on a click
+/// (430 MB: not without asking, on a phone's data plan), with the
+/// progress; once there, the maps are listed again.
+fn game_data_panel(ui: &mut egui::Ui, menus: &mut Menus, options: &mut crate::Options) {
+    use crate::gamedata::State;
+    ui.strong("Game data");
+    let state = menus.download.as_ref().and_then(|p| p.lock().ok().map(|s| s.clone())).unwrap_or_default();
+    let dir = crate::gamedata::install_dir();
+    match (&state, &dir) {
+        (_, None) => {
+            ui.label("No game data, and no home directory to put it in.");
+        }
+        (State::Idle, Some(dir)) => {
+            ui.label(format!("The Rexuiz game data was not found. It can be downloaded (about 430 MB) to {}.", dir.display()));
+            if ui.button("Download the game data").clicked() {
+                menus.download = Some(crate::gamedata::start(dir.clone()));
+            }
+        }
+        (State::Index, _) => {
+            ui.label("Looking for a mirror...");
+            ui.ctx().request_repaint();
+        }
+        (State::Files { done, total, current }, _) => {
+            let mb = |b: u64| b as f32 / 1_048_576.0;
+            let fraction = if *total > 0 { *done as f32 / *total as f32 } else { 0.0 };
+            ui.add(egui::ProgressBar::new(fraction).text(format!("{current}: {:.0} of {:.0} MB", mb(*done), mb(*total))));
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
+        }
+        (State::Done, Some(dir)) => {
+            ui.label("The game data is there.");
+            if !options.dirs.contains(dir) {
+                options.dirs.insert(0, dir.clone());
+            }
+            menus.maps = None;
+            menus.download = None;
+        }
+        (State::Failed(e), Some(dir)) => {
+            ui.colored_label(egui::Color32::from_rgb(255, 120, 100), format!("The download failed: {e}"));
+            if ui.button("Try again").clicked() {
+                menus.download = Some(crate::gamedata::start(dir.clone()));
+            }
+        }
+    }
+}
+
 /// The graphics settings; `actions` is given in a game, for the button
 /// that applies them at once.
 fn graphics_settings(ui: &mut egui::Ui, options: &mut crate::Options, actions: Option<&mut Vec<Action>>) {
@@ -588,6 +646,8 @@ struct Menus {
     address: String,
     /// The local maps, listed once.
     maps: Option<Vec<String>>,
+    /// The base game data's download ([`crate::gamedata`]), once started.
+    download: Option<crate::gamedata::Progress>,
     /// The last error, shown in the main menu until the next action.
     error: Option<String>,
 }
@@ -753,7 +813,15 @@ impl Shell {
     /// Begin `action` (menus' clicks, the command line's start).
     fn act(&mut self, action: Action, event_loop: &ActiveEventLoop) {
         match action {
-            Action::Resume => self.menu_open = false,
+            Action::Resume => {
+                self.menu_open = false;
+                // A phone: no click to take the input back with.
+                if cfg!(target_os = "android")
+                    && let Some(game) = &mut self.game
+                {
+                    game.set_capture(true);
+                }
+            }
             Action::Say(team, text) => {
                 self.typing = None;
                 if let Some(game) = &mut self.game {
@@ -1172,6 +1240,10 @@ fn servers_column(ui: &mut egui::Ui, menus: &mut Menus, table_height: f32, actio
 /// at most `maps_height` points high), fullscreen and quit.
 #[allow(clippy::too_many_arguments)]
 fn play_column(ui: &mut egui::Ui, menus: &mut Menus, options: &mut crate::Options, maps: &[String], window: Option<&Window>, maps_height: f32, actions: &mut Vec<Action>) {
+    if maps.is_empty() || menus.download.is_some() {
+        game_data_panel(ui, menus, options);
+        ui.add_space(12.0);
+    }
     ui.strong("Join an address");
     ui.horizontal(|ui| {
         let field = ui.add(egui::TextEdit::singleline(&mut menus.address).hint_text("host:port").desired_width(200.0));
@@ -1418,6 +1490,14 @@ impl ApplicationHandler for Shell {
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
+        // A phone's Back button (no physical code) does what Esc does: the
+        // game menu, the chat line, the console, a bind waiting.
+        let mut event = event;
+        if let WindowEvent::KeyboardInput { event: key, .. } = &mut event
+            && key.logical_key == winit::keyboard::Key::Named(winit::keyboard::NamedKey::BrowserBack)
+        {
+            key.physical_key = PhysicalKey::Code(KeyCode::Escape);
+        }
         // What each key shows on this keyboard, for the Controls section.
         if let WindowEvent::KeyboardInput { event: key, .. } = &event
             && let (PhysicalKey::Code(code), Some(text)) = (key.physical_key, key.text.as_ref())
@@ -1507,10 +1587,13 @@ impl ApplicationHandler for Shell {
                     return;
                 }
                 self.menu_open = !self.menu_open;
-                if let Some(game) = &mut self.game
-                    && self.menu_open
-                {
-                    game.release_input();
+                if let Some(game) = &mut self.game {
+                    if self.menu_open {
+                        game.release_input();
+                    } else if cfg!(target_os = "android") {
+                        // A phone: no click to take the input back with.
+                        game.set_capture(true);
+                    }
                 }
                 return;
             }

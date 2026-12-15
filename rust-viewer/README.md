@@ -27,6 +27,21 @@ hover; a server answering over IPv4 and IPv6 is listed twice, tagged
 sets the display and the graphics, and quits; the game menu (Esc) has
 the same Display and Graphics sections.
 
+When no map is found in the game directories, the right column shows a
+Game data section: **Download the game data** fetches the 12 base
+packages (`data/*.pk3`, 430 MB; not `data20091001.pk3`) into
+`~/Rexuiz/data` (`src/gamedata.rs`), as the Rexuiz launcher does: the
+first of its mirrors (`MIRRORS`) that answers gives `index.lst`
+(`MD5|SIZE|PATH` lines) and `index.lst.sig`, an RSA-4096 PKCS#1 v1.5
+SHA-256 signature checked with the launcher's public key
+(`assets/rexuiz_pub.key`); an unsigned or tampered index is refused.
+Each package is written as `NAME.part`, checked for its size and MD5,
+then renamed; a package already there with the right size is skipped,
+so a failed download (shown, with "Try again") resumes. Once done, the
+directory is added and the maps are listed again. The download starts
+only on a click (430 MB, perhaps over a phone's data plan). Nothing is
+fetched at start-up otherwise.
+
 Display: fullscreen (F11), its resolution — Desktop (borderless at the
 desktop's resolution, the default) or one of the screen's video modes,
 largest first at its fastest refresh rate, which the screen switches to

@@ -11,6 +11,11 @@ glam = "0.34.3"
 pollster = "1.0.3"
 rexuiz-assets = { version = "0.1.0", path = "../rust-assets" }
 ureq = "3"
+# The base game data's checks (`gamedata`): the index's RSA signature
+# (SHA-256) and each package's MD5, as the Rexuiz launcher does.
+md-5 = "0.10"
+rsa = "0.9"
+sha2 = { version = "0.10", features = ["oid"] }
 # Pinned to 30 for egui-wgpu 0.38 (the menus); back to 31 when egui
 # supports it.
 wgpu = "30"
