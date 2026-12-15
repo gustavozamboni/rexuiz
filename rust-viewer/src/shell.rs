@@ -437,8 +437,7 @@ impl Shell {
         let ui = self.ui.as_mut().expect("checked above");
         ui.state.handle_platform_output(&window, output.platform_output);
         let primitives = ui.ctx.tessellate(output.shapes, output.pixels_per_point);
-        let size = window.inner_size();
-        let screen = egui_wgpu::ScreenDescriptor { size_in_pixels: [size.width, size.height], pixels_per_point: output.pixels_per_point };
+        let pixels_per_point = output.pixels_per_point;
         let textures = output.textures_delta;
         let painter = &mut ui.painter;
         let mut paint = |gpu: &Gpu, encoder: &mut wgpu::CommandEncoder, view: &wgpu::TextureView| {
@@ -447,6 +446,10 @@ impl Shell {
                     painter.update_texture(&gpu.device, &gpu.queue, *id, delta);
                 }
             }
+            // The size of the surface drawn into, which can lag behind the
+            // window's (a switch to fullscreen resizes it at the next
+            // Resized event): egui's clip rectangles must stay inside it.
+            let screen = egui_wgpu::ScreenDescriptor { size_in_pixels: [gpu.config.width, gpu.config.height], pixels_per_point };
             painter.update_buffers(&gpu.device, &gpu.queue, encoder, &primitives, &screen);
             let pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("menus"),
@@ -463,6 +466,12 @@ impl Shell {
         match &mut self.game {
             Some(game) => game.window_event(event_loop, WindowEvent::RedrawRequested, &mut paint),
             None => {
+                if let Some(gpu) = &mut self.gpu {
+                    let size = window.inner_size();
+                    if (size.width, size.height) != (gpu.config.width, gpu.config.height) {
+                        gpu.resize(size.width, size.height);
+                    }
+                }
                 if let Some(gpu) = &mut self.gpu
                     && let Some(frame) = gpu.frame()
                 {
