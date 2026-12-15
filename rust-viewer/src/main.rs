@@ -1504,8 +1504,10 @@ impl App {
             a.2 -= dt * 3.0;
             a.2 >= 0.0
         });
-        // On a server, the server runs the game.
+        // On a server, the server runs the game; the impacts' light
+        // flashes still fade here, or they would stay lit for ever.
         if self.net.is_some() {
+            self.flashes.retain_mut(|f| f.update(dt));
             self.update_net(dt);
             return;
         }
@@ -2900,6 +2902,11 @@ fn main() -> Result<()> {
             }
             println!("events: {kinds:?}");
             println!("particle events: {effects:?}");
+            // Projectiles older than 3 s: a shot stuck where it hit.
+            let s = &net.connection.joined.session;
+            let now = s.state.clock.time;
+            let old: Vec<String> = s.projectiles.list.iter().filter(|(_, p)| now - p.spawn_time > 3.0).map(|(n, p)| format!("#{n} cnt {} at {:.0?}, {:.1} s", p.cnt, p.origin, now - p.spawn_time)).collect();
+            println!("projectiles: {} in flight, older than 3 s: {old:?}", s.projectiles.list.len());
             if let (n, Some(z)) = &zappers {
                 let view = netzapper::View { origin: Vec3::ZERO, forward: Vec3::X, right: Vec3::NEG_Y, up: Vec3::Z, entity: 0, third_person: true };
                 let d = z.drawn(&view, net.connection.joined.session.state.clock.time);
