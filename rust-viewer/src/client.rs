@@ -1240,6 +1240,8 @@ impl Session {
                 | Message::StaticSound(..)
                 | Message::TempEntity(_)
                 | Message::CsqcTemp(_)
+                | Message::PointParticles(..)
+                | Message::TrailParticles(..)
                 | Message::CenterPrint(_) => self.events.push(m.clone()),
                 Message::Time(t) => self.server_time = *t,
                 Message::Stat(i, value) => self.stats.0[*i as usize] = *value,

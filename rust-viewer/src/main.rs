@@ -63,6 +63,7 @@ mod hud;
 mod movers;
 mod netchan;
 mod nethud;
+mod netimpact;
 mod netproj;
 mod netview;
 mod overlay;
@@ -503,6 +504,8 @@ enum Start {
 /// server's entities are drawn in place of the map's own.
 struct NetPlay {
     connection: client::Connection,
+    /// The server's particle effects by number ([`particles::effect_names`]).
+    effect_names: Vec<String>,
     /// The session's [`client::Session::levels`] the game was built at:
     /// another means the server changed map.
     level: u32,
@@ -1302,6 +1305,70 @@ impl App {
                     }
                 }
                 client::Message::StopSound(v) => self.sounds.stop(entity(v >> 3), (v & 7) as i32),
+                // `CL_ParsePointParticles`: the effect `count` times, its
+                // decals and flashes; `CL_ParseTrailParticles`: a trail.
+                client::Message::PointParticles(effect, origin, velocity, count) => {
+                    let (Some(name), Some((particles, _))) = (net.effect_names.get(effect as usize), &mut self.particles) else { continue };
+                    let at = Vec3::from(origin);
+                    let underwater = self.map.collision.point_contents(origin) & (CONTENTS_WATER | CONTENTS_SLIME) != 0;
+                    let spawned = particles.effect_count(name, at, Vec3::from(velocity), underwater, count as f32);
+                    if let Some((decals, _)) = &mut self.decals {
+                        let collision = &self.map.collision;
+                        let surface = |s: Vec3, e: Vec3| {
+                            let t = collision.trace(s.into(), e.into(), [0.0; 3], [0.0; 3], CONTENTS_SOLID);
+                            (t.fraction, Vec3::from(t.end), Vec3::from(t.normal))
+                        };
+                        for mark in spawned.decals {
+                            decals.add(mark, &surface);
+                        }
+                    }
+                    self.flashes.extend(spawned.flashes);
+                }
+                // `effect_impact_read`: the effect off the wall (its normal
+                // within 16 units along the force, else against the force),
+                // and the sound 2 units off it.
+                client::Message::CsqcTemp(csqc::TempEvent::Impact { kind, silent, origin, force, team }) => {
+                    let Some(look) = netimpact::look(kind, team) else { continue };
+                    let org = Vec3::from(origin);
+                    let dir = netimpact::decompress_direction(force).normalize_or_zero();
+                    let collision = &self.map.collision;
+                    let t = collision.trace((org - dir * 16.0).into(), (org + dir * 16.0).into(), [0.0; 3], [0.0; 3], CONTENTS_SOLID);
+                    let backoff = if t.fraction < 1.0 && look.wall_normal { Vec3::from(t.normal) } else { -dir };
+                    if !silent && let Some((sound, attenuation)) = netimpact::sound(kind, random(&mut self.rng)) {
+                        self.sounds.play(audio::WORLD, audio::CHAN_AUTO, sound, org + backoff * 2.0, audio::VOL_BASE, attenuation);
+                    }
+                    let Some((particles, _)) = &mut self.particles else { continue };
+                    let at = org + backoff * look.offset;
+                    let velocity = if look.moving { backoff * 1000.0 } else { Vec3::ZERO };
+                    let underwater = collision.point_contents(at.into()) & (CONTENTS_WATER | CONTENTS_SLIME) != 0;
+                    let spawned = particles.effect_count(&look.effect, at, velocity, underwater, look.count);
+                    if let Some((decals, _)) = &mut self.decals {
+                        let surface = |s: Vec3, e: Vec3| {
+                            let t = collision.trace(s.into(), e.into(), [0.0; 3], [0.0; 3], CONTENTS_SOLID);
+                            (t.fraction, Vec3::from(t.end), Vec3::from(t.normal))
+                        };
+                        for mark in spawned.decals {
+                            decals.add(mark, &surface);
+                        }
+                    }
+                    self.flashes.extend(spawned.flashes);
+                }
+                // `particles_zcurve_read`: a bullet's trail, each segment
+                // curved and drawn from the same start, as the game does.
+                client::Message::CsqcTemp(csqc::TempEvent::ZCurve { effect, start, segments }) => {
+                    let (Some(name), Some((particles, _))) = (net.effect_names.get(effect as usize), &mut self.particles) else { continue };
+                    for (end, end_dz, speed) in segments {
+                        for (from, to, velocity) in particles::zcurve(Vec3::from(start), Vec3::from(end), end_dz, speed, 5) {
+                            let underwater = self.map.collision.point_contents(to.into()) & (CONTENTS_WATER | CONTENTS_SLIME) != 0;
+                            particles.trail(name, from, to, velocity, underwater);
+                        }
+                    }
+                }
+                client::Message::TrailParticles(_, effect, start, end) => {
+                    let (Some(name), Some((particles, _))) = (net.effect_names.get(effect as usize), &mut self.particles) else { continue };
+                    let underwater = self.map.collision.point_contents(end) & (CONTENTS_WATER | CONTENTS_SLIME) != 0;
+                    particles.trail(name, Vec3::from(start), Vec3::from(end), Vec3::ZERO, underwater);
+                }
                 client::Message::StaticSound(origin, sound, volume, attenuation) => {
                     if let Some(n) = name(sound) {
                         // The byte the server sent, then `distfade` from it
@@ -2710,11 +2777,27 @@ fn main() -> Result<()> {
         // The server's items: full bright (`EF_FULLBRIGHT`), else lit
         // where they stand.
         if let Some(net) = &mut game.net {
-            let until = Instant::now() + std::time::Duration::from_secs(3);
+            let until = Instant::now() + std::time::Duration::from_secs(10);
+            let mut kinds = std::collections::BTreeMap::<String, usize>::new();
+            let mut effects = std::collections::BTreeMap::<String, usize>::new();
             while Instant::now() < until {
                 net.connection.poll()?;
+                for event in std::mem::take(&mut net.connection.joined.session.events) {
+                    let kind = format!("{event:?}");
+                    *kinds.entry(kind.split(['(', ' ']).next().unwrap_or_default().to_string()).or_default() += 1;
+                    if let client::Message::PointParticles(n, ..) | client::Message::TrailParticles(_, n, ..) = event {
+                        let name = net.effect_names.get(n as usize).map_or(format!("#{n} (unknown)"), Clone::clone);
+                        *effects.entry(name).or_default() += 1;
+                    }
+                    if let client::Message::CsqcTemp(t) = &event {
+                        let variant = format!("{t:?}");
+                        *kinds.entry(format!("CsqcTemp {}", variant.split(['(', ' ', '{']).next().unwrap_or_default())).or_default() += 1;
+                    }
+                }
                 std::thread::sleep(std::time::Duration::from_millis(5));
             }
+            println!("events: {kinds:?}");
+            println!("particle events: {effects:?}");
             let s = &net.connection.joined.session;
             let names = s.info.as_ref().map(|i| i.models.as_slice()).unwrap_or_default();
             let items: Vec<_> = s
@@ -2724,7 +2807,8 @@ fn main() -> Result<()> {
                 .filter(|e| e.active && names.get((e.model as usize).wrapping_sub(1)).is_some_and(|m| m.starts_with("models/items/")))
                 .collect();
             let bright = items.iter().filter(|e| e.effects & 512 != 0).count();
-            println!("server items: {}, {bright} full bright", items.len());
+            let ghosts: Vec<String> = items.iter().filter(|e| e.alpha < 255).map(|e| format!("{} alpha {}", names[e.model as usize - 1], e.alpha)).collect();
+            println!("server items: {}, {bright} full bright, translucent: {ghosts:?}", items.len());
         }
         // On a server, stay 20 s more and follow its map changes, as the
         // shell does.
@@ -3315,6 +3399,12 @@ fn build_game(o: &Options, mut vfs: Vfs, map_name: Option<String>, connection: O
     }
     // Bounds of each copy, in the order the renderer numbers them. A
     // spinning copy covers every angle around its origin.
+    // `effectinfo.txt` then the map's own, numbered as the server does.
+    let effect_names = {
+        let read = |name: &str| vfs.read(name).map(|d| String::from_utf8_lossy(&d).into_owned()).unwrap_or_default();
+        let map_effects = format!("maps/{}_effectinfo.txt", map_name.rsplit('/').next().unwrap_or(&map_name).trim_end_matches(".bsp"));
+        particles::effect_names(&[&read(particles::EFFECT_INFO), &read(&map_effects)])
+    };
     let net = connection.map(|connection| {
         let s = &connection.joined.session;
         let names = s.info.as_ref().map(|i| i.models.as_slice()).unwrap_or_default();
@@ -3325,7 +3415,7 @@ fn build_game(o: &Options, mut vfs: Vfs, map_name: Option<String>, connection: O
             println!("with skins or colours: {}", looks.join(", "));
         }
         let level = connection.joined.session.levels;
-        NetPlay { connection, level, models, held: 0, weapons_seen: (0, 0, 0, f32::NEG_INFINITY), pinged: f32::NEG_INFINITY }
+        NetPlay { connection, level, effect_names: effect_names.clone(), models, held: 0, weapons_seen: (0, 0, 0, f32::NEG_INFINITY), pinged: f32::NEG_INFINITY }
     });
     let instance_bounds: Vec<InstanceBounds> = models
         .iter()

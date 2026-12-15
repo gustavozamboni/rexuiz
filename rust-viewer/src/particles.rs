@@ -169,6 +169,68 @@ fn particle_type(name: &str) -> Kind {
     }
 }
 
+/// DarkPlacesRM's `standardeffectnames`: effect numbers 0 to 35 on any
+/// server, before the effect files' names.
+pub const STANDARD_EFFECTS: [&str; 36] = [
+    "", "TE_GUNSHOT", "TE_GUNSHOTQUAD", "TE_SPIKE", "TE_SPIKEQUAD", "TE_SUPERSPIKE", "TE_SUPERSPIKEQUAD", "TE_WIZSPIKE", "TE_KNIGHTSPIKE",
+    "TE_EXPLOSION", "TE_EXPLOSIONQUAD", "TE_TAREXPLOSION", "TE_TELEPORT", "TE_LAVASPLASH", "TE_SMALLFLASH", "TE_FLAMEJET", "EF_FLAME",
+    "TE_BLOOD", "TE_SPARK", "TE_PLASMABURN", "TE_TEI_G3", "TE_TEI_SMOKE", "TE_TEI_BIGEXPLOSION", "TE_TEI_PLASMAHIT", "EF_STARDUST",
+    "TR_ROCKET", "TR_GRENADE", "TR_BLOOD", "TR_WIZSPIKE", "TR_SLIGHTBLOOD", "TR_KNIGHTSPIKE", "TR_VORESPIKE", "TR_NEHAHRASMOKE",
+    "TR_NEXUIZPLASMA", "TR_GLOWTRAIL", "SVC_PARTICLE",
+];
+
+/// `MAX_PARTICLEEFFECTNAME`: names past it are not numbered.
+const MAX_EFFECT_NAMES: usize = 4096;
+
+/// The effect numbers a server sends (`particleeffectnum`, then
+/// `pointparticles` and `trailparticles`), as `SV_ParticleEffectIndex`
+/// gives them: the standard names, then each new name of a line holding
+/// exactly `effect NAME` in `files` (`effectinfo.txt`, then the map's
+/// `maps/<map>_effectinfo.txt`), in order. Number `n` is entry `n`.
+pub fn effect_names(files: &[&str]) -> Vec<String> {
+    let mut names: Vec<String> = STANDARD_EFFECTS.iter().map(|n| n.to_string()).collect();
+    for text in files {
+        for line in text.lines() {
+            let words: Vec<&str> = line.split("//").next().unwrap_or_default().split_whitespace().collect();
+            if let ["effect", name] = words[..] {
+                // The empty name 0 is never matched.
+                if !names[1..].iter().any(|n| n == name) {
+                    if names.len() == MAX_EFFECT_NAMES {
+                        return names;
+                    }
+                    names.push(name.to_string());
+                }
+            }
+        }
+    }
+    names
+}
+
+/// `particles_zcurve`: the straight pieces of a bullet's curved path from
+/// `start` to `end`, which a straight line would end `end_dz` higher: the
+/// middle is raised by a quarter of it, both halves split again with the
+/// same `end_dz`, `depth` times at most, or until a piece bends less than
+/// 0.081 degrees. Each piece comes with the trail's velocity, `speed`
+/// along the piece.
+pub fn zcurve(start: Vec3, end: Vec3, end_dz: f32, speed: f32, depth: i32) -> Vec<(Vec3, Vec3, Vec3)> {
+    let mut pieces = Vec::new();
+    zcurve_into(start, end, end_dz, speed, depth, &mut pieces);
+    pieces
+}
+
+fn zcurve_into(start: Vec3, end: Vec3, end_dz: f32, speed: f32, depth: i32, pieces: &mut Vec<(Vec3, Vec3, Vec3)>) {
+    let mut mid = (start + end) * 0.5;
+    let end_dz = end_dz * 0.25;
+    mid.z += end_dz;
+    let depth = depth - 1;
+    if depth < 0 || (mid - start).normalize_or_zero().dot((end - start).normalize_or_zero()) > 0.999999 {
+        pieces.push((start, end, (end - start).normalize_or_zero() * speed));
+    } else {
+        zcurve_into(start, mid, end_dz, speed, depth, pieces);
+        zcurve_into(mid, end, end_dz, speed, depth, pieces);
+    }
+}
+
 /// The effects of an `effectinfo.txt`.
 #[derive(Default, Clone)]
 pub struct EffectInfo {
@@ -1069,5 +1131,29 @@ lightcolor 6 3 1
         let glows = p.glows("TR_ROCKET", Vec3::X, false);
         assert_eq!(glows, vec![Light { origin: Vec3::X, radius: 150.0, color: Vec3::new(6.0, 3.0, 1.0) }]);
         assert!(p.len() > 32 + 14 + 32, "{}", p.len());
+    }
+
+    #[test]
+    fn bullet_curves_split_into_straight_pieces() {
+        // Straight: one piece, at the speed along it.
+        let straight = zcurve(Vec3::ZERO, Vec3::new(100.0, 0.0, 0.0), 0.0, 1000.0, 5);
+        assert_eq!(straight, [(Vec3::ZERO, Vec3::new(100.0, 0.0, 0.0), Vec3::new(1000.0, 0.0, 0.0))]);
+        // Falling: at most 32 pieces, joined end to end, the middle
+        // raised by a quarter of `end_dz`.
+        let curve = zcurve(Vec3::ZERO, Vec3::new(1000.0, 0.0, 0.0), 400.0, 1000.0, 5);
+        assert!(curve.len() > 1 && curve.len() <= 32);
+        assert!(curve.windows(2).all(|w| w[0].1 == w[1].0));
+        assert_eq!(curve.last().unwrap().1, Vec3::new(1000.0, 0.0, 0.0));
+        assert!(curve.iter().any(|p| p.1 == Vec3::new(500.0, 0.0, 100.0)));
+    }
+
+    #[test]
+    fn effects_are_numbered_like_the_server() {
+        let game = "effect TE_GUNSHOT\ncount 1\neffect bullet_impact // note\neffect bullet_impact\neffect a b\neffect rocket_trail\n";
+        let map = "effect rocket_trail\neffect map_fog\n";
+        let names = effect_names(&[game, map]);
+        assert_eq!(names.len(), 39);
+        assert_eq!(&names[1], "TE_GUNSHOT");
+        assert_eq!(&names[36..], ["bullet_impact", "rocket_trail", "map_fog"]);
     }
 }

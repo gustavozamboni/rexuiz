@@ -42,6 +42,17 @@ window; each game stops every sound when it ends. Bullets are
 projectiles that go through walls thinner than their penetration
 (`bullet_leave_solid`), as in the game.
 
+The server's effects play on a server: `pointparticles` and
+`trailparticles` by effect number, numbered as `SV_ParticleEffectIndex`
+does (DarkPlaces' 36 standard names, then each new `effect NAME` of
+`effectinfo.txt` and of the map's `maps/<map>_effectinfo.txt`); impacts
+(`NET_TE_CSQC_EFFECT_IMPACT`, `effect_impact_read`: the effect off the
+wall, its decals and flashes, the ricochet one time in five); bullet
+trails (`particles_zcurve_read`, each segment split into up to 32
+straight pieces along its curve). Not yet: gibs and casings from the
+server. Powerups come only after their first respawn delay on a server
+(`item_schedule_initial_respawn`).
+
 `--no-window` builds the game (the map, or the server's after the
 join; on a server, it then stays 20 s and builds the game again at each
 map change), prints a line each time and stops, without a window: a check of the loading
