@@ -79,6 +79,73 @@ fn window_sizes(screen: (u32, u32)) -> Vec<(u32, u32)> {
     SIZES.into_iter().filter(|&(w, h)| w <= screen.0 && h <= screen.1).collect()
 }
 
+/// The centred messages (`print_center_draw`): under the middle of the
+/// screen, each line centred, fading by `alpha`.
+fn center_overlay(ctx: &egui::Context, lines: &[String], alpha: f32) {
+    if lines.is_empty() {
+        return;
+    }
+    egui::Area::new(egui::Id::unique("centre print")).anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, ctx.content_rect().height() * 0.5 + 16.0)).interactable(false).show(ctx, |ui| {
+        ui.set_max_width(ctx.content_rect().width() * 0.75);
+        ui.multiply_opacity(alpha);
+        ui.vertical_centered(|ui| {
+            for line in lines {
+                if line.is_empty() {
+                    ui.add_space(9.0);
+                } else {
+                    ui.add(egui::Label::new(coloured(line, 18.0)).wrap());
+                }
+            }
+        });
+    });
+}
+
+/// The console over the top of the screen: the lines, newest at the
+/// bottom, and the input line (`]`); Enter runs it, Up and Down recall
+/// the commands typed before.
+fn console_overlay(ctx: &egui::Context, console: &mut Console, actions: &mut Vec<Action>) {
+    let screen = ctx.content_rect();
+    let height = (screen.height() * 0.45).max(160.0);
+    egui::Area::new(egui::Id::unique("console")).fixed_pos(screen.min).order(egui::Order::Foreground).show(ctx, |ui| {
+        egui::Frame::NONE.fill(egui::Color32::from_black_alpha(215)).inner_margin(8.0).show(ui, |ui| {
+            ui.set_width(screen.width() - 16.0);
+            ui.set_height(height);
+            let font = egui::TextStyle::Monospace.resolve(ui.style()).size;
+            egui::ScrollArea::vertical().id_salt("console lines").max_height(height - 32.0).stick_to_bottom(true).auto_shrink([false, false]).show(ui, |ui| {
+                for line in &console.lines {
+                    let mut job = coloured(line, font);
+                    for section in &mut job.sections {
+                        section.format.font_id = egui::FontId::monospace(font);
+                    }
+                    ui.add(egui::Label::new(job).wrap());
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.monospace("]");
+                let field = ui.add(egui::TextEdit::singleline(&mut console.input).font(egui::TextStyle::Monospace).desired_width(f32::INFINITY).lock_focus(true));
+                field.request_focus();
+                let (enter, up, down) = ui.input(|i| (i.key_pressed(egui::Key::Enter), i.key_pressed(egui::Key::ArrowUp), i.key_pressed(egui::Key::ArrowDown)));
+                if enter {
+                    let text = std::mem::take(&mut console.input);
+                    if !text.trim().is_empty() {
+                        actions.push(Action::Console(text));
+                    }
+                }
+                if (up || down) && !console.history.is_empty() {
+                    let newest = console.history.len() - 1;
+                    console.recall = match (console.recall, up) {
+                        (None, true) => Some(0),
+                        (Some(n), true) => Some((n + 1).min(newest)),
+                        (Some(0), false) | (None, false) => None,
+                        (Some(n), false) => Some(n - 1),
+                    };
+                    console.input = console.recall.map(|n| console.history[newest - n].clone()).unwrap_or_default();
+                }
+            });
+        });
+    });
+}
+
 /// `text` with its colour codes as an egui text, `size` points high.
 fn coloured(text: &str, size: f32) -> egui::text::LayoutJob {
     let mut job = egui::text::LayoutJob::default();
@@ -364,6 +431,42 @@ enum Action {
     Say(bool, String),
     /// Close the chat line without sending.
     CloseChat,
+    /// Run a line typed in the console.
+    Console(String),
+}
+
+/// Lines the console keeps (`CON_TEXTSIZE` holds about as many).
+const CONSOLE_LINES: usize = 2000;
+
+/// The console (`console.c`): the lines printed, newest last, and the
+/// input line with the commands typed before.
+#[derive(Default)]
+struct Console {
+    open: bool,
+    lines: std::collections::VecDeque<String>,
+    input: String,
+    history: Vec<String>,
+    /// The command recalled with Up, counted back from the newest.
+    recall: Option<usize>,
+}
+
+impl Console {
+    fn print(&mut self, line: impl Into<String>) {
+        self.lines.push_back(line.into());
+        while self.lines.len() > CONSOLE_LINES {
+            self.lines.pop_front();
+        }
+    }
+}
+
+/// `words` as one console command again, a word with a space or a
+/// semicolon quoted.
+fn command_text(words: &[String]) -> String {
+    words
+        .iter()
+        .map(|w| if w.is_empty() || w.contains([' ', ';', '"']) { format!("\"{}\"", w.replace('"', "'")) } else { w.clone() })
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// A server browse running in its thread ([`serverlist::browse_watched`]):
@@ -470,6 +573,8 @@ pub struct Shell {
     alt: bool,
     /// The chat line being typed: to the team (`messagemode2`), the text.
     typing: Option<(bool, String)>,
+    /// The console, open or not.
+    console: Console,
     menus: Menus,
     joining: Option<Joining>,
     /// A game to build after the next frame (which says it is loading):
@@ -494,6 +599,7 @@ impl Shell {
             menu_open: false,
             alt: false,
             typing: None,
+            console: Console::default(),
             menus: Menus { display: Display { mode }, sort: (4, false), ..Menus::default() },
             joining: None,
             load: None,
@@ -501,6 +607,77 @@ impl Shell {
         };
         shell.menus.saved = saved;
         shell
+    }
+
+    /// One console command: the viewer's own, a saved cvar or bind, else
+    /// the server's when on one (`Cmd_ForwardToServer`).
+    fn run_console(&mut self, words: &[String], event_loop: &ActiveEventLoop) {
+        let Some(first) = words.first() else { return };
+        let rest = words[1..].join(" ");
+        match first.as_str() {
+            "clear" => self.console.lines.clear(),
+            "echo" => self.console.print(rest),
+            "toggleconsole" => self.console.open = false,
+            "help" | "cmdlist" => {
+                for line in [
+                    "The viewer's commands: clear, echo, help, quit, disconnect, connect HOST:PORT, map NAME,",
+                    "name NAME, color SHIRT PANTS, bind KEY COMMAND, unbind KEY, unbindall, set NAME VALUE.",
+                    "Saved cvars (type one to see its value): ",
+                ] {
+                    self.console.print(line);
+                }
+                let names: Vec<&str> = self.options.config.cvars().into_iter().map(|(n, _)| n).collect();
+                self.console.print(names.join(" "));
+                self.console.print("On a server, other commands go to it (kill, ready, vote, cmd ...).");
+            }
+            "quit" | "exit" => self.act(Action::Quit, event_loop),
+            "disconnect" => self.act(Action::Leave, event_loop),
+            "connect" => match std::net::ToSocketAddrs::to_socket_addrs(rest.trim()).ok().and_then(|mut a| a.next()) {
+                Some(server) => {
+                    self.console.open = false;
+                    self.act(Action::Join(server), event_loop);
+                }
+                None => self.console.print(format!("connect: {rest} is not an address")),
+            },
+            "map" if words.len() >= 2 => {
+                let name = if words[1].starts_with("maps/") { words[1].clone() } else { format!("maps/{}.bsp", words[1]) };
+                self.console.open = false;
+                self.act(Action::Map(name), event_loop);
+            }
+            // `name` and `color` set the player's and, on a server, tell it
+            // (`CL_SetInfo`).
+            "name" if words.len() >= 2 => {
+                self.options.config.name = rest.clone();
+                if let Some(game) = self.game.as_mut().filter(|g| g.on_server()) {
+                    game.forward(&command_text(&["name".to_string(), rest]));
+                }
+            }
+            "color" if words.len() >= 2 => {
+                let n = |w: &String| w.parse::<i32>().ok().map(|n| n.clamp(0, 15));
+                let shirt = n(&words[1]).unwrap_or(0);
+                let pants = words.get(2).and_then(n).unwrap_or(shirt);
+                self.options.config.color = shirt * 16 + pants;
+                if let Some(game) = self.game.as_mut().filter(|g| g.on_server()) {
+                    game.forward(&format!("color {shirt} {pants}"));
+                }
+            }
+            name if words.len() == 1 && self.options.config.get(name).is_some() => {
+                let value = self.options.config.get(name).unwrap_or_default();
+                self.console.print(format!("\"{name}\" is \"{value}\""));
+            }
+            _ if self.options.config.run(words) => {
+                // The graphics and display the menus keep apart.
+                let c = &self.options.config;
+                self.options.quality = c.quality;
+                self.options.particles = c.particles;
+                self.options.decals = c.decals;
+                self.menus.display.mode = c.fullscreen_mode;
+            }
+            _ => match self.game.as_mut().filter(|g| g.on_server()) {
+                Some(game) => game.forward(&command_text(words)),
+                None => self.console.print(format!("Unknown command \"{first}\"")),
+            },
+        }
     }
 
     /// The settings as the menus and the window have them now.
@@ -545,6 +722,14 @@ impl Shell {
                 if let Some(game) = &mut self.game {
                     game.say(team, &text);
                     game.set_capture(true);
+                }
+            }
+            Action::Console(text) => {
+                self.console.print(format!("]{text}"));
+                self.console.history.push(text.clone());
+                self.console.recall = None;
+                for words in crate::client::commands(&text) {
+                    self.run_console(&words, event_loop);
                 }
             }
             Action::CloseChat => {
@@ -705,6 +890,8 @@ impl Shell {
         } else if let Some(game) = &self.game {
             let (chat, notify) = game.chat_view();
             chat_overlay(&ctx, &chat, &notify, &mut self.typing, &mut actions);
+            let (center, alpha) = game.center_view();
+            center_overlay(&ctx, &center, alpha);
             // Whether you observe, follow a player or are dead, at the top.
             if let Some(note) = game.mode_note() {
                 egui::Area::new(egui::Id::unique("mode note")).anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 24.0)).interactable(false).show(&ctx, |ui| {
@@ -814,7 +1001,17 @@ impl Shell {
         let input = ui.state.take_egui_input(&window);
         let ctx = ui.ctx.clone();
         let mut actions = Vec::new();
-        let output = ctx.run_ui(input, |root| actions = self.menus(root));
+        if let Some(game) = &mut self.game {
+            for line in game.take_console_lines() {
+                self.console.print(line);
+            }
+        }
+        let output = ctx.run_ui(input, |root| {
+            actions = self.menus(root);
+            if self.console.open {
+                console_overlay(root.ctx(), &mut self.console, &mut actions);
+            }
+        });
         self.keep_settings();
         let ui = self.ui.as_mut().expect("checked above");
         ui.state.handle_platform_output(&window, output.platform_output);
@@ -1201,6 +1398,24 @@ impl ApplicationHandler for Shell {
                 self.redraw(event_loop);
                 return;
             }
+            // The key left of 1 (`toggleconsole`; ² on AZERTY) opens and
+            // closes the console; Esc closes it.
+            WindowEvent::KeyboardInput { event: key, .. }
+                if key.state == ElementState::Pressed
+                    && !key.repeat
+                    && (key.physical_key == PhysicalKey::Code(KeyCode::Backquote)
+                        || (self.console.open && key.physical_key == PhysicalKey::Code(KeyCode::Escape))) =>
+            {
+                self.console.open = !self.console.open && key.physical_key == PhysicalKey::Code(KeyCode::Backquote);
+                if let Some(game) = &mut self.game {
+                    if self.console.open {
+                        game.release_input();
+                    } else if !self.menu_open && self.typing.is_none() {
+                        game.set_capture(true);
+                    }
+                }
+                return;
+            }
             // F11 or Alt+Enter: fullscreen and back, in menus and games.
             WindowEvent::KeyboardInput { event: key, .. }
                 if key.state == ElementState::Pressed
@@ -1233,14 +1448,14 @@ impl ApplicationHandler for Shell {
             _ => {}
         }
         // The menus take the input while they show; the game the rest.
-        let menus_shown = self.game.is_none() || self.menu_open || self.typing.is_some();
+        let menus_shown = self.game.is_none() || self.menu_open || self.typing.is_some() || self.console.open;
         if let (Some(window), Some(ui)) = (&self.window, &mut self.ui)
             && menus_shown
         {
             let _ = ui.state.on_window_event(window, &event);
         }
         if let Some(game) = &mut self.game
-            && ((!self.menu_open && self.typing.is_none()) || matches!(event, WindowEvent::Resized(_)))
+            && ((!self.menu_open && self.typing.is_none() && !self.console.open) || matches!(event, WindowEvent::Resized(_)))
         {
             game.window_event(event_loop, event, &mut |_, _, _| {});
         }
@@ -1302,6 +1517,13 @@ mod tests {
         assert_eq!(names(&servers), ["gamma", "beta", "Alpha"]);
         sort_servers(&mut servers, 1, true);
         assert_eq!(names(&servers), ["beta", "gamma", "Alpha"]);
+    }
+
+    #[test]
+    fn console_words_are_quoted_back() {
+        let words: Vec<String> = ["say", "hello world", "x;y", ""].iter().map(|w| w.to_string()).collect();
+        assert_eq!(command_text(&words), "say \"hello world\" \"x;y\" \"\"");
+        assert_eq!(crate::client::commands(&command_text(&words)), [words]);
     }
 
     #[test]

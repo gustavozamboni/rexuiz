@@ -439,6 +439,8 @@ struct App {
     config: config::Config,
     /// The chat and notify lines ([`chat`]).
     chat: chat::Chat,
+    /// The centred messages ([`chat::Center`]).
+    center: chat::Center,
     /// `messagemode` (false) or `messagemode2` (true) asked for the chat
     /// line, until the menus open it.
     chat_request: Option<bool>,
@@ -1396,6 +1398,28 @@ impl App {
                     }
                     self.flashes.extend(spawned.flashes);
                 }
+                // `print_read`: PRINT_CENTER (0) centred, PRINT_INFO (1) a
+                // notify line, PRINT_CHAT (2) and PRINT_CHAT_SILENT (3)
+                // chat lines, with and without the sound.
+                client::Message::CsqcTemp(csqc::TempEvent::Print(kind, text, args)) => {
+                    let now = self.started.elapsed().as_secs_f32();
+                    let config = &self.config;
+                    let text = chat::prepare(&text, &args, |command| config.keys_for(command).first().map(|k| k.to_uppercase()));
+                    let line = match kind {
+                        0 => {
+                            self.center.show(&text, now);
+                            None
+                        }
+                        2 => Some(format!("\u{1}{text}\n")),
+                        3 => Some(format!("\u{3}{text}\n")),
+                        _ => Some(format!("{text}\n")),
+                    };
+                    for sound in line.map(|l| self.chat.print(&l, now)).unwrap_or_default() {
+                        self.sounds.play(audio::WORLD, audio::CHAN_AUTO, sound.path(), self.camera.position, audio::VOL_BASE, audio::ATTN_NONE);
+                    }
+                }
+                // `svc_centerprint`.
+                client::Message::CenterPrint(text) => self.center.show(&text, self.started.elapsed().as_secs_f32()),
                 // `effect_impact_read`: the effect off the wall (its normal
                 // within 16 units along the force, else against the force),
                 // and the sound 2 units off it.
@@ -2200,6 +2224,31 @@ impl App {
         }
     }
 
+    /// The server's lines since the last call, for the console.
+    fn take_console_lines(&mut self) -> Vec<String> {
+        self.chat.take_log()
+    }
+
+    /// Whether the game is on a server, which takes the console commands
+    /// the viewer does not run.
+    fn on_server(&self) -> bool {
+        self.net.is_some()
+    }
+
+    /// Send console command `text` to the server as it is
+    /// (`Cmd_ForwardToServer`); nothing in single player.
+    fn forward(&mut self, text: &str) {
+        if let Some(net) = &mut self.net {
+            net.connection.joined.session.command(text);
+        }
+    }
+
+    /// The centred message lines to show now and their opacity.
+    fn center_view(&self) -> (Vec<String>, f32) {
+        let (lines, alpha) = self.center.shown(self.started.elapsed().as_secs_f32());
+        (lines.to_vec(), alpha)
+    }
+
     /// The chat lines and notify lines to show now, with their colour
     /// codes.
     fn chat_view(&self) -> (Vec<String>, Vec<String>) {
@@ -2952,6 +3001,11 @@ fn main() -> Result<()> {
                     if let client::Message::PointParticles(n, ..) | client::Message::TrailParticles(_, n, ..) = event {
                         let name = net.effect_names.get(n as usize).map_or(format!("#{n} (unknown)"), Clone::clone);
                         *effects.entry(name).or_default() += 1;
+                    }
+                    // The server's prints, as they would show.
+                    if let client::Message::CsqcTemp(csqc::TempEvent::Print(kind, text, args)) = &event {
+                        let how = ["centred", "info", "chat", "silent chat"].get(*kind as usize).copied().unwrap_or("print");
+                        println!("{how}: {:?}", chat::prepare(text, args, |_| None));
                     }
                     if let client::Message::CsqcTemp(t) = &event {
                         let variant = format!("{t:?}");
@@ -3776,6 +3830,7 @@ fn build_game(o: &Options, mut vfs: Vfs, map_name: Option<String>, connection: O
         settings: Settings { overbright: 2.0, lighting_only: false },
         config: config.clone(),
         chat: chat::Chat::default(),
+        center: chat::Center::default(),
         chat_request: None,
         captured: false,
         last_frame: Instant::now(),

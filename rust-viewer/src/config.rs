@@ -444,10 +444,23 @@ impl Config {
         let quote = |s: &str| format!("\"{}\"", s.replace('"', "'"));
         let mut out = String::from("// The Rexuiz viewer's settings, rewritten when they change in its menus.\n");
         out.push_str("// Keys are named by their place on a QWERTY keyboard.\n");
+        let cvars = self.cvars();
+        for (name, value) in cvars {
+            out.push_str(&format!("seta {name} {}\n", quote(&value)));
+        }
+        out.push_str("unbindall\n");
+        for (key, command) in &self.binds {
+            out.push_str(&format!("bind {} {}\n", quote(key), quote(command)));
+        }
+        out
+    }
+
+    /// Each saved cvar with its value, in the file's order.
+    pub fn cvars(&self) -> Vec<(&'static str, String)> {
         let mode = self.fullscreen_mode.unwrap_or((0, 0, 0));
         let window = self.window_size.unwrap_or((0, 0));
         let q = &self.quality;
-        let cvars: Vec<(&str, String)> = vec![
+        vec![
             ("_cl_name", self.name.clone()),
             ("_cl_color", self.color.to_string()),
             ("fov", self.fov.to_string()),
@@ -468,15 +481,25 @@ impl Config {
             ("cl_particles", u8::from(self.particles).to_string()),
             ("cl_decals", u8::from(self.decals).to_string()),
             ("viewer_binds_version", self.binds_version.to_string()),
-        ];
-        for (name, value) in cvars {
-            out.push_str(&format!("seta {name} {}\n", quote(&value)));
+        ]
+    }
+
+    /// The value of cvar `name`, if it is one of the saved ones.
+    pub fn get(&self, name: &str) -> Option<String> {
+        self.cvars().into_iter().find(|(n, _)| *n == name).map(|(_, v)| v)
+    }
+
+    /// Run console command `words` if it is a settings one: `bind KEY
+    /// COMMAND`, `unbind KEY`, `unbindall`, `set`/`seta NAME VALUE`, or a
+    /// saved cvar's name with a value. Returns whether it was one.
+    pub fn run(&mut self, words: &[String]) -> bool {
+        let Some(first) = words.first() else { return false };
+        let known = matches!(first.as_str(), "bind" | "unbind" | "unbindall" | "set" | "seta") || self.get(first).is_some();
+        if known {
+            self.apply(words, None);
+            self.tidy();
         }
-        out.push_str("unbindall\n");
-        for (key, command) in &self.binds {
-            out.push_str(&format!("bind {} {}\n", quote(key), quote(command)));
-        }
-        out
+        known
     }
 
     /// Write the settings to [`path`].

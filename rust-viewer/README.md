@@ -67,6 +67,33 @@ command line, whose options win. The viewer never writes the game's
 `_cl_color`, `fov`, `sensitivity`, `m_yaw` and `m_pitch` from it, and
 nothing else. Delete the file to go back to the defaults.
 
+The console (`console.c`): the key left of 1 (² on AZERTY) opens and
+closes it over the top of the screen, Esc closes it. It keeps the last
+2000 lines printed, with their colours; Up and Down recall the commands
+typed before. The viewer runs `clear`, `echo`, `help`, `quit`,
+`disconnect`, `connect HOST:PORT`, `map NAME`, `name NAME` and `color
+SHIRT [PANTS]` (sent to the server too when on one), `bind`, `unbind`,
+`unbindall`, `set`/`seta`, and the saved cvars (a name alone prints its
+value, a name and a value sets it and saves it). On a server, any other
+command goes to it as typed (`kill`, `ready`, `vote ...`, `cmd ...`).
+
+The server's CSQC prints (`print_read`, `NET_TE_CSQC_PRINT`) fill in
+their `{1}` arguments and `{COMMAND}` keys (`print_text_prepare`), then
+go by kind: `PRINT_CENTER` to the centred messages, `PRINT_INFO` to the
+notify lines, `PRINT_CHAT` and `PRINT_CHAT_SILENT` to the chat. The
+centred messages (`print_center.qc`, and `svc_centerprint`) show under
+the middle of the screen for `scr_centertime` (2 s) and fade in a
+quarter second; one repeating lines already shown only lasts longer,
+and one within half a second of the last adds its lines (the idle
+countdown, "Stop idling! ... in N...", counts down so).
+
+World surfaces lose their back faces unless their shader says `cull
+none` (Quake 3's default): map triangles are clockwise seen from their
+front, flat faces and patches alike. This is what hides the black
+inside-out copy of a cel-shaded map's walls (`_celshader`, `cel/ink`
+with `q3map_invert`, as in vertical_v1), leaving only the outlines.
+Models stay two-sided.
+
 Chat (`console.c`): the server's text shows on screen, with its colour
 codes; a line beginning with byte 1 or 3 is chat, in the lower left
 above the HUD (the last 5 for 30 s, `con_chat` and `con_chattime`;

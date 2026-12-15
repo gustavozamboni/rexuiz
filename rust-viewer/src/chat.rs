@@ -55,6 +55,8 @@ pub struct Chat {
     lines: VecDeque<Line>,
     /// The line being received, until its new line.
     partial: String,
+    /// Every finished line, until the console takes them ([`Chat::take_log`]).
+    log: Vec<String>,
 }
 
 impl Chat {
@@ -84,12 +86,18 @@ impl Chat {
             if text.trim().is_empty() {
                 continue;
             }
+            self.log.push(text.clone());
             self.lines.push_back(Line { text, at: now, chat });
             while self.lines.len() > KEPT {
                 self.lines.pop_front();
             }
         }
         sounds
+    }
+
+    /// The lines finished since the last call, for the console.
+    pub fn take_log(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.log)
     }
 
     /// The chat lines to show at `now`, oldest first.
@@ -107,6 +115,79 @@ impl Chat {
         out.reverse();
         out
     }
+}
+
+/// `scr_centertime`: how long a centred message shows, in seconds
+/// (DarkPlaces' default), then it fades over a quarter of a second.
+pub const CENTER_TIME: f32 = 2.0;
+
+/// The centred messages (`print_center.qc`, its plain path): the lines
+/// shown, and until when.
+#[derive(Debug, Default)]
+pub struct Center {
+    lines: Vec<String>,
+    expire: f32,
+    last: f32,
+}
+
+impl Center {
+    /// Show `message` at `now`. Leading and trailing new lines go; a
+    /// message whose every line already shows only keeps them longer
+    /// (the idle countdown repeats); one within half a second of the last
+    /// adds its lines under it, another replaces them. 30 lines at most.
+    pub fn show(&mut self, message: &str, now: f32) {
+        let message = message.trim_matches('\n');
+        if message.is_empty() {
+            self.expire = self.expire.min(now);
+            return;
+        }
+        if !self.lines.is_empty() && self.last + 0.5 <= now {
+            self.lines.clear();
+        }
+        let new: Vec<&str> = message.split('\n').collect();
+        if !self.lines.is_empty() && new.iter().all(|l| self.lines.iter().any(|s| s == l)) {
+            self.expire = now + CENTER_TIME;
+            return;
+        }
+        self.lines.extend(new.into_iter().map(String::from));
+        self.lines.truncate(30);
+        self.expire = now + CENTER_TIME;
+        self.last = now;
+    }
+
+    /// The lines to show at `now` and their opacity, 0 to 1.
+    pub fn shown(&self, now: f32) -> (&[String], f32) {
+        let alpha = (1.0 - 4.0 * (now - self.expire)).clamp(0.0, 1.0);
+        if alpha <= 0.0 { (&[], 0.0) } else { (&self.lines, alpha) }
+    }
+}
+
+/// `print_text_prepare_long`: `{1}` to `{6}` and `{$1}` to `{$6}` become
+/// the arguments, `{}` a `{`, and another `{NAME}` the keys bound to
+/// command NAME (`input_command_key`, as `key(NAME)` gives them, NAME
+/// itself when none is).
+pub fn prepare(text: &str, args: &[String], key: impl Fn(&str) -> Option<String>) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(open) = rest.find('{') {
+        let Some(close) = rest[open..].find('}').map(|c| open + c) else { break };
+        out.push_str(&rest[..open]);
+        let inner = &rest[open + 1..close];
+        let arg = |n: &str| n.parse::<usize>().ok().filter(|n| (1..=6).contains(n)).map(|n| args.get(n - 1).cloned().unwrap_or_default());
+        let replaced = if inner.is_empty() {
+            "{".to_string()
+        } else if inner.len() == 1 && let Some(a) = arg(inner) {
+            a
+        } else if inner.len() == 2 && inner.starts_with('$') && let Some(a) = arg(&inner[1..]) {
+            a
+        } else {
+            key(inner).unwrap_or_else(|| inner.to_string())
+        };
+        out.push_str(&replaced);
+        rest = &rest[close + 1..];
+    }
+    out.push_str(rest);
+    out
 }
 
 /// DarkPlaces' `string_colors`: `^0` to `^9`, RGB 0 to 255 (`^8` is
@@ -192,6 +273,34 @@ mod tests {
         }
         let shown: Vec<&str> = c.chat_lines(41.0).iter().map(|l| l.text.as_str()).collect();
         assert_eq!(shown, ["line 3", "line 4", "line 5", "line 6", "line 7"]);
+    }
+
+    #[test]
+    fn centred_messages_repeat_add_and_fade() {
+        let mut c = Center::default();
+        c.show("^3Stop idling!\n^3Moving to spectators in 5...", 0.0);
+        assert_eq!(c.shown(1.0).0.len(), 2);
+        // The next second's count replaces it.
+        c.show("^3Stop idling!\n^3Moving to spectators in 4...", 1.0);
+        assert_eq!(c.shown(1.5).0, ["^3Stop idling!", "^3Moving to spectators in 4..."]);
+        // The same again keeps it longer; it fades a quarter second
+        // after it ends.
+        c.show("\n^3Moving to spectators in 4...\n", 2.5);
+        assert_eq!(c.shown(4.5).1, 1.0);
+        assert!((c.shown(4.625).1 - 0.5).abs() < 1e-4);
+        assert!(c.shown(4.8).0.is_empty());
+        // Within half a second, lines add up.
+        c.show("a", 10.0);
+        c.show("b", 10.2);
+        assert_eq!(c.shown(10.3).0, ["a", "b"]);
+    }
+
+    #[test]
+    fn print_arguments_and_keys_fill_in() {
+        let args = vec!["Gus".to_string(), "Bot".to_string()];
+        let key = |c: &str| (c == "+jump").then(|| "SPACE".to_string());
+        assert_eq!(prepare("{1} fragged {$2}, press {+jump} or {ready} {}x", &args, key), "Gus fragged Bot, press SPACE or ready {x");
+        assert_eq!(prepare("in {3}... {", &args, key), "in ... {");
     }
 
     #[test]
