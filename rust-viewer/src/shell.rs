@@ -252,6 +252,9 @@ fn player_settings(ui: &mut egui::Ui, c: &mut crate::config::Config) {
             c.m_pitch = if inverted { -c.m_pitch.abs() } else { c.m_pitch.abs() };
         }
         ui.end_row();
+        ui.label("");
+        ui.checkbox(&mut c.hit_sound, "Beep when you hit someone").on_hover_text("cl_hitsound");
+        ui.end_row();
     });
     ui.small("The name and colours are sent when you next join a server.");
 }

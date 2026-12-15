@@ -386,6 +386,9 @@ struct App {
     /// Each weapon's first-person models and their copies: the hand's
     /// and the gun's.
     view_weapons: Vec<(viewmodel::WeaponModel, usize, Option<usize>)>,
+    /// The left hand's copies of [`App::view_weapons`], in its order, on
+    /// a server: the second weapon of a pair (akimbo).
+    left_weapons: Vec<(usize, Option<usize>)>,
     /// One copy of each flash model in each of its frames: the kind, the
     /// frame, the copy and its parts.
     flash_copies: Vec<(weapons::FlashModel, usize, usize, Vec<ModelPart>)>,
@@ -558,12 +561,13 @@ fn net_buttons(keys: &Keys, fire: (bool, bool), held: u32) -> u32 {
 /// their vertices.
 fn show_view_weapon(
     copies: &[(viewmodel::WeaponModel, usize, Option<usize>)],
+    left: &[(usize, Option<usize>)],
     flashes: &[(weapons::FlashModel, usize, usize, Vec<ModelPart>)],
     posed: &[(usize, Vec<Vec<rexuiz_assets::bsp::Vertex>>)],
     renderer: &mut Renderer,
     visible: &mut [bool],
 ) {
-    for (_, hand, gun) in copies {
+    for (hand, gun) in copies.iter().map(|(_, h, g)| (h, g)).chain(left.iter().map(|(h, g)| (h, g))) {
         for i in std::iter::once(*hand).chain(*gun) {
             visible[i] = false;
         }
@@ -602,9 +606,28 @@ impl App {
     /// following a live player; not while observing.
     fn pose_view_weapon(&mut self, clock: f32) -> Vec<(usize, Vec<Vec<rexuiz_assets::bsp::Vertex>>)> {
         let mut view = self.arsenal.view();
+        // On a server, the weapons in hand: its view models
+        // (`viewmodelforclient`, `RENDER_VIEWMODEL`) not attached to
+        // another, each where the server puts it in view space (forward,
+        // left, up). A second one is the left hand of a pair of the same
+        // weapon (`akimbo_weapon_frame`: its `view_ofs` mirrored).
+        let mut hands: Vec<Vec3> = Vec::new();
         let (on_ground, speed) = match (&self.player, &self.net) {
             (_, Some(net)) => {
                 let s = &net.connection.joined.session;
+                let mut origins: Vec<(u32, Vec3)> = s
+                    .state
+                    .entities
+                    .iter()
+                    .filter(|(_, e)| e.active && e.model != 0 && e.tag_entity == 0 && e.flags & netview::RENDER_VIEWMODEL != 0)
+                    .map(|(n, e)| (*n, Vec3::from(e.origin)))
+                    .collect();
+                origins.sort_by_key(|(n, _)| *n);
+                if origins.len() >= 2 {
+                    // Right (negative left) first.
+                    origins.sort_by(|a, b| a.1.y.total_cmp(&b.1.y));
+                    hands = origins.iter().take(2).map(|(_, o)| *o).collect();
+                }
                 let n = nethud::status(&s.stats.0, &s.weapon_list, s.state.clock.time as f32);
                 let shown = matches!(nethud::view_mode(&s.stats.0, s.own_entity), nethud::ViewMode::Playing | nethud::ViewMode::Following(_));
                 if !shown || n.health <= 0.0 || n.current.is_empty() || self.third_person {
@@ -622,16 +645,26 @@ impl App {
             }
             (None, None) => return Vec::new(),
         };
-        let Some((model, hand, gun)) = self.view_weapons.iter().find(|(m, _, _)| m.name == view.weapon) else { return Vec::new() };
+        let Some(index) = self.view_weapons.iter().position(|(m, _, _)| m.name == view.weapon) else { return Vec::new() };
+        let (model, hand, gun) = &self.view_weapons[index];
         let forward = self.camera.forward();
         let [_, left, up] = viewmodel::view_axes(forward);
         let eye = self.camera.position;
         let bob = self.gun_bob.offset(clock, on_ground, speed, -left, up);
         let axes = viewmodel::model_axes(forward, view.lowered);
         let (hand_parts, gun_parts) = model.pose(&view);
-        let mut posed = vec![(*hand, viewmodel::place(&self.map, &hand_parts, eye + bob, axes, eye))];
+        // A pair: each hand at its view model's offset.
+        let at = |o: Vec3| eye + bob + forward * o.x + left * o.y + up * o.z;
+        let right_at = hands.first().map_or(eye + bob, |&o| at(o));
+        let mut posed = vec![(*hand, viewmodel::place(&self.map, &hand_parts, right_at, axes, eye))];
         if let Some(gun) = gun {
-            posed.push((*gun, viewmodel::place(&self.map, &gun_parts, eye + bob, axes, eye)));
+            posed.push((*gun, viewmodel::place(&self.map, &gun_parts, right_at, axes, eye)));
+        }
+        if let (Some(&o), Some((left_hand, left_gun))) = (hands.get(1), self.left_weapons.get(index)) {
+            posed.push((*left_hand, viewmodel::place(&self.map, &hand_parts, at(o), axes, eye)));
+            if let Some(g) = left_gun {
+                posed.push((*g, viewmodel::place(&self.map, &gun_parts, at(o), axes, eye)));
+            }
         }
         // `weapon_attach_to_shotorg`: the flash on the `shot` bone, 5 units
         // out along it and turned about it, full bright.
@@ -1418,6 +1451,13 @@ impl App {
                         self.sounds.play(audio::WORLD, audio::CHAN_AUTO, sound.path(), self.camera.position, audio::VOL_BASE, audio::ATTN_NONE);
                     }
                 }
+                // `effect_hit_read`: you hurt someone this frame
+                // (`world_frame_end`), heard alone, `cl_hitsound`.
+                client::Message::CsqcTemp(csqc::TempEvent::Hit) => {
+                    if self.config.hit_sound {
+                        self.sounds.play(audio::WORLD, audio::CHAN_AUTO, "misc/hit.wav", self.camera.position, audio::VOL_BASE, audio::ATTN_NONE);
+                    }
+                }
                 // `svc_centerprint`.
                 client::Message::CenterPrint(text) => self.center.show(&text, self.started.elapsed().as_secs_f32()),
                 // `effect_impact_read`: the effect off the wall (its normal
@@ -2140,6 +2180,7 @@ impl App {
                     .view_weapons
                     .iter()
                     .flat_map(|(_, hand, gun)| std::iter::once(*hand).chain(*gun))
+                    .chain(self.left_weapons.iter().flat_map(|(hand, gun)| std::iter::once(*hand).chain(*gun)))
                     .chain(self.flash_copies.iter().map(|c| c.2))
                     .collect();
                 renderer.mark_view_model(&view_copies);
@@ -2430,7 +2471,7 @@ impl App {
                         place_particles(self.particles.as_ref(), shots::View::looking(self.camera.forward()), self.settings.overbright, renderer, &mut instances);
                         place_beams(&self.beam_copies, &beam_list, self.camera.position, self.settings.overbright, renderer, &mut instances);
                         place_decals(self.decals.as_mut(), renderer, &mut instances);
-                        show_view_weapon(&self.view_weapons, &self.flash_copies, &view_weapon, renderer, &mut instances);
+                        show_view_weapon(&self.view_weapons, &self.left_weapons, &self.flash_copies, &view_weapon, renderer, &mut instances);
                         renderer.set_visible(Some(&faces), Some(&instances));
                         animate(&mut self.figures, &self.map, self.player_model.as_ref(), self.player_weapon.as_ref(), renderer, clock, &instances);
                     } else {
@@ -2454,7 +2495,7 @@ impl App {
                         place_particles(self.particles.as_ref(), shots::View::looking(self.camera.forward()), self.settings.overbright, renderer, &mut instances);
                         place_beams(&self.beam_copies, &beam_list, self.camera.position, self.settings.overbright, renderer, &mut instances);
                         place_decals(self.decals.as_mut(), renderer, &mut instances);
-                        show_view_weapon(&self.view_weapons, &self.flash_copies, &view_weapon, renderer, &mut instances);
+                        show_view_weapon(&self.view_weapons, &self.left_weapons, &self.flash_copies, &view_weapon, renderer, &mut instances);
                         renderer.set_visible(None, Some(&instances));
                         animate(&mut self.figures, &self.map, self.player_model.as_ref(), self.player_weapon.as_ref(), renderer, clock, &instances);
                     }
@@ -3632,6 +3673,7 @@ fn build_game(o: &Options, mut vfs: Vfs, map_name: Option<String>, connection: O
     }
     // The first-person weapons, one copy each, posed every frame.
     let mut view_weapons = Vec::new();
+    let mut left_weapons = Vec::new();
     // On a server, the server's weapon in hand ([`App::pose_view_weapon`]).
     if (show_players || on_server) && !benchmark {
         for name in VIEW_WEAPONS {
@@ -3645,6 +3687,12 @@ fn build_game(o: &Options, mut vfs: Vfs, map_name: Option<String>, connection: O
             };
             let hand_parts =
                 model.hand.parts.iter().zip(&hand).map(|(p, v)| ModelPart { material: p.material.clone(), vertices: v.clone(), indices: p.indices.clone() }).collect();
+            if on_server {
+                let hand_parts: Vec<ModelPart> = model.hand.parts.iter().zip(&hand).map(|(p, v)| ModelPart { material: p.material.clone(), vertices: v.clone(), indices: p.indices.clone() }).collect();
+                let left_hand = copy(hand_parts, hand.clone());
+                let left_gun = model.gun.as_ref().map(|(parts, _)| copy(parts.clone(), gun.clone()));
+                left_weapons.push((left_hand, left_gun));
+            }
             let hand_copy = copy(hand_parts, hand);
             let gun_copy = model.gun.as_ref().map(|(parts, _)| copy(parts.clone(), gun));
             view_weapons.push((model, hand_copy, gun_copy));
@@ -3798,6 +3846,7 @@ fn build_game(o: &Options, mut vfs: Vfs, map_name: Option<String>, connection: O
         flash_copies,
         muzzle_flash: None,
         gun_bob: viewmodel::GunBob::default(),
+        left_weapons,
         beam_seed: 0x2545_f491,
         arcs: Vec::new(),
         decals,

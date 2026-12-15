@@ -34,7 +34,7 @@ const EF_NODRAW: u32 = 16;
 const RENDER_COLORMAPPED: i32 = 32;
 
 /// `RENDER_VIEWMODEL`, `RENDER_EXTERIORMODEL`.
-const RENDER_VIEWMODEL: i32 = 4;
+pub const RENDER_VIEWMODEL: i32 = 4;
 const RENDER_EXTERIORMODEL: i32 = 8;
 
 /// `EF_FULLBRIGHT`: the entity is not lit (no `RENDER_LIGHT`), drawn at

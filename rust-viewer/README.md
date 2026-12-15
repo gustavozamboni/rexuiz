@@ -87,6 +87,18 @@ quarter second; one repeating lines already shown only lasts longer,
 and one within half a second of the last adds its lines (the idle
 countdown, "Stop idling! ... in N...", counts down so).
 
+On a server, the weapon in hand is drawn by the viewer; when the server
+shows two view models (`viewmodelforclient`, `RENDER_VIEWMODEL`), a
+pair of the same weapon (`akimbo_weapon_frame`), each hand's copy goes
+where its view model is in view space, the left one's offset mirrored.
+The muzzle flash shows on the right one only.
+
+`NET_TE_CSQC_HIT` (`effect_hit_read`, sent when you hurt someone, or
+the player you follow) plays `misc/hit.wav` to you alone, unless
+`cl_hitsound 0` (Player settings, "Beep when you hit someone"; on by
+default). The crosshair flash (`crosshair_hit_time`) is off in Rexuiz
+and not ported.
+
 World surfaces lose their back faces unless their shader says `cull
 none` (Quake 3's default): map triangles are clockwise seen from their
 front, flat faces and patches alike. This is what hides the black

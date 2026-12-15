@@ -57,6 +57,8 @@ pub struct Config {
     /// `cl_particles` (1), `cl_decals` (1).
     pub particles: bool,
     pub decals: bool,
+    /// `cl_hitsound` (1): play `misc/hit.wav` when you hurt someone.
+    pub hit_sound: bool,
     /// `viewer_binds_version`: the default binds the file was written
     /// with ([`BINDS_VERSION`]); 1 when the file does not say.
     pub binds_version: u32,
@@ -82,6 +84,7 @@ impl Default for Config {
             quality: crate::render::Quality::default(),
             particles: true,
             decals: true,
+            hit_sound: true,
             binds_version: BINDS_VERSION,
         }
     }
@@ -379,6 +382,7 @@ impl Config {
             "gl_texture_anisotropy" => self.quality.anisotropy = number::<f32>(value).map_or(self.quality.anisotropy, |n| n.clamp(1.0, 16.0) as u16),
             "cl_particles" => self.particles = flag(value).unwrap_or(self.particles),
             "cl_decals" => self.decals = flag(value).unwrap_or(self.decals),
+            "cl_hitsound" => self.hit_sound = flag(value).unwrap_or(self.hit_sound),
             "viewer_binds_version" => self.binds_version = number::<f32>(value).map_or(self.binds_version, |n| n.max(0.0) as u32),
             _ => {}
         }
@@ -480,6 +484,7 @@ impl Config {
             ("gl_texture_anisotropy", q.anisotropy.to_string()),
             ("cl_particles", u8::from(self.particles).to_string()),
             ("cl_decals", u8::from(self.decals).to_string()),
+            ("cl_hitsound", u8::from(self.hit_sound).to_string()),
             ("viewer_binds_version", self.binds_version.to_string()),
         ]
     }
