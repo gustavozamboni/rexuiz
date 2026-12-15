@@ -104,6 +104,46 @@ pub fn fetch(repo: &str, name: &str, dir: &Path) -> Result<PathBuf> {
     Ok(path)
 }
 
+/// Whether `name` can be a downloaded package's file name: a `.pk3`
+/// without a folder, `..` or a control character.
+pub fn valid_pak_name(name: &str) -> bool {
+    name.to_ascii_lowercase().ends_with(".pk3")
+        && name.len() > 4
+        && !name.contains(['/', '\\'])
+        && !name.contains("..")
+        && !name.starts_with('.')
+        && !name.chars().any(char::is_control)
+}
+
+/// Fetch a server's map package (`curl --pak`) from `url` into `dir` as
+/// `name`, check that it holds `files`, and return where it now is.
+pub fn fetch_pak(url: &str, name: &str, files: &[String], dir: &Path) -> Result<PathBuf> {
+    if !valid_pak_name(name) {
+        bail!("{name:?} is not a package name");
+    }
+    if !valid_repo(url) {
+        bail!("{url:?} is not an http(s) address");
+    }
+    let response = agent().get(url).call().with_context(|| url.to_string())?;
+    let mut body = Vec::new();
+    response.into_body().into_reader().take(MAX_SIZE + 1).read_to_end(&mut body).with_context(|| url.to_string())?;
+    if body.len() as u64 > MAX_SIZE {
+        bail!("{url}: larger than {MAX_SIZE} bytes");
+    }
+    std::fs::create_dir_all(dir).with_context(|| format!("cannot create {}", dir.display()))?;
+    let part = dir.join(format!("{name}.part"));
+    std::fs::write(&part, &body).with_context(|| format!("cannot write {}", part.display()))?;
+    let mut vfs = rexuiz_assets::Vfs::new();
+    let holds = vfs.mount_pk3(&part).is_ok() && files.iter().all(|f| vfs.exists(f));
+    if !holds {
+        let _ = std::fs::remove_file(&part);
+        bail!("{url}: not a package holding {}", files.join(", "));
+    }
+    let path = dir.join(name);
+    std::fs::rename(&part, &path).with_context(|| format!("cannot rename {}", part.display()))?;
+    Ok(path)
+}
+
 /// Whether `path` is an archive holding package `name`'s marker.
 pub fn check(path: &Path, name: &str) -> Result<()> {
     let mut vfs = rexuiz_assets::Vfs::new();

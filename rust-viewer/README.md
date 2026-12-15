@@ -4,6 +4,17 @@
 
 ## Menus
 
+A server's map packages (`curl --pak --forthismap --as NAME --for
+FILES URL`, DarkPlaces' autodownload) are kept from its commands until
+the next `curl --clear_autodownload`; after the sign-on, a package
+whose files are all there is skipped, one in a `dlcache` is mounted,
+and the others are downloaded over http(s) into
+`~/.rexuiz/data/dlcache` (each once, 1 GiB at most, checked to hold
+its `--for` files) and mounted, before the map loads. Not yet: `udp:/`
+packages, which DarkPlaces downloads over the game connection (the
+join then says so). As in `Cbuf_Execute`, `//` begins a comment only
+at a line's start or after a space, so `http://` addresses stay whole.
+
 The window's icon is the Rexuiz logo (`assets/rexuiz_icon.png`, the
 launcher's `rexuiz_icon.png`), built into the binary; Wayland takes
 icons from desktop files instead. F11 or Alt+Enter switch borderless

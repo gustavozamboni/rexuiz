@@ -3016,6 +3016,53 @@ fn settle(mut c: client::Connection, dirs: &[PathBuf], status: &mut dyn FnMut(St
             None => missing.push(name),
         }
     }
+    // The map's packages (`curl --pak`): one whose files are all there
+    // is skipped (`--for`); one in a `dlcache` is mounted; the others are
+    // downloaded there over http(s). `udp:/` (the game connection's own
+    // download) is not ported.
+    let mut paks: Vec<client::PakRequest> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for request in c.joined.session.paks.clone() {
+        // A package asked for twice (a map's and a server package) once.
+        if !seen.insert(request.name.clone()) {
+            continue;
+        }
+        if !request.files.is_empty() && request.files.iter().all(|f| vfs.exists(f)) {
+            continue;
+        }
+        if !dlc::valid_pak_name(&request.name) {
+            eprintln!("map package {:?}: not a package name", request.name);
+            continue;
+        }
+        match vfs.mount_cached_pk3(dirs, &request.name) {
+            Some(path) => println!("map package {}: {}", request.name, path.display()),
+            None if request.url.starts_with("udp:") => {
+                eprintln!("map package {}: the server offers it only over the game connection, which the viewer cannot download yet", request.name)
+            }
+            None => paks.push(request),
+        }
+    }
+    if let (false, Some(cache)) = (paks.is_empty(), dlc::cache_dir()) {
+        status(format!("downloading {}", paks.iter().map(|p| p.name.as_str()).collect::<Vec<_>>().join(", ")));
+        let fetch = std::thread::spawn(move || {
+            paks.into_iter().map(|p| {
+                let got = dlc::fetch_pak(&p.url, &p.name, &p.files, &cache);
+                (p.name, got)
+            }).collect::<Vec<_>>()
+        });
+        while !fetch.is_finished() {
+            if !c.closed {
+                c.poll()?;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        for (name, got) in fetch.join().map_err(|_| anyhow::anyhow!("the download thread panicked"))? {
+            match got.and_then(|path| vfs.mount_pk3(&path).map(|()| path)) {
+                Ok(path) => println!("map package {name}: downloaded to {}", path.display()),
+                Err(e) => eprintln!("map package {name}: {e:#}"),
+            }
+        }
+    }
     if let (false, Some(cache)) = (missing.is_empty(), dlc::cache_dir()) {
         let repos = c.joined.session.dlc_repos.clone();
         status(format!("downloading {} to {}", missing.join(", "), cache.display()));

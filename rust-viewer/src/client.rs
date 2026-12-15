@@ -926,6 +926,53 @@ impl Default for PlayerInfo {
     }
 }
 
+/// One `curl --pak` request of a server (`Curl_SendRequirement`): a
+/// package its map needs, named `name`, needed only when one of `files`
+/// is missing, at `url` (`udp:/` for the game connection's own
+/// download).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PakRequest {
+    pub name: String,
+    pub files: Vec<String>,
+    pub url: String,
+}
+
+impl PakRequest {
+    /// `curl`'s words: `Some(Ok(_))` for a package request (`--pak`, with
+    /// `--as NAME`, `--for FILES...` and the URL last), `Some(Err(()))` for
+    /// `--clear_autodownload`, `None` for the rest (`--finish_autodownload`,
+    /// `--info`...). Without `--as`, the name is the URL's last part.
+    pub fn parse(words: &[String]) -> Option<Result<Self, ()>> {
+        if words.iter().any(|w| w == "--clear_autodownload") {
+            return Some(Err(()));
+        }
+        if words.len() < 3 || !words.iter().any(|w| w == "--pak") {
+            return None;
+        }
+        let url = words.last()?.clone();
+        let mut name = None;
+        let mut files = Vec::new();
+        let mut i = 1;
+        while i < words.len() - 1 {
+            match words[i].as_str() {
+                "--as" if i + 1 < words.len() - 1 => {
+                    name = Some(words[i + 1].clone());
+                    i += 1;
+                }
+                // `--for` takes every word up to the URL.
+                "--for" => {
+                    files.extend(words[i + 1..words.len() - 1].iter().cloned());
+                    break;
+                }
+                _ => {}
+            }
+            i += 1;
+        }
+        let name = name.unwrap_or_else(|| url.rsplit('/').next().unwrap_or_default().to_string());
+        Some(Ok(Self { name, files, url }))
+    }
+}
+
 /// Split console text into commands (`Cbuf_Execute`): a new line or a
 /// `;` outside quotes ends one; then each into words (`Cmd_TokenizeString`):
 /// spaces split them, quotes keep a word whole (without the quotes), and
@@ -965,8 +1012,10 @@ pub fn commands(text: &str) -> Vec<Vec<String>> {
                 end_word(&mut word, &mut words);
                 out.push(std::mem::take(&mut words));
             }
-            '/' if chars.peek() == Some(&'/') => {
-                // A comment runs to the end of the line.
+            // `Cbuf_Execute`: `//` after a space or at a line's start
+            // begins a comment, to the end of the line; inside a word (an
+            // `http://` address) it is part of it.
+            '/' if chars.peek() == Some(&'/') && word.is_none() => {
                 while chars.peek().is_some_and(|c| *c != '\n') {
                     chars.next();
                 }
@@ -1050,6 +1099,9 @@ pub struct Session {
     pub dlc: Option<Vec<String>>,
     /// Where they can be downloaded (`sv_dlc_repository`), in order.
     pub dlc_repos: Vec<String>,
+    /// The packages the server asked to download (`curl --pak`), since
+    /// its last `curl --clear_autodownload`.
+    pub paks: Vec<PakRequest>,
     /// How many `svc_serverinfo` came: one more at each level the server
     /// starts (a map change), whose map then replaces the last.
     pub levels: u32,
@@ -1144,6 +1196,12 @@ impl Session {
                 name if words.len() >= 2 && self.cvars.contains_key(name) => {
                     self.cvars.insert(words[0].clone(), words[1].clone());
                 }
+                // `Curl_Curl_f`: the packages the server's map needs.
+                "curl" => match PakRequest::parse(&words) {
+                    Some(Ok(request)) => self.paks.push(request),
+                    Some(Err(())) => self.paks.clear(),
+                    None => self.ignored.push(words.join(" ")),
+                },
                 _ => self.ignored.push(words.join(" ")),
             }
         }
@@ -1713,6 +1771,7 @@ mod tests {
         );
         // A quote keeps a ; inside.
         assert_eq!(commands("echo \"a;b\""), [vec!["echo", "a;b"]]);
+        assert_eq!(commands("curl http://a/b // note\nx"), [vec!["curl", "http://a/b"], vec!["x"]]);
     }
 
     #[test]
@@ -1728,7 +1787,22 @@ mod tests {
         }
         assert_eq!(sent, ["sentcvar cl_netfps \"72\"", "sentcvar _cl_id", "sentcvar _cl_id \"2612141200001A2B\"", "rate \"1000\""]);
         assert_eq!(s.cvar("_cl_rate"), Some("1000"));
-        assert_eq!(s.ignored, ["curl --clear_autodownload"]);
+        assert!(s.ignored.is_empty());
+    }
+
+    #[test]
+    fn map_packages_are_kept_until_cleared() {
+        let mut s = Session::new(PlayerInfo::default());
+        s.stuff("curl --clear_autodownload\ncurl --pak --forthismap --as q3dust2-jb-beta6.pk3 --maxspeed=500.0 --for maps/q3dust2-jb-beta6.bsp http://example.org/maps/q3dust2-jb-beta6.pk3\ncurl --finish_autodownload\n");
+        let expected = PakRequest {
+            name: "q3dust2-jb-beta6.pk3".into(),
+            files: vec!["maps/q3dust2-jb-beta6.bsp".into()],
+            url: "http://example.org/maps/q3dust2-jb-beta6.pk3".into(),
+        };
+        assert_eq!(s.paks, [expected]);
+        assert_eq!(s.ignored, ["curl --finish_autodownload"]);
+        s.stuff("curl --clear_autodownload\n");
+        assert!(s.paks.is_empty());
     }
 
     #[test]
