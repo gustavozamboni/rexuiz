@@ -264,7 +264,6 @@ fn upload_texture(device: &wgpu::Device, queue: &wgpu::Queue, image: &Image, mip
             format: wgpu::TextureFormat::Rgba8Unorm,
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
-            texture_binding_view_dimension: None,
         });
         for (level, data) in levels.iter().enumerate() {
             queue.write_texture(
@@ -321,7 +320,7 @@ impl Renderer {
             .ok_or_else(|| anyhow::anyhow!("the surface is not supported by the adapter"))?;
         // Quake 3 lighting is computed in gamma space, so avoid an sRGB target.
         let caps = surface.get_capabilities(&adapter);
-        if let Some(format) = caps.formats.iter().find(|f| !f.has_srgb_suffix()) {
+        if let Some(format) = caps.formats.iter().find(|f| f.remove_srgb_suffix() == **f) {
             config.format = *format;
         }
         config.present_mode = if vsync { wgpu::PresentMode::AutoVsync } else { wgpu::PresentMode::AutoNoVsync };
@@ -835,7 +834,6 @@ impl Renderer {
                 format: DEPTH_FORMAT,
                 usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
                 view_formats: &[],
-                texture_binding_view_dimension: None,
             })
             .create_view(&Default::default())
     }

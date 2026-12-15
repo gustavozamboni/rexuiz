@@ -11,7 +11,9 @@ glam = "0.34.3"
 pollster = "1.0.3"
 rexuiz-assets = { version = "0.1.0", path = "../rust-assets" }
 ureq = "3"
-wgpu = "31.0.1"
+# Pinned to 30 for egui-wgpu 0.38 (the menus); back to 31 when egui
+# supports it.
+wgpu = "30"
 winit = "0.30.13"
 
 [features]
