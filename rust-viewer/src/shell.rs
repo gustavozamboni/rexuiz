@@ -409,68 +409,19 @@ impl Shell {
                     ui.colored_label(egui::Color32::from_rgb(255, 120, 100), e);
                 }
                 ui.separator();
-                ui.columns(2, |columns| {
-                    // Left: the public servers.
-                    let ui = &mut columns[0];
-                    let browsing = menus.browse.as_mut().map(Browse::poll);
-                    ui.horizontal(|ui| {
-                        ui.strong("Public servers");
-                        let text = if browsing == Some(true) { "Searching..." } else { "Refresh" };
-                        if ui.add_enabled(browsing != Some(true), egui::Button::new(text)).clicked() {
-                            menus.browse = Some(Browse::start());
-                        }
-                        if browsing == Some(true) {
-                            ui.spinner();
-                        }
+                // Side by side when there is room, else one under the other.
+                if size.x >= 900.0 {
+                    ui.columns(2, |columns| {
+                        servers_column(&mut columns[0], menus, size.y - 170.0, actions);
+                        play_column(&mut columns[1], menus, &maps, window.as_deref(), size.y - 330.0, actions);
                     });
-                    ui.add(egui::TextEdit::singleline(&mut menus.filter).hint_text("Filter by name or map").desired_width(f32::INFINITY));
-                    if let Some(browse) = &menus.browse {
-                        let filter = menus.filter.trim().to_lowercase();
-                        let shown: Vec<serverlist::Entry> = browse
-                            .servers
-                            .iter()
-                            .filter(|e| filter.is_empty() || strip_colours(&e.info.name).to_lowercase().contains(&filter) || e.info.map.to_lowercase().contains(&filter))
-                            .cloned()
-                            .collect();
-                        if shown.is_empty() && browsing == Some(false) {
-                            ui.label(if browse.servers.is_empty() { "No server answered." } else { "No server matches the filter." });
-                        }
-                        server_table(ui, &shown, actions);
-                    }
-                    // Right: an address, the maps, the settings.
-                    let ui = &mut columns[1];
-                    ui.strong("Join an address");
-                    ui.horizontal(|ui| {
-                        let field = ui.add(egui::TextEdit::singleline(&mut menus.address).hint_text("host:port").desired_width(200.0));
-                        let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                        if ui.button("Join").clicked() || enter {
-                            match std::net::ToSocketAddrs::to_socket_addrs(menus.address.trim()).ok().and_then(|mut a| a.next()) {
-                                Some(server) => actions.push(Action::Join(server)),
-                                None => menus.error = Some(format!("{}: not an address", menus.address.trim())),
-                            }
-                        }
+                } else {
+                    egui::ScrollArea::vertical().id_salt("main menu").show(ui, |ui| {
+                        servers_column(ui, menus, 220.0, actions);
+                        ui.separator();
+                        play_column(ui, menus, &maps, window.as_deref(), 200.0, actions);
                     });
-                    ui.add_space(12.0);
-                    ui.strong("Play a map");
-                    egui::ScrollArea::vertical().id_salt("maps").max_height((size.y - 300.0).max(120.0)).show(ui, |ui| {
-                        for map in maps.iter() {
-                            if ui.selectable_label(false, map.as_str()).clicked() {
-                                actions.push(Action::Map(map.clone()));
-                            }
-                        }
-                    });
-                    ui.add_space(12.0);
-                    if let Some(window) = &window {
-                        let mut full = window.fullscreen().is_some();
-                        if ui.checkbox(&mut full, "Fullscreen (F11)").changed() {
-                            toggle_fullscreen(window);
-                        }
-                    }
-                    ui.add_space(8.0);
-                    if wide_button(ui, "Quit").clicked() {
-                        actions.push(Action::Quit);
-                    }
-                });
+                }
             });
         });
     }
@@ -544,33 +495,129 @@ impl Shell {
     }
 }
 
+/// The main menu's public servers: a refresh button, a filter and the
+/// table, at most `table_height` points high.
+fn servers_column(ui: &mut egui::Ui, menus: &mut Menus, table_height: f32, actions: &mut Vec<Action>) {
+    let browsing = menus.browse.as_mut().map(Browse::poll);
+    ui.horizontal(|ui| {
+        ui.strong("Public servers");
+        let text = if browsing == Some(true) { "Searching..." } else { "Refresh" };
+        if ui.add_enabled(browsing != Some(true), egui::Button::new(text)).clicked() {
+            menus.browse = Some(Browse::start());
+        }
+        if browsing == Some(true) {
+            ui.spinner();
+        }
+    });
+    ui.add(egui::TextEdit::singleline(&mut menus.filter).hint_text("Filter by name or map").desired_width(f32::INFINITY));
+    if let Some(browse) = &menus.browse {
+        let filter = menus.filter.trim().to_lowercase();
+        let shown: Vec<serverlist::Entry> = browse
+            .servers
+            .iter()
+            .filter(|e| filter.is_empty() || strip_colours(&e.info.name).to_lowercase().contains(&filter) || e.info.map.to_lowercase().contains(&filter))
+            .cloned()
+            .collect();
+        if shown.is_empty() && browsing == Some(false) {
+            ui.label(if browse.servers.is_empty() { "No server answered." } else { "No server matches the filter." });
+        }
+        server_table(ui, &shown, table_height.max(120.0), actions);
+    }
+}
+
+/// The main menu's other column: join an address, the local maps (a list
+/// at most `maps_height` points high), fullscreen and quit.
+fn play_column(ui: &mut egui::Ui, menus: &mut Menus, maps: &[String], window: Option<&Window>, maps_height: f32, actions: &mut Vec<Action>) {
+    ui.strong("Join an address");
+    ui.horizontal(|ui| {
+        let field = ui.add(egui::TextEdit::singleline(&mut menus.address).hint_text("host:port").desired_width(200.0));
+        let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        if ui.button("Join").clicked() || enter {
+            match std::net::ToSocketAddrs::to_socket_addrs(menus.address.trim()).ok().and_then(|mut a| a.next()) {
+                Some(server) => actions.push(Action::Join(server)),
+                None => menus.error = Some(format!("{}: not an address", menus.address.trim())),
+            }
+        }
+    });
+    ui.add_space(12.0);
+    ui.strong("Play a map");
+    egui::ScrollArea::vertical().id_salt("maps").max_height(maps_height.max(120.0)).auto_shrink([false, true]).show(ui, |ui| {
+        for map in maps {
+            // "maps/name.bsp" shows as "name".
+            let name = map.trim_start_matches("maps/").trim_end_matches(".bsp");
+            if ui.selectable_label(false, name).clicked() {
+                actions.push(Action::Map(map.clone()));
+            }
+        }
+    });
+    ui.add_space(12.0);
+    if let Some(window) = window {
+        let mut full = window.fullscreen().is_some();
+        if ui.checkbox(&mut full, "Fullscreen (F11)").changed() {
+            toggle_fullscreen(window);
+        }
+    }
+    ui.add_space(8.0);
+    if wide_button(ui, "Quit").clicked() {
+        actions.push(Action::Quit);
+    }
+}
+
 /// The servers that answered, one row each: a click joins. The columns
 /// are the menu's: name, map, game type, players (humans + bots / slots),
 /// ping.
-fn server_table(ui: &mut egui::Ui, servers: &[serverlist::Entry], actions: &mut Vec<Action>) {
+fn server_table(ui: &mut egui::Ui, servers: &[serverlist::Entry], max_height: f32, actions: &mut Vec<Action>) {
     if servers.is_empty() {
         return;
     }
-    egui::ScrollArea::vertical().id_salt("servers").max_height(240.0).show(ui, |ui| {
-        egui::Grid::new("server table").striped(true).num_columns(5).show(ui, |ui| {
-            for header in ["Server", "Map", "Game", "Players", "Ping"] {
-                ui.strong(header);
+    // Fixed columns that fit the width given: name and map share what the
+    // game type, players and ping leave; long texts are cut short.
+    // A server listed twice (it answered over IPv4 and IPv6) is tagged
+    // with the family of each address.
+    let mut seen: std::collections::HashMap<(String, u16), (bool, bool)> = std::collections::HashMap::new();
+    for e in servers {
+        let families = seen.entry((e.info.name.clone(), e.address.port())).or_default();
+        if e.address.is_ipv6() { families.1 = true } else { families.0 = true }
+    }
+    let width = ui.available_width();
+    let fixed = [48.0, 72.0, 44.0];
+    let rest = (width - fixed.iter().sum::<f32>()).max(120.0);
+    let widths = [rest * 0.62, rest * 0.38, fixed[0], fixed[1], fixed[2]];
+    let row = 22.0;
+    let cells = |ui: &mut egui::Ui, rect: egui::Rect, texts: [String; 5], strong: bool| {
+        let mut x = rect.left();
+        for (text, w) in texts.into_iter().zip(widths) {
+            let cell = egui::Rect::from_min_size(egui::pos2(x + 4.0, rect.top()), egui::vec2((w - 8.0).max(8.0), rect.height()));
+            let text = if strong { egui::RichText::new(text).strong() } else { egui::RichText::new(text) };
+            ui.scope_builder(egui::UiBuilder::new().max_rect(cell).layout(egui::Layout::left_to_right(egui::Align::Center)), |ui| {
+                ui.add(egui::Label::new(text).truncate().selectable(false));
+            });
+            x += w;
+        }
+    };
+    let (header, _) = ui.allocate_exact_size(egui::vec2(width, row), egui::Sense::hover());
+    cells(ui, header, ["Server", "Map", "Game", "Players", "Ping"].map(String::from), true);
+    egui::ScrollArea::vertical().id_salt("servers").max_height(max_height).auto_shrink([false, true]).show(ui, |ui| {
+        for (n, e) in servers.iter().enumerate() {
+            let i = &e.info;
+            let mut name = if i.name.is_empty() { e.address.to_string() } else { strip_colours(&i.name) };
+            if seen.get(&(i.name.clone(), e.address.port())) == Some(&(true, true)) {
+                name = format!("{} {name}", if e.address.is_ipv6() { "IPv6" } else { "IPv4" });
             }
-            ui.end_row();
-            for e in servers {
-                let i = &e.info;
-                let name = if i.name.is_empty() { e.address.to_string() } else { strip_colours(&i.name) };
-                if ui.selectable_label(false, name).on_hover_text(e.address.to_string()).clicked() {
-                    actions.push(Action::Join(e.address));
-                }
-                ui.label(&i.map);
-                ui.label(i.game_type());
-                let bots = if i.bots > 0 { format!("+{}", i.bots) } else { String::new() };
-                ui.label(format!("{}{bots}/{}", i.humans(), i.max_players));
-                ui.label(e.ping.map_or("?".into(), |p| p.to_string()));
-                ui.end_row();
+            let (rect, response) = ui.allocate_exact_size(egui::vec2(width, row), egui::Sense::click());
+            let visuals = ui.visuals();
+            let fill = if response.hovered() { Some(visuals.widgets.hovered.weak_bg_fill) } else { (n % 2 == 1).then_some(visuals.faint_bg_color) };
+            if let Some(fill) = fill {
+                ui.painter().rect_filled(rect, 2.0, fill);
             }
-        });
+            let bots = if i.bots > 0 { format!("+{}", i.bots) } else { String::new() };
+            let players = format!("{}{bots}/{}", i.humans(), i.max_players);
+            let ping = e.ping.map_or("?".into(), |p| p.to_string());
+            cells(ui, rect, [name.clone(), i.map.clone(), i.game_type().to_string(), players, ping], false);
+            if response.on_hover_text(format!("{name}\n{}", e.address)).clicked() {
+                actions.push(Action::Join(e.address));
+            }
+        }
     });
 }
 
@@ -761,3 +808,5 @@ mod tests {
         assert_eq!(strip_colours("end^"), "end^");
     }
 }
+
+

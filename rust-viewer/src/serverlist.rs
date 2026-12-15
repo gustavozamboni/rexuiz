@@ -430,6 +430,7 @@ pub fn browse_watched(masters: &[&str], extra: &[SocketAddr], seconds: f64, p: &
         loop {
             match socket.recv_from(&mut buffer) {
                 Ok((n, from)) => {
+                    let from = canonical(from);
                     let packet = &buffer[..n];
                     let from_master = masters.contains(&from);
                     if matches!(parse_reply(packet), Some(Reply::Servers(_))) && !from_master {
@@ -454,9 +455,22 @@ pub fn browse_watched(masters: &[&str], extra: &[SocketAddr], seconds: f64, p: &
     }
 }
 
+/// `address` with an IPv4-mapped IPv6 address (`[::ffff:1.2.3.4]`, as
+/// a dual-stack socket reports IPv4 senders) written as IPv4, so a reply
+/// matches the server it answers and its ping is measured.
+fn canonical(address: SocketAddr) -> SocketAddr {
+    SocketAddr::new(address.ip().to_canonical(), address.port())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mapped_addresses_are_the_ipv4_servers() {
+        assert_eq!(canonical(addr("[::ffff:195.90.208.19]:26000")), addr("195.90.208.19:26000"));
+        assert_eq!(canonical(addr("[2001:db8::1]:26000")), addr("[2001:db8::1]:26000"));
+    }
 
     fn addr(s: &str) -> SocketAddr {
         s.parse().unwrap()

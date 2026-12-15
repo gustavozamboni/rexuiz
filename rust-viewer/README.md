@@ -10,8 +10,13 @@ icons from desktop files instead. F11 or Alt+Enter switch borderless
 fullscreen on and off, in menus and games; `--fullscreen` starts in it.
 The main menu's header shows the logo; its left column lists the public
 servers, asked for as the menu opens (Refresh asks again), filtered by
-name or map; its right column joins an address, plays a map, switches
-fullscreen and quits.
+name or map, in columns that fit (long names are cut short, whole on
+hover; a server answering over IPv4 and IPv6 is listed twice, tagged
+`IPv4` and `IPv6`); its right column joins an address, plays a map,
+switches fullscreen and quits. Below 900 points wide the two columns
+stack. Replies from IPv4 servers on the dual-stack socket
+(`[::ffff:a.b.c.d]`) are matched to the IPv4 address queried, so their
+ping is measured.
 
 Without a map or `--play`, the window opens on the main menu (drawn with
 egui; the menus are new, not Rexuiz's): type a server's `host:port` and
