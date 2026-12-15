@@ -1058,6 +1058,8 @@ pub struct Session {
     pub statics: Vec<Baseline>,
     /// The projectiles in flight ([`crate::netproj`]).
     pub projectiles: crate::netproj::Projectiles,
+    /// The zapper's beams and shields ([`crate::netzapper`]).
+    pub zappers: crate::netzapper::Zappers,
     /// The score labels of `score_info_read`, by field (empty: unused).
     pub score_labels: Vec<String>,
     /// The players' scores (`score_player_read`), by client QuakeC entity.
@@ -1287,6 +1289,7 @@ impl Session {
                         if let crate::csqc::EntityMessage::Remove(number) = m {
                             self.player_scores.remove(number);
                             self.projectiles.remove(*number);
+                            self.zappers.remove(*number);
                         }
                         if let crate::csqc::EntityMessage::Update { number, new, entity } = m {
                             self.physics.absorb(entity);
@@ -1306,6 +1309,7 @@ impl Session {
                                     }
                                 }
                                 "PROJECTILE" => self.projectiles.absorb(*number, *new, entity, self.state.clock.time, &self.stats.0),
+                                "ZAPPER" | "ZAPPER_SHIELD" => self.zappers.absorb(*number, *new, entity, self.state.clock.time, &self.stats.0),
                                 "SCORES" => {
                                     let row = self.player_scores.entry(*number).or_default();
                                     if *new {

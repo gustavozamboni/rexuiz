@@ -32,10 +32,158 @@ fn logo() -> Option<rexuiz_assets::image::Image> {
     rexuiz_assets::image::decode(LOGO_PNG, "png")
 }
 
-/// Borderless fullscreen on the window's screen, or a window again.
-fn toggle_fullscreen(window: &Window) {
+/// The display settings chosen in the menus.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct Display {
+    /// The fullscreen mode: width, height (pixels) and refresh rate
+    /// (millihertz) of one of the screen's video modes, which the screen
+    /// switches to (exclusive fullscreen); `None` keeps the desktop's
+    /// resolution (borderless).
+    mode: Option<(u32, u32, u32)>,
+}
+
+/// The screen's video mode matching `mode`, if it has one.
+fn video_mode(window: &Window, mode: (u32, u32, u32)) -> Option<winit::monitor::VideoModeHandle> {
+    let monitor = window.current_monitor()?;
+    monitor.video_modes().find(|m| (m.size().width, m.size().height, m.refresh_rate_millihertz()) == mode)
+}
+
+/// Fullscreen as `display` says: in the chosen video mode, else borderless
+/// at the desktop's resolution.
+fn fullscreen(window: &Window, display: &Display) -> Fullscreen {
+    match display.mode.and_then(|m| video_mode(window, m)) {
+        Some(mode) => Fullscreen::Exclusive(mode),
+        None => Fullscreen::Borderless(None),
+    }
+}
+
+/// Fullscreen as `display` says, or a window again.
+fn toggle_fullscreen(window: &Window, display: &Display) {
     let full = window.fullscreen().is_some();
-    window.set_fullscreen((!full).then_some(Fullscreen::Borderless(None)));
+    window.set_fullscreen((!full).then(|| fullscreen(window, display)));
+}
+
+/// The screen's video modes, largest and fastest first, one per size
+/// (its fastest refresh rate).
+fn video_modes(window: &Window) -> Vec<(u32, u32, u32)> {
+    let Some(monitor) = window.current_monitor() else { return Vec::new() };
+    let mut modes: Vec<(u32, u32, u32)> = monitor.video_modes().map(|m| (m.size().width, m.size().height, m.refresh_rate_millihertz())).collect();
+    modes.sort_by(|a, b| b.cmp(a));
+    modes.dedup_by_key(|m| (m.0, m.1));
+    modes
+}
+
+/// Window sizes offered, those that fit on `screen` (width, height).
+fn window_sizes(screen: (u32, u32)) -> Vec<(u32, u32)> {
+    const SIZES: [(u32, u32); 10] = [(800, 600), (1024, 768), (1280, 720), (1280, 800), (1366, 768), (1440, 900), (1600, 900), (1920, 1080), (2560, 1440), (3840, 2160)];
+    SIZES.into_iter().filter(|&(w, h)| w <= screen.0 && h <= screen.1).collect()
+}
+
+/// The graphics presets: name and the settings they set.
+fn presets() -> [(&'static str, crate::render::Quality, bool, bool); 4] {
+    use crate::render::Quality;
+    let high = Quality::default();
+    [
+        // As `--low`, without scorch marks.
+        ("Low", Quality { picmip: 4, picmip_world: 16, lightmaps: false, sky: false, ..high }, true, false),
+        ("Medium", Quality { picmip: 1, picmip_world: 1, ..high }, true, true),
+        // The defaults.
+        ("High", high, true, true),
+        ("Ultra", Quality { anisotropy: 16, ..high }, true, true),
+    ]
+}
+
+/// The graphics settings, applied when the next map loads (the renderer
+/// is built with them): a preset, then each setting.
+fn graphics_settings(ui: &mut egui::Ui, options: &mut crate::Options) {
+    let q = &mut options.quality;
+    let current = presets()
+        .into_iter()
+        .find(|(_, pq, p, d)| (pq.picmip, pq.picmip_world, pq.lightmaps, pq.sky, pq.anisotropy, *p, *d) == (q.picmip, q.picmip_world, q.lightmaps, q.sky, q.anisotropy, options.particles, options.decals))
+        .map_or("Custom", |p| p.0);
+    let detail = |n: u32| match n {
+        0 => "Full".to_string(),
+        1 => "Half".to_string(),
+        n => format!("1/{}", 1u32 << n.min(16)),
+    };
+    egui::Grid::new("graphics settings").num_columns(2).show(ui, |ui| {
+        ui.label("Preset");
+        egui::ComboBox::from_id_salt("graphics preset").selected_text(current).show_ui(ui, |ui| {
+            for (name, quality, particles, decals) in presets() {
+                if ui.selectable_label(current == name, name).clicked() {
+                    options.quality = quality;
+                    options.particles = particles;
+                    options.decals = decals;
+                }
+            }
+        });
+        ui.end_row();
+        let q = &mut options.quality;
+        for (label, value, levels) in [("Model textures", &mut q.picmip, [0, 1, 2, 3, 4]), ("Map textures", &mut q.picmip_world, [0, 1, 2, 3, 16])] {
+            ui.label(label);
+            egui::ComboBox::from_id_salt(label).selected_text(detail(*value)).show_ui(ui, |ui| {
+                for n in levels {
+                    ui.selectable_value(value, n, detail(n));
+                }
+            });
+            ui.end_row();
+        }
+        ui.label("Texture filtering");
+        egui::ComboBox::from_id_salt("anisotropy").selected_text(format!("{}×", q.anisotropy)).show_ui(ui, |ui| {
+            for n in [1, 2, 4, 8, 16] {
+                ui.selectable_value(&mut q.anisotropy, n, format!("{n}×"));
+            }
+        });
+        ui.end_row();
+    });
+    ui.horizontal_wrapped(|ui| {
+        ui.checkbox(&mut options.quality.lightmaps, "Lightmaps");
+        ui.checkbox(&mut options.quality.sky, "Sky");
+        ui.checkbox(&mut options.particles, "Particles");
+        ui.checkbox(&mut options.decals, "Scorch marks");
+    });
+    ui.small("Applied when the next map loads.");
+}
+
+/// The display settings: fullscreen, its resolution and the window's size.
+fn display_settings(ui: &mut egui::Ui, window: &Window, display: &mut Display) {
+    let mut full = window.fullscreen().is_some();
+    if ui.checkbox(&mut full, "Fullscreen (F11)").changed() {
+        toggle_fullscreen(window, display);
+    }
+    let label = |m: Option<(u32, u32, u32)>| match m {
+        Some((w, h, mhz)) => format!("{w} × {h}, {} Hz", (mhz + 500) / 1000),
+        None => "Desktop".to_string(),
+    };
+    egui::Grid::new("display settings").num_columns(2).show(ui, |ui| {
+        ui.label("Fullscreen resolution");
+        let before = display.mode;
+        egui::ComboBox::from_id_salt("fullscreen resolution").selected_text(label(display.mode)).show_ui(ui, |ui| {
+            ui.selectable_value(&mut display.mode, None, label(None));
+            for m in video_modes(window) {
+                ui.selectable_value(&mut display.mode, Some(m), label(Some(m)));
+            }
+        });
+        // Applied at once when already fullscreen.
+        if display.mode != before && window.fullscreen().is_some() {
+            window.set_fullscreen(Some(fullscreen(window, display)));
+        }
+        ui.end_row();
+        ui.label("Window size");
+        let size = window.inner_size();
+        let screen = window.current_monitor().map_or((size.width, size.height), |m| (m.size().width, m.size().height));
+        let current = format!("{} × {}", size.width, size.height);
+        ui.add_enabled_ui(window.fullscreen().is_none(), |ui| {
+            egui::ComboBox::from_id_salt("window size").selected_text(current).show_ui(ui, |ui| {
+                for (w, h) in window_sizes(screen) {
+                    if ui.selectable_label((size.width, size.height) == (w, h), format!("{w} × {h}")).clicked() {
+                        let _ = window.request_inner_size(winit::dpi::PhysicalSize::new(w, h));
+                    }
+                }
+            });
+        });
+        ui.end_row();
+    });
 }
 
 use crate::render::Gpu;
@@ -131,6 +279,8 @@ struct Menus {
     browsed: bool,
     /// The server list's filter: part of a name or a map, any case.
     filter: String,
+    /// The display settings.
+    display: Display,
     /// The server browse, once asked for.
     browse: Option<Browse>,
     /// The address typed in the main menu.
@@ -325,6 +475,9 @@ impl Shell {
             })
         };
         let ctx = ui.ctx().clone();
+        let window = self.window.clone();
+        let display = &mut self.menus.display;
+        let options = &mut self.options;
         if let Some(busy) = busy {
             card(&ctx, "busy", |ui| {
                 ui.horizontal(|ui| {
@@ -359,6 +512,12 @@ impl Shell {
                     if wide_button(ui, "Leave the game").clicked() {
                         actions.push(Action::Leave);
                     }
+                    ui.add_space(8.0);
+                    if let Some(window) = &window {
+                        egui::CollapsingHeader::new("Display").show(ui, |ui| display_settings(ui, window, display));
+                    }
+                    egui::CollapsingHeader::new("Graphics").show(ui, |ui| graphics_settings(ui, options));
+                    ui.add_space(8.0);
                     if wide_button(ui, "Quit").clicked() {
                         actions.push(Action::Quit);
                     }
@@ -376,6 +535,7 @@ impl Shell {
         let maps = self.menus.maps.get_or_insert_with(|| crate::open_vfs(&dirs).map(|vfs| vfs.list("maps/", ".bsp")).unwrap_or_default()).clone();
         let window = self.window.clone();
         let menus = &mut self.menus;
+        let options = &mut self.options;
         // The public list, asked for as the menu first opens.
         if !menus.browsed {
             menus.browsed = true;
@@ -413,13 +573,13 @@ impl Shell {
                 if size.x >= 900.0 {
                     ui.columns(2, |columns| {
                         servers_column(&mut columns[0], menus, size.y - 170.0, actions);
-                        play_column(&mut columns[1], menus, &maps, window.as_deref(), size.y - 330.0, actions);
+                        play_column(&mut columns[1], menus, options, &maps, window.as_deref(), size.y - 420.0, actions);
                     });
                 } else {
                     egui::ScrollArea::vertical().id_salt("main menu").show(ui, |ui| {
                         servers_column(ui, menus, 220.0, actions);
                         ui.separator();
-                        play_column(ui, menus, &maps, window.as_deref(), 200.0, actions);
+                        play_column(ui, menus, options, &maps, window.as_deref(), 200.0, actions);
                     });
                 }
             });
@@ -536,7 +696,8 @@ fn servers_column(ui: &mut egui::Ui, menus: &mut Menus, table_height: f32, actio
 
 /// The main menu's other column: join an address, the local maps (a list
 /// at most `maps_height` points high), fullscreen and quit.
-fn play_column(ui: &mut egui::Ui, menus: &mut Menus, maps: &[String], window: Option<&Window>, maps_height: f32, actions: &mut Vec<Action>) {
+#[allow(clippy::too_many_arguments)]
+fn play_column(ui: &mut egui::Ui, menus: &mut Menus, options: &mut crate::Options, maps: &[String], window: Option<&Window>, maps_height: f32, actions: &mut Vec<Action>) {
     ui.strong("Join an address");
     ui.horizontal(|ui| {
         let field = ui.add(egui::TextEdit::singleline(&mut menus.address).hint_text("host:port").desired_width(200.0));
@@ -561,11 +722,9 @@ fn play_column(ui: &mut egui::Ui, menus: &mut Menus, maps: &[String], window: Op
     });
     ui.add_space(12.0);
     if let Some(window) = window {
-        let mut full = window.fullscreen().is_some();
-        if ui.checkbox(&mut full, "Fullscreen (F11)").changed() {
-            toggle_fullscreen(window);
-        }
+        egui::CollapsingHeader::new("Display").default_open(true).show(ui, |ui| display_settings(ui, window, &mut menus.display));
     }
+    egui::CollapsingHeader::new("Graphics").show(ui, |ui| graphics_settings(ui, options));
     ui.add_space(8.0);
     if wide_button(ui, "Quit").clicked() {
         actions.push(Action::Quit);
@@ -688,6 +847,8 @@ impl ApplicationHandler for Shell {
             .with_title("Rexuiz viewer")
             .with_window_icon(icon)
             .with_fullscreen(self.options.fullscreen.then_some(Fullscreen::Borderless(None)));
+        // (A video mode needs the window's screen: `--fullscreen` starts
+        // borderless; the menus choose a mode.)
         let window = match event_loop.create_window(attributes) {
             Ok(window) => Arc::new(window),
             Err(e) => {
@@ -743,7 +904,7 @@ impl ApplicationHandler for Shell {
                         || (key.physical_key == PhysicalKey::Code(KeyCode::Enter) && self.alt)) =>
             {
                 if let Some(window) = &self.window {
-                    toggle_fullscreen(window);
+                    toggle_fullscreen(window, &self.menus.display);
                 }
                 return;
             }

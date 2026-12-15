@@ -66,6 +66,7 @@ mod nethud;
 mod netimpact;
 mod netproj;
 mod netview;
+mod netzapper;
 mod overlay;
 mod particles;
 mod pickups;
@@ -393,7 +394,7 @@ struct App {
     beam_seed: u32,
     /// The zapper's lightning on screen: from, to and its fading alpha
     /// (`zapper_lightning_arc_draw`).
-    arcs: Vec<(Vec3, Vec3, f32)>,
+    arcs: Vec<(Vec3, Vec3, f32, &'static str)>,
     /// Scorch marks and the model copy that draws them.
     decals: Option<(decals::Decals, usize)>,
     /// Light flashes of explosions and impacts.
@@ -474,6 +475,12 @@ struct App {
 struct Options {
     /// `--fullscreen`: open the window borderless on the whole screen.
     fullscreen: bool,
+    /// Particle effects (impacts, trails, muzzle flashes); `--no-particles`
+    /// leaves them out. On by default.
+    particles: bool,
+    /// Scorch marks on the walls; `--no-decals` leaves them out. On by
+    /// default.
+    decals: bool,
     /// The game data folders, in mounting order.
     dirs: Vec<PathBuf>,
     /// `--dlc`: the folder of the weapons' DLCs for a local map.
@@ -1184,14 +1191,50 @@ impl App {
                 out.push((FLAK_GUIDE_TEXTURE, beams::Blend::Add, line));
             }
         }
-        // The lightning: 5 lines 25 units wide, narrowing as it fades.
-        for &(from, to, alpha) in &self.arcs {
+        self.arc_beams(&mut out);
+        out
+    }
+
+    /// The lightning (`zapper_lightning_arc_draw`): 5 lines 25 units wide,
+    /// narrowing as it fades, in its team's hook texture.
+    fn arc_beams(&mut self, out: &mut Vec<(&'static str, beams::Blend, beams::Beam)>) {
+        for &(from, to, alpha, texture) in &self.arcs {
             for _ in 0..5 {
                 let shift = random(&mut self.beam_seed);
                 let line = beams::Beam { from, to, thickness: 25.0 * alpha, aspect: 0.02, shift, rgb: Vec3::ONE, alpha };
-                out.push((HOOK_ROPE_TEXTURE, beams::Blend::Add, line));
+                out.push((texture, beams::Blend::Add, line));
             }
         }
+    }
+
+    /// The view the server's zapper beams are drawn from.
+    fn zapper_view(&self, view_entity: u32) -> netzapper::View {
+        let forward = self.camera.forward();
+        let right = forward.cross(Vec3::Z).try_normalize().unwrap_or(Vec3::NEG_Y);
+        let up = right.cross(forward).normalize_or(Vec3::Z);
+        netzapper::View { origin: self.camera.position, forward, right, up, entity: view_entity, third_person: self.third_person }
+    }
+
+    /// The server's zapper beams and shields (`zapper_draw`,
+    /// `zapper_draw_shield`), their texture moving along at 5 repeats a
+    /// second, then the lightning.
+    fn net_beams(&mut self) -> Vec<(&'static str, beams::Blend, beams::Beam)> {
+        let mut out = Vec::new();
+        if let Some(net) = &self.net {
+            let s = &net.connection.joined.session;
+            let view = self.zapper_view(s.view_entity);
+            let time = s.state.clock.time;
+            let elapsed = self.started.elapsed().as_secs_f32();
+            for z in s.zappers.list.values() {
+                let d = z.drawn(&view, time);
+                let mut shift = -elapsed * 5.0;
+                for (from, to) in d.stub.into_iter().chain([(d.start, d.end)]) {
+                    out.push((ZAPPER_TEXTURE, beams::Blend::Add, beams::Beam { from, to, thickness: d.width, aspect: 0.03, shift, rgb: d.rgb, alpha: 1.0 }));
+                    shift += 0.03 * (from - to).length() / d.width;
+                }
+            }
+        }
+        self.arc_beams(&mut out);
         out
     }
 
@@ -1281,14 +1324,14 @@ impl App {
             let in_liquid = |p: Vec3| collision.point_contents(p.into()) & CONTENTS_LIQUID != 0;
             particles.update(dt, &particle_trace, &in_liquid);
         }
-        self.net_sounds();
+        self.net_sounds(dt);
     }
 
     /// The server's sounds (`CL_ParseStartSoundPacket`, `svc_stopsound`,
     /// `CL_ParseStaticSound`): an entity's sounds follow it, your own
     /// play unspatialised (as the view entity's), and all are heard from
     /// the view, halved out of its PVS. Not yet: the playback speed.
-    fn net_sounds(&mut self) {
+    fn net_sounds(&mut self, dt: f32) {
         let Some(net) = &mut self.net else { return };
         let s = &mut net.connection.joined.session;
         let events = std::mem::take(&mut s.events);
@@ -1355,6 +1398,19 @@ impl App {
                     }
                     self.flashes.extend(spawned.flashes);
                 }
+                // `zapper_lightning_read`: the secondary's lightning, a
+                // shard explosion where it strikes, a flash where it leaves.
+                client::Message::CsqcTemp(csqc::TempEvent::ZapperLightning(team, from, to)) => {
+                    let (from, to) = (Vec3::from(from), Vec3::from(to));
+                    if let Some((particles, _)) = &mut self.particles {
+                        let index = netzapper::team_index(team);
+                        let under = |p: Vec3| self.map.collision.point_contents(p.into()) & (CONTENTS_WATER | CONTENTS_SLIME) != 0;
+                        particles.effect_count(&format!("RM_HG_PLASMA_SHARD_EXPLODE_TEAM{index}"), to, Vec3::ZERO, under(to), 1.0);
+                        particles.trail(&format!("RM_LIGHTNING_TEAM{index}"), from, to, Vec3::ZERO, under(to));
+                        particles.effect_count("electro_muzzleflash", from, (to - from).normalize_or_zero() * 1000.0, under(from), 1.0);
+                    }
+                    self.arcs.push((from, to, 1.0, netzapper::arc_texture(team)));
+                }
                 // `particles_zcurve_read`: a bullet's trail, each segment
                 // curved and drawn from the same start, as the game does.
                 client::Message::CsqcTemp(csqc::TempEvent::ZCurve { effect, start, segments }) => {
@@ -1390,6 +1446,34 @@ impl App {
             p.sounding = true;
             if let Some(sound) = netproj::look(p.cnt).and_then(|l| l.sound) {
                 self.sounds.play(audio::PROJECTILES + number, netproj::CHANNEL, sound, p.origin, audio::VOL_BASE, audio::ATTN_NORM);
+            }
+        }
+        // The zapper's beam and shield loops (`zapper_read`), on
+        // `CHAN_PROJECTILE`, until they go.
+        for number in std::mem::take(&mut s.zappers.removed) {
+            self.sounds.stop(audio::PROJECTILES + number, netproj::CHANNEL);
+        }
+        for (number, z) in s.zappers.list.iter_mut().filter(|(_, z)| !z.sounding) {
+            z.sounding = true;
+            let sound = if z.shield { "weapons/zapper_shield_loop.wav" } else { "weapons/zapper_fly.wav" };
+            let origin = z.drawn(&netzapper::View { origin: Vec3::ZERO, forward: Vec3::X, right: Vec3::NEG_Y, up: Vec3::Z, entity: 0, third_person: true }, s.state.clock.time).end;
+            self.sounds.play(audio::PROJECTILES + number, netproj::CHANNEL, sound, origin, audio::VOL_BASE, audio::ATTN_NORM);
+        }
+        // `zapper_draw`'s particles where the beam ends and leaves,
+        // `frametime * 300` a frame.
+        if let Some((particles, _)) = &mut self.particles {
+            let forward = self.camera.forward();
+            let right = forward.cross(Vec3::Z).try_normalize().unwrap_or(Vec3::NEG_Y);
+            let up = right.cross(forward).normalize_or(Vec3::Z);
+            let view = netzapper::View { origin: self.camera.position, forward, right, up, entity: s.view_entity, third_person: self.third_person };
+            let under = |p: Vec3| self.map.collision.point_contents(p.into()) & (CONTENTS_WATER | CONTENTS_SLIME) != 0;
+            for z in s.zappers.list.values() {
+                let d = z.drawn(&view, s.state.clock.time);
+                let index = netzapper::team_index(z.team);
+                // A beam's sparks come out of the wall, a shield's at its tip.
+                let end = d.end - d.impact_velocity;
+                particles.effect_count(&format!("RM_ZAPPER_TEAM{index}"), end, d.impact_velocity, under(end), dt * 300.0);
+                particles.effect_count(&format!("RM_ZAPPER_MUZZLEFLASH_TEAM{index}"), d.start, d.muzzle_velocity, under(d.start), dt * 300.0);
             }
         }
         // The sounds follow their entities.
@@ -1651,7 +1735,7 @@ impl App {
                     self.scores.players[0].accuracy.fires(weapon, shots);
                 }
                 // The zapper's lightning fades from the screen in 1/3 s.
-                self.arcs.extend(self.arsenal.take_lightning().into_iter().map(|(from, to)| (from, to, 1.0)));
+                self.arcs.extend(self.arsenal.take_lightning().into_iter().map(|(from, to)| (from, to, 1.0, HOOK_ROPE_TEXTURE)));
                 // `zapper_draw`'s particles where the beam ends and leaves,
                 // a count per second.
                 if let (Some(hit), Some((particles, _))) = (self.arsenal.zapper_end(), &mut self.particles) {
@@ -2146,7 +2230,7 @@ impl App {
                     self.update(dt);
                 }
                 let lights = self.dynamic_lights();
-                let beam_list = self.beams();
+                let beam_list = if self.net.is_some() { self.net_beams() } else { self.beams() };
                 let console_width = hud::CONSOLE_HEIGHT * self.renderer.as_ref().map_or(4.0 / 3.0, Renderer::aspect);
                 // Your death, whatever killed you, is a suicide: nobody else
                 // shoots.
@@ -2424,6 +2508,8 @@ fn main() -> Result<()> {
     let mut list_servers = false;
     let mut no_window = false;
     let mut fullscreen = false;
+    let mut particles = true;
+    let mut decals = true;
     let mut play: Option<std::net::SocketAddr> = None;
     let mut list_servers_masters = true;
     let mut extra_servers = Vec::new();
@@ -2441,6 +2527,8 @@ fn main() -> Result<()> {
             "--no-window" => no_window = true,
             // Start in borderless fullscreen (F11 or Alt+Enter toggles).
             "--fullscreen" => fullscreen = true,
+            "--no-particles" => particles = false,
+            "--no-decals" => decals = false,
             "--play" => {
                 let a = args.next().context("--play needs HOST:PORT")?;
                 play = Some(std::net::ToSocketAddrs::to_socket_addrs(&a)?.next().context("--play: no address")?);
@@ -2755,6 +2843,8 @@ fn main() -> Result<()> {
 
     let options = Options {
         fullscreen,
+        particles,
+        decals,
         dirs,
         dlc_dir,
         rm,
@@ -2786,8 +2876,14 @@ fn main() -> Result<()> {
             let until = Instant::now() + std::time::Duration::from_secs(10);
             let mut kinds = std::collections::BTreeMap::<String, usize>::new();
             let mut effects = std::collections::BTreeMap::<String, usize>::new();
+            // Zapper beams and shields seen at once, at most; one of them.
+            let mut zappers = (0, None);
             while Instant::now() < until {
                 net.connection.poll()?;
+                let z = &net.connection.joined.session.zappers.list;
+                if z.len() > zappers.0 {
+                    zappers = (z.len(), z.values().next().cloned());
+                }
                 for event in std::mem::take(&mut net.connection.joined.session.events) {
                     let kind = format!("{event:?}");
                     *kinds.entry(kind.split(['(', ' ']).next().unwrap_or_default().to_string()).or_default() += 1;
@@ -2804,6 +2900,11 @@ fn main() -> Result<()> {
             }
             println!("events: {kinds:?}");
             println!("particle events: {effects:?}");
+            if let (n, Some(z)) = &zappers {
+                let view = netzapper::View { origin: Vec3::ZERO, forward: Vec3::X, right: Vec3::NEG_Y, up: Vec3::Z, entity: 0, third_person: true };
+                let d = z.drawn(&view, net.connection.joined.session.state.clock.time);
+                println!("zapper beams at once: {n}; one from {:.0?} to {:.0?}, {} units wide", d.start, d.end, d.width);
+            }
             let s = &net.connection.joined.session;
             let names = s.info.as_ref().map(|i| i.models.as_slice()).unwrap_or_default();
             let items: Vec<_> = s
@@ -2946,6 +3047,8 @@ fn open_vfs(dirs: &[PathBuf]) -> Result<Vfs> {
 fn build_game(o: &Options, mut vfs: Vfs, map_name: Option<String>, connection: Option<client::Connection>, mixer: Option<audio::SharedMixer>) -> Result<App> {
     let Options {
         fullscreen: _,
+        particles: with_particles,
+        decals: with_decals,
         dirs,
         dlc_dir,
         rm,
@@ -3330,7 +3433,10 @@ fn build_game(o: &Options, mut vfs: Vfs, map_name: Option<String>, connection: O
         });
         (decals::Decals::new(*tiles), instance)
     });
-    let particles = particles.map(|(p, instances, _, _)| (p, instances));
+    // Switched off in the menus or the command line: their copies stay,
+    // never filled.
+    let decals = decals.filter(|_| with_decals);
+    let particles = particles.map(|(p, instances, _, _)| (p, instances)).filter(|_| with_particles);
     // One copy for each beam texture, rewritten every frame.
     let mut beam_copies = Vec::new();
     for (texture, blend) in BEAM_TEXTURES {
@@ -3688,11 +3794,16 @@ const PORTAL_MODEL: &str = "models/portal.md3";
 /// Copies of each portal skin: two portals and those fading out.
 const PORTAL_POOL: usize = 4;
 
-const BEAM_TEXTURES: [(&str, beams::Blend); 4] = [
+const BEAM_TEXTURES: [(&str, beams::Blend); 8] = [
     (HOOK_ROPE_TEXTURE, beams::Blend::Alpha),
     (HOOK_ROPE_TEXTURE, beams::Blend::Add),
     (ZAPPER_TEXTURE, beams::Blend::Add),
     (FLAK_GUIDE_TEXTURE, beams::Blend::Add),
+    // The lightning's team colours (`zapper_lightning_arc_draw`).
+    ("particles/hook_red", beams::Blend::Add),
+    ("particles/hook_blue", beams::Blend::Add),
+    ("particles/hook_yellow", beams::Blend::Add),
+    ("particles/hook_pink", beams::Blend::Add),
 ];
 /// The flak's charge indicator lines, from the `flak` DLC.
 const FLAK_GUIDE_TEXTURE: &str = "particles/guideline";

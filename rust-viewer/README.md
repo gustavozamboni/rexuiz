@@ -13,7 +13,21 @@ servers, asked for as the menu opens (Refresh asks again), filtered by
 name or map, in columns that fit (long names are cut short, whole on
 hover; a server answering over IPv4 and IPv6 is listed twice, tagged
 `IPv4` and `IPv6`); its right column joins an address, plays a map,
-switches fullscreen and quits. Below 900 points wide the two columns
+sets the display and the graphics, and quits; the game menu (Esc) has
+the same Display and Graphics sections.
+
+Display: fullscreen (F11), its resolution — Desktop (borderless at the
+desktop's resolution, the default) or one of the screen's video modes,
+largest first at its fastest refresh rate, which the screen switches to
+(exclusive fullscreen; fewer pixels to draw) — and the window's size
+(common sizes that fit the screen; not while fullscreen). Graphics, as
+the command line's options and applied when the next map loads: a
+preset (Low as `--low` without scorch marks; Medium halves the
+textures; High, the defaults; Ultra, 16× anisotropic filtering), model
+and map texture detail (`--picmip`, `--picmip-world`), texture
+filtering (`--anisotropy`), lightmaps, sky, particles (`--no-particles`)
+and scorch marks (`--no-decals`). The settings last until the viewer
+closes. Below 900 points wide the two columns
 stack. Replies from IPv4 servers on the dual-stack socket
 (`[::ffff:a.b.c.d]`) are matched to the IPv4 address queried, so their
 ping is measured.
@@ -63,8 +77,13 @@ does (DarkPlaces' 36 standard names, then each new `effect NAME` of
 (`NET_TE_CSQC_EFFECT_IMPACT`, `effect_impact_read`: the effect off the
 wall, its decals and flashes, the ricochet one time in five); bullet
 trails (`particles_zcurve_read`, each segment split into up to 32
-straight pieces along its curve). Not yet: gibs and casings from the
-server. Entities with an alpha draw translucent: each server model (but
+straight pieces along its curve); the zapper's beams and shields
+(`NET_CSQC_ZAPPER`, `NET_CSQC_ZAPPER_SHIELD`, `client/zapper.qc`: from
+your gun in first person, else between its ends sliding over a server
+tick; their particles, their looped sounds) and its lightning arcs
+(`NET_TE_CSQC_ZAPPERLIGHTNING`, in the team's hook texture). Not yet:
+gibs and casings from the server, team colours of the zapper's beams in
+team games. Entities with an alpha draw translucent: each server model (but
 sprites, which blend already) has one more set of copies whose
 materials are alpha blended, in its first skin without colours; a taken
 item stays there as a ghost (`g_ghost_items`, alpha about 0.13) until it
