@@ -2172,6 +2172,28 @@ impl App {
 
 /// The game's side of the window's events, called by [`shell::Shell`].
 impl App {
+    /// Draw with `quality` from now: the renderer is built again on the
+    /// same GPU (textures, lightmaps, sky). If that fails, it is built
+    /// with the quality before, and the error returned.
+    fn set_quality(&mut self, quality: Quality) -> anyhow::Result<()> {
+        if quality == self.quality {
+            return Ok(());
+        }
+        let Some(renderer) = self.renderer.take() else {
+            self.quality = quality;
+            return Ok(());
+        };
+        let before = std::mem::replace(&mut self.quality, quality);
+        match self.attach(renderer.into_gpu()) {
+            Ok(()) => Ok(()),
+            Err((gpu, e)) => {
+                self.quality = before;
+                self.attach(*gpu).map_err(|(_, again)| again)?;
+                Err(e)
+            }
+        }
+    }
+
     /// Start drawing on `gpu`: build the renderer of the map and its
     /// models. On an error the GPU comes back with it.
     fn attach(&mut self, gpu: render::Gpu) -> Result<(), (Box<render::Gpu>, anyhow::Error)> {

@@ -85,7 +85,11 @@ fn center_overlay(ctx: &egui::Context, lines: &[String], alpha: f32) {
     if lines.is_empty() {
         return;
     }
-    egui::Area::new(egui::Id::unique("centre print")).anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, ctx.content_rect().height() * 0.5 + 16.0)).interactable(false).show(ctx, |ui| {
+    egui::Area::new(egui::Id::unique("centre print"))
+        .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, ctx.content_rect().height() * 0.5 + 16.0))
+        .default_width(ctx.content_rect().width() * 0.75)
+        .interactable(false)
+        .show(ctx, |ui| {
         ui.set_max_width(ctx.content_rect().width() * 0.75);
         ui.multiply_opacity(alpha);
         ui.vertical_centered(|ui| {
@@ -162,7 +166,11 @@ fn coloured(text: &str, size: f32) -> egui::text::LayoutJob {
 fn chat_overlay(ctx: &egui::Context, chat: &[String], notify: &[String], typing: &mut Option<(bool, String)>, actions: &mut Vec<Action>) {
     let shade = egui::Frame::NONE.fill(egui::Color32::from_black_alpha(110)).inner_margin(egui::Margin::symmetric(6, 3)).corner_radius(3.0);
     if !notify.is_empty() {
-        egui::Area::new(egui::Id::unique("notify lines")).anchor(egui::Align2::LEFT_TOP, egui::vec2(8.0, 8.0)).interactable(false).show(ctx, |ui| {
+        // Lines as wide as the screen (`con_notify`), not the area's
+        // default width.
+        let wide = ctx.content_rect().width() - 16.0;
+        egui::Area::new(egui::Id::unique("notify lines")).anchor(egui::Align2::LEFT_TOP, egui::vec2(8.0, 8.0)).default_width(wide).interactable(false).show(ctx, |ui| {
+            ui.set_max_width(wide);
             shade.show(ui, |ui| {
                 for line in notify {
                     ui.label(coloured(line, 14.0));
@@ -174,7 +182,7 @@ fn chat_overlay(ctx: &egui::Context, chat: &[String], notify: &[String], typing:
     if chat.is_empty() && typing.is_none() {
         return;
     }
-    egui::Area::new(egui::Id::unique("chat lines")).anchor(egui::Align2::LEFT_BOTTOM, egui::vec2(8.0, -140.0)).show(ctx, |ui| {
+    egui::Area::new(egui::Id::unique("chat lines")).anchor(egui::Align2::LEFT_BOTTOM, egui::vec2(8.0, -140.0)).default_width(width).show(ctx, |ui| {
         ui.set_max_width(width);
         if !chat.is_empty() {
             shade.show(ui, |ui| {
@@ -311,7 +319,9 @@ fn presets() -> [(&'static str, crate::render::Quality, bool, bool); 4] {
 
 /// The graphics settings, applied when the next map loads (the renderer
 /// is built with them): a preset, then each setting.
-fn graphics_settings(ui: &mut egui::Ui, options: &mut crate::Options) {
+/// The graphics settings; `actions` is given in a game, for the button
+/// that applies them at once.
+fn graphics_settings(ui: &mut egui::Ui, options: &mut crate::Options, actions: Option<&mut Vec<Action>>) {
     let q = &mut options.quality;
     let current = presets()
         .into_iter()
@@ -358,7 +368,17 @@ fn graphics_settings(ui: &mut egui::Ui, options: &mut crate::Options) {
         ui.checkbox(&mut options.particles, "Particles");
         ui.checkbox(&mut options.decals, "Scorch marks");
     });
-    ui.small("Applied when the next map loads.");
+    match actions {
+        Some(actions) => {
+            if ui.button("Apply now").on_hover_text("Rebuilds the textures and the map's drawing").clicked() {
+                actions.push(Action::ApplyGraphics);
+            }
+            ui.small("Particles and scorch marks change when the next map loads.");
+        }
+        None => {
+            ui.small("Applied when a map loads.");
+        }
+    }
 }
 
 /// The display settings: fullscreen, its resolution and the window's size.
@@ -436,6 +456,8 @@ enum Action {
     CloseChat,
     /// Run a line typed in the console.
     Console(String),
+    /// Draw the game with the graphics settings now.
+    ApplyGraphics,
 }
 
 /// Lines the console keeps (`CON_TEXTSIZE` holds about as many).
@@ -735,6 +757,13 @@ impl Shell {
                     self.run_console(&words, event_loop);
                 }
             }
+            Action::ApplyGraphics => {
+                if let Some(game) = &mut self.game
+                    && let Err(e) = game.set_quality(self.options.quality)
+                {
+                    self.console.print(format!("^1cannot apply the graphics settings: {e:#}"));
+                }
+            }
             Action::CloseChat => {
                 self.typing = None;
                 if let Some(game) = &mut self.game {
@@ -925,7 +954,7 @@ impl Shell {
                     if let Some(window) = &window {
                         egui::CollapsingHeader::new("Display").show(ui, |ui| display_settings(ui, window, display));
                     }
-                    egui::CollapsingHeader::new("Graphics").show(ui, |ui| graphics_settings(ui, options));
+                    egui::CollapsingHeader::new("Graphics").show(ui, |ui| graphics_settings(ui, options, Some(&mut actions)));
                     egui::CollapsingHeader::new("Player").show(ui, |ui| player_settings(ui, &mut options.config));
                     egui::CollapsingHeader::new("Controls").show(ui, |ui| controls_settings(ui, &mut options.config, binding, labels));
                     ui.add_space(8.0);
@@ -1147,7 +1176,7 @@ fn play_column(ui: &mut egui::Ui, menus: &mut Menus, options: &mut crate::Option
     if let Some(window) = window {
         egui::CollapsingHeader::new("Display").default_open(true).show(ui, |ui| display_settings(ui, window, &mut menus.display));
     }
-    egui::CollapsingHeader::new("Graphics").show(ui, |ui| graphics_settings(ui, options));
+    egui::CollapsingHeader::new("Graphics").show(ui, |ui| graphics_settings(ui, options, None));
     egui::CollapsingHeader::new("Player").show(ui, |ui| player_settings(ui, &mut options.config));
     egui::CollapsingHeader::new("Controls").show(ui, |ui| controls_settings(ui, &mut options.config, &mut menus.binding, &menus.labels));
     ui.add_space(8.0);

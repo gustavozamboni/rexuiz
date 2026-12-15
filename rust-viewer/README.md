@@ -37,7 +37,15 @@ preset (Low as `--low` without scorch marks; Medium halves the
 textures; High, the defaults; Ultra, 16× anisotropic filtering), model
 and map texture detail (`--picmip`, `--picmip-world`), texture
 filtering (`--anisotropy`), lightmaps, sky, particles (`--no-particles`)
-and scorch marks (`--no-decals`).
+and scorch marks (`--no-decals`). In a game, "Apply now" in the Esc
+menu's Graphics builds the renderer again on the same GPU, so texture
+detail, filtering, lightmaps and sky change at once (the quality before
+comes back if that fails); particles and scorch marks still change when
+the next map loads.
+
+The notify, chat and centred lines get the width they are drawn in
+(the screen, 60% and 75% of it) as their areas' first width: egui
+otherwise wraps a floating area's text at a narrow default.
 
 Player: the name and the shirt and pants colours (`_cl_name`,
 `_cl_color`, sent at the next join), the field of view (`fov`, degrees
