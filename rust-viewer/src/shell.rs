@@ -79,6 +79,56 @@ fn window_sizes(screen: (u32, u32)) -> Vec<(u32, u32)> {
     SIZES.into_iter().filter(|&(w, h)| w <= screen.0 && h <= screen.1).collect()
 }
 
+/// `text` with its colour codes as an egui text, `size` points high.
+fn coloured(text: &str, size: f32) -> egui::text::LayoutJob {
+    let mut job = egui::text::LayoutJob::default();
+    for (piece, [r, g, b]) in crate::chat::spans(text) {
+        let format = egui::TextFormat { font_id: egui::FontId::proportional(size), color: egui::Color32::from_rgb(r, g, b), ..Default::default() };
+        job.append(&piece, 0.0, format);
+    }
+    job
+}
+
+/// The notify lines at the top left, the chat lines at the bottom left
+/// (`con_chatpos`: above the HUD), and the chat line being typed under
+/// them: Enter sends it (`say`, or `say_team`), Esc closes it.
+fn chat_overlay(ctx: &egui::Context, chat: &[String], notify: &[String], typing: &mut Option<(bool, String)>, actions: &mut Vec<Action>) {
+    let shade = egui::Frame::NONE.fill(egui::Color32::from_black_alpha(110)).inner_margin(egui::Margin::symmetric(6, 3)).corner_radius(3.0);
+    if !notify.is_empty() {
+        egui::Area::new(egui::Id::unique("notify lines")).anchor(egui::Align2::LEFT_TOP, egui::vec2(8.0, 8.0)).interactable(false).show(ctx, |ui| {
+            shade.show(ui, |ui| {
+                for line in notify {
+                    ui.label(coloured(line, 14.0));
+                }
+            });
+        });
+    }
+    let width = ctx.content_rect().width() * 0.6;
+    if chat.is_empty() && typing.is_none() {
+        return;
+    }
+    egui::Area::new(egui::Id::unique("chat lines")).anchor(egui::Align2::LEFT_BOTTOM, egui::vec2(8.0, -140.0)).show(ctx, |ui| {
+        ui.set_max_width(width);
+        if !chat.is_empty() {
+            shade.show(ui, |ui| {
+                for line in chat {
+                    ui.add(egui::Label::new(coloured(line, 15.0)).wrap());
+                }
+            });
+        }
+        if let Some((team, text)) = typing {
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new(if *team { "say_team:" } else { "say:" }).strong());
+                let field = ui.add(egui::TextEdit::singleline(text).desired_width(width - 90.0).char_limit(256));
+                field.request_focus();
+                if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                    actions.push(Action::Say(*team, std::mem::take(text)));
+                }
+            });
+        }
+    });
+}
+
 /// The 16 player colours (`_cl_color`'s shirt and pants), roughly as the
 /// palette's middle shade of each row shows them.
 const PLAYER_COLOURS: [(u8, u8, u8); 16] = [
@@ -310,6 +360,10 @@ enum Action {
     Quit,
     Join(SocketAddr),
     Map(String),
+    /// Send the chat line: to the team, the text.
+    Say(bool, String),
+    /// Close the chat line without sending.
+    CloseChat,
 }
 
 /// A server browse running in its thread ([`serverlist::browse_watched`]):
@@ -414,6 +468,8 @@ pub struct Shell {
     menu_open: bool,
     /// Alt is held (for Alt+Enter).
     alt: bool,
+    /// The chat line being typed: to the team (`messagemode2`), the text.
+    typing: Option<(bool, String)>,
     menus: Menus,
     joining: Option<Joining>,
     /// A game to build after the next frame (which says it is loading):
@@ -437,6 +493,7 @@ impl Shell {
             audio: None,
             menu_open: false,
             alt: false,
+            typing: None,
             menus: Menus { display: Display { mode }, sort: (4, false), ..Menus::default() },
             joining: None,
             load: None,
@@ -483,6 +540,19 @@ impl Shell {
     fn act(&mut self, action: Action, event_loop: &ActiveEventLoop) {
         match action {
             Action::Resume => self.menu_open = false,
+            Action::Say(team, text) => {
+                self.typing = None;
+                if let Some(game) = &mut self.game {
+                    game.say(team, &text);
+                    game.set_capture(true);
+                }
+            }
+            Action::CloseChat => {
+                self.typing = None;
+                if let Some(game) = &mut self.game {
+                    game.set_capture(true);
+                }
+            }
             Action::Leave => self.end_game(None),
             Action::Quit => {
                 if let Some(game) = &mut self.game {
@@ -633,6 +703,8 @@ impl Shell {
                 });
             });
         } else if let Some(game) = &self.game {
+            let (chat, notify) = game.chat_view();
+            chat_overlay(&ctx, &chat, &notify, &mut self.typing, &mut actions);
             // Whether you observe, follow a player or are dead, at the top.
             if let Some(note) = game.mode_note() {
                 egui::Area::new(egui::Id::unique("mode note")).anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 24.0)).interactable(false).show(&ctx, |ui| {
@@ -1142,10 +1214,14 @@ impl ApplicationHandler for Shell {
                 return;
             }
             WindowEvent::ModifiersChanged(m) => self.alt = m.state().alt_key(),
-            // Esc opens and closes the game menu.
+            // Esc closes the chat line, else opens and closes the game menu.
             WindowEvent::KeyboardInput { event: key, .. }
                 if key.physical_key == PhysicalKey::Code(KeyCode::Escape) && key.state == ElementState::Pressed && !key.repeat && self.game.is_some() =>
             {
+                if self.typing.is_some() {
+                    self.act(Action::CloseChat, event_loop);
+                    return;
+                }
                 self.menu_open = !self.menu_open;
                 if let Some(game) = &mut self.game
                     && self.menu_open
@@ -1157,14 +1233,14 @@ impl ApplicationHandler for Shell {
             _ => {}
         }
         // The menus take the input while they show; the game the rest.
-        let menus_shown = self.game.is_none() || self.menu_open;
+        let menus_shown = self.game.is_none() || self.menu_open || self.typing.is_some();
         if let (Some(window), Some(ui)) = (&self.window, &mut self.ui)
             && menus_shown
         {
             let _ = ui.state.on_window_event(window, &event);
         }
         if let Some(game) = &mut self.game
-            && (!self.menu_open || matches!(event, WindowEvent::Resized(_)))
+            && ((!self.menu_open && self.typing.is_none()) || matches!(event, WindowEvent::Resized(_)))
         {
             game.window_event(event_loop, event, &mut |_, _, _| {});
         }
@@ -1180,6 +1256,12 @@ impl ApplicationHandler for Shell {
 
     fn about_to_wait(&mut self, _: &ActiveEventLoop) {
         self.poll_join();
+        // `messagemode`: open the chat line.
+        if let Some(team) = self.game.as_mut().and_then(App::take_chat_request)
+            && !self.menu_open
+        {
+            self.typing = Some((team, String::new()));
+        }
         if self.load.is_some() && self.load_shown {
             self.build();
         }

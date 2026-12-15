@@ -53,6 +53,7 @@ mod announcer;
 mod audio;
 mod audio_out;
 mod beams;
+mod chat;
 mod client;
 mod config;
 mod csqc;
@@ -436,6 +437,11 @@ struct App {
     settings: Settings,
     /// The saved settings ([`config`]): the binds, the view and the mouse.
     config: config::Config,
+    /// The chat and notify lines ([`chat`]).
+    chat: chat::Chat,
+    /// `messagemode` (false) or `messagemode2` (true) asked for the chat
+    /// line, until the menus open it.
+    chat_request: Option<bool>,
     captured: bool,
     last_frame: Instant,
     /// Start of the animation clock.
@@ -879,6 +885,10 @@ impl App {
                 if let Some(net) = &mut self.net {
                     net.connection.impulse = 17;
                 }
+            }
+            "messagemode" | "messagemode2" => {
+                self.release_input();
+                self.chat_request = Some(command == "messagemode2");
             }
             "noclip" => {
                 if self.net.is_none() {
@@ -1463,6 +1473,13 @@ impl App {
             p.sounding = true;
             if let Some(sound) = netproj::look(p.cnt).and_then(|l| l.sound) {
                 self.sounds.play(audio::PROJECTILES + number, netproj::CHANNEL, sound, p.origin, audio::VOL_BASE, audio::ATTN_NORM);
+            }
+        }
+        // The server's text: chat lines with their sound, to you alone.
+        let now = self.started.elapsed().as_secs_f32();
+        for text in std::mem::take(&mut s.prints) {
+            for sound in self.chat.print(&text, now) {
+                self.sounds.play(audio::WORLD, audio::CHAN_AUTO, sound.path(), self.camera.position, audio::VOL_BASE, audio::ATTN_NONE);
             }
         }
         // The zapper's beam and shield loops (`zapper_read`), on
@@ -2159,6 +2176,38 @@ impl App {
     }
 
     /// Drop held keys and buttons (the menu opened over the game).
+    /// The chat line asked for by `messagemode` (false) or `messagemode2`
+    /// (true), once.
+    fn take_chat_request(&mut self) -> Option<bool> {
+        self.chat_request.take()
+    }
+
+    /// Send `text` typed in the chat line: `say`, or `say_team` for the
+    /// team (`Cmd_ForwardStringToServer`). In single player it only
+    /// shows.
+    fn say(&mut self, team: bool, text: &str) {
+        let text: String = text.chars().filter(|c| !c.is_control()).collect();
+        if text.trim().is_empty() {
+            return;
+        }
+        let now = self.started.elapsed().as_secs_f32();
+        match &mut self.net {
+            Some(net) => net.connection.joined.session.command(&format!("{} {text}", if team { "say_team" } else { "say" })),
+            None => {
+                let name = self.config.name.clone();
+                self.chat.print(&format!("\u{1}{name}^7: {text}\n"), now);
+            }
+        }
+    }
+
+    /// The chat lines and notify lines to show now, with their colour
+    /// codes.
+    fn chat_view(&self) -> (Vec<String>, Vec<String>) {
+        let now = self.started.elapsed().as_secs_f32();
+        let text = |lines: Vec<&chat::Line>| lines.into_iter().map(|l| l.text.clone()).collect();
+        (text(self.chat.chat_lines(now)), text(self.chat.notify_lines(now)))
+    }
+
     /// New settings from the menus: the binds, the view and the mouse.
     fn set_config(&mut self, c: &config::Config) {
         self.config = c.clone();
@@ -3726,6 +3775,8 @@ fn build_game(o: &Options, mut vfs: Vfs, map_name: Option<String>, connection: O
         keys: Keys::default(),
         settings: Settings { overbright: 2.0, lighting_only: false },
         config: config.clone(),
+        chat: chat::Chat::default(),
+        chat_request: None,
         captured: false,
         last_frame: Instant::now(),
         started: Instant::now(),

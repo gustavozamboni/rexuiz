@@ -67,6 +67,18 @@ command line, whose options win. The viewer never writes the game's
 `_cl_color`, `fov`, `sensitivity`, `m_yaw` and `m_pitch` from it, and
 nothing else. Delete the file to go back to the defaults.
 
+Chat (`console.c`): the server's text shows on screen, with its colour
+codes; a line beginning with byte 1 or 3 is chat, in the lower left
+above the HUD (the last 5 for 30 s, `con_chat` and `con_chattime`;
+byte 1 plays `misc/talk.wav`, or `talk2.wav` before `\r`), the others
+notify lines at the top left (the last 4 for 3 s). `messagemode` (T)
+and `messagemode2` (Y, Z) open a chat line under the chat; Enter sends
+it as `say TEXT` or `say_team TEXT`, Esc closes it, and the mouse is
+captured again. In single player the line only shows. Third person
+moved from T to H; a settings file written before keeps its own keys
+(`viewer_binds_version`: T, Y and Z are given chat where free, and T
+leaves third person for H only if it still had it).
+
 The server list sorts by the column whose title was clicked (again:
 the other way), by ping at first; names and maps without colour codes
 or case, players by humans then bots, unknown pings last. Below 900 points wide the two columns

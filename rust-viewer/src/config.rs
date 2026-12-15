@@ -57,7 +57,14 @@ pub struct Config {
     /// `cl_particles` (1), `cl_decals` (1).
     pub particles: bool,
     pub decals: bool,
+    /// `viewer_binds_version`: the default binds the file was written
+    /// with ([`BINDS_VERSION`]); 1 when the file does not say.
+    pub binds_version: u32,
 }
+
+/// The default binds' version: 2 added chat (`t` `messagemode`, `y` and
+/// `z` `messagemode2`) and moved the third person from `t` to `h`.
+pub const BINDS_VERSION: u32 = 2;
 
 impl Default for Config {
     fn default() -> Self {
@@ -75,6 +82,7 @@ impl Default for Config {
             quality: crate::render::Quality::default(),
             particles: true,
             decals: true,
+            binds_version: BINDS_VERSION,
         }
     }
 }
@@ -112,7 +120,10 @@ pub fn default_binds() -> BTreeMap<String, String> {
         ("TAB", "+showscores"),
         ("0", "impulse 14"),
         ("n", "noclip"),
-        ("t", "chase_active toggle"),
+        ("t", "messagemode"),
+        ("y", "messagemode2"),
+        ("z", "messagemode2"),
+        ("h", "chase_active toggle"),
         ("o", "r_overbright cycle"),
         ("l", "r_lightingonly toggle"),
         ("v", "r_culling toggle"),
@@ -124,7 +135,7 @@ pub fn default_binds() -> BTreeMap<String, String> {
 }
 
 /// The commands the menus offer to bind, with what they do.
-pub const BINDABLE: [(&str, &str); 27] = [
+pub const BINDABLE: [(&str, &str); 29] = [
     ("+forward", "Move forward"),
     ("+back", "Move back"),
     ("+moveleft", "Strafe left"),
@@ -152,6 +163,8 @@ pub const BINDABLE: [(&str, &str); 27] = [
     ("impulse 8", "Weapon 8"),
     ("impulse 9", "Weapon 9"),
     ("+showscores", "Scores"),
+    ("messagemode", "Chat"),
+    ("messagemode2", "Team chat"),
 ];
 
 /// The viewer's own commands the menus offer to bind.
@@ -366,18 +379,37 @@ impl Config {
             "gl_texture_anisotropy" => self.quality.anisotropy = number::<f32>(value).map_or(self.quality.anisotropy, |n| n.clamp(1.0, 16.0) as u16),
             "cl_particles" => self.particles = flag(value).unwrap_or(self.particles),
             "cl_decals" => self.decals = flag(value).unwrap_or(self.decals),
+            "viewer_binds_version" => self.binds_version = number::<f32>(value).map_or(self.binds_version, |n| n.max(0.0) as u32),
             _ => {}
         }
     }
 
     /// The settings `text` sets over the defaults.
     pub fn parse(text: &str) -> Self {
-        let mut c = Self::default();
+        let mut c = Self { binds_version: 1, ..Self::default() };
         for words in crate::client::commands(text) {
             c.apply(&words, None);
         }
         c.tidy();
+        c.migrate();
         c
+    }
+
+    /// Bring binds written with older defaults to [`BINDS_VERSION`],
+    /// keeping the player's own: version 2's chat keys go where nothing
+    /// else is bound, and `t` leaves the third person only if it still
+    /// had it.
+    fn migrate(&mut self) {
+        if self.binds_version < 2 {
+            if self.binds.get("t").map(String::as_str) == Some("chase_active toggle") {
+                self.binds.remove("t");
+                self.binds.entry("h".into()).or_insert_with(|| "chase_active toggle".into());
+            }
+            for (key, command) in [("t", "messagemode"), ("y", "messagemode2"), ("z", "messagemode2")] {
+                self.binds.entry(key.into()).or_insert_with(|| command.into());
+            }
+        }
+        self.binds_version = BINDS_VERSION;
     }
 
     /// Drop half-set sizes (one of width and height missing).
@@ -435,6 +467,7 @@ impl Config {
             ("gl_texture_anisotropy", q.anisotropy.to_string()),
             ("cl_particles", u8::from(self.particles).to_string()),
             ("cl_decals", u8::from(self.decals).to_string()),
+            ("viewer_binds_version", self.binds_version.to_string()),
         ];
         for (name, value) in cvars {
             out.push_str(&format!("seta {name} {}\n", quote(&value)));
@@ -500,6 +533,20 @@ mod tests {
         // The quote in the name becomes an apostrophe.
         assert_eq!(back.name, "^1Gus 'x'");
         assert_eq!(back, Config { name: back.name.clone(), ..c });
+    }
+
+    #[test]
+    fn older_binds_get_the_chat_keys() {
+        let old = "unbindall\nbind t \"chase_active toggle\"\nbind y \"+jump\"\nbind w \"+forward\"\n";
+        let c = Config::parse(old);
+        assert_eq!(c.binds["t"], "messagemode");
+        assert_eq!(c.binds["h"], "chase_active toggle");
+        // The player's own key stays.
+        assert_eq!(c.binds["y"], "+jump");
+        assert_eq!(c.binds["z"], "messagemode2");
+        assert_eq!(c.binds_version, BINDS_VERSION);
+        // Written again, nothing more moves.
+        assert_eq!(Config::parse(&c.to_text()), c);
     }
 
     #[test]

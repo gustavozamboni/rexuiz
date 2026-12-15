@@ -1099,6 +1099,9 @@ pub struct Session {
     pub dlc: Option<Vec<String>>,
     /// Where they can be downloaded (`sv_dlc_repository`), in order.
     pub dlc_repos: Vec<String>,
+    /// Text the server printed (`svc_print`), until the game takes it
+    /// for the chat and notify lines ([`crate::chat`]).
+    pub prints: Vec<String>,
     /// The packages the server asked to download (`curl --pak`), since
     /// its last `curl --clear_autodownload`.
     pub paks: Vec<PakRequest>,
@@ -1381,7 +1384,10 @@ impl Session {
                         }
                     }
                 }
-                Message::Print(s) => self.console.push(s.clone()),
+                Message::Print(s) => {
+                    self.console.push(s.clone());
+                    self.prints.push(s.clone());
+                }
                 Message::StuffText(s) => {
                     self.console.push(s.clone());
                     self.stuff(s);
