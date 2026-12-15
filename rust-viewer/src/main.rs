@@ -472,6 +472,8 @@ struct App {
 /// The command line's choices for every game of the run.
 #[derive(Clone)]
 struct Options {
+    /// `--fullscreen`: open the window borderless on the whole screen.
+    fullscreen: bool,
     /// The game data folders, in mounting order.
     dirs: Vec<PathBuf>,
     /// `--dlc`: the folder of the weapons' DLCs for a local map.
@@ -2421,6 +2423,7 @@ fn main() -> Result<()> {
     let mut weapon_name = PLAYER_WEAPON.to_string();
     let mut list_servers = false;
     let mut no_window = false;
+    let mut fullscreen = false;
     let mut play: Option<std::net::SocketAddr> = None;
     let mut list_servers_masters = true;
     let mut extra_servers = Vec::new();
@@ -2436,6 +2439,8 @@ fn main() -> Result<()> {
             // Build the game (the map, or `--play`'s server) and stop,
             // without a window: a check of the loading.
             "--no-window" => no_window = true,
+            // Start in borderless fullscreen (F11 or Alt+Enter toggles).
+            "--fullscreen" => fullscreen = true,
             "--play" => {
                 let a = args.next().context("--play needs HOST:PORT")?;
                 play = Some(std::net::ToSocketAddrs::to_socket_addrs(&a)?.next().context("--play: no address")?);
@@ -2749,6 +2754,7 @@ fn main() -> Result<()> {
     anyhow::ensure!(!dirs.is_empty(), "no game data found; pass --data <dir>");
 
     let options = Options {
+        fullscreen,
         dirs,
         dlc_dir,
         rm,
@@ -2939,6 +2945,7 @@ fn open_vfs(dirs: &[PathBuf]) -> Result<Vfs> {
 /// Its sounds play on `mixer` (none: silently).
 fn build_game(o: &Options, mut vfs: Vfs, map_name: Option<String>, connection: Option<client::Connection>, mixer: Option<audio::SharedMixer>) -> Result<App> {
     let Options {
+        fullscreen: _,
         dirs,
         dlc_dir,
         rm,

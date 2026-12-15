@@ -4,6 +4,15 @@
 
 ## Menus
 
+The window's icon is the Rexuiz logo (`assets/rexuiz_icon.png`, the
+launcher's `rexuiz_icon.png`), built into the binary; Wayland takes
+icons from desktop files instead. F11 or Alt+Enter switch borderless
+fullscreen on and off, in menus and games; `--fullscreen` starts in it.
+The main menu's header shows the logo; its left column lists the public
+servers, asked for as the menu opens (Refresh asks again), filtered by
+name or map; its right column joins an address, plays a map, switches
+fullscreen and quits.
+
 Without a map or `--play`, the window opens on the main menu (drawn with
 egui; the menus are new, not Rexuiz's): type a server's `host:port` and
 Join, find servers, pick one of the data's maps, or Quit. Find servers

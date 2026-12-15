@@ -20,7 +20,23 @@ use winit::application::ApplicationHandler;
 use winit::event::{DeviceEvent, ElementState, WindowEvent};
 use winit::event_loop::ActiveEventLoop;
 use winit::keyboard::{KeyCode, PhysicalKey};
-use winit::window::{Window, WindowId};
+use winit::window::{Fullscreen, Icon, Window, WindowId};
+
+/// The Rexuiz logo (the launcher's `rexuiz_icon.png`, 128 by 128), built
+/// into the binary: the window's icon and the main menu's header.
+const LOGO_PNG: &[u8] = include_bytes!("../assets/rexuiz_icon.png");
+
+/// The logo's pixels: width, height and RGBA, or `None` if it does not
+/// decode (it always does; checked by a test).
+fn logo() -> Option<rexuiz_assets::image::Image> {
+    rexuiz_assets::image::decode(LOGO_PNG, "png")
+}
+
+/// Borderless fullscreen on the window's screen, or a window again.
+fn toggle_fullscreen(window: &Window) {
+    let full = window.fullscreen().is_some();
+    window.set_fullscreen((!full).then_some(Fullscreen::Borderless(None)));
+}
 
 use crate::render::Gpu;
 use crate::serverlist;
@@ -109,6 +125,12 @@ impl Drop for Browse {
 /// The menus' state between frames.
 #[derive(Default)]
 struct Menus {
+    /// The logo as an egui texture, made at the first menu.
+    logo: Option<egui::TextureHandle>,
+    /// The public list was asked for once, when the main menu opened.
+    browsed: bool,
+    /// The server list's filter: part of a name or a map, any case.
+    filter: String,
     /// The server browse, once asked for.
     browse: Option<Browse>,
     /// The address typed in the main menu.
@@ -133,6 +155,8 @@ pub struct Shell {
     audio: Option<Option<(crate::audio::SharedMixer, crate::audio_out::Output)>>,
     /// The game menu is open over the game.
     menu_open: bool,
+    /// Alt is held (for Alt+Enter).
+    alt: bool,
     menus: Menus,
     joining: Option<Joining>,
     /// A game to build after the next frame (which says it is loading):
@@ -153,6 +177,7 @@ impl Shell {
             game: None,
             audio: None,
             menu_open: false,
+            alt: false,
             menus: Menus::default(),
             joining: None,
             load: None,
@@ -349,53 +374,104 @@ impl Shell {
     fn main_menu(&mut self, ctx: &egui::Context, actions: &mut Vec<Action>) {
         let dirs = self.options.dirs.clone();
         let maps = self.menus.maps.get_or_insert_with(|| crate::open_vfs(&dirs).map(|vfs| vfs.list("maps/", ".bsp")).unwrap_or_default()).clone();
+        let window = self.window.clone();
         let menus = &mut self.menus;
-        card(ctx, "main menu", |ui| {
-            ui.heading("Rexuiz");
-            ui.add_space(8.0);
-            if let Some(e) = &menus.error {
-                ui.colored_label(egui::Color32::from_rgb(255, 120, 100), e);
-                ui.add_space(8.0);
-            }
-            ui.label("Join a server");
-            ui.horizontal(|ui| {
-                let field = ui.add(egui::TextEdit::singleline(&mut menus.address).hint_text("host:port").desired_width(220.0));
-                let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                if ui.button("Join").clicked() || enter {
-                    match std::net::ToSocketAddrs::to_socket_addrs(menus.address.trim()).ok().and_then(|mut a| a.next()) {
-                        Some(server) => actions.push(Action::Join(server)),
-                        None => menus.error = Some(format!("{}: not an address", menus.address.trim())),
+        // The public list, asked for as the menu first opens.
+        if !menus.browsed {
+            menus.browsed = true;
+            menus.browse = Some(Browse::start());
+        }
+        let logo = menus
+            .logo
+            .get_or_insert_with(|| {
+                let image = logo().unwrap_or(rexuiz_assets::image::Image { width: 1, height: 1, rgba: vec![0; 4] });
+                let pixels = egui::ColorImage::from_rgba_unmultiplied([image.width as usize, image.height as usize], &image.rgba);
+                ctx.load_texture("rexuiz logo", pixels, egui::TextureOptions::LINEAR)
+            })
+            .clone();
+        // The screen less a margin, at most 1100 by 760 points.
+        let screen = ctx.content_rect().size();
+        let size = egui::vec2((screen.x - 48.0).clamp(320.0, 1100.0), (screen.y - 48.0).clamp(320.0, 760.0));
+        egui::Area::new(egui::Id::unique("main menu")).anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO).show(ctx, |ui| {
+            egui::Frame::window(ui.style()).inner_margin(20.0).show(ui, |ui| {
+                ui.set_width(size.x);
+                ui.set_height(size.y);
+                ui.horizontal(|ui| {
+                    ui.add(egui::Image::new((logo.id(), egui::vec2(56.0, 56.0))));
+                    ui.vertical(|ui| {
+                        ui.add_space(6.0);
+                        ui.heading(egui::RichText::new("Rexuiz").size(30.0).strong());
+                        ui.label("Rust client");
+                    });
+                });
+                if let Some(e) = &menus.error {
+                    ui.add_space(6.0);
+                    ui.colored_label(egui::Color32::from_rgb(255, 120, 100), e);
+                }
+                ui.separator();
+                ui.columns(2, |columns| {
+                    // Left: the public servers.
+                    let ui = &mut columns[0];
+                    let browsing = menus.browse.as_mut().map(Browse::poll);
+                    ui.horizontal(|ui| {
+                        ui.strong("Public servers");
+                        let text = if browsing == Some(true) { "Searching..." } else { "Refresh" };
+                        if ui.add_enabled(browsing != Some(true), egui::Button::new(text)).clicked() {
+                            menus.browse = Some(Browse::start());
+                        }
+                        if browsing == Some(true) {
+                            ui.spinner();
+                        }
+                    });
+                    ui.add(egui::TextEdit::singleline(&mut menus.filter).hint_text("Filter by name or map").desired_width(f32::INFINITY));
+                    if let Some(browse) = &menus.browse {
+                        let filter = menus.filter.trim().to_lowercase();
+                        let shown: Vec<serverlist::Entry> = browse
+                            .servers
+                            .iter()
+                            .filter(|e| filter.is_empty() || strip_colours(&e.info.name).to_lowercase().contains(&filter) || e.info.map.to_lowercase().contains(&filter))
+                            .cloned()
+                            .collect();
+                        if shown.is_empty() && browsing == Some(false) {
+                            ui.label(if browse.servers.is_empty() { "No server answered." } else { "No server matches the filter." });
+                        }
+                        server_table(ui, &shown, actions);
                     }
-                }
-            });
-            ui.add_space(12.0);
-            let browsing = menus.browse.as_mut().map(Browse::poll);
-            ui.horizontal(|ui| {
-                ui.label("Servers");
-                let text = if browsing == Some(true) { "Searching..." } else if browsing.is_some() { "Refresh" } else { "Find servers" };
-                if ui.add_enabled(browsing != Some(true), egui::Button::new(text)).clicked() {
-                    menus.browse = Some(Browse::start());
-                }
-                if browsing == Some(true) {
-                    ui.spinner();
-                }
-            });
-            if let Some(browse) = &menus.browse {
-                server_table(ui, &browse.servers, actions);
-            }
-            ui.add_space(12.0);
-            ui.label("Play a map");
-            egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
-                for map in maps.iter() {
-                    if ui.selectable_label(false, map.as_str()).clicked() {
-                        actions.push(Action::Map(map.clone()));
+                    // Right: an address, the maps, the settings.
+                    let ui = &mut columns[1];
+                    ui.strong("Join an address");
+                    ui.horizontal(|ui| {
+                        let field = ui.add(egui::TextEdit::singleline(&mut menus.address).hint_text("host:port").desired_width(200.0));
+                        let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                        if ui.button("Join").clicked() || enter {
+                            match std::net::ToSocketAddrs::to_socket_addrs(menus.address.trim()).ok().and_then(|mut a| a.next()) {
+                                Some(server) => actions.push(Action::Join(server)),
+                                None => menus.error = Some(format!("{}: not an address", menus.address.trim())),
+                            }
+                        }
+                    });
+                    ui.add_space(12.0);
+                    ui.strong("Play a map");
+                    egui::ScrollArea::vertical().id_salt("maps").max_height((size.y - 300.0).max(120.0)).show(ui, |ui| {
+                        for map in maps.iter() {
+                            if ui.selectable_label(false, map.as_str()).clicked() {
+                                actions.push(Action::Map(map.clone()));
+                            }
+                        }
+                    });
+                    ui.add_space(12.0);
+                    if let Some(window) = &window {
+                        let mut full = window.fullscreen().is_some();
+                        if ui.checkbox(&mut full, "Fullscreen (F11)").changed() {
+                            toggle_fullscreen(window);
+                        }
                     }
-                }
+                    ui.add_space(8.0);
+                    if wide_button(ui, "Quit").clicked() {
+                        actions.push(Action::Quit);
+                    }
+                });
             });
-            ui.add_space(12.0);
-            if wide_button(ui, "Quit").clicked() {
-                actions.push(Action::Quit);
-            }
         });
     }
 
@@ -551,7 +627,11 @@ impl ApplicationHandler for Shell {
         if self.window.is_some() {
             return;
         }
-        let attributes = Window::default_attributes().with_title("Rexuiz viewer");
+        let icon = logo().and_then(|l| Icon::from_rgba(l.rgba, l.width, l.height).ok());
+        let attributes = Window::default_attributes()
+            .with_title("Rexuiz viewer")
+            .with_window_icon(icon)
+            .with_fullscreen(self.options.fullscreen.then_some(Fullscreen::Borderless(None)));
         let window = match event_loop.create_window(attributes) {
             Ok(window) => Arc::new(window),
             Err(e) => {
@@ -599,6 +679,19 @@ impl ApplicationHandler for Shell {
                 self.redraw(event_loop);
                 return;
             }
+            // F11 or Alt+Enter: fullscreen and back, in menus and games.
+            WindowEvent::KeyboardInput { event: key, .. }
+                if key.state == ElementState::Pressed
+                    && !key.repeat
+                    && (key.physical_key == PhysicalKey::Code(KeyCode::F11)
+                        || (key.physical_key == PhysicalKey::Code(KeyCode::Enter) && self.alt)) =>
+            {
+                if let Some(window) = &self.window {
+                    toggle_fullscreen(window);
+                }
+                return;
+            }
+            WindowEvent::ModifiersChanged(m) => self.alt = m.state().alt_key(),
             // Esc opens and closes the game menu.
             WindowEvent::KeyboardInput { event: key, .. }
                 if key.physical_key == PhysicalKey::Code(KeyCode::Escape) && key.state == ElementState::Pressed && !key.repeat && self.game.is_some() =>
@@ -654,6 +747,13 @@ impl ApplicationHandler for Shell {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_logo_is_built_in() {
+        let logo = logo().unwrap();
+        assert_eq!((logo.width, logo.height, logo.rgba.len()), (128, 128, 128 * 128 * 4));
+        assert!(Icon::from_rgba(logo.rgba, logo.width, logo.height).is_ok());
+    }
 
     #[test]
     fn colour_codes_leave_the_names() {
