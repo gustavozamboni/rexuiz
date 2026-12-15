@@ -11,6 +11,7 @@
 //! after one frame that says so.
 
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::sync::Arc;
 use std::thread::JoinHandle;
@@ -22,6 +23,7 @@ use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{Window, WindowId};
 
 use crate::render::Gpu;
+use crate::serverlist;
 use crate::{App, Options, Start};
 
 /// The egui side of the window: the context, the winit input and the
@@ -50,9 +52,65 @@ enum Action {
     Map(String),
 }
 
+/// A server browse running in its thread ([`serverlist::browse_watched`]):
+/// the servers that answered so far, best ping first.
+struct Browse {
+    updates: mpsc::Receiver<Vec<serverlist::Entry>>,
+    servers: Vec<serverlist::Entry>,
+    task: JoinHandle<()>,
+    /// Set to stop the browse early (the menu closed it).
+    stop: Arc<AtomicBool>,
+}
+
+impl Browse {
+    /// Ask the masters for 8 seconds, as `net_slist` does.
+    fn start() -> Self {
+        let (tx, rx) = mpsc::channel();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopped = stop.clone();
+        let task = std::thread::spawn(move || {
+            let mut sent = std::time::Instant::now();
+            let mut last = 0;
+            let result = serverlist::browse_watched(&serverlist::MASTERS, &[], 8.0, &serverlist::Params::default(), &mut |list| {
+                let answered = list.answered();
+                // A new list four times a second, when it changed.
+                if answered.len() != last && sent.elapsed().as_secs_f32() > 0.25 {
+                    last = answered.len();
+                    sent = std::time::Instant::now();
+                    let _ = tx.send(answered.into_iter().cloned().collect());
+                }
+                !stopped.load(Ordering::Relaxed)
+            });
+            match result {
+                Ok(list) => {
+                    let _ = tx.send(list.answered().into_iter().cloned().collect());
+                }
+                Err(e) => eprintln!("server list: {e}"),
+            }
+        });
+        Self { updates: rx, servers: Vec::new(), task, stop }
+    }
+
+    /// Take the thread's news; true while it runs.
+    fn poll(&mut self) -> bool {
+        while let Ok(servers) = self.updates.try_recv() {
+            self.servers = servers;
+        }
+        !self.task.is_finished()
+    }
+}
+
+impl Drop for Browse {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
+}
+
 /// The menus' state between frames.
 #[derive(Default)]
 struct Menus {
+    /// The server browse, once asked for.
+    browse: Option<Browse>,
     /// The address typed in the main menu.
     address: String,
     /// The local maps, listed once.
@@ -133,15 +191,42 @@ impl Shell {
     fn end_game(&mut self, error: Option<String>) {
         if let Some(mut game) = self.game.take() {
             game.leave();
-            if let Some(gpu) = game.detach() {
-                self.gpu = Some(gpu);
-            }
+            self.give_back_gpu(game);
         }
         self.menu_open = false;
         self.menus.error = error;
         if let Some(window) = &self.window {
             window.set_title("Rexuiz viewer");
         }
+    }
+
+    /// Take the GPU back from a game that ends.
+    fn give_back_gpu(&mut self, mut game: App) {
+        if let Some(gpu) = game.detach() {
+            self.gpu = Some(gpu);
+        }
+    }
+
+    /// The server changed level: end the game but keep its connection,
+    /// which a thread takes through the new sign-on and DLC packages
+    /// ([`crate::settle`]); the next game is then built on the new map.
+    fn change_level(&mut self) {
+        let Some(mut game) = self.game.take() else { return };
+        let connection = game.take_connection();
+        self.give_back_gpu(game);
+        self.menu_open = false;
+        let Some(connection) = connection else { return };
+        let server = connection.server;
+        println!("{server} changes level");
+        let (tx, rx) = mpsc::channel();
+        let dirs = self.options.dirs.clone();
+        let task = std::thread::spawn(move || {
+            crate::settle(connection, &dirs, &mut |s| {
+                println!("{s}");
+                let _ = tx.send(s);
+            })
+        });
+        self.joining = Some(Joining { server, status: rx, said: format!("{server} changes map"), task });
     }
 
     /// Build the game asked for and give it the GPU.
@@ -263,6 +348,21 @@ impl Shell {
                 }
             });
             ui.add_space(12.0);
+            let browsing = menus.browse.as_mut().map(Browse::poll);
+            ui.horizontal(|ui| {
+                ui.label("Servers");
+                let text = if browsing == Some(true) { "Searching..." } else if browsing.is_some() { "Refresh" } else { "Find servers" };
+                if ui.add_enabled(browsing != Some(true), egui::Button::new(text)).clicked() {
+                    menus.browse = Some(Browse::start());
+                }
+                if browsing == Some(true) {
+                    ui.spinner();
+                }
+            });
+            if let Some(browse) = &menus.browse {
+                server_table(ui, &browse.servers, actions);
+            }
+            ui.add_space(12.0);
             ui.label("Play a map");
             egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
                 for map in maps.iter() {
@@ -345,6 +445,69 @@ impl Shell {
             self.act(action, event_loop);
         }
     }
+}
+
+/// The servers that answered, one row each: a click joins. The columns
+/// are the menu's: name, map, game type, players (humans + bots / slots),
+/// ping.
+fn server_table(ui: &mut egui::Ui, servers: &[serverlist::Entry], actions: &mut Vec<Action>) {
+    if servers.is_empty() {
+        return;
+    }
+    egui::ScrollArea::vertical().id_salt("servers").max_height(240.0).show(ui, |ui| {
+        egui::Grid::new("server table").striped(true).num_columns(5).show(ui, |ui| {
+            for header in ["Server", "Map", "Game", "Players", "Ping"] {
+                ui.strong(header);
+            }
+            ui.end_row();
+            for e in servers {
+                let i = &e.info;
+                let name = if i.name.is_empty() { e.address.to_string() } else { strip_colours(&i.name) };
+                if ui.selectable_label(false, name).on_hover_text(e.address.to_string()).clicked() {
+                    actions.push(Action::Join(e.address));
+                }
+                ui.label(&i.map);
+                ui.label(i.game_type());
+                let bots = if i.bots > 0 { format!("+{}", i.bots) } else { String::new() };
+                ui.label(format!("{}{bots}/{}", i.humans(), i.max_players));
+                ui.label(e.ping.map_or("?".into(), |p| p.to_string()));
+                ui.end_row();
+            }
+        });
+    });
+}
+
+/// A name without its colour codes: `^0`..`^9` and `^xRGB`; `^^` is `^`.
+fn strip_colours(text: &str) -> String {
+    let mut out = String::new();
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c != '^' {
+            out.push(c);
+            continue;
+        }
+        match chars.peek() {
+            Some('^') => {
+                chars.next();
+                out.push('^');
+            }
+            Some(d) if d.is_ascii_digit() => {
+                chars.next();
+            }
+            Some('x') => {
+                let rest: String = chars.clone().skip(1).take(3).collect();
+                if rest.len() == 3 && rest.chars().all(|h| h.is_ascii_hexdigit()) {
+                    for _ in 0..4 {
+                        chars.next();
+                    }
+                } else {
+                    out.push('^');
+                }
+            }
+            _ => out.push('^'),
+        }
+    }
+    out
 }
 
 /// A centred panel for a menu.
@@ -458,9 +621,22 @@ impl ApplicationHandler for Shell {
         }
         if self.game.as_ref().is_some_and(App::disconnected) {
             self.end_game(Some("the server closed the connection".into()));
+        } else if self.game.as_ref().is_some_and(App::level_changed) {
+            self.change_level();
         }
         if let Some(window) = &self.window {
             window.request_redraw();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn colour_codes_leave_the_names() {
+        assert_eq!(strip_colours("^1Red^7 ^xF80Orange ^^caret ^xZZnot"), "Red Orange ^caret ^xZZnot");
+        assert_eq!(strip_colours("end^"), "end^");
     }
 }

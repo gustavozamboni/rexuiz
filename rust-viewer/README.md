@@ -6,7 +6,11 @@
 
 Without a map or `--play`, the window opens on the main menu (drawn with
 egui; the menus are new, not Rexuiz's): type a server's `host:port` and
-Join, pick one of the data's maps, or Quit. A join runs in a thread (the
+Join, find servers, pick one of the data's maps, or Quit. Find servers
+asks the masters for 8 seconds, as `net_slist` does, and lists the
+servers as they answer, best ping first: name (colour codes removed),
+map, game type, players (humans, `+` bots, / slots) and ping; a click
+joins. A join runs in a thread (the
 sign-on, then the server's DLC packages) while the menu says what it
 does; the map then loads, after one frame saying so. An error (no
 answer, a map that fails to load) shows in the main menu.
@@ -18,8 +22,16 @@ keeps polling) but gets no keys or mouse. Leaving a server sends
 connection; when the server closes it, the main menu comes back and says
 so. Escape no longer releases the mouse alone: the menu releases it.
 
+When the server changes map, it sends `reconnect` (`Host_Reconnect_f`:
+wait for the sign-on again), then the new level's `svc_serverinfo`; the
+session counts the levels and forgets the last DLC list (a CSQC entity,
+sent again). The game then ends without leaving: its connection goes to
+a thread that waits for the new sign-on and DLC packages, as a join
+does, and the game is built again on the new map.
+
 `--no-window` builds the game (the map, or the server's after the
-join), prints a line and stops, without a window: a check of the loading
+join; on a server, it then stays 20 s and builds the game again at each
+map change), prints a line each time and stops, without a window: a check of the loading
 on a machine without a display.
 
 Without `--data`, the viewer mounts `~/Rexuiz/data`, then `~/.rexuiz/data`.

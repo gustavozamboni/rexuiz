@@ -503,6 +503,9 @@ enum Start {
 /// server's entities are drawn in place of the map's own.
 struct NetPlay {
     connection: client::Connection,
+    /// The session's [`client::Session::levels`] the game was built at:
+    /// another means the server changed map.
+    level: u32,
     models: netview::NetModels,
     /// Buttons held other than the movement keys and the mouse's fire
     /// buttons: hook, use, zoom ([`client::buttons`]).
@@ -1937,6 +1940,18 @@ impl App {
         self.net.as_ref().is_some_and(|n| n.connection.closed)
     }
 
+    /// Whether the server went to another level (`reconnect`, then a new
+    /// `svc_serverinfo`): the game must be built again on its map.
+    fn level_changed(&self) -> bool {
+        self.net.as_ref().is_some_and(|n| n.connection.joined.session.signon < client::SIGNONS || n.connection.joined.session.levels != n.level)
+    }
+
+    /// The connection to the server, taken out of the game (which then
+    /// ends) to carry it to the next level's game.
+    fn take_connection(&mut self) -> Option<client::Connection> {
+        self.net.take().map(|n| n.connection)
+    }
+
     /// Drop held keys and buttons (the menu opened over the game).
     fn release_input(&mut self) {
         self.set_capture(false);
@@ -2634,6 +2649,21 @@ fn main() -> Result<()> {
         };
         let mut game = build_game(&options, vfs, map_name, connection)?;
         println!("built the game on {}: {} models", game.map.name, game.models.len());
+        // On a server, stay 20 s more and follow its map changes, as the
+        // shell does.
+        let until = Instant::now() + std::time::Duration::from_secs(20);
+        while game.net.is_some() && Instant::now() < until && !game.disconnected() {
+            if game.level_changed() {
+                let c = game.take_connection().context("a server game")?;
+                println!("{} changes level", c.server);
+                let (c, vfs) = settle(c, &options.dirs, &mut |s| println!("{s}"))?;
+                game = build_game(&options, vfs, None, Some(c))?;
+                println!("built the game on {}: {} models", game.map.name, game.models.len());
+            } else if let Some(net) = &mut game.net {
+                net.connection.poll()?;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
         game.leave();
         return Ok(());
     }
@@ -2655,10 +2685,19 @@ fn main() -> Result<()> {
 /// connection keeps polling. Returns the connection and the game data
 /// with the packages mounted. `status` hears what is being done.
 fn join(server: std::net::SocketAddr, dirs: &[PathBuf], status: &mut dyn FnMut(String)) -> Result<(client::Connection, Vfs)> {
-    let mut vfs = open_vfs(dirs)?;
-    let mut c = client::Connection::open(server, client::PlayerInfo::default())?;
+    let c = client::Connection::open(server, client::PlayerInfo::default())?;
     status(format!("joining {server}"));
-    while !c.closed && c.joined.session.signon < client::SIGNONS && c.elapsed() < JOIN_TIMEOUT {
+    settle(c, dirs, status)
+}
+
+/// Wait on `c` for the end of a sign-on (the join's, or a new level's
+/// after a map change), [`JOIN_TIMEOUT`] seconds at most from now, then
+/// mount the level's DLC packages as [`join`] says.
+fn settle(mut c: client::Connection, dirs: &[PathBuf], status: &mut dyn FnMut(String)) -> Result<(client::Connection, Vfs)> {
+    let server = c.server;
+    let mut vfs = open_vfs(dirs)?;
+    let deadline = c.elapsed() + JOIN_TIMEOUT;
+    while !c.closed && c.joined.session.signon < client::SIGNONS && c.elapsed() < deadline {
         c.poll()?;
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
@@ -3205,7 +3244,8 @@ fn build_game(o: &Options, mut vfs: Vfs, map_name: Option<String>, connection: O
         if !looks.is_empty() {
             println!("with skins or colours: {}", looks.join(", "));
         }
-        NetPlay { connection, models, held: 0, weapons_seen: (0, 0, 0, f32::NEG_INFINITY), pinged: f32::NEG_INFINITY }
+        let level = connection.joined.session.levels;
+        NetPlay { connection, level, models, held: 0, weapons_seen: (0, 0, 0, f32::NEG_INFINITY), pinged: f32::NEG_INFINITY }
     });
     let instance_bounds: Vec<InstanceBounds> = models
         .iter()

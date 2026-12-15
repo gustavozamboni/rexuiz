@@ -1050,6 +1050,9 @@ pub struct Session {
     pub dlc: Option<Vec<String>>,
     /// Where they can be downloaded (`sv_dlc_repository`), in order.
     pub dlc_repos: Vec<String>,
+    /// How many `svc_serverinfo` came: one more at each level the server
+    /// starts (a map change), whose map then replaces the last.
+    pub levels: u32,
     /// The static entities (`svc_spawnstatic`, `CL_ParseStatic`): models
     /// placed once, drawn until the next map.
     pub statics: Vec<Baseline>,
@@ -1112,6 +1115,13 @@ impl Session {
                 // `Host_PingPLReport_f`, the answer to `pings`: a ping and
                 // `loss,movementloss` for each slot. The engine reads as
                 // many pairs as the command has words, the name counted.
+                // `Host_Reconnect_f`, sent before the server changes
+                // level: wait for the sign-on again (ignored before one).
+                "reconnect" if words.len() == 1 => {
+                    if self.signon != 0 {
+                        self.signon = 0;
+                    }
+                }
                 "pingplreport" => {
                     let arg = |i: usize| words.get(i).map_or("", String::as_str);
                     for i in 0..words.len().min(self.scores.len()) {
@@ -1214,6 +1224,9 @@ impl Session {
                     self.statics.clear();
                     self.own_entity = 0;
                     self.signon = 0;
+                    // The list is a CSQC entity, sent again at each level.
+                    self.dlc = None;
+                    self.levels += 1;
                 }
                 Message::SignonNum(i) => {
                     // "Received signon %i when at %i" is a host error in
@@ -1510,7 +1523,8 @@ pub struct Joined {
 /// frame.
 pub struct Connection {
     socket: std::net::UdpSocket,
-    server: std::net::SocketAddr,
+    /// The server's address.
+    pub server: std::net::SocketAddr,
     start: std::time::Instant,
     connect: crate::netchan::Connect,
     channel: Option<crate::netchan::Channel>,
@@ -1807,6 +1821,24 @@ mod tests {
         w.byte(svc::SIGNONNUM);
         w.byte(1);
         w.0
+    }
+
+    #[test]
+    fn a_level_change_waits_for_a_new_sign_on() {
+        let mut s = Session::new(PlayerInfo::default());
+        // `reconnect` before any sign-on is ignored.
+        s.stuff("reconnect\n");
+        assert_eq!(s.signon, 0);
+        s.receive(&server_info_message());
+        s.signon = SIGNONS;
+        s.dlc = Some(vec!["rm_skins".into()]);
+        assert_eq!(s.levels, 1);
+        // The server goes to a new level: `reconnect`, then its info.
+        s.stuff("reconnect\n");
+        assert_eq!(s.signon, 0);
+        s.receive(&server_info_message());
+        assert_eq!((s.levels, s.signon, s.dlc.clone()), (2, 1, None));
+        assert!(s.ignored.is_empty());
     }
 
     #[test]

@@ -159,14 +159,14 @@ pub struct ServerInfo {
 }
 
 // The menu's server browser reads these; the console listing does not.
-#[cfg_attr(not(test), allow(dead_code))]
 impl ServerInfo {
     /// `numhumans`: the players less the bots (none when unknown).
     pub fn humans(&self) -> i32 {
         self.players - self.bots.max(0)
     }
 
-    /// `freeslots`.
+    /// `freeslots`, for a filter on full servers (not in the menu yet).
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn free_slots(&self) -> i32 {
         self.max_players - self.players
     }
@@ -401,6 +401,12 @@ pub fn describe(e: &Entry) -> String {
 /// socket is IPv4 or IPv6 after the first master or server that resolves;
 /// the masters' answers are only taken from the masters.
 pub fn browse(masters: &[&str], extra: &[SocketAddr], seconds: f64, p: &Params) -> std::io::Result<ServerList> {
+    browse_watched(masters, extra, seconds, p, &mut |_| true)
+}
+
+/// [`browse`], calling `watch` with the list after each round of
+/// packets (every 10 ms); the browse stops early when it returns false.
+pub fn browse_watched(masters: &[&str], extra: &[SocketAddr], seconds: f64, p: &Params, watch: &mut dyn FnMut(&ServerList) -> bool) -> std::io::Result<ServerList> {
     use std::net::UdpSocket;
     use std::time::{Duration, Instant};
     let masters = resolve_masters(masters);
@@ -441,7 +447,7 @@ pub fn browse(masters: &[&str], extra: &[SocketAddr], seconds: f64, p: &Params) 
             let _ = socket.send_to(&packet, to);
         }
         last = now;
-        if now >= seconds || (now > 1.0 && !list.busy()) {
+        if !watch(&list) || now >= seconds || (now > 1.0 && !list.busy()) {
             return Ok(list);
         }
         std::thread::sleep(Duration::from_millis(10));
