@@ -148,7 +148,7 @@ struct Sky {
 const SKY_AXES: [[i32; 3]; 6] = [[3, -1, 2], [-3, 1, 2], [1, 3, 2], [-1, -3, 2], [-2, -1, 3], [2, -1, -3]];
 
 /// Quality options fixed at startup, named after DarkPlacesRM's cvars.
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Quality {
     /// Halve model and sky textures this many times (`gl_picmip`).
     pub picmip: u32,

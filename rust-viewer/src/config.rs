@@ -1,0 +1,526 @@
+//! The viewer's saved settings: the player, the view, the mouse, the key
+//! binds, the display and the graphics, kept in
+//! `~/.rexuiz/data/rexuiz-viewer.cfg` in DarkPlaces' syntax (`seta NAME
+//! "VALUE"`, `bind KEY "COMMAND"`), under DarkPlaces' cvar names where
+//! there is one.
+//!
+//! The file is the viewer's own: DarkPlaces writes the game's
+//! `config.cfg` itself, so the viewer never writes there. When the
+//! viewer's file does not exist yet, the player's name and colours, the
+//! field of view and the mouse settings are taken from `config.cfg` once
+//! ([`IMPORTED`]; nothing else of it is read: not the binds, whose key
+//! names follow the keyboard's layout there, nor `_cl_id`).
+//!
+//! Keys are bound by their place on the keyboard, named as on a QWERTY
+//! keyboard (`w` is the key left of `e`, Z on an AZERTY keyboard), so the
+//! default binds fall under the same fingers on every layout.
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use winit::event::MouseButton;
+use winit::keyboard::KeyCode;
+
+/// The cvars taken from the game's `config.cfg` when the viewer's own
+/// file does not exist.
+pub const IMPORTED: [&str; 6] = ["_cl_name", "_cl_color", "fov", "sensitivity", "m_pitch", "m_yaw"];
+
+/// The settings, with DarkPlaces' defaults.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Config {
+    /// `_cl_name`: the name shown to the other players, colour codes
+    /// allowed ("player").
+    pub name: String,
+    /// `_cl_color`: shirt × 16 + pants, each 0 to 15 (0).
+    pub color: i32,
+    /// `fov`: the horizontal field of view in degrees of a 4:3 screen, 1
+    /// to 170 (90); wider screens see more at the sides.
+    pub fov: f32,
+    /// `sensitivity`: the mouse's speed multiplier (3).
+    pub sensitivity: f32,
+    /// `m_yaw`, `m_pitch`: degrees turned per mouse count and unit of
+    /// sensitivity (0.022); a negative `m_pitch` inverts the mouse.
+    pub m_yaw: f32,
+    pub m_pitch: f32,
+    /// The binds: DarkPlaces key name ([`key_name`]) to console command.
+    pub binds: BTreeMap<String, String>,
+    /// `vid_fullscreen` (0).
+    pub fullscreen: bool,
+    /// `vid_width`, `vid_height` and `vid_refreshrate` (millihertz here)
+    /// of the fullscreen mode; 0 by 0 keeps the desktop's (the default).
+    pub fullscreen_mode: Option<(u32, u32, u32)>,
+    /// `viewer_window_width` and `_height`: the window's size, pixels
+    /// (none: the system's choice).
+    pub window_size: Option<(u32, u32)>,
+    /// `gl_picmip`, `gl_picmip_world` (0), `mod_q3bsp_nolightmaps` (0),
+    /// `r_sky` (1), `gl_texture_anisotropy` (1).
+    pub quality: crate::render::Quality,
+    /// `cl_particles` (1), `cl_decals` (1).
+    pub particles: bool,
+    pub decals: bool,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            name: "player".into(),
+            color: 0,
+            fov: 90.0,
+            sensitivity: 3.0,
+            m_yaw: 0.022,
+            m_pitch: 0.022,
+            binds: default_binds(),
+            fullscreen: false,
+            fullscreen_mode: None,
+            window_size: None,
+            quality: crate::render::Quality::default(),
+            particles: true,
+            decals: true,
+        }
+    }
+}
+
+/// The game's default binds (`defaultNexuiz.cfg`) that the viewer runs,
+/// plus the viewer's own: `noclip` (fly), `chase_active` (third person),
+/// `r_overbright` and `r_lightingonly` cycles, `r_culling`.
+pub fn default_binds() -> BTreeMap<String, String> {
+    let mut b: Vec<(&str, &str)> = vec![
+        ("w", "+forward"),
+        ("s", "+back"),
+        ("a", "+moveleft"),
+        ("d", "+moveright"),
+        ("UPARROW", "+forward"),
+        ("DOWNARROW", "+back"),
+        ("LEFTARROW", "+moveleft"),
+        ("RIGHTARROW", "+moveright"),
+        ("SPACE", "+jump"),
+        ("ENTER", "+jump"),
+        ("SHIFT", "+crouch"),
+        ("CTRL", "+speed"),
+        ("MOUSE1", "+attack"),
+        ("MOUSE2", "+attack2"),
+        ("MOUSE3", "+zoom"),
+        ("MOUSE4", "weaplast"),
+        ("MOUSE5", "+hook"),
+        ("MWHEELUP", "weapnext"),
+        ("MWHEELDOWN", "weapprev"),
+        ("q", "weaplast"),
+        ("e", "+hook"),
+        ("f", "+use"),
+        ("r", "reload"),
+        ("g", "dropweapon"),
+        ("BACKSPACE", "dropweapon"),
+        ("TAB", "+showscores"),
+        ("0", "impulse 14"),
+        ("n", "noclip"),
+        ("t", "chase_active toggle"),
+        ("o", "r_overbright cycle"),
+        ("l", "r_lightingonly toggle"),
+        ("v", "r_culling toggle"),
+    ];
+    let digits: Vec<(String, String)> = (1..=9).map(|n| (n.to_string(), format!("impulse {n}"))).collect();
+    let mut out: BTreeMap<String, String> = b.drain(..).map(|(k, c)| (k.to_string(), c.to_string())).collect();
+    out.extend(digits);
+    out
+}
+
+/// The commands the menus offer to bind, with what they do.
+pub const BINDABLE: [(&str, &str); 27] = [
+    ("+forward", "Move forward"),
+    ("+back", "Move back"),
+    ("+moveleft", "Strafe left"),
+    ("+moveright", "Strafe right"),
+    ("+jump", "Jump"),
+    ("+crouch", "Crouch"),
+    ("+speed", "Walk faster (flying)"),
+    ("+attack", "Fire"),
+    ("+attack2", "Secondary fire"),
+    ("+zoom", "Zoom"),
+    ("+hook", "Grappling hook"),
+    ("+use", "Use"),
+    ("reload", "Reload"),
+    ("weapnext", "Next weapon"),
+    ("weapprev", "Previous weapon"),
+    ("weaplast", "Last weapon"),
+    ("dropweapon", "Drop weapon"),
+    ("impulse 1", "Weapon 1"),
+    ("impulse 2", "Weapon 2"),
+    ("impulse 3", "Weapon 3"),
+    ("impulse 4", "Weapon 4"),
+    ("impulse 5", "Weapon 5"),
+    ("impulse 6", "Weapon 6"),
+    ("impulse 7", "Weapon 7"),
+    ("impulse 8", "Weapon 8"),
+    ("impulse 9", "Weapon 9"),
+    ("+showscores", "Scores"),
+];
+
+/// The viewer's own commands the menus offer to bind.
+pub const VIEWER_BINDABLE: [(&str, &str); 6] = [
+    ("impulse 14", "Superweapons"),
+    ("noclip", "Fly / walk (single player)"),
+    ("chase_active toggle", "Third person"),
+    ("r_overbright cycle", "Brightness"),
+    ("r_lightingonly toggle", "Lighting only"),
+    ("r_culling toggle", "Visibility culling"),
+];
+
+/// DarkPlaces' name of a key, by its place on the keyboard (QWERTY
+/// names); `None` for keys that cannot be bound (Esc opens the menu).
+pub fn key_name(code: KeyCode) -> Option<String> {
+    use KeyCode::*;
+    let letter = |c: char| Some(c.to_string());
+    Some(match code {
+        KeyA => return letter('a'),
+        KeyB => return letter('b'),
+        KeyC => return letter('c'),
+        KeyD => return letter('d'),
+        KeyE => return letter('e'),
+        KeyF => return letter('f'),
+        KeyG => return letter('g'),
+        KeyH => return letter('h'),
+        KeyI => return letter('i'),
+        KeyJ => return letter('j'),
+        KeyK => return letter('k'),
+        KeyL => return letter('l'),
+        KeyM => return letter('m'),
+        KeyN => return letter('n'),
+        KeyO => return letter('o'),
+        KeyP => return letter('p'),
+        KeyQ => return letter('q'),
+        KeyR => return letter('r'),
+        KeyS => return letter('s'),
+        KeyT => return letter('t'),
+        KeyU => return letter('u'),
+        KeyV => return letter('v'),
+        KeyW => return letter('w'),
+        KeyX => return letter('x'),
+        KeyY => return letter('y'),
+        KeyZ => return letter('z'),
+        Digit0 => "0",
+        Digit1 => "1",
+        Digit2 => "2",
+        Digit3 => "3",
+        Digit4 => "4",
+        Digit5 => "5",
+        Digit6 => "6",
+        Digit7 => "7",
+        Digit8 => "8",
+        Digit9 => "9",
+        Space => "SPACE",
+        Tab => "TAB",
+        Enter => "ENTER",
+        Backspace => "BACKSPACE",
+        ShiftLeft | ShiftRight => "SHIFT",
+        ControlLeft | ControlRight => "CTRL",
+        AltLeft | AltRight => "ALT",
+        ArrowUp => "UPARROW",
+        ArrowDown => "DOWNARROW",
+        ArrowLeft => "LEFTARROW",
+        ArrowRight => "RIGHTARROW",
+        Insert => "INS",
+        Delete => "DEL",
+        Home => "HOME",
+        End => "END",
+        PageUp => "PGUP",
+        PageDown => "PGDN",
+        Backquote => "`",
+        Minus => "-",
+        Equal => "=",
+        BracketLeft => "[",
+        BracketRight => "]",
+        Backslash => "\\",
+        Semicolon => "SEMICOLON",
+        Quote => "'",
+        Comma => ",",
+        Period => ".",
+        Slash => "/",
+        IntlBackslash => "<",
+        F1 => "F1",
+        F2 => "F2",
+        F3 => "F3",
+        F4 => "F4",
+        F5 => "F5",
+        F6 => "F6",
+        F7 => "F7",
+        F8 => "F8",
+        F9 => "F9",
+        F10 => "F10",
+        F12 => "F12",
+        Numpad0 => "KP_INS",
+        Numpad1 => "KP_END",
+        Numpad2 => "KP_DOWNARROW",
+        Numpad3 => "KP_PGDN",
+        Numpad4 => "KP_LEFTARROW",
+        Numpad5 => "KP_5",
+        Numpad6 => "KP_RIGHTARROW",
+        Numpad7 => "KP_HOME",
+        Numpad8 => "KP_UPARROW",
+        Numpad9 => "KP_PGUP",
+        NumpadEnter => "KP_ENTER",
+        NumpadAdd => "KP_PLUS",
+        NumpadSubtract => "KP_MINUS",
+        _ => return None,
+    }
+    .to_string())
+}
+
+/// DarkPlaces' name of a mouse button: `MOUSE1` (left) to `MOUSE5`
+/// (forward side button).
+pub fn mouse_name(button: MouseButton) -> Option<String> {
+    Some(
+        match button {
+            MouseButton::Left => "MOUSE1",
+            MouseButton::Right => "MOUSE2",
+            MouseButton::Middle => "MOUSE3",
+            MouseButton::Back => "MOUSE4",
+            MouseButton::Forward => "MOUSE5",
+            MouseButton::Other(n @ 6..=16) => return Some(format!("MOUSE{n}")),
+            _ => return None,
+        }
+        .to_string(),
+    )
+}
+
+/// `MWHEELUP` or `MWHEELDOWN` for a wheel turned by `y`; `None` for 0.
+pub fn wheel_name(y: f32) -> Option<&'static str> {
+    if y > 0.0 {
+        Some("MWHEELUP")
+    } else if y < 0.0 {
+        Some("MWHEELDOWN")
+    } else {
+        None
+    }
+}
+
+/// Where the viewer's settings are kept; `None` without a home.
+pub fn path() -> Option<PathBuf> {
+    let home = std::env::var_os("HOME").filter(|h| !h.is_empty())?;
+    Some(PathBuf::from(home).join(".rexuiz/data/rexuiz-viewer.cfg"))
+}
+
+/// The game's own settings, read for [`IMPORTED`] alone.
+fn game_config_path() -> Option<PathBuf> {
+    let home = std::env::var_os("HOME").filter(|h| !h.is_empty())?;
+    Some(PathBuf::from(home).join(".rexuiz/data/config.cfg"))
+}
+
+fn number<T: std::str::FromStr>(value: &str) -> Option<T> {
+    value.trim().parse().ok()
+}
+
+impl Config {
+    /// Apply one console command; the others are ignored. With
+    /// `only`, the cvars outside it are ignored too (binds included).
+    fn apply(&mut self, words: &[String], only: Option<&[&str]>) {
+        let Some(first) = words.first() else { return };
+        match first.as_str() {
+            "bind" if only.is_none() && words.len() >= 3 => {
+                self.binds.insert(words[1].clone(), words[2].clone());
+            }
+            "unbind" if only.is_none() && words.len() >= 2 => {
+                self.binds.remove(&words[1]);
+            }
+            "unbindall" if only.is_none() => self.binds.clear(),
+            "set" | "seta" if words.len() >= 3 => self.set(&words[1], &words[2], only),
+            // `NAME VALUE` sets a cvar too.
+            name if words.len() == 2 && !name.starts_with('+') => self.set(name, &words[1], only),
+            _ => {}
+        }
+    }
+
+    /// Set the cvar `name` to `value`; an unknown name or a value that does
+    /// not parse changes nothing.
+    fn set(&mut self, name: &str, value: &str, only: Option<&[&str]>) {
+        if only.is_some_and(|o| !o.contains(&name)) {
+            return;
+        }
+        let flag = |v: &str| number::<f32>(v).map(|n| n != 0.0);
+        match name {
+            "_cl_name" => self.name = value.to_string(),
+            "_cl_color" => self.color = number::<f32>(value).map_or(self.color, |c| (c as i32).clamp(0, 255)),
+            "fov" => self.fov = number::<f32>(value).map_or(self.fov, |f| f.clamp(1.0, 170.0)),
+            "sensitivity" => self.sensitivity = number(value).unwrap_or(self.sensitivity),
+            "m_yaw" => self.m_yaw = number(value).unwrap_or(self.m_yaw),
+            "m_pitch" => self.m_pitch = number(value).unwrap_or(self.m_pitch),
+            "vid_fullscreen" => self.fullscreen = flag(value).unwrap_or(self.fullscreen),
+            "vid_width" | "vid_height" | "vid_refreshrate" => {
+                let n = number::<f32>(value).map_or(0, |n| n.max(0.0) as u32);
+                let (mut w, mut h, mut r) = self.fullscreen_mode.unwrap_or((0, 0, 0));
+                match name {
+                    "vid_width" => w = n,
+                    "vid_height" => h = n,
+                    _ => r = n * 1000,
+                }
+                self.fullscreen_mode = Some((w, h, r));
+            }
+            "viewer_window_width" | "viewer_window_height" => {
+                let n = number::<f32>(value).map_or(0, |n| n.max(0.0) as u32);
+                let (mut w, mut h) = self.window_size.unwrap_or((0, 0));
+                if name == "viewer_window_width" { w = n } else { h = n }
+                self.window_size = Some((w, h));
+            }
+            "gl_picmip" => self.quality.picmip = number::<f32>(value).map_or(self.quality.picmip, |n| n.clamp(0.0, 16.0) as u32),
+            "gl_picmip_world" => self.quality.picmip_world = number::<f32>(value).map_or(self.quality.picmip_world, |n| n.clamp(0.0, 16.0) as u32),
+            "mod_q3bsp_nolightmaps" => self.quality.lightmaps = !flag(value).unwrap_or(!self.quality.lightmaps),
+            "r_sky" => self.quality.sky = flag(value).unwrap_or(self.quality.sky),
+            "gl_texture_anisotropy" => self.quality.anisotropy = number::<f32>(value).map_or(self.quality.anisotropy, |n| n.clamp(1.0, 16.0) as u16),
+            "cl_particles" => self.particles = flag(value).unwrap_or(self.particles),
+            "cl_decals" => self.decals = flag(value).unwrap_or(self.decals),
+            _ => {}
+        }
+    }
+
+    /// The settings `text` sets over the defaults.
+    pub fn parse(text: &str) -> Self {
+        let mut c = Self::default();
+        for words in crate::client::commands(text) {
+            c.apply(&words, None);
+        }
+        c.tidy();
+        c
+    }
+
+    /// Drop half-set sizes (one of width and height missing).
+    fn tidy(&mut self) {
+        self.fullscreen_mode = self.fullscreen_mode.filter(|m| m.0 > 0 && m.1 > 0);
+        self.window_size = self.window_size.filter(|s| s.0 > 0 && s.1 > 0);
+    }
+
+    /// The defaults with [`IMPORTED`]'s cvars of the game's `text`.
+    pub fn import(text: &str) -> Self {
+        let mut c = Self::default();
+        for words in crate::client::commands(text) {
+            c.apply(&words, Some(&IMPORTED));
+        }
+        c
+    }
+
+    /// The saved settings; when there are none, the defaults with the
+    /// game's player and mouse settings (see the module).
+    pub fn load() -> Self {
+        if let Some(text) = path().and_then(|p| std::fs::read_to_string(p).ok()) {
+            return Self::parse(&text);
+        }
+        match game_config_path().and_then(|p| std::fs::read_to_string(p).ok()) {
+            Some(text) => Self::import(&text),
+            None => Self::default(),
+        }
+    }
+
+    /// The file's text.
+    pub fn to_text(&self) -> String {
+        let quote = |s: &str| format!("\"{}\"", s.replace('"', "'"));
+        let mut out = String::from("// The Rexuiz viewer's settings, rewritten when they change in its menus.\n");
+        out.push_str("// Keys are named by their place on a QWERTY keyboard.\n");
+        let mode = self.fullscreen_mode.unwrap_or((0, 0, 0));
+        let window = self.window_size.unwrap_or((0, 0));
+        let q = &self.quality;
+        let cvars: Vec<(&str, String)> = vec![
+            ("_cl_name", self.name.clone()),
+            ("_cl_color", self.color.to_string()),
+            ("fov", self.fov.to_string()),
+            ("sensitivity", self.sensitivity.to_string()),
+            ("m_yaw", self.m_yaw.to_string()),
+            ("m_pitch", self.m_pitch.to_string()),
+            ("vid_fullscreen", u8::from(self.fullscreen).to_string()),
+            ("vid_width", mode.0.to_string()),
+            ("vid_height", mode.1.to_string()),
+            ("vid_refreshrate", (mode.2 / 1000).to_string()),
+            ("viewer_window_width", window.0.to_string()),
+            ("viewer_window_height", window.1.to_string()),
+            ("gl_picmip", q.picmip.to_string()),
+            ("gl_picmip_world", q.picmip_world.to_string()),
+            ("mod_q3bsp_nolightmaps", u8::from(!q.lightmaps).to_string()),
+            ("r_sky", u8::from(q.sky).to_string()),
+            ("gl_texture_anisotropy", q.anisotropy.to_string()),
+            ("cl_particles", u8::from(self.particles).to_string()),
+            ("cl_decals", u8::from(self.decals).to_string()),
+        ];
+        for (name, value) in cvars {
+            out.push_str(&format!("seta {name} {}\n", quote(&value)));
+        }
+        out.push_str("unbindall\n");
+        for (key, command) in &self.binds {
+            out.push_str(&format!("bind {} {}\n", quote(key), quote(command)));
+        }
+        out
+    }
+
+    /// Write the settings to [`path`].
+    pub fn save(&self) -> std::io::Result<()> {
+        let Some(p) = path() else { return Ok(()) };
+        if let Some(dir) = p.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        std::fs::write(p, self.to_text())
+    }
+
+    /// The vertical field of view in radians for `fov`: DarkPlaces'
+    /// `tan(fov / 2) × 3/4` (a 4:3 screen's height).
+    pub fn fov_y(&self) -> f32 {
+        2.0 * ((self.fov.clamp(1.0, 170.0).to_radians() / 2.0).tan() * 0.75).atan()
+    }
+
+    /// Radians turned by a mouse motion of `dx`, `dy` counts: yaw left
+    /// positive, pitch up positive (DarkPlaces turns `m_yaw ×
+    /// sensitivity` degrees a count, pitch down for a positive `m_pitch`).
+    pub fn mouse_turn(&self, dx: f64, dy: f64) -> (f32, f32) {
+        let yaw = -(dx as f32) * (self.m_yaw * self.sensitivity).to_radians();
+        let pitch = -(dy as f32) * (self.m_pitch * self.sensitivity).to_radians();
+        (yaw, pitch)
+    }
+
+    /// The keys bound to `command`, sorted.
+    pub fn keys_for(&self, command: &str) -> Vec<String> {
+        self.binds.iter().filter(|(_, c)| c.as_str() == command).map(|(k, _)| k.clone()).collect()
+    }
+
+    /// The player settings sent to a server.
+    pub fn player_info(&self) -> crate::client::PlayerInfo {
+        crate::client::PlayerInfo { name: self.name.clone(), color: self.color, ..Default::default() }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_survive_their_file() {
+        let mut c = Config { name: "^1Gus \"x\"".into(), color: 0x4c, fov: 110.0, sensitivity: 4.5, m_pitch: -0.022, ..Config::default() };
+        c.binds.insert("z".into(), "+jump".into());
+        c.binds.remove("SPACE");
+        c.fullscreen = true;
+        c.fullscreen_mode = Some((1920, 1080, 60000));
+        c.window_size = Some((1280, 720));
+        c.quality.picmip = 2;
+        c.quality.lightmaps = false;
+        c.decals = false;
+        let back = Config::parse(&c.to_text());
+        // The quote in the name becomes an apostrophe.
+        assert_eq!(back.name, "^1Gus 'x'");
+        assert_eq!(back, Config { name: back.name.clone(), ..c });
+    }
+
+    #[test]
+    fn the_game_config_gives_only_the_player_and_the_mouse() {
+        let game = "seta _cl_name \"Gus\"\nseta _cl_color \"52\"\nseta fov \"105\"\nseta sensitivity \"5\"\nseta m_pitch \"-0.022\"\nseta _cl_id \"secret\"\nbind z \"+forward\"\nseta gl_picmip \"3\"\n";
+        let c = Config::import(game);
+        assert_eq!((c.name.as_str(), c.color, c.fov, c.sensitivity, c.m_pitch), ("Gus", 52, 105.0, 5.0, -0.022));
+        assert_eq!((c.binds, c.quality.picmip), (default_binds(), 0));
+    }
+
+    #[test]
+    fn darkplaces_defaults_and_conversions() {
+        let c = Config::default();
+        assert_eq!((c.fov, c.sensitivity, c.binds["w"].as_str(), c.binds["MOUSE1"].as_str()), (90.0, 3.0, "+forward", "+attack"));
+        // fov 90 on a 4:3 screen is about 73.74 degrees high.
+        assert!((c.fov_y().to_degrees() - 73.74).abs() < 0.01);
+        let (yaw, pitch) = c.mouse_turn(10.0, -10.0);
+        assert!((yaw.to_degrees() + 0.66).abs() < 1e-4 && (pitch.to_degrees() - 0.66).abs() < 1e-4);
+        let inverted = Config { m_pitch: -0.022, ..c };
+        assert!(inverted.mouse_turn(0.0, -10.0).1 < 0.0);
+        assert_eq!((key_name(KeyCode::KeyW).as_deref(), key_name(KeyCode::ShiftRight).as_deref(), key_name(KeyCode::Escape)), (Some("w"), Some("SHIFT"), None));
+        assert_eq!((mouse_name(MouseButton::Forward).as_deref(), wheel_name(-1.0)), (Some("MOUSE5"), Some("MWHEELDOWN")));
+    }
+}

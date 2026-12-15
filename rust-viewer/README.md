@@ -26,8 +26,39 @@ preset (Low as `--low` without scorch marks; Medium halves the
 textures; High, the defaults; Ultra, 16× anisotropic filtering), model
 and map texture detail (`--picmip`, `--picmip-world`), texture
 filtering (`--anisotropy`), lightmaps, sky, particles (`--no-particles`)
-and scorch marks (`--no-decals`). The settings last until the viewer
-closes. Below 900 points wide the two columns
+and scorch marks (`--no-decals`).
+
+Player: the name and the shirt and pants colours (`_cl_name`,
+`_cl_color`, sent at the next join), the field of view (`fov`, degrees
+across a 4:3 screen, 90 by default; wider screens see more at the
+sides), the mouse sensitivity (`sensitivity`, 3, times `m_yaw` and
+`m_pitch`, 0.022 degree a count) and an inverted mouse (a negative
+`m_pitch`). Controls: each command (`+forward`, `+attack`, `weapnext`,
+`impulse 5`...) with its keys; + waits for a key, a mouse button or the
+wheel (Esc cancels), × unbinds, and Default keys restores Rexuiz's
+(`defaultNexuiz.cfg`: W A S D, Space jump, Shift crouch, MOUSE1 fire,
+MOUSE2 secondary, MOUSE3 zoom, MOUSE4 last weapon, MOUSE5 and E hook,
+the wheel next and previous weapon, R reload, F use, Tab scores) plus
+the viewer's own (N fly, T third person, O brightness, L lighting only,
+V culling, Ctrl `+speed` when flying). Keys go by their place on the
+keyboard, named as on QWERTY (W is Z on AZERTY); once a key was
+pressed, its label on your layout shows beside it.
+
+The settings are saved as they change in
+`~/.rexuiz/data/rexuiz-viewer.cfg`, in DarkPlaces' syntax (`seta fov
+"90"`, `bind w "+forward"`) and cvar names (`vid_fullscreen`,
+`vid_width`, `vid_height`, `vid_refreshrate`, `gl_picmip`,
+`gl_picmip_world`, `mod_q3bsp_nolightmaps`, `r_sky`,
+`gl_texture_anisotropy`, `cl_particles`, `cl_decals`; the window's size
+as `viewer_window_width` and `_height`), read at start before the
+command line, whose options win. The viewer never writes the game's
+`config.cfg`; while its own file does not exist, it takes `_cl_name`,
+`_cl_color`, `fov`, `sensitivity`, `m_yaw` and `m_pitch` from it, and
+nothing else. Delete the file to go back to the defaults.
+
+The server list sorts by the column whose title was clicked (again:
+the other way), by ping at first; names and maps without colour codes
+or case, players by humans then bots, unknown pings last. Below 900 points wide the two columns
 stack. Replies from IPv4 servers on the dual-stack socket
 (`[::ffff:a.b.c.d]`) are matched to the IPv4 address queried, so their
 ping is measured.

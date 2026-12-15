@@ -54,6 +54,7 @@ mod audio;
 mod audio_out;
 mod beams;
 mod client;
+mod config;
 mod csqc;
 mod entframe;
 mod lerp;
@@ -127,7 +128,6 @@ const HOOK_ONGROUND_PULLFACTOR: f32 = 4.0;
 const FORWARD_SPEED: f32 = 400.0;
 const BACK_SPEED: f32 = 400.0;
 const SIDE_SPEED: f32 = 350.0;
-const MOUSE_SENSITIVITY: f32 = 0.0025;
 
 #[derive(Clone, Copy)]
 struct Camera {
@@ -135,6 +135,8 @@ struct Camera {
     /// Radians: yaw around Z (0 looks along +X), pitch up positive.
     yaw: f32,
     pitch: f32,
+    /// The vertical field of view, radians (`fov`, [`config::Config::fov_y`]).
+    fov_y: f32,
 }
 
 impl Camera {
@@ -143,12 +145,12 @@ impl Camera {
     }
 
     fn view_proj(&self, aspect: f32) -> Mat4 {
-        perspective(75f32.to_radians(), aspect, 4.0, 65536.0) * look_to(self.position, self.forward(), Vec3::Z)
+        perspective(self.fov_y, aspect, 4.0, 65536.0) * look_to(self.position, self.forward(), Vec3::Z)
     }
 
     /// The same view without translation, for the sky box.
     fn sky_view_proj(&self, aspect: f32) -> Mat4 {
-        perspective(75f32.to_radians(), aspect, 1.0, 1000.0) * look_to(Vec3::ZERO, self.forward(), Vec3::Z)
+        perspective(self.fov_y, aspect, 1.0, 1000.0) * look_to(Vec3::ZERO, self.forward(), Vec3::Z)
     }
 }
 
@@ -432,6 +434,8 @@ struct App {
     mover_placed: Vec<Option<(Vec3, glam::Mat3)>>,
     keys: Keys,
     settings: Settings,
+    /// The saved settings ([`config`]): the binds, the view and the mouse.
+    config: config::Config,
     captured: bool,
     last_frame: Instant,
     /// Start of the animation clock.
@@ -475,6 +479,8 @@ struct App {
 struct Options {
     /// `--fullscreen`: open the window borderless on the whole screen.
     fullscreen: bool,
+    /// The saved settings ([`config`]), which the menus change.
+    config: config::Config,
     /// Particle effects (impacts, trails, muzzle flashes); `--no-particles`
     /// leaves them out. On by default.
     particles: bool,
@@ -530,46 +536,14 @@ struct NetPlay {
     pinged: f32,
 }
 
-/// What a key does on a server, after Rexuiz's `default.cfg` binds by
-/// physical place (so they hold on AZERTY): E `+hook`, F `+use`, the
-/// digits `impulse 1` to `9` and 0 `impulse 14`, R `impulse 20`
-/// (reload). `None` for the keys the viewer handles itself.
-fn net_key(code: KeyCode) -> Option<NetKey> {
-    Some(match code {
-        KeyCode::KeyE => NetKey::Hold(client::buttons::HOOK),
-        KeyCode::KeyF => NetKey::Hold(client::buttons::USE),
-        KeyCode::KeyR => NetKey::Impulse(20),
-        KeyCode::Digit0 => NetKey::Impulse(client::impulses::SUPERWEAPONS),
-        KeyCode::Digit1 => NetKey::Impulse(1),
-        KeyCode::Digit2 => NetKey::Impulse(2),
-        KeyCode::Digit3 => NetKey::Impulse(3),
-        KeyCode::Digit4 => NetKey::Impulse(4),
-        KeyCode::Digit5 => NetKey::Impulse(5),
-        KeyCode::Digit6 => NetKey::Impulse(6),
-        KeyCode::Digit7 => NetKey::Impulse(7),
-        KeyCode::Digit8 => NetKey::Impulse(8),
-        KeyCode::Digit9 => NetKey::Impulse(9),
-        _ => return None,
-    })
-}
-
-#[derive(Debug, Clone, Copy, PartialEq)]
-enum NetKey {
-    /// A button bit held with the key.
-    Hold(u32),
-    /// An impulse sent when the key goes down.
-    Impulse(u8),
-}
-
-/// The buttons of an input packet: the mouse's fire buttons, Space
-/// `+jump`, Shift, Ctrl or C `+crouch` (Shift as in `default.cfg`; the
-/// viewer's own walk speeds it up instead) and the other `held` bits.
+/// The buttons of an input packet: `+attack`, `+attack2`, `+jump`,
+/// `+crouch` and the other `held` bits (`+zoom`, `+hook`, `+use`).
 fn net_buttons(keys: &Keys, fire: (bool, bool), held: u32) -> u32 {
     let bit = |on: bool, b: u32| if on { b } else { 0 };
     held | bit(fire.0, client::buttons::ATTACK)
         | bit(fire.1, client::buttons::ATTACK2)
         | bit(keys.up, client::buttons::JUMP)
-        | bit(keys.down || keys.fast, client::buttons::CROUCH)
+        | bit(keys.down, client::buttons::CROUCH)
 }
 
 /// Hide every first-person weapon copy but the posed ones, which take
@@ -830,76 +804,92 @@ impl App {
     fn key(&mut self, event: &KeyEvent) {
         let pressed = event.state == ElementState::Pressed;
         let PhysicalKey::Code(code) = event.physical_key else { return };
-        if let (Some(net), Some(k)) = (&mut self.net, net_key(code)) {
-            match k {
-                NetKey::Hold(b) if pressed => net.held |= b,
-                NetKey::Hold(b) => net.held &= !b,
-                NetKey::Impulse(i) if pressed && !event.repeat => net.connection.impulse = i,
-                NetKey::Impulse(_) => {}
-            }
-            return;
-        }
-        match code {
-            KeyCode::KeyW | KeyCode::ArrowUp => self.keys.forward = pressed,
-            KeyCode::KeyS | KeyCode::ArrowDown => self.keys.back = pressed,
-            KeyCode::KeyA | KeyCode::ArrowLeft => self.keys.left = pressed,
-            KeyCode::KeyD | KeyCode::ArrowRight => self.keys.right = pressed,
-            KeyCode::Space => self.keys.up = pressed,
-            KeyCode::KeyC | KeyCode::ControlLeft => self.keys.down = pressed,
-            KeyCode::ShiftLeft | KeyCode::ShiftRight => self.keys.fast = pressed,
-            KeyCode::Escape if pressed => {
+        if code == KeyCode::Escape {
+            if pressed {
                 self.set_capture(false);
                 self.fire = (false, false);
             }
-            // Weapon slots by physical key: the digit row, also on AZERTY.
-            KeyCode::Digit0
-            | KeyCode::Digit1
-            | KeyCode::Digit2
-            | KeyCode::Digit3
-            | KeyCode::Digit4
-            | KeyCode::Digit5
-            | KeyCode::Digit6
-            | KeyCode::Digit7
-            | KeyCode::Digit8
-            | KeyCode::Digit9
-                if pressed && !event.repeat =>
-            {
-                // 0 is `impulse 14`, the weapons of slot 0.
-                let wanted = match code {
-                    KeyCode::Digit0 => 0,
-                    KeyCode::Digit1 => 1,
-                    KeyCode::Digit2 => 2,
-                    KeyCode::Digit3 => 3,
-                    KeyCode::Digit4 => 4,
-                    KeyCode::Digit5 => 5,
-                    KeyCode::Digit6 => 6,
-                    KeyCode::Digit7 => 7,
-                    KeyCode::Digit8 => 8,
-                    _ => 9,
-                };
-                // `weapon_switch` shows the weapon list, switching or not.
-                self.weapon_list_at = self.started.elapsed().as_secs_f32();
-                let current = self.arsenal.wanted().to_string();
-                // `weapon_spawned_list`: the weapons placed on the map.
-                let spawned: Vec<String> = self
-                    .items
-                    .items
-                    .iter()
-                    .filter_map(|i| match &i.gift {
-                        pickups::Gift::Weapon(name) => Some(name.clone()),
-                        _ => None,
-                    })
-                    .collect();
-                let (carried, ammo) = (&self.inventory.weapons, &self.inventory.ammo);
-                if weapons::slot_key_complains(wanted, carried, &spawned, &current, ammo, &self.weapon_params, &mut self.complain_index) {
-                    // `sound_play2`: to you alone, everywhere.
-                    self.sounds.play(audio::WORLD, audio::CHAN_AUTO, "weapons/unavailable.wav", self.camera.position, audio::VOL_BASE, audio::ATTN_NONE);
-                }
-                if let Some(name) = weapons::weapon_on_impulse(wanted, carried, &current, ammo, &self.weapon_params) {
-                    self.arsenal.switch_to(&name);
+            return;
+        }
+        if let Some(name) = config::key_name(code) {
+            self.bound(&name, pressed, event.repeat);
+        }
+    }
+
+    /// The key or button `name` (DarkPlaces' name) went down or up: run
+    /// what it is bound to.
+    fn bound(&mut self, name: &str, pressed: bool, repeat: bool) {
+        if let Some(command) = self.config.binds.get(name).cloned() {
+            self.command(&command, pressed, repeat);
+        }
+    }
+
+    /// A bound command (`config::BINDABLE`, `config::VIEWER_BINDABLE`):
+    /// a `+` command holds while its key is down; the others run when it
+    /// goes down, not again while it repeats.
+    fn command(&mut self, command: &str, pressed: bool, repeat: bool) {
+        let hold = |net: &mut NetPlay, bit: u32| {
+            if pressed {
+                net.held |= bit;
+            } else {
+                net.held &= !bit;
+            }
+        };
+        match command {
+            "+forward" => self.keys.forward = pressed,
+            "+back" => self.keys.back = pressed,
+            "+moveleft" => self.keys.left = pressed,
+            "+moveright" => self.keys.right = pressed,
+            "+jump" => self.keys.up = pressed,
+            "+crouch" => self.keys.down = pressed,
+            "+speed" => self.keys.fast = pressed,
+            "+attack" => self.fire.0 = pressed,
+            "+attack2" => self.fire.1 = pressed,
+            "+showscores" => self.show_scores = pressed,
+            "+zoom" | "+hook" | "+use" => {
+                if let Some(net) = &mut self.net {
+                    let bit = match command {
+                        "+zoom" => client::buttons::ZOOM,
+                        "+hook" => client::buttons::HOOK,
+                        _ => client::buttons::USE,
+                    };
+                    hold(net, bit);
                 }
             }
-            KeyCode::KeyO if pressed && !event.repeat => {
+            _ if !pressed || repeat => {}
+            "reload" => match &mut self.net {
+                Some(net) => net.connection.impulse = 20,
+                None => self.arsenal.request_reload(),
+            },
+            "weapnext" | "weapprev" => match &mut self.net {
+                Some(net) => net.connection.impulse = if command == "weapnext" { client::impulses::NEXT } else { client::impulses::PREVIOUS },
+                None if !self.health.is_dead() => {
+                    self.arsenal.cycle(&self.inventory.weapons, if command == "weapnext" { 1 } else { -1 });
+                    self.weapon_list_at = self.started.elapsed().as_secs_f32();
+                }
+                None => {}
+            },
+            "weaplast" => {
+                if let Some(net) = &mut self.net {
+                    net.connection.impulse = client::impulses::LAST;
+                }
+            }
+            // `dropweapon` is `impulse 17`.
+            "dropweapon" => {
+                if let Some(net) = &mut self.net {
+                    net.connection.impulse = 17;
+                }
+            }
+            "noclip" => {
+                if self.net.is_none() {
+                    self.toggle_walk();
+                }
+            }
+            "chase_active toggle" => {
+                self.third_person = !self.third_person;
+                println!("{} person view", if self.third_person { "third" } else { "first" });
+            }
+            "r_overbright cycle" => {
                 self.settings.overbright = match self.settings.overbright {
                     x if x < 1.5 => 2.0,
                     x if x < 3.0 => 4.0,
@@ -907,20 +897,47 @@ impl App {
                 };
                 println!("overbright x{}", self.settings.overbright);
             }
-            KeyCode::KeyL if pressed && !event.repeat => self.settings.lighting_only = !self.settings.lighting_only,
-            // `reload` (impulse 20), on R as in the game's default binds.
-            KeyCode::KeyR if pressed && !event.repeat => self.arsenal.request_reload(),
-            KeyCode::KeyF if pressed && !event.repeat => self.toggle_walk(),
-            KeyCode::Tab => self.show_scores = pressed,
-            KeyCode::KeyT if pressed && !event.repeat => {
-                self.third_person = !self.third_person;
-                println!("{} person view", if self.third_person { "third" } else { "first" });
-            }
-            KeyCode::KeyV if pressed && !event.repeat => {
+            "r_lightingonly toggle" => self.settings.lighting_only = !self.settings.lighting_only,
+            "r_culling toggle" => {
                 self.culling = !self.culling;
                 println!("visibility culling {}", if self.culling { "on" } else { "off" });
             }
-            _ => {}
+            _ => {
+                if let Some(n) = command.strip_prefix("impulse ").and_then(|n| n.trim().parse::<u8>().ok()) {
+                    match &mut self.net {
+                        Some(net) => net.connection.impulse = n,
+                        // Weapon slots: 1 to 9, and `impulse 14` slot 0.
+                        None if (1..=9).contains(&n) || n == 14 => self.select_slot(if n == 14 { 0 } else { n }),
+                        None => {}
+                    }
+                }
+            }
+        }
+    }
+
+    /// Single player: the weapon of slot `wanted` (0 to 9), as the digit
+    /// keys do (`weapon_switch`).
+    fn select_slot(&mut self, wanted: u8) {
+        // `weapon_switch` shows the weapon list, switching or not.
+        self.weapon_list_at = self.started.elapsed().as_secs_f32();
+        let current = self.arsenal.wanted().to_string();
+        // `weapon_spawned_list`: the weapons placed on the map.
+        let spawned: Vec<String> = self
+            .items
+            .items
+            .iter()
+            .filter_map(|i| match &i.gift {
+                pickups::Gift::Weapon(name) => Some(name.clone()),
+                _ => None,
+            })
+            .collect();
+        let (carried, ammo) = (&self.inventory.weapons, &self.inventory.ammo);
+        if weapons::slot_key_complains(wanted, carried, &spawned, &current, ammo, &self.weapon_params, &mut self.complain_index) {
+            // `sound_play2`: to you alone, everywhere.
+            self.sounds.play(audio::WORLD, audio::CHAN_AUTO, "weapons/unavailable.wav", self.camera.position, audio::VOL_BASE, audio::ATTN_NONE);
+        }
+        if let Some(name) = weapons::weapon_on_impulse(wanted, carried, &current, ammo, &self.weapon_params) {
+            self.arsenal.switch_to(&name);
         }
     }
 
@@ -2142,6 +2159,12 @@ impl App {
     }
 
     /// Drop held keys and buttons (the menu opened over the game).
+    /// New settings from the menus: the binds, the view and the mouse.
+    fn set_config(&mut self, c: &config::Config) {
+        self.config = c.clone();
+        self.camera.fov_y = c.fov_y();
+    }
+
     fn release_input(&mut self) {
         self.set_capture(false);
         self.keys = Keys::default();
@@ -2161,44 +2184,28 @@ impl App {
                 }
             }
             WindowEvent::KeyboardInput { event, .. } => self.key(&event),
-            // The first click captures the mouse; then the buttons fire.
+            // The first click captures the mouse; then the buttons run
+            // their binds.
             WindowEvent::MouseInput { state, button, .. } => {
                 let pressed = state == ElementState::Pressed;
                 if !self.captured {
                     if pressed && button == MouseButton::Left {
                         self.set_capture(true);
                     }
-                } else if button == MouseButton::Left {
-                    self.fire.0 = pressed;
-                } else if button == MouseButton::Right {
-                    self.fire.1 = pressed;
-                } else if let Some(net) = &mut self.net {
-                    // `default.cfg`: MOUSE3 `+zoom`, MOUSE4 `weaplast`, MOUSE5
-                    // `+hook`.
-                    match button {
-                        MouseButton::Middle if pressed => net.held |= client::buttons::ZOOM,
-                        MouseButton::Middle => net.held &= !client::buttons::ZOOM,
-                        MouseButton::Back if pressed => net.connection.impulse = client::impulses::LAST,
-                        MouseButton::Forward if pressed => net.held |= client::buttons::HOOK,
-                        MouseButton::Forward => net.held &= !client::buttons::HOOK,
-                        _ => {}
-                    }
+                } else if let Some(name) = config::mouse_name(button) {
+                    self.bound(&name, pressed, false);
                 }
             }
+            // A wheel turn is a press and a release of `MWHEELUP` or
+            // `MWHEELDOWN`.
             WindowEvent::MouseWheel { delta, .. } if self.captured => {
                 let y = match delta {
                     winit::event::MouseScrollDelta::LineDelta(_, y) => y,
                     winit::event::MouseScrollDelta::PixelDelta(p) => p.y as f32,
                 };
-                if let Some(net) = &mut self.net {
-                    // `weapnext` and `weapprev`.
-                    if y != 0.0 {
-                        net.connection.impulse = if y > 0.0 { client::impulses::NEXT } else { client::impulses::PREVIOUS };
-                    }
-                } else if y != 0.0 && !self.health.is_dead() {
-                    // Wheel up: next weapon (`weapnext`).
-                    self.arsenal.cycle(&self.inventory.weapons, if y > 0.0 { 1 } else { -1 });
-                    self.weapon_list_at = self.started.elapsed().as_secs_f32();
+                if let Some(name) = config::wheel_name(y) {
+                    self.bound(name, true, false);
+                    self.bound(name, false, false);
                 }
             }
             WindowEvent::Focused(false) => {
@@ -2417,8 +2424,9 @@ impl App {
     fn device_event(&mut self, event: DeviceEvent) {
         if let DeviceEvent::MouseMotion { delta: (dx, dy) } = event {
             if self.captured {
-                self.camera.yaw -= dx as f32 * MOUSE_SENSITIVITY;
-                self.camera.pitch = (self.camera.pitch - dy as f32 * MOUSE_SENSITIVITY).clamp(-1.55, 1.55);
+                let (yaw, pitch) = self.config.mouse_turn(dx, dy);
+                self.camera.yaw += yaw;
+                self.camera.pitch = (self.camera.pitch + pitch).clamp(-1.55, 1.55);
             }
         }
     }
@@ -2491,6 +2499,8 @@ fn burning_origins(player: &Player, dead: bool, fire: fire::Fire, figures: &[Fig
 }
 
 fn main() -> Result<()> {
+    // The saved settings first; the command line's options win.
+    let saved = config::Config::load();
     let mut map_name = None;
     let mut dirs = Vec::new();
     let mut dlc_dir: Option<PathBuf> = None;
@@ -2502,16 +2512,16 @@ fn main() -> Result<()> {
     let mut culling = true;
     let mut camera_start: Option<[f32; 5]> = None;
     let mut benchmark = false;
-    let mut quality = Quality::default();
+    let mut quality = saved.quality;
     let mut show_players = true;
     let mut laser_trace = shots::TRACE;
     let mut player_model_path = PLAYER_MODEL.to_string();
     let mut weapon_name = PLAYER_WEAPON.to_string();
     let mut list_servers = false;
     let mut no_window = false;
-    let mut fullscreen = false;
-    let mut particles = true;
-    let mut decals = true;
+    let mut fullscreen = saved.fullscreen;
+    let mut particles = saved.particles;
+    let mut decals = saved.decals;
     let mut play: Option<std::net::SocketAddr> = None;
     let mut list_servers_masters = true;
     let mut extra_servers = Vec::new();
@@ -2845,6 +2855,7 @@ fn main() -> Result<()> {
 
     let options = Options {
         fullscreen,
+        config: saved,
         particles,
         decals,
         dirs,
@@ -2865,7 +2876,7 @@ fn main() -> Result<()> {
     if no_window {
         let (vfs, connection) = match play {
             Some(server) => {
-                let (c, vfs) = join(server, &options.dirs, &mut |s| println!("{s}"))?;
+                let (c, vfs) = join(server, &options.dirs, options.config.player_info(), &mut |s| println!("{s}"))?;
                 (vfs, Some(c))
             }
             None => (open_vfs(&options.dirs)?, None),
@@ -2959,8 +2970,8 @@ fn main() -> Result<()> {
 /// downloaded ([`dlc`]) to the user directory's `dlcache` while the
 /// connection keeps polling. Returns the connection and the game data
 /// with the packages mounted. `status` hears what is being done.
-fn join(server: std::net::SocketAddr, dirs: &[PathBuf], status: &mut dyn FnMut(String)) -> Result<(client::Connection, Vfs)> {
-    let c = client::Connection::open(server, client::PlayerInfo::default())?;
+fn join(server: std::net::SocketAddr, dirs: &[PathBuf], player: client::PlayerInfo, status: &mut dyn FnMut(String)) -> Result<(client::Connection, Vfs)> {
+    let c = client::Connection::open(server, player)?;
     status(format!("joining {server}"));
     settle(c, dirs, status)
 }
@@ -3054,6 +3065,7 @@ fn open_vfs(dirs: &[PathBuf]) -> Result<Vfs> {
 fn build_game(o: &Options, mut vfs: Vfs, map_name: Option<String>, connection: Option<client::Connection>, mixer: Option<audio::SharedMixer>) -> Result<App> {
     let Options {
         fullscreen: _,
+        config,
         particles: with_particles,
         decals: with_decals,
         dirs,
@@ -3562,14 +3574,14 @@ fn build_game(o: &Options, mut vfs: Vfs, map_name: Option<String>, connection: O
     let fixed_camera = camera_start.is_some() || benchmark;
     let (camera, player) = match camera_start {
         Some([x, y, z, yaw, pitch]) => {
-            (Camera { position: Vec3::new(x, y, z), yaw: yaw.to_radians(), pitch: pitch.to_radians() }, None)
+            (Camera { position: Vec3::new(x, y, z), yaw: yaw.to_radians(), pitch: pitch.to_radians(), fov_y: config.fov_y() }, None)
         }
         None => {
             let (origin, angle) = map.spawn_point().unwrap_or(([0.0; 3], 0.0));
             // The player starts 1 unit above the spawn point and falls; a
             // box in a wall is pushed out on the first frame.
             let player = (!fixed_camera).then(|| Player::new(Vec3::from(origin) + Vec3::Z));
-            let camera = Camera { position: Vec3::from(origin) + Vec3::Z * EYE_HEIGHT, yaw: angle.to_radians(), pitch: 0.0 };
+            let camera = Camera { position: Vec3::from(origin) + Vec3::Z * EYE_HEIGHT, yaw: angle.to_radians(), pitch: 0.0, fov_y: config.fov_y() };
             (camera, player)
         }
     };
@@ -3666,6 +3678,7 @@ fn build_game(o: &Options, mut vfs: Vfs, map_name: Option<String>, connection: O
         movers,
         keys: Keys::default(),
         settings: Settings { overbright: 2.0, lighting_only: false },
+        config: config.clone(),
         captured: false,
         last_frame: Instant::now(),
         started: Instant::now(),

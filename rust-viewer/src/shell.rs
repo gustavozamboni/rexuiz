@@ -79,6 +79,102 @@ fn window_sizes(screen: (u32, u32)) -> Vec<(u32, u32)> {
     SIZES.into_iter().filter(|&(w, h)| w <= screen.0 && h <= screen.1).collect()
 }
 
+/// The 16 player colours (`_cl_color`'s shirt and pants), roughly as the
+/// palette's middle shade of each row shows them.
+const PLAYER_COLOURS: [(u8, u8, u8); 16] = [
+    (139, 139, 139),
+    (119, 91, 59),
+    (107, 107, 155),
+    (83, 107, 47),
+    (155, 43, 43),
+    (143, 99, 51),
+    (167, 123, 59),
+    (167, 107, 91),
+    (131, 83, 111),
+    (175, 107, 143),
+    (171, 151, 107),
+    (115, 151, 95),
+    (203, 191, 79),
+    (79, 107, 171),
+    (207, 127, 59),
+    (127, 0, 0),
+];
+
+/// The player, view and mouse settings. The name and colours are sent at
+/// the next join.
+fn player_settings(ui: &mut egui::Ui, c: &mut crate::config::Config) {
+    egui::Grid::new("player settings").num_columns(2).show(ui, |ui| {
+        ui.label("Name");
+        ui.add(egui::TextEdit::singleline(&mut c.name).desired_width(180.0).char_limit(64));
+        ui.end_row();
+        for (label, shift) in [("Shirt", 4), ("Pants", 0)] {
+            ui.label(label);
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                for (n, (r, g, b)) in PLAYER_COLOURS.iter().enumerate() {
+                    let chosen = (c.color >> shift) & 15 == n as i32;
+                    let size = if chosen { 18.0 } else { 14.0 };
+                    let button = egui::Button::new("").fill(egui::Color32::from_rgb(*r, *g, *b)).min_size(egui::vec2(size, size));
+                    let button = if chosen { button.stroke(egui::Stroke::new(2.0, egui::Color32::WHITE)) } else { button };
+                    if ui.add(button).on_hover_text(n.to_string()).clicked() {
+                        c.color = (c.color & !(15 << shift)) | ((n as i32) << shift);
+                    }
+                }
+            });
+            ui.end_row();
+        }
+        ui.label("Field of view");
+        ui.add(egui::Slider::new(&mut c.fov, 60.0..=130.0).step_by(1.0).suffix("°"));
+        ui.end_row();
+        ui.label("Mouse sensitivity");
+        ui.add(egui::Slider::new(&mut c.sensitivity, 0.5..=20.0).step_by(0.1));
+        ui.end_row();
+        ui.label("");
+        let mut inverted = c.m_pitch < 0.0;
+        if ui.checkbox(&mut inverted, "Invert mouse").changed() {
+            c.m_pitch = if inverted { -c.m_pitch.abs() } else { c.m_pitch.abs() };
+        }
+        ui.end_row();
+    });
+    ui.small("The name and colours are sent when you next join a server.");
+}
+
+/// The binds: each command with its keys; a click on one waits for the
+/// key or button to bind (Esc cancels), the cross removes a key.
+fn controls_settings(ui: &mut egui::Ui, c: &mut crate::config::Config, binding: &mut Option<String>, labels: &std::collections::HashMap<String, String>) {
+    let shown = |key: &str| match labels.get(key) {
+        Some(label) if !label.eq_ignore_ascii_case(key) => format!("{label} ({key})"),
+        _ => key.to_string(),
+    };
+    egui::ScrollArea::vertical().id_salt("controls").max_height(320.0).show(ui, |ui| {
+        egui::Grid::new("controls").num_columns(2).striped(true).show(ui, |ui| {
+            for (command, what) in crate::config::BINDABLE.iter().chain(crate::config::VIEWER_BINDABLE.iter()) {
+                ui.label(*what);
+                ui.horizontal(|ui| {
+                    for key in c.keys_for(command) {
+                        ui.label(egui::RichText::new(shown(&key)).monospace());
+                        if ui.small_button("×").on_hover_text("Unbind").clicked() {
+                            c.binds.remove(&key);
+                        }
+                    }
+                    let waiting = binding.as_deref() == Some(*command);
+                    let text = if waiting { "Press a key…" } else { "+" };
+                    if ui.add(egui::Button::new(text).selected(waiting)).on_hover_text("Bind a key or a mouse button").clicked() {
+                        *binding = if waiting { None } else { Some(command.to_string()) };
+                    }
+                });
+                ui.end_row();
+            }
+        });
+    });
+    ui.horizontal(|ui| {
+        if ui.button("Default keys").clicked() {
+            c.binds = crate::config::default_binds();
+        }
+        ui.small("Keys go by their place on the keyboard.");
+    });
+}
+
 /// The graphics presets: name and the settings they set.
 fn presets() -> [(&'static str, crate::render::Quality, bool, bool); 4] {
     use crate::render::Quality;
@@ -281,6 +377,17 @@ struct Menus {
     filter: String,
     /// The display settings.
     display: Display,
+    /// The server list's order: the column (0 name, 1 map, 2 game type,
+    /// 3 players, 4 ping) and whether it goes down. Default: by ping,
+    /// lowest first.
+    sort: (usize, bool),
+    /// The command waiting for a key in the Controls section.
+    binding: Option<String>,
+    /// Keys' labels on this keyboard's layout, by DarkPlaces name, as they
+    /// were pressed (until then, the QWERTY name shows).
+    labels: std::collections::HashMap<String, String>,
+    /// The settings last written to the cfg file.
+    saved: Option<crate::config::Config>,
     /// The server browse, once asked for.
     browse: Option<Browse>,
     /// The address typed in the main menu.
@@ -318,7 +425,9 @@ pub struct Shell {
 
 impl Shell {
     pub fn new(options: Options, start: Start) -> Self {
-        Self {
+        let saved = Some(options.config.clone());
+        let mode = options.config.fullscreen_mode;
+        let mut shell = Self {
             options,
             start: Some(start),
             window: None,
@@ -328,11 +437,46 @@ impl Shell {
             audio: None,
             menu_open: false,
             alt: false,
-            menus: Menus::default(),
+            menus: Menus { display: Display { mode }, sort: (4, false), ..Menus::default() },
             joining: None,
             load: None,
             load_shown: false,
+        };
+        shell.menus.saved = saved;
+        shell
+    }
+
+    /// The settings as the menus and the window have them now.
+    fn current_config(&self) -> crate::config::Config {
+        let mut c = self.options.config.clone();
+        c.quality = self.options.quality;
+        c.particles = self.options.particles;
+        c.decals = self.options.decals;
+        c.fullscreen_mode = self.menus.display.mode;
+        if let Some(window) = &self.window {
+            c.fullscreen = window.fullscreen().is_some();
+            if !c.fullscreen && !window.is_maximized() {
+                let size = window.inner_size();
+                c.window_size = Some((size.width, size.height)).filter(|s| s.0 > 0 && s.1 > 0);
+            }
         }
+        c
+    }
+
+    /// Write the settings when they changed, and give them to the game.
+    fn keep_settings(&mut self) {
+        let c = self.current_config();
+        if self.menus.saved.as_ref() == Some(&c) {
+            return;
+        }
+        if let Err(e) = c.save() {
+            eprintln!("cannot save the settings: {e}");
+        }
+        if let Some(game) = &mut self.game {
+            game.set_config(&c);
+        }
+        self.options.config = c.clone();
+        self.menus.saved = Some(c);
     }
 
     /// Begin `action` (menus' clicks, the command line's start).
@@ -350,8 +494,9 @@ impl Shell {
                 self.end_game(None);
                 let (tx, rx) = mpsc::channel();
                 let dirs = self.options.dirs.clone();
+                let player = self.options.config.player_info();
                 let task = std::thread::spawn(move || {
-                    crate::join(server, &dirs, &mut |s| {
+                    crate::join(server, &dirs, player, &mut |s| {
                         println!("{s}");
                         let _ = tx.send(s);
                     })
@@ -477,6 +622,8 @@ impl Shell {
         let ctx = ui.ctx().clone();
         let window = self.window.clone();
         let display = &mut self.menus.display;
+        let binding = &mut self.menus.binding;
+        let labels = &self.menus.labels;
         let options = &mut self.options;
         if let Some(busy) = busy {
             card(&ctx, "busy", |ui| {
@@ -517,6 +664,8 @@ impl Shell {
                         egui::CollapsingHeader::new("Display").show(ui, |ui| display_settings(ui, window, display));
                     }
                     egui::CollapsingHeader::new("Graphics").show(ui, |ui| graphics_settings(ui, options));
+                    egui::CollapsingHeader::new("Player").show(ui, |ui| player_settings(ui, &mut options.config));
+                    egui::CollapsingHeader::new("Controls").show(ui, |ui| controls_settings(ui, &mut options.config, binding, labels));
                     ui.add_space(8.0);
                     if wide_button(ui, "Quit").clicked() {
                         actions.push(Action::Quit);
@@ -594,6 +743,7 @@ impl Shell {
         let ctx = ui.ctx.clone();
         let mut actions = Vec::new();
         let output = ctx.run_ui(input, |root| actions = self.menus(root));
+        self.keep_settings();
         let ui = self.ui.as_mut().expect("checked above");
         ui.state.handle_platform_output(&window, output.platform_output);
         let primitives = ui.ctx.tessellate(output.shapes, output.pixels_per_point);
@@ -681,7 +831,7 @@ fn servers_column(ui: &mut egui::Ui, menus: &mut Menus, table_height: f32, actio
     ui.add(egui::TextEdit::singleline(&mut menus.filter).hint_text("Filter by name or map").desired_width(f32::INFINITY));
     if let Some(browse) = &menus.browse {
         let filter = menus.filter.trim().to_lowercase();
-        let shown: Vec<serverlist::Entry> = browse
+        let mut shown: Vec<serverlist::Entry> = browse
             .servers
             .iter()
             .filter(|e| filter.is_empty() || strip_colours(&e.info.name).to_lowercase().contains(&filter) || e.info.map.to_lowercase().contains(&filter))
@@ -690,7 +840,8 @@ fn servers_column(ui: &mut egui::Ui, menus: &mut Menus, table_height: f32, actio
         if shown.is_empty() && browsing == Some(false) {
             ui.label(if browse.servers.is_empty() { "No server answered." } else { "No server matches the filter." });
         }
-        server_table(ui, &shown, table_height.max(120.0), actions);
+        sort_servers(&mut shown, menus.sort.0, menus.sort.1);
+        server_table(ui, &shown, table_height.max(120.0), &mut menus.sort, actions);
     }
 }
 
@@ -725,6 +876,8 @@ fn play_column(ui: &mut egui::Ui, menus: &mut Menus, options: &mut crate::Option
         egui::CollapsingHeader::new("Display").default_open(true).show(ui, |ui| display_settings(ui, window, &mut menus.display));
     }
     egui::CollapsingHeader::new("Graphics").show(ui, |ui| graphics_settings(ui, options));
+    egui::CollapsingHeader::new("Player").show(ui, |ui| player_settings(ui, &mut options.config));
+    egui::CollapsingHeader::new("Controls").show(ui, |ui| controls_settings(ui, &mut options.config, &mut menus.binding, &menus.labels));
     ui.add_space(8.0);
     if wide_button(ui, "Quit").clicked() {
         actions.push(Action::Quit);
@@ -734,7 +887,27 @@ fn play_column(ui: &mut egui::Ui, menus: &mut Menus, options: &mut crate::Option
 /// The servers that answered, one row each: a click joins. The columns
 /// are the menu's: name, map, game type, players (humans + bots / slots),
 /// ping.
-fn server_table(ui: &mut egui::Ui, servers: &[serverlist::Entry], max_height: f32, actions: &mut Vec<Action>) {
+/// `servers` in the order of `column` (as [`Menus::sort`] numbers them),
+/// reversed with `descending`. Names and maps compare without colour
+/// codes or case; players by humans, then bots; an unknown ping last.
+fn sort_servers(servers: &mut [serverlist::Entry], column: usize, descending: bool) {
+    let key = |e: &serverlist::Entry| -> (String, i64, i64) {
+        let i = &e.info;
+        match column {
+            0 => (strip_colours(&i.name).to_lowercase(), 0, 0),
+            1 => (i.map.to_lowercase(), 0, 0),
+            2 => (i.game_type().to_lowercase(), 0, 0),
+            3 => (String::new(), i64::from(i.humans()), i64::from(i.bots)),
+            _ => (String::new(), e.ping.map_or(i64::MAX, i64::from), 0),
+        }
+    };
+    servers.sort_by(|a, b| {
+        let order = key(a).cmp(&key(b));
+        if descending { order.reverse() } else { order }
+    });
+}
+
+fn server_table(ui: &mut egui::Ui, servers: &[serverlist::Entry], max_height: f32, sort: &mut (usize, bool), actions: &mut Vec<Action>) {
     if servers.is_empty() {
         return;
     }
@@ -763,8 +936,25 @@ fn server_table(ui: &mut egui::Ui, servers: &[serverlist::Entry], max_height: f3
             x += w;
         }
     };
+    // The titles: a click sorts by the column, a second click reverses.
     let (header, _) = ui.allocate_exact_size(egui::vec2(width, row), egui::Sense::hover());
-    cells(ui, header, ["Server", "Map", "Game", "Players", "Ping"].map(String::from), true);
+    let mut x = header.left();
+    for (n, (title, w)) in ["Server", "Map", "Game", "Players", "Ping"].into_iter().zip(widths).enumerate() {
+        let cell = egui::Rect::from_min_size(egui::pos2(x, header.top()), egui::vec2(w, header.height()));
+        let arrow = if sort.0 == n { if sort.1 { " ▼" } else { " ▲" } } else { "" };
+        let response = ui.interact(cell, egui::Id::unique(("server column", n)), egui::Sense::click());
+        if response.hovered() {
+            ui.painter().rect_filled(cell, 2.0, ui.visuals().widgets.hovered.weak_bg_fill);
+        }
+        if response.on_hover_text("Sort by this column").clicked() {
+            *sort = if sort.0 == n { (n, !sort.1) } else { (n, false) };
+        }
+        let inner = egui::Rect::from_min_size(egui::pos2(x + 4.0, header.top()), egui::vec2((w - 8.0).max(8.0), header.height()));
+        ui.scope_builder(egui::UiBuilder::new().max_rect(inner).layout(egui::Layout::left_to_right(egui::Align::Center)), |ui| {
+            ui.add(egui::Label::new(egui::RichText::new(format!("{title}{arrow}")).strong()).truncate().selectable(false));
+        });
+        x += w;
+    }
     egui::ScrollArea::vertical().id_salt("servers").max_height(max_height).auto_shrink([false, true]).show(ui, |ui| {
         for (n, e) in servers.iter().enumerate() {
             let i = &e.info;
@@ -847,6 +1037,10 @@ impl ApplicationHandler for Shell {
             .with_title("Rexuiz viewer")
             .with_window_icon(icon)
             .with_fullscreen(self.options.fullscreen.then_some(Fullscreen::Borderless(None)));
+        let attributes = match self.options.config.window_size {
+            Some((w, h)) => attributes.with_inner_size(winit::dpi::PhysicalSize::new(w, h)),
+            None => attributes,
+        };
         // (A video mode needs the window's screen: `--fullscreen` starts
         // borderless; the menus choose a mode.)
         let window = match event_loop.create_window(attributes) {
@@ -872,6 +1066,10 @@ impl ApplicationHandler for Shell {
         let state = egui_winit::State::new(ctx.clone(), egui::ViewportId::ROOT, &window, Some(window.scale_factor() as f32), None, Some(max_texture));
         let painter = egui_wgpu::Renderer::new(&gpu.device, gpu.config.format, egui_wgpu::RendererOptions::default());
         self.ui = Some(Ui { ctx, state, painter });
+        // The saved fullscreen mode, now that the window has a screen.
+        if self.options.fullscreen && self.menus.display.mode.is_some() {
+            window.set_fullscreen(Some(fullscreen(&window, &self.menus.display)));
+        }
         self.gpu = Some(gpu);
         self.window = Some(window);
         match self.start.take() {
@@ -882,6 +1080,41 @@ impl ApplicationHandler for Shell {
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
+        // What each key shows on this keyboard, for the Controls section.
+        if let WindowEvent::KeyboardInput { event: key, .. } = &event
+            && let (PhysicalKey::Code(code), Some(text)) = (key.physical_key, key.text.as_ref())
+            && let Some(name) = crate::config::key_name(code)
+            && text.chars().all(|c| !c.is_control())
+            && !text.is_empty()
+        {
+            self.menus.labels.insert(name, text.to_uppercase());
+        }
+        // A key or button for the command waiting in Controls; Esc
+        // cancels.
+        if let Some(command) = self.menus.binding.clone() {
+            let name = match &event {
+                WindowEvent::KeyboardInput { event: key, .. } if key.state == ElementState::Pressed && !key.repeat => match key.physical_key {
+                    PhysicalKey::Code(KeyCode::Escape) => {
+                        self.menus.binding = None;
+                        return;
+                    }
+                    PhysicalKey::Code(code) => crate::config::key_name(code),
+                    _ => None,
+                },
+                WindowEvent::MouseInput { state: ElementState::Pressed, button, .. } => crate::config::mouse_name(*button),
+                WindowEvent::MouseWheel { delta, .. } => crate::config::wheel_name(match delta {
+                    winit::event::MouseScrollDelta::LineDelta(_, y) => *y,
+                    winit::event::MouseScrollDelta::PixelDelta(p) => p.y as f32,
+                })
+                .map(String::from),
+                _ => None,
+            };
+            if let Some(name) = name {
+                self.options.config.binds.insert(name, command);
+                self.menus.binding = None;
+                return;
+            }
+        }
         match &event {
             WindowEvent::CloseRequested => {
                 self.act(Action::Quit, event_loop);
@@ -964,6 +1197,30 @@ impl ApplicationHandler for Shell {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn servers_sort_by_any_column_both_ways() {
+        let entry = |name: &str, map: &str, humans: i32, ping: Option<u32>| {
+            let mut list = serverlist::ServerList::new();
+            list.add(format!("10.0.0.{}:26000", humans + 1).parse().unwrap());
+            let mut e = list.entries.remove(0);
+            e.info.name = name.into();
+            e.info.map = map.into();
+            e.info.players = humans;
+            e.ping = ping;
+            e
+        };
+        let mut servers = vec![entry("^1beta", "zz", 3, Some(80)), entry("Alpha", "aa", 0, None), entry("gamma", "mm", 7, Some(20))];
+        let names = |s: &[serverlist::Entry]| s.iter().map(|e| strip_colours(&e.info.name)).collect::<Vec<_>>();
+        sort_servers(&mut servers, 4, false);
+        assert_eq!(names(&servers), ["gamma", "beta", "Alpha"]);
+        sort_servers(&mut servers, 0, false);
+        assert_eq!(names(&servers), ["Alpha", "beta", "gamma"]);
+        sort_servers(&mut servers, 3, true);
+        assert_eq!(names(&servers), ["gamma", "beta", "Alpha"]);
+        sort_servers(&mut servers, 1, true);
+        assert_eq!(names(&servers), ["beta", "gamma", "Alpha"]);
+    }
 
     #[test]
     fn the_logo_is_built_in() {

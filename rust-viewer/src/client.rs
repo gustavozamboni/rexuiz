@@ -1507,8 +1507,6 @@ pub mod impulses {
     pub const LAST: u8 = 11;
     /// `weapprev`.
     pub const PREVIOUS: u8 = 12;
-    /// Key 0: cycles the superweapons.
-    pub const SUPERWEAPONS: u8 = 14;
 }
 
 /// What a [`Connection`] saw.
