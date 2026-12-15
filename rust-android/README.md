@@ -73,6 +73,11 @@ Settings (`rexuiz-viewer.cfg`) and downloaded maps (`dlcache`) go in
   (winit logs with `tracing`, whose `log` feature passes it on). The
   manifest's `configChanges` lists every change the app takes in place,
   so that a rotation or a keyboard plugged in does not restart it.
+- The process ends when `android_main` returns (Quit, an error):
+  Android keeps a process after its activity, and the next launch would
+  call `android_main` in it again, where winit cannot make a second
+  event loop ("EventLoop can't be recreated"); the app did not open
+  until Android killed the process.
 
 ## Menus by touch
 

@@ -2729,6 +2729,11 @@ fn android_main(app: winit::platform::android::activity::AndroidApp) {
     if let Err(e) = result {
         eprintln!("rexuiz-viewer: {e:#}");
     }
+    // The process ends with the event loop (Quit, an error): Android would
+    // otherwise keep it, and the next launch would call `android_main`
+    // again in it, where winit cannot make a second event loop; the app
+    // would not open until Android killed the process.
+    std::process::exit(0);
 }
 
 /// The activity, for what winit does not pass on ([`visible_height`]).
