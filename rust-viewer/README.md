@@ -1,6 +1,26 @@
 # Rexuiz map viewer
 
-`cargo run --release -p rexuiz-viewer -- [MAP] [--data DIRECTORY]... [--dlc DIRECTORY] [--rm] [--jump-grunt] [--footsteps] [--doublejump] [--walljump] [--dodging] [--no-vsync] [--no-culling] [--camera X Y Z YAW PITCH]`
+`cargo run --release -p rexuiz-viewer -- [MAP | --play HOST:PORT] [--data DIRECTORY]... [--dlc DIRECTORY] [--rm] [--jump-grunt] [--footsteps] [--doublejump] [--walljump] [--dodging] [--no-vsync] [--no-culling] [--camera X Y Z YAW PITCH] [--no-window]`
+
+## Menus
+
+Without a map or `--play`, the window opens on the main menu (drawn with
+egui; the menus are new, not Rexuiz's): type a server's `host:port` and
+Join, pick one of the data's maps, or Quit. A join runs in a thread (the
+sign-on, then the server's DLC packages) while the menu says what it
+does; the map then loads, after one frame saying so. An error (no
+answer, a map that fails to load) shows in the main menu.
+
+In a game, Escape opens the game menu: Resume (or Escape again), Leave
+the game, Quit. The game keeps running under it (a server's connection
+keeps polling) but gets no keys or mouse. Leaving a server sends
+`clc_disconnect` three times, as `CL_DisconnectEx` does, then closes the
+connection; when the server closes it, the main menu comes back and says
+so. Escape no longer releases the mouse alone: the menu releases it.
+
+`--no-window` builds the game (the map, or the server's after the
+join), prints a line and stops, without a window: a check of the loading
+on a machine without a display.
 
 Without `--data`, the viewer mounts `~/Rexuiz/data`, then `~/.rexuiz/data`.
 A map missing from that data but downloaded from a server is looked for in
@@ -110,7 +130,7 @@ sets them like a low-end configuration (4, 16, no lightmaps, no sky).
 degrees) instead of the first spawn point, for reproducible views.
 
 Controls, by key position (ZQSD on AZERTY, WASD on QWERTY): click to capture
-the mouse, Escape to release it. The viewer starts on foot at a spawn point,
+the mouse, Escape to release it (and open the game menu). The viewer starts on foot at a spawn point,
 with the game's physics: Space to jump, C (or Ctrl) to crouch. F switches
 to flying through walls and back to walking; while flying, Space and C go
 up and down, Shift speeds up. With `--camera` or `--benchmark`, it starts

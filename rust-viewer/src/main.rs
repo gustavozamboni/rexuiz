@@ -75,6 +75,7 @@ mod portals;
 mod render;
 mod scoreboard;
 mod serverlist;
+mod shell;
 mod shots;
 mod speakers;
 mod triggers;
@@ -93,11 +94,10 @@ use rexuiz_assets::bsp::CONTENTS_SOLID;
 use rexuiz_assets::collision::{CONTENTS_BODY, CONTENTS_LAVA, CONTENTS_LIQUID, CONTENTS_PLAYERCLIP, CONTENTS_SLIME, CONTENTS_WATER, SURF_NOIMPACT};
 use rexuiz_assets::colormap::{team_colormap, Colormap, DEFAULT_COLORMAP, TEAM_BLUE, TEAM_PINK, TEAM_RED, TEAM_YELLOW};
 use rexuiz_assets::{attach, load_animated_model, load_model, AnimatedModel, Map, ModelPart, ShaderLibrary, Vfs};
-use winit::application::ApplicationHandler;
 use winit::event::{DeviceEvent, ElementState, KeyEvent, MouseButton, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
-use winit::window::{CursorGrabMode, Window, WindowId};
+use winit::window::{CursorGrabMode, Window};
 
 use health::Health;
 use player::Player;
@@ -401,7 +401,6 @@ struct App {
     /// Whether the last uploaded face set was culled; skips re-uploading
     /// everything each frame while culling is off.
     culled_last_frame: Option<bool>,
-    vsync: bool,
     renderer: Option<Renderer>,
     window: Option<Arc<Window>>,
     camera: Camera,
@@ -467,6 +466,37 @@ struct App {
     /// The game joined with `--play`: the connection and the copies of
     /// the server's models.
     net: Option<NetPlay>,
+}
+
+/// The command line's choices for every game of the run.
+#[derive(Clone)]
+struct Options {
+    /// The game data folders, in mounting order.
+    dirs: Vec<PathBuf>,
+    /// `--dlc`: the folder of the weapons' DLCs for a local map.
+    dlc_dir: Option<PathBuf>,
+    rm: bool,
+    move_sound_settings: player_sounds::Settings,
+    physics: player::Params,
+    vsync: bool,
+    culling: bool,
+    camera_start: Option<[f32; 5]>,
+    benchmark: bool,
+    quality: Quality,
+    show_players: bool,
+    laser_trace: f32,
+    player_model_path: String,
+    weapon_name: String,
+}
+
+/// What the window opens on.
+enum Start {
+    /// The main menu.
+    Menu,
+    /// A local map (`MAP`).
+    Map(String),
+    /// A server (`--play`).
+    Join(std::net::SocketAddr),
 }
 
 /// A game on a server: the view follows your entity there and the
@@ -1857,24 +1887,17 @@ impl App {
     }
 }
 
-impl ApplicationHandler for App {
-    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-        if self.window.is_some() {
-            return;
-        }
-        let attributes = Window::default_attributes().with_title(format!("Rexuiz viewer - {}", self.map.name));
-        let window = match event_loop.create_window(attributes) {
-            Ok(window) => Arc::new(window),
-            Err(e) => {
-                eprintln!("cannot create a window: {e}");
-                event_loop.exit();
-                return;
-            }
-        };
+/// The game's side of the window's events, called by [`shell::Shell`].
+impl App {
+    /// Start drawing on `gpu`: build the renderer of the map and its
+    /// models. On an error the GPU comes back with it.
+    fn attach(&mut self, gpu: render::Gpu) -> Result<(), (Box<render::Gpu>, anyhow::Error)> {
+        let window = gpu.window.clone();
+        window.set_title(&format!("Rexuiz viewer - {}", self.map.name));
         let mover_models: Vec<usize> = self.movers.movers.iter().map(|m| m.model).collect();
-        match Renderer::new(window.clone(), &self.map, &self.models, self.vsync, self.quality, &mover_models) {
+        match Renderer::new(gpu, &self.map, &self.models, self.quality, &mover_models) {
             Ok(mut renderer) => {
-                println!("GPU: {}, {} draw calls per frame", renderer.adapter_name, renderer.draw_count());
+                println!("GPU: {}, {} draw calls per frame", renderer.adapter_name(), renderer.draw_count());
                 let view_copies: Vec<usize> = self
                     .view_weapons
                     .iter()
@@ -1885,20 +1908,47 @@ impl ApplicationHandler for App {
                 renderer.load_pictures(&self.hud_pictures);
                 self.renderer = Some(renderer);
             }
-            Err(e) => {
-                eprintln!("cannot start the renderer: {e:#}");
-                event_loop.exit();
-                return;
-            }
+            Err((gpu, e)) => return Err((gpu, e.context("cannot start the renderer"))),
         }
         self.window = Some(window);
         self.last_frame = Instant::now();
         if let Some(bench) = &mut self.benchmark {
             bench.round_start = Instant::now();
         }
+        Ok(())
     }
 
-    fn window_event(&mut self, event_loop: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
+    /// Stop drawing: release the mouse and give the GPU back.
+    fn detach(&mut self) -> Option<render::Gpu> {
+        self.set_capture(false);
+        self.window = None;
+        self.renderer.take().map(Renderer::into_gpu)
+    }
+
+    /// Leave the game: tell the server, if any.
+    fn leave(&mut self) {
+        if let Some(net) = &mut self.net {
+            net.connection.disconnect();
+        }
+    }
+
+    /// Whether the server ended the connection.
+    fn disconnected(&self) -> bool {
+        self.net.as_ref().is_some_and(|n| n.connection.closed)
+    }
+
+    /// Drop held keys and buttons (the menu opened over the game).
+    fn release_input(&mut self) {
+        self.set_capture(false);
+        self.keys = Keys::default();
+        self.fire = (false, false);
+        if let Some(net) = &mut self.net {
+            net.held = 0;
+        }
+    }
+
+    /// One window event; `overlay` draws the menus over a new frame.
+    fn window_event(&mut self, event_loop: &ActiveEventLoop, event: WindowEvent, overlay: render::Overlay) {
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
             WindowEvent::Resized(size) => {
@@ -2101,7 +2151,7 @@ impl ApplicationHandler for App {
                     }
                     self.culled_last_frame = Some(self.culling);
                     let time = self.started.elapsed().as_secs_f32();
-                    renderer.render(view_proj, drawn.sky_view_proj(aspect), time, &self.settings, &lights, &pics, console_width);
+                    renderer.render(view_proj, drawn.sky_view_proj(aspect), time, &self.settings, &lights, &pics, console_width, overlay);
                 }
                 let (start, frames) = &mut self.fps_window;
                 *frames += 1;
@@ -2160,7 +2210,7 @@ impl ApplicationHandler for App {
         }
     }
 
-    fn device_event(&mut self, _: &ActiveEventLoop, _: winit::event::DeviceId, event: DeviceEvent) {
+    fn device_event(&mut self, event: DeviceEvent) {
         if let DeviceEvent::MouseMotion { delta: (dx, dy) } = event {
             if self.captured {
                 self.camera.yaw -= dx as f32 * MOUSE_SENSITIVITY;
@@ -2169,11 +2219,6 @@ impl ApplicationHandler for App {
         }
     }
 
-    fn about_to_wait(&mut self, _: &ActiveEventLoop) {
-        if let Some(window) = &self.window {
-            window.request_redraw();
-        }
-    }
 }
 
 /// `fire_apply_damage` for a step: water and slime put fires out,
@@ -2259,6 +2304,7 @@ fn main() -> Result<()> {
     let mut player_model_path = PLAYER_MODEL.to_string();
     let mut weapon_name = PLAYER_WEAPON.to_string();
     let mut list_servers = false;
+    let mut no_window = false;
     let mut play: Option<std::net::SocketAddr> = None;
     let mut list_servers_masters = true;
     let mut extra_servers = Vec::new();
@@ -2271,6 +2317,9 @@ fn main() -> Result<()> {
                 extra_servers.push(std::net::ToSocketAddrs::to_socket_addrs(&a)?.next().context("--query: no address")?);
             }
             "--no-masters" => list_servers_masters = false,
+            // Build the game (the map, or `--play`'s server) and stop,
+            // without a window: a check of the loading.
+            "--no-window" => no_window = true,
             "--play" => {
                 let a = args.next().context("--play needs HOST:PORT")?;
                 play = Some(std::net::ToSocketAddrs::to_socket_addrs(&a)?.next().context("--play: no address")?);
@@ -2559,83 +2608,157 @@ fn main() -> Result<()> {
     }
     anyhow::ensure!(!dirs.is_empty(), "no game data found; pass --data <dir>");
 
+    let options = Options {
+        dirs,
+        dlc_dir,
+        rm,
+        move_sound_settings,
+        physics,
+        vsync,
+        culling,
+        camera_start,
+        benchmark,
+        quality,
+        show_players,
+        laser_trace,
+        player_model_path,
+        weapon_name,
+    };
+    if no_window {
+        let (vfs, connection) = match play {
+            Some(server) => {
+                let (c, vfs) = join(server, &options.dirs, &mut |s| println!("{s}"))?;
+                (vfs, Some(c))
+            }
+            None => (open_vfs(&options.dirs)?, None),
+        };
+        let mut game = build_game(&options, vfs, map_name, connection)?;
+        println!("built the game on {}: {} models", game.map.name, game.models.len());
+        game.leave();
+        return Ok(());
+    }
+    let start = match (play, map_name) {
+        (Some(server), _) => Start::Join(server),
+        (None, Some(map)) => Start::Map(map),
+        (None, None) => Start::Menu,
+    };
+    let mut shell = shell::Shell::new(options, start);
+    EventLoop::new()?.run_app(&mut shell)?;
+    Ok(())
+}
+
+/// Join `server` (`--play` or the server browser): the sign-on, then
+/// the server's DLC packages. A package already mounted (its
+/// `rexdlc_<name>.serverpackage` found) is kept; one downloaded before
+/// to a `dlcache` is mounted, as `curl --pak` loads it; the others are
+/// downloaded ([`dlc`]) to the user directory's `dlcache` while the
+/// connection keeps polling. Returns the connection and the game data
+/// with the packages mounted. `status` hears what is being done.
+fn join(server: std::net::SocketAddr, dirs: &[PathBuf], status: &mut dyn FnMut(String)) -> Result<(client::Connection, Vfs)> {
+    let mut vfs = open_vfs(dirs)?;
+    let mut c = client::Connection::open(server, client::PlayerInfo::default())?;
+    status(format!("joining {server}"));
+    while !c.closed && c.joined.session.signon < client::SIGNONS && c.elapsed() < JOIN_TIMEOUT {
+        c.poll()?;
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let s = &c.joined.session;
+    anyhow::ensure!(
+        s.signon == client::SIGNONS,
+        "{server}: the join did not finish (handshake {:?}, sign-on stage {} of {})",
+        c.joined.handshake,
+        s.signon,
+        client::SIGNONS
+    );
+    // The server's DLC packages: what it names after the sign-on
+    // (`dlc_read`), up to 3 seconds more. A package already mounted
+    // (its `rexdlc_<name>.serverpackage` found) is kept; one
+    // downloaded before to a `dlcache` is mounted, as `curl --pak`
+    // loads it; the others are downloaded ([`dlc`]) to the user
+    // directory's `dlcache` while the connection keeps polling.
+    let waited = c.elapsed();
+    while !c.closed && c.joined.session.dlc.is_none() && c.elapsed() < waited + 3.0 {
+        c.poll()?;
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let mut missing = Vec::new();
+    for name in c.joined.session.dlc.clone().unwrap_or_default() {
+        if !dlc::valid_name(&name) || vfs.exists(&dlc::marker(&name)) {
+            continue;
+        }
+        match vfs.mount_cached_pk3(dirs, &dlc::pk3_name(&name)) {
+            Some(path) => println!("DLC {name}: {}", path.display()),
+            None => missing.push(name),
+        }
+    }
+    if let (false, Some(cache)) = (missing.is_empty(), dlc::cache_dir()) {
+        let repos = c.joined.session.dlc_repos.clone();
+        status(format!("downloading {} to {}", missing.join(", "), cache.display()));
+        let fetch = std::thread::spawn(move || {
+            let repo = dlc::find_repo(&repos);
+            missing
+                .into_iter()
+                .map(|name| {
+                    let got = match &repo {
+                        Some(repo) => dlc::fetch(repo, &name, &cache),
+                        None => Err(anyhow::anyhow!("no repository answered")),
+                    };
+                    (name, got)
+                })
+                .collect::<Vec<_>>()
+        });
+        while !fetch.is_finished() {
+            if !c.closed {
+                c.poll()?;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        for (name, got) in fetch.join().map_err(|_| anyhow::anyhow!("the download thread panicked"))? {
+            match got.and_then(|path| vfs.mount_pk3(&path).map(|()| path)) {
+                Ok(path) => println!("DLC {name}: downloaded to {}", path.display()),
+                Err(e) => eprintln!("DLC {name}: {e:#}"),
+            }
+        }
+    }
+    Ok((c, vfs))
+}
+
+/// The game data of `dirs`, mounted in order.
+fn open_vfs(dirs: &[PathBuf]) -> Result<Vfs> {
     let mut vfs = Vfs::new();
-    for dir in &dirs {
+    for dir in dirs {
         vfs.mount_game_dir(dir)?;
     }
-    // `--play`: join the server and take its map; the server's entities
-    // stand in for the map's items and players.
-    let mut connection = None;
-    if let Some(server) = play {
-        let mut c = client::Connection::open(server, client::PlayerInfo::default())?;
-        println!("joining {server}");
-        while !c.closed && c.joined.session.signon < client::SIGNONS && c.elapsed() < JOIN_TIMEOUT {
-            c.poll()?;
-            std::thread::sleep(std::time::Duration::from_millis(5));
-        }
-        let s = &c.joined.session;
-        anyhow::ensure!(
-            s.signon == client::SIGNONS,
-            "{server}: the join did not finish (handshake {:?}, sign-on stage {} of {})",
-            c.joined.handshake,
-            s.signon,
-            client::SIGNONS
-        );
-        // The server's DLC packages: what it names after the sign-on
-        // (`dlc_read`), up to 3 seconds more. A package already mounted
-        // (its `rexdlc_<name>.serverpackage` found) is kept; one
-        // downloaded before to a `dlcache` is mounted, as `curl --pak`
-        // loads it; the others are downloaded ([`dlc`]) to the user
-        // directory's `dlcache` while the connection keeps polling.
-        let waited = c.elapsed();
-        while !c.closed && c.joined.session.dlc.is_none() && c.elapsed() < waited + 3.0 {
-            c.poll()?;
-            std::thread::sleep(std::time::Duration::from_millis(5));
-        }
-        let mut missing = Vec::new();
-        for name in c.joined.session.dlc.clone().unwrap_or_default() {
-            if !dlc::valid_name(&name) || vfs.exists(&dlc::marker(&name)) {
-                continue;
-            }
-            match vfs.mount_cached_pk3(&dirs, &dlc::pk3_name(&name)) {
-                Some(path) => println!("DLC {name}: {}", path.display()),
-                None => missing.push(name),
-            }
-        }
-        if let (false, Some(cache)) = (missing.is_empty(), dlc::cache_dir()) {
-            let repos = c.joined.session.dlc_repos.clone();
-            println!("downloading {} to {}", missing.join(", "), cache.display());
-            let fetch = std::thread::spawn(move || {
-                let repo = dlc::find_repo(&repos);
-                missing
-                    .into_iter()
-                    .map(|name| {
-                        let got = match &repo {
-                            Some(repo) => dlc::fetch(repo, &name, &cache),
-                            None => Err(anyhow::anyhow!("no repository answered")),
-                        };
-                        (name, got)
-                    })
-                    .collect::<Vec<_>>()
-            });
-            while !fetch.is_finished() {
-                if !c.closed {
-                    c.poll()?;
-                }
-                std::thread::sleep(std::time::Duration::from_millis(5));
-            }
-            for (name, got) in fetch.join().map_err(|_| anyhow::anyhow!("the download thread panicked"))? {
-                match got.and_then(|path| vfs.mount_pk3(&path).map(|()| path)) {
-                    Ok(path) => println!("DLC {name}: downloaded to {}", path.display()),
-                    Err(e) => eprintln!("DLC {name}: {e:#}"),
-                }
-            }
-        }
+    Ok(vfs)
+}
+
+/// Build the game on `map_name` (`None`: the first map of the data):
+/// the map, its models and pools, the players or the server's entities
+/// when `connection` is given (its map is then the server's). `vfs` is
+/// the game data, with a server's DLC packages mounted.
+fn build_game(o: &Options, mut vfs: Vfs, map_name: Option<String>, connection: Option<client::Connection>) -> Result<App> {
+    let Options {
+        dirs,
+        dlc_dir,
+        rm,
+        move_sound_settings,
+        physics,
+        vsync: _,
+        culling,
+        camera_start,
+        benchmark,
+        quality,
+        mut show_players,
+        laser_trace,
+        player_model_path,
+        weapon_name,
+    } = o.clone();
+    let mut map_name = map_name;
+    if let Some(c) = &connection {
         let s = &c.joined.session;
         let world = s.info.as_ref().and_then(|i| i.models.first()).context("the server sent no map")?;
         map_name = Some(world.trim_start_matches("maps/").trim_end_matches(".bsp").to_string());
         show_players = false;
-        connection = Some(c);
     }
     // A map downloaded from a server lives only in the download cache: mount
     // its pack before the shader scripts are read, since it may carry some.
@@ -3191,7 +3314,6 @@ fn main() -> Result<()> {
         models,
         culling,
         culled_last_frame: None,
-        vsync,
         renderer: None,
         window: None,
         camera,
@@ -3259,9 +3381,9 @@ fn main() -> Result<()> {
             }
         }
     }
-    EventLoop::new()?.run_app(&mut app)?;
-    Ok(())
+    Ok(app)
 }
+
 
 /// The `shot` tag of `models/weapons/h_<model name>.dpm` in its first pose
 /// (`weapon_gettagindex` also tries `tag_shot`), or zero when the model or

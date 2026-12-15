@@ -1,0 +1,466 @@
+//! The window: the menus, drawn with egui, and the game in it.
+//!
+//! The shell owns the window and its GPU ([`Gpu`]). With no game, it draws
+//! the main menu on a dark background; a game takes the GPU while it runs
+//! and gives it back when it ends ([`App::detach`]). Esc opens the game
+//! menu over a running game, which keeps running (a server's connection
+//! must keep polling) but gets no input until the menu closes.
+//!
+//! Joining a server runs in a thread (the sign-on and the DLC downloads,
+//! [`crate::join`]); loading a map then blocks the window for a moment,
+//! after one frame that says so.
+
+use std::net::SocketAddr;
+use std::sync::mpsc;
+use std::sync::Arc;
+use std::thread::JoinHandle;
+
+use winit::application::ApplicationHandler;
+use winit::event::{DeviceEvent, ElementState, WindowEvent};
+use winit::event_loop::ActiveEventLoop;
+use winit::keyboard::{KeyCode, PhysicalKey};
+use winit::window::{Window, WindowId};
+
+use crate::render::Gpu;
+use crate::{App, Options, Start};
+
+/// The egui side of the window: the context, the winit input and the
+/// wgpu painter.
+struct Ui {
+    ctx: egui::Context,
+    state: egui_winit::State,
+    painter: egui_wgpu::Renderer,
+}
+
+/// A join running in its thread: what it says it does, and its result.
+struct Joining {
+    server: SocketAddr,
+    status: mpsc::Receiver<String>,
+    said: String,
+    task: JoinHandle<anyhow::Result<(crate::client::Connection, rexuiz_assets::Vfs)>>,
+}
+
+/// What a click in a menu asks for, done once the frame is drawn.
+enum Action {
+    Resume,
+    /// Leave the game for the main menu.
+    Leave,
+    Quit,
+    Join(SocketAddr),
+    Map(String),
+}
+
+/// The menus' state between frames.
+#[derive(Default)]
+struct Menus {
+    /// The address typed in the main menu.
+    address: String,
+    /// The local maps, listed once.
+    maps: Option<Vec<String>>,
+    /// The last error, shown in the main menu until the next action.
+    error: Option<String>,
+}
+
+pub struct Shell {
+    options: Options,
+    /// What to do once the window is open.
+    start: Option<Start>,
+    window: Option<Arc<Window>>,
+    /// The GPU, while no game draws with it.
+    gpu: Option<Gpu>,
+    ui: Option<Ui>,
+    game: Option<App>,
+    /// The game menu is open over the game.
+    menu_open: bool,
+    menus: Menus,
+    joining: Option<Joining>,
+    /// A game to build after the next frame (which says it is loading):
+    /// the map, or the joined connection and its data.
+    load: Option<(Start, Option<(crate::client::Connection, rexuiz_assets::Vfs)>)>,
+    /// The loading frame was drawn: build now.
+    load_shown: bool,
+}
+
+impl Shell {
+    pub fn new(options: Options, start: Start) -> Self {
+        Self {
+            options,
+            start: Some(start),
+            window: None,
+            gpu: None,
+            ui: None,
+            game: None,
+            menu_open: false,
+            menus: Menus::default(),
+            joining: None,
+            load: None,
+            load_shown: false,
+        }
+    }
+
+    /// Begin `action` (menus' clicks, the command line's start).
+    fn act(&mut self, action: Action, event_loop: &ActiveEventLoop) {
+        match action {
+            Action::Resume => self.menu_open = false,
+            Action::Leave => self.end_game(None),
+            Action::Quit => {
+                if let Some(game) = &mut self.game {
+                    game.leave();
+                }
+                event_loop.exit();
+            }
+            Action::Join(server) => {
+                self.end_game(None);
+                let (tx, rx) = mpsc::channel();
+                let dirs = self.options.dirs.clone();
+                let task = std::thread::spawn(move || {
+                    crate::join(server, &dirs, &mut |s| {
+                        println!("{s}");
+                        let _ = tx.send(s);
+                    })
+                });
+                self.joining = Some(Joining { server, status: rx, said: format!("joining {server}"), task });
+            }
+            Action::Map(map) => {
+                self.end_game(None);
+                self.load = Some((Start::Map(map), None));
+                self.load_shown = false;
+            }
+        }
+    }
+
+    /// End the game, if any, back to the main menu with `error`.
+    fn end_game(&mut self, error: Option<String>) {
+        if let Some(mut game) = self.game.take() {
+            game.leave();
+            if let Some(gpu) = game.detach() {
+                self.gpu = Some(gpu);
+            }
+        }
+        self.menu_open = false;
+        self.menus.error = error;
+        if let Some(window) = &self.window {
+            window.set_title("Rexuiz viewer");
+        }
+    }
+
+    /// Build the game asked for and give it the GPU.
+    fn build(&mut self) {
+        let Some((what, joined)) = self.load.take() else { return };
+        let built = match (what, joined) {
+            (Start::Join(_), Some((connection, vfs))) => crate::build_game(&self.options, vfs, None, Some(connection)),
+            (Start::Map(map), _) => crate::open_vfs(&self.options.dirs).and_then(|vfs| crate::build_game(&self.options, vfs, Some(map), None)),
+            _ => return,
+        };
+        match built {
+            Ok(mut game) => {
+                let Some(gpu) = self.gpu.take() else { return };
+                match game.attach(gpu) {
+                    Ok(()) => {
+                        self.game = Some(game);
+                        self.menus.error = None;
+                    }
+                    Err((gpu, e)) => {
+                        eprintln!("{e:#}");
+                        self.gpu = Some(*gpu);
+                        self.menus.error = Some(format!("{e:#}"));
+                    }
+                }
+            }
+            Err(e) => {
+                eprintln!("{e:#}");
+                self.menus.error = Some(format!("{e:#}"));
+            }
+        }
+    }
+
+    /// Check the join thread: its news, and its end.
+    fn poll_join(&mut self) {
+        let Some(j) = &mut self.joining else { return };
+        while let Ok(s) = j.status.try_recv() {
+            j.said = s;
+        }
+        if !j.task.is_finished() {
+            return;
+        }
+        let j = self.joining.take().expect("checked above");
+        match j.task.join() {
+            Ok(Ok(joined)) => {
+                self.load = Some((Start::Join(j.server), Some(joined)));
+                self.load_shown = false;
+            }
+            Ok(Err(e)) => {
+                eprintln!("{e:#}");
+                self.menus.error = Some(format!("{e:#}"));
+            }
+            Err(_) => self.menus.error = Some("the join thread panicked".into()),
+        }
+    }
+
+    /// The menus of this frame; returns the actions clicked.
+    fn menus(&mut self, ui: &mut egui::Ui) -> Vec<Action> {
+        let mut actions = Vec::new();
+        let busy = if let Some(j) = &self.joining {
+            Some(j.said.clone())
+        } else {
+            self.load.as_ref().map(|(what, _)| match what {
+                Start::Map(map) => format!("loading {map}"),
+                Start::Join(server) => format!("loading the map of {server}"),
+                Start::Menu => String::new(),
+            })
+        };
+        let ctx = ui.ctx().clone();
+        if let Some(busy) = busy {
+            card(&ctx, "busy", |ui| {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(busy);
+                });
+            });
+        } else if self.game.is_some() {
+            if self.menu_open {
+                card(&ctx, "game menu", |ui| {
+                    ui.heading("Rexuiz");
+                    ui.add_space(8.0);
+                    if wide_button(ui, "Resume").clicked() {
+                        actions.push(Action::Resume);
+                    }
+                    if wide_button(ui, "Leave the game").clicked() {
+                        actions.push(Action::Leave);
+                    }
+                    if wide_button(ui, "Quit").clicked() {
+                        actions.push(Action::Quit);
+                    }
+                });
+            }
+        } else {
+            self.main_menu(&ctx, &mut actions);
+        }
+        actions
+    }
+
+    /// The main menu: join an address, play a local map, quit.
+    fn main_menu(&mut self, ctx: &egui::Context, actions: &mut Vec<Action>) {
+        let dirs = self.options.dirs.clone();
+        let maps = self.menus.maps.get_or_insert_with(|| crate::open_vfs(&dirs).map(|vfs| vfs.list("maps/", ".bsp")).unwrap_or_default()).clone();
+        let menus = &mut self.menus;
+        card(ctx, "main menu", |ui| {
+            ui.heading("Rexuiz");
+            ui.add_space(8.0);
+            if let Some(e) = &menus.error {
+                ui.colored_label(egui::Color32::from_rgb(255, 120, 100), e);
+                ui.add_space(8.0);
+            }
+            ui.label("Join a server");
+            ui.horizontal(|ui| {
+                let field = ui.add(egui::TextEdit::singleline(&mut menus.address).hint_text("host:port").desired_width(220.0));
+                let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                if ui.button("Join").clicked() || enter {
+                    match std::net::ToSocketAddrs::to_socket_addrs(menus.address.trim()).ok().and_then(|mut a| a.next()) {
+                        Some(server) => actions.push(Action::Join(server)),
+                        None => menus.error = Some(format!("{}: not an address", menus.address.trim())),
+                    }
+                }
+            });
+            ui.add_space(12.0);
+            ui.label("Play a map");
+            egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
+                for map in maps.iter() {
+                    if ui.selectable_label(false, map.as_str()).clicked() {
+                        actions.push(Action::Map(map.clone()));
+                    }
+                }
+            });
+            ui.add_space(12.0);
+            if wide_button(ui, "Quit").clicked() {
+                actions.push(Action::Quit);
+            }
+        });
+    }
+
+    /// Draw a frame: the game's with the menus over it, or the menus on
+    /// a dark background.
+    fn redraw(&mut self, event_loop: &ActiveEventLoop) {
+        let (Some(window), Some(ui)) = (self.window.clone(), self.ui.as_mut()) else { return };
+        let input = ui.state.take_egui_input(&window);
+        let ctx = ui.ctx.clone();
+        let mut actions = Vec::new();
+        let output = ctx.run_ui(input, |root| actions = self.menus(root));
+        let ui = self.ui.as_mut().expect("checked above");
+        ui.state.handle_platform_output(&window, output.platform_output);
+        let primitives = ui.ctx.tessellate(output.shapes, output.pixels_per_point);
+        let size = window.inner_size();
+        let screen = egui_wgpu::ScreenDescriptor { size_in_pixels: [size.width, size.height], pixels_per_point: output.pixels_per_point };
+        let textures = output.textures_delta;
+        let painter = &mut ui.painter;
+        let mut paint = |gpu: &Gpu, encoder: &mut wgpu::CommandEncoder, view: &wgpu::TextureView| {
+            for (id, deltas) in &textures.set {
+                for delta in deltas {
+                    painter.update_texture(&gpu.device, &gpu.queue, *id, delta);
+                }
+            }
+            painter.update_buffers(&gpu.device, &gpu.queue, encoder, &primitives, &screen);
+            let pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("menus"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
+                })],
+                ..Default::default()
+            });
+            painter.render(&mut pass.forget_lifetime(), &primitives, &screen);
+        };
+        match &mut self.game {
+            Some(game) => game.window_event(event_loop, WindowEvent::RedrawRequested, &mut paint),
+            None => {
+                if let Some(gpu) = &mut self.gpu
+                    && let Some(frame) = gpu.frame()
+                {
+                    let mut encoder = gpu.device.create_command_encoder(&Default::default());
+                    // The background, then the menus.
+                    encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                        label: Some("background"),
+                        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                            view: &frame.view,
+                            depth_slice: None,
+                            resolve_target: None,
+                            ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color { r: 0.02, g: 0.03, b: 0.05, a: 1.0 }), store: wgpu::StoreOp::Store },
+                        })],
+                        ..Default::default()
+                    });
+                    paint(gpu, &mut encoder, &frame.view);
+                    gpu.present(encoder, frame);
+                }
+            }
+        }
+        for id in &textures.free {
+            ui.painter.free_texture(id);
+        }
+        if self.load.is_some() {
+            self.load_shown = true;
+        }
+        for action in actions {
+            self.act(action, event_loop);
+        }
+    }
+}
+
+/// A centred panel for a menu.
+fn card(ctx: &egui::Context, id: &str, add: impl FnOnce(&mut egui::Ui)) {
+    egui::Area::new(egui::Id::unique(id)).anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO).show(ctx, |ui| {
+        egui::Frame::window(ui.style()).inner_margin(20.0).show(ui, |ui| {
+            ui.set_min_width(320.0);
+            add(ui);
+        });
+    });
+}
+
+/// A button as wide as the menu.
+fn wide_button(ui: &mut egui::Ui, text: &str) -> egui::Response {
+    ui.add_sized([ui.available_width(), 32.0], egui::Button::new(text))
+}
+
+impl ApplicationHandler for Shell {
+    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        if self.window.is_some() {
+            return;
+        }
+        let attributes = Window::default_attributes().with_title("Rexuiz viewer");
+        let window = match event_loop.create_window(attributes) {
+            Ok(window) => Arc::new(window),
+            Err(e) => {
+                eprintln!("cannot create a window: {e}");
+                event_loop.exit();
+                return;
+            }
+        };
+        let gpu = match Gpu::new(window.clone(), self.options.vsync) {
+            Ok(gpu) => gpu,
+            Err(e) => {
+                eprintln!("cannot open the GPU: {e:#}");
+                event_loop.exit();
+                return;
+            }
+        };
+        println!("GPU: {}", gpu.adapter_name);
+        let ctx = egui::Context::default();
+        ctx.set_visuals(egui::Visuals::dark());
+        let max_texture = gpu.device.limits().max_texture_dimension_2d as usize;
+        let state = egui_winit::State::new(ctx.clone(), egui::ViewportId::ROOT, &window, Some(window.scale_factor() as f32), None, Some(max_texture));
+        let painter = egui_wgpu::Renderer::new(&gpu.device, gpu.config.format, egui_wgpu::RendererOptions::default());
+        self.ui = Some(Ui { ctx, state, painter });
+        self.gpu = Some(gpu);
+        self.window = Some(window);
+        match self.start.take() {
+            Some(Start::Map(map)) => self.act(Action::Map(map), event_loop),
+            Some(Start::Join(server)) => self.act(Action::Join(server), event_loop),
+            Some(Start::Menu) | None => {}
+        }
+    }
+
+    fn window_event(&mut self, event_loop: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
+        match &event {
+            WindowEvent::CloseRequested => {
+                self.act(Action::Quit, event_loop);
+                return;
+            }
+            WindowEvent::Resized(size) => {
+                if let Some(gpu) = &mut self.gpu {
+                    gpu.resize(size.width, size.height);
+                }
+            }
+            WindowEvent::RedrawRequested => {
+                self.redraw(event_loop);
+                return;
+            }
+            // Esc opens and closes the game menu.
+            WindowEvent::KeyboardInput { event: key, .. }
+                if key.physical_key == PhysicalKey::Code(KeyCode::Escape) && key.state == ElementState::Pressed && !key.repeat && self.game.is_some() =>
+            {
+                self.menu_open = !self.menu_open;
+                if let Some(game) = &mut self.game
+                    && self.menu_open
+                {
+                    game.release_input();
+                }
+                return;
+            }
+            _ => {}
+        }
+        // The menus take the input while they show; the game the rest.
+        let menus_shown = self.game.is_none() || self.menu_open;
+        if let (Some(window), Some(ui)) = (&self.window, &mut self.ui)
+            && menus_shown
+        {
+            let _ = ui.state.on_window_event(window, &event);
+        }
+        if let Some(game) = &mut self.game
+            && (!self.menu_open || matches!(event, WindowEvent::Resized(_)))
+        {
+            game.window_event(event_loop, event, &mut |_, _, _| {});
+        }
+    }
+
+    fn device_event(&mut self, _: &ActiveEventLoop, _: winit::event::DeviceId, event: DeviceEvent) {
+        if let Some(game) = &mut self.game
+            && !self.menu_open
+        {
+            game.device_event(event);
+        }
+    }
+
+    fn about_to_wait(&mut self, _: &ActiveEventLoop) {
+        self.poll_join();
+        if self.load.is_some() && self.load_shown {
+            self.build();
+        }
+        if self.game.as_ref().is_some_and(App::disconnected) {
+            self.end_game(Some("the server closed the connection".into()));
+        }
+        if let Some(window) = &self.window {
+            window.request_redraw();
+        }
+    }
+}

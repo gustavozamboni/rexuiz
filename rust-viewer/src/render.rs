@@ -176,12 +176,104 @@ pub struct Settings {
     pub lighting_only: bool,
 }
 
+/// The window's GPU: its surface, device and queue. It lives for the
+/// whole run: a game's [`Renderer`] takes it and gives it back
+/// ([`Renderer::into_gpu`]), so the menus keep drawing between games.
+pub struct Gpu {
+    pub window: Arc<Window>,
+    pub surface: wgpu::Surface<'static>,
+    pub device: wgpu::Device,
+    pub queue: wgpu::Queue,
+    pub config: wgpu::SurfaceConfiguration,
+    /// The adapter's name and backend, for the log.
+    pub adapter_name: String,
+    /// Whether indirect draws run on the GPU
+    /// (`DownlevelFlags::INDIRECT_EXECUTION`).
+    pub indirect_execution: bool,
+}
+
+/// A frame being drawn: the surface texture and a view of it.
+pub struct Frame {
+    pub texture: wgpu::SurfaceTexture,
+    pub view: wgpu::TextureView,
+}
+
+/// Draws over a frame before it is shown (the menus): the GPU, the
+/// encoder of the frame's commands and the frame's view.
+pub type Overlay<'a> = &'a mut dyn FnMut(&Gpu, &mut wgpu::CommandEncoder, &wgpu::TextureView);
+
+impl Gpu {
+    /// Open the GPU for `window`: the high-performance adapter, a surface
+    /// in a format without sRGB (Quake 3 lighting is computed in gamma
+    /// space), presenting with or without `vsync`.
+    pub fn new(window: Arc<Window>, vsync: bool) -> anyhow::Result<Self> {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle().with_env());
+        let surface = instance.create_surface(window.clone())?;
+        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::HighPerformance,
+            compatible_surface: Some(&surface),
+            force_fallback_adapter: false,
+            apply_limit_buckets: false,
+        }))?;
+        let adapter_name = format!("{} ({:?})", adapter.get_info().name, adapter.get_info().backend);
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            label: Some("rexuiz-viewer"),
+            ..Default::default()
+        }))?;
+
+        let size = window.inner_size();
+        let mut config = surface
+            .get_default_config(&adapter, size.width.max(1), size.height.max(1))
+            .ok_or_else(|| anyhow::anyhow!("the surface is not supported by the adapter"))?;
+        // Quake 3 lighting is computed in gamma space, so avoid an sRGB target.
+        let caps = surface.get_capabilities(&adapter);
+        if let Some(format) = caps.formats.iter().find(|f| f.remove_srgb_suffix() == **f) {
+            config.format = *format;
+        }
+        config.present_mode = if vsync { wgpu::PresentMode::AutoVsync } else { wgpu::PresentMode::AutoNoVsync };
+        surface.configure(&device, &config);
+        let indirect_execution = adapter.get_downlevel_capabilities().flags.contains(wgpu::DownlevelFlags::INDIRECT_EXECUTION);
+        Ok(Self { window, surface, device, queue, config, adapter_name, indirect_execution })
+    }
+
+    /// Follow the window's new size (nothing for an empty one).
+    pub fn resize(&mut self, width: u32, height: u32) {
+        if width == 0 || height == 0 {
+            return;
+        }
+        self.config.width = width;
+        self.config.height = height;
+        self.surface.configure(&self.device, &self.config);
+    }
+
+    /// The next frame to draw, or `None` when the surface cannot give one
+    /// now (it is then reconfigured for the window's size).
+    pub fn frame(&mut self) -> Option<Frame> {
+        let texture = match self.surface.get_current_texture() {
+            wgpu::CurrentSurfaceTexture::Success(t) | wgpu::CurrentSurfaceTexture::Suboptimal(t) => t,
+            wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
+                let size = self.window.inner_size();
+                self.resize(size.width, size.height);
+                return None;
+            }
+            _ => return None,
+        };
+        let view = texture.texture.create_view(&Default::default());
+        Some(Frame { texture, view })
+    }
+
+    /// Submit `encoder`'s commands and show `frame`.
+    pub fn present(&self, encoder: wgpu::CommandEncoder, frame: Frame) {
+        self.queue.submit([encoder.finish()]);
+        self.window.pre_present_notify();
+        self.queue.present(frame.texture);
+    }
+}
+
 pub struct Renderer {
-    window: Arc<Window>,
-    surface: wgpu::Surface<'static>,
+    gpu: Gpu,
     device: wgpu::Device,
     queue: wgpu::Queue,
-    config: wgpu::SurfaceConfiguration,
     depth: wgpu::TextureView,
     camera_buffer: wgpu::Buffer,
     camera_group: wgpu::BindGroup,
@@ -203,7 +295,6 @@ pub struct Renderer {
     /// when the device supports indirect drawing; `None` otherwise.
     indirect: Option<wgpu::Buffer>,
     pub visible_triangles: usize,
-    pub adapter_name: String,
     /// The HUD's pictures.
     overlay: crate::overlay::Overlay,
     /// Each model's parts' materials (in `materials`), in the order given
@@ -292,39 +383,28 @@ fn placeholder() -> Image {
 }
 
 impl Renderer {
-    pub fn new(
-        window: Arc<Window>,
-        map: &Map,
-        models: &[PlacedModel],
-        vsync: bool,
-        quality: Quality,
-        mover_models: &[usize],
-    ) -> anyhow::Result<Self> {
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle().with_env());
-        let surface = instance.create_surface(window.clone())?;
-        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-            power_preference: wgpu::PowerPreference::HighPerformance,
-            compatible_surface: Some(&surface),
-            force_fallback_adapter: false,
-            apply_limit_buckets: false,
-        }))?;
-        let adapter_name = format!("{} ({:?})", adapter.get_info().name, adapter.get_info().backend);
-        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-            label: Some("rexuiz-viewer"),
-            ..Default::default()
-        }))?;
-
-        let size = window.inner_size();
-        let mut config = surface
-            .get_default_config(&adapter, size.width.max(1), size.height.max(1))
-            .ok_or_else(|| anyhow::anyhow!("the surface is not supported by the adapter"))?;
-        // Quake 3 lighting is computed in gamma space, so avoid an sRGB target.
-        let caps = surface.get_capabilities(&adapter);
-        if let Some(format) = caps.formats.iter().find(|f| f.remove_srgb_suffix() == **f) {
-            config.format = *format;
+    /// The renderer of `map` and the model copies `models` on `gpu`. On
+    /// an error the GPU comes back with it (boxed: it is large).
+    pub fn new(gpu: Gpu, map: &Map, models: &[PlacedModel], quality: Quality, mover_models: &[usize]) -> Result<Self, (Box<Gpu>, anyhow::Error)> {
+        match Self::build(&gpu, map, models, quality, mover_models) {
+            Ok(build) => Ok(build(gpu)),
+            Err(e) => Err((Box::new(gpu), e)),
         }
-        config.present_mode = if vsync { wgpu::PresentMode::AutoVsync } else { wgpu::PresentMode::AutoNoVsync };
-        surface.configure(&device, &config);
+    }
+
+    /// Give the GPU back, for the menus or the next game.
+    pub fn into_gpu(self) -> Gpu {
+        self.gpu
+    }
+
+    /// The adapter's name and backend.
+    pub fn adapter_name(&self) -> &str {
+        &self.gpu.adapter_name
+    }
+
+    /// Everything but the GPU, finished once the GPU is moved in.
+    fn build(gpu: &Gpu, map: &Map, models: &[PlacedModel], quality: Quality, mover_models: &[usize]) -> anyhow::Result<impl FnOnce(Gpu) -> Self + use<>> {
+        let (device, queue, config) = (gpu.device.clone(), gpu.queue.clone(), gpu.config.clone());
         let depth = Self::create_depth(&device, &config);
 
         let camera_buffer = device.create_buffer(&wgpu::BufferDescriptor {
@@ -724,11 +804,7 @@ impl Renderer {
 
         // Every part could be its own run, which bounds the buffer size.
         let max_runs: usize = batches.iter().map(|b| b.parts.len()).sum();
-        let indirect = adapter
-            .get_downlevel_capabilities()
-            .flags
-            .contains(wgpu::DownlevelFlags::INDIRECT_EXECUTION)
-            .then(|| {
+        let indirect = gpu.indirect_execution.then(|| {
                 device.create_buffer(&wgpu::BufferDescriptor {
                     label: Some("indirect draws"),
                     size: (max_runs.max(1) * std::mem::size_of::<wgpu::util::DrawIndexedIndirectArgs>()) as u64,
@@ -737,37 +813,36 @@ impl Renderer {
                 })
             });
         let overlay = crate::overlay::Overlay::new(&device, config.format);
-        let mut renderer = Self {
-            model_materials,
-            material_layout,
-            repeat,
-            identity,
-            picmip: quality.picmip,
-            overlay,
-            window,
-            surface,
-            device,
-            queue,
-            config,
-            depth,
-            camera_buffer,
-            camera_group,
-            pipelines,
-            vertex_buffer,
-            movers,
-            instance_parts,
-            index_buffer,
-            materials,
-            lightmaps,
-            batches,
-            sky,
-            white_lightmap,
-            indirect,
-            visible_triangles: 0,
-            adapter_name,
-        };
-        renderer.set_visible(None, None);
-        Ok(renderer)
+        Ok(move |gpu: Gpu| {
+            let mut renderer = Self {
+                model_materials,
+                material_layout,
+                repeat,
+                identity,
+                picmip: quality.picmip,
+                overlay,
+                gpu,
+                device,
+                queue,
+                depth,
+                camera_buffer,
+                camera_group,
+                pipelines,
+                vertex_buffer,
+                movers,
+                instance_parts,
+                index_buffer,
+                materials,
+                lightmaps,
+                batches,
+                sky,
+                white_lightmap,
+                indirect,
+                visible_triangles: 0,
+            };
+            renderer.set_visible(None, None);
+            renderer
+        })
     }
 
     /// Choose the index ranges to draw from the visible BSP faces and model
@@ -902,14 +977,12 @@ impl Renderer {
         if width == 0 || height == 0 {
             return;
         }
-        self.config.width = width;
-        self.config.height = height;
-        self.surface.configure(&self.device, &self.config);
-        self.depth = Self::create_depth(&self.device, &self.config);
+        self.gpu.resize(width, height);
+        self.depth = Self::create_depth(&self.device, &self.gpu.config);
     }
 
     pub fn aspect(&self) -> f32 {
-        self.config.width as f32 / self.config.height.max(1) as f32
+        self.gpu.config.width as f32 / self.gpu.config.height.max(1) as f32
     }
 
     pub fn draw_count(&self) -> usize {
@@ -944,15 +1017,15 @@ impl Renderer {
         lights: &[DynamicLight],
         pics: &[crate::hud::Pic],
         console_width: f32,
+        overlay: Overlay,
     ) {
-        let frame = match self.surface.get_current_texture() {
-            wgpu::CurrentSurfaceTexture::Success(frame) | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => frame,
-            wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
-                let size = self.window.inner_size();
-                self.resize(size.width, size.height);
-                return;
+        let size = (self.gpu.config.width, self.gpu.config.height);
+        let Some(frame) = self.gpu.frame() else {
+            // A lost surface was reconfigured: the depth buffer follows.
+            if (self.gpu.config.width, self.gpu.config.height) != size {
+                self.depth = Self::create_depth(&self.device, &self.gpu.config);
             }
-            _ => return,
+            return;
         };
         let mut packed = [[0.0; 8]; MAX_LIGHTS];
         let count = lights.len().min(MAX_LIGHTS);
@@ -972,7 +1045,7 @@ impl Renderer {
             }
         }
 
-        let view = frame.texture.create_view(&Default::default());
+        let view = frame.view.clone();
         let mut encoder = self.device.create_command_encoder(&Default::default());
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -1012,7 +1085,7 @@ impl Renderer {
             pass.set_vertex_buffer(0, self.vertex_buffer.slice(..));
             pass.set_index_buffer(self.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
             let mut current = None;
-            let (width, height) = (self.config.width as f32, self.config.height as f32);
+            let (width, height) = (self.gpu.config.width as f32, self.gpu.config.height as f32);
             let mut front = false;
             for batch in self.batches.iter().filter(|b| !b.runs.is_empty()) {
                 if batch.view_model != front {
@@ -1044,8 +1117,7 @@ impl Renderer {
             }
         }
         self.overlay.draw(&self.device, &mut encoder, &view, pics, console_width);
-        self.queue.submit([encoder.finish()]);
-        self.window.pre_present_notify();
-        self.queue.present(frame);
+        overlay(&self.gpu, &mut encoder, &view);
+        self.gpu.present(encoder, frame);
     }
 }

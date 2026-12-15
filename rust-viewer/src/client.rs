@@ -262,6 +262,7 @@ pub mod svc {
 /// `clc_*`, the client's message numbers.
 #[allow(dead_code)]
 pub mod clc {
+    pub const DISCONNECT: i32 = 2;
     pub const MOVE: i32 = 3;
     pub const STRINGCMD: i32 = 4;
     pub const ACKFRAME: i32 = 50;
@@ -1565,6 +1566,24 @@ impl Connection {
     /// packet, or an input packet at most `cl_netfps` (72) times a second
     /// as `CL_SendMove` does, the reliable commands riding along. Does
     /// nothing once [`Self::closed`].
+    /// `CL_DisconnectEx`: tell the server we leave, `clc_disconnect` sent
+    /// three times unreliably "to improve chances of server receiving
+    /// it", then close. Nothing is sent before the connection is made.
+    pub fn disconnect(&mut self) {
+        if self.closed {
+            return;
+        }
+        let now = self.elapsed();
+        if let Some(c) = &mut self.channel {
+            for _ in 0..3 {
+                for p in c.send(now, &[clc::DISCONNECT as u8], false).unwrap_or_default() {
+                    let _ = self.socket.send_to(&p, self.server);
+                }
+            }
+        }
+        self.closed = true;
+    }
+
     pub fn poll(&mut self) -> std::io::Result<()> {
         use crate::netchan::{Channel, Handshake};
         const NET_FPS: f64 = 72.0;
