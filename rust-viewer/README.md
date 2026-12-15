@@ -50,7 +50,11 @@ does (DarkPlaces' 36 standard names, then each new `effect NAME` of
 wall, its decals and flashes, the ricochet one time in five); bullet
 trails (`particles_zcurve_read`, each segment split into up to 32
 straight pieces along its curve). Not yet: gibs and casings from the
-server. Powerups come only after their first respawn delay on a server
+server. Entities with an alpha draw translucent: each server model (but
+sprites, which blend already) has one more set of copies whose
+materials are alpha blended, in its first skin without colours; a taken
+item stays there as a ghost (`g_ghost_items`, alpha about 0.13) until it
+comes back. Powerups come only after their first respawn delay on a server
 (`item_schedule_initial_respawn`).
 
 `--no-window` builds the game (the map, or the server's after the

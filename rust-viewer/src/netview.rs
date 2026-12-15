@@ -146,6 +146,10 @@ struct Variant {
     first: usize,
     pool: usize,
     look: Look,
+    /// The ghost set: its materials alpha blended, for entities with an
+    /// alpha (`g_ghost_items`' items taken, an invisible player), in the
+    /// first skin without colours; the others are opaque.
+    ghost: bool,
 }
 
 enum Shape {
@@ -461,9 +465,19 @@ impl NetModels {
                             .map(|_| crate::render::Instance { origin: [0.0; 3], spins: false, parts: base.clone() })
                             .collect();
                         models.push(crate::render::PlacedModel { parts: parts.clone(), instances });
-                        Variant { model: models.len() - 1, first, pool, look: Look::default() }
+                        Variant { model: models.len() - 1, first, pool, look: Look::default(), ghost: false }
                     })
-                    .collect();
+                    .collect::<Vec<_>>();
+                // Sprites blend already.
+                let mut variants = variants;
+                if !matches!(shape, Shape::Sprite(_)) {
+                    let first = models.iter().map(|m| m.instances.len()).sum::<usize>();
+                    let ghost_pool = pool;
+                    let instances = (0..ghost_pool).map(|_| crate::render::Instance { origin: [0.0; 3], spins: false, parts: base.clone() }).collect();
+                    let blended = parts.iter().cloned().map(blended_part).collect();
+                    models.push(crate::render::PlacedModel { parts: blended, instances });
+                    variants.push(Variant { model: models.len() - 1, first, pool: ghost_pool, look: Look::default(), ghost: true });
+                }
                 NetModel { shape, variants, skins, colored }
             }));
         }
@@ -671,12 +685,29 @@ impl NetModels {
                 slot
             })
         };
+        // Translucent entities in the ghost set, when it has room.
+        for (i, look) in looks.iter().enumerate() {
+            let Some((index, _)) = *look else { continue };
+            if entities[&numbers[i]].alpha >= 255 {
+                continue;
+            }
+            let model = self.models[index].as_ref().unwrap();
+            if let Some(v) = model.variants.iter().position(|v| v.ghost)
+                && let Some(slot) = take(&mut used, index, v, model.variants[v].pool)
+            {
+                out[i] = (index, v, slot);
+            }
+        }
         // Sets already in the look.
         for (i, look) in looks.iter().enumerate() {
             let Some((index, look)) = *look else { continue };
+            if out[i].2 != usize::MAX {
+                continue;
+            }
             let model = self.models[index].as_ref().unwrap();
             for (v, variant) in model.variants.iter().enumerate() {
-                if variant.look == look
+                if !variant.ghost
+                    && variant.look == look
                     && let Some(slot) = take(&mut used, index, v, variant.pool)
                 {
                     out[i] = (index, v, slot);
@@ -694,13 +725,13 @@ impl NetModels {
             let model = self.models[index].as_mut().unwrap();
             // A set an entity before put in this look.
             if let Some((v, slot)) = (0..model.variants.len())
-                .filter(|&v| model.variants[v].look == look)
+                .filter(|&v| !model.variants[v].ghost && model.variants[v].look == look)
                 .find_map(|v| take(&mut used, index, v, model.variants[v].pool).map(|slot| (v, slot)))
             {
                 out[i] = (index, v, slot);
                 continue;
             }
-            if let Some(v) = (0..model.variants.len()).find(|&v| used[index][v] == 0) {
+            if let Some(v) = (0..model.variants.len()).find(|&v| !model.variants[v].ghost && used[index][v] == 0) {
                 model.variants[v].look = look;
                 let target = model.variants[v].model;
                 for (part, image) in model.images(look, palette).into_iter().enumerate() {
@@ -713,12 +744,23 @@ impl NetModels {
                 }
                 continue;
             }
-            if let Some((v, slot)) = model.variants.iter().enumerate().find_map(|(v, variant)| take(&mut used, index, v, variant.pool).map(|slot| (v, slot))) {
+            if let Some((v, slot)) =
+                model.variants.iter().enumerate().filter(|(_, variant)| !variant.ghost).find_map(|(v, variant)| take(&mut used, index, v, variant.pool).map(|slot| (v, slot)))
+            {
                 out[i] = (index, v, slot);
             }
         }
         (out, retextures)
     }
+}
+
+/// `part` alpha blended, two-sided as the game's translucent models.
+fn blended_part(mut part: ModelPart) -> ModelPart {
+    let name = part.material.name.clone();
+    let info = part.material.info.get_or_insert_with(|| ShaderInfo { name, ..Default::default() });
+    info.blend = Blend::Alpha;
+    info.alpha_test = false;
+    part
 }
 
 /// Whether an entity is drawn at all: active, with a model, not
@@ -789,7 +831,10 @@ mod tests {
         let part = |n: usize| SkinPart { image: Some(image(n as u8 * 10)), shirt: colored.then(|| image(255)), pants: None };
         NetModel {
             shape: Shape::Static(vec![Vec::new()]),
-            variants: (0..VARIANTS).map(|v| Variant { model: 100 + v, first: v * VARIANT_POOL, pool: VARIANT_POOL, look: Look::default() }).collect(),
+            variants: (0..VARIANTS)
+                .map(|v| Variant { model: 100 + v, first: v * VARIANT_POOL, pool: VARIANT_POOL, look: Look::default(), ghost: false })
+                .chain(std::iter::once(Variant { model: 200, first: 1000, pool: 1, look: Look::default(), ghost: true }))
+                .collect(),
             skins: (0..skins).map(|n| vec![part(n)]).collect(),
             colored,
         }
@@ -833,6 +878,12 @@ mod tests {
         let (copies, _) = models.assign(&many, &numbers, &scores);
         assert_eq!(copies[VARIANTS], (1, 0, 1));
         assert_eq!(VARIANT_POOL, 2);
+        // A ghost item (alpha 33) takes the blended set; a second one,
+        // past its room, an opaque copy.
+        let ghosts: Entities = [(3, NetEntity { alpha: 33, ..entity(1) }), (4, NetEntity { alpha: 33, ..entity(1) })].into_iter().collect();
+        let (copies, _) = models.assign(&ghosts, &[3, 4], &scores);
+        assert_eq!(copies[0], (1, VARIANTS, 0));
+        assert_ne!(copies[1].1, VARIANTS);
     }
 
     #[test]
