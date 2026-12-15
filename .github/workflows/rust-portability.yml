@@ -31,6 +31,10 @@ jobs:
       matrix:
         runner: [ubuntu-24.04, windows-2025, macos-15, macos-15-intel]
     runs-on: ${{ matrix.runner }}
+    # GitHub's macOS arm64 runners are often not given out ("not acquired
+    # by Runner", capacity limits): that job may fail without failing the
+    # run. macos-15-intel still checks macOS.
+    continue-on-error: ${{ matrix.runner == 'macos-15' }}
     steps:
       - uses: actions/checkout@v4
         with:
