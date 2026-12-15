@@ -87,10 +87,15 @@ quarter second; one repeating lines already shown only lasts longer,
 and one within half a second of the last adds its lines (the idle
 countdown, "Stop idling! ... in N...", counts down so).
 
-On a server, the weapon in hand is drawn by the viewer; when the server
-shows two view models (`viewmodelforclient`, `RENDER_VIEWMODEL`), a
-pair of the same weapon (`akimbo_weapon_frame`), each hand's copy goes
-where its view model is in view space, the left one's offset mirrored.
+On a server, the weapon in hand is drawn by the viewer, placed and
+turned as the server's view model (`viewmodelforclient`,
+`RENDER_VIEWMODEL`): its origin is an offset in view space (forward,
+left, up), its angles turn it (an alias model's pitch reversed). So it
+drops while switching (`weapon_model_think`: pitch `-90 f f`) and the
+melee weapon swings (`weapon_morph*`), at the server's update rate.
+When the server shows two view models, a pair of the same weapon
+(`akimbo_weapon_frame`), each hand's copy follows its own, the left
+one's offset mirrored.
 The muzzle flash shows on the right one only.
 
 `NET_TE_CSQC_HIT` (`effect_hit_read`, sent when you hurt someone, or

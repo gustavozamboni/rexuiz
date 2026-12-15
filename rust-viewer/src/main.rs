@@ -609,25 +609,24 @@ impl App {
         // On a server, the weapons in hand: its view models
         // (`viewmodelforclient`, `RENDER_VIEWMODEL`) not attached to
         // another, each where the server puts it in view space (forward,
-        // left, up). A second one is the left hand of a pair of the same
-        // weapon (`akimbo_weapon_frame`: its `view_ofs` mirrored).
-        let mut hands: Vec<Vec3> = Vec::new();
+        // left, up) and turned by its angles: `weapon_model_think` lowers
+        // it while switching (pitch `-90 f f`) and swings the melee weapon
+        // (`weapon_morph*`). A second one is the left hand of a pair of
+        // the same weapon (`akimbo_weapon_frame`: its `view_ofs` mirrored).
+        let mut hands: Vec<(Vec3, [f32; 3])> = Vec::new();
         let (on_ground, speed) = match (&self.player, &self.net) {
             (_, Some(net)) => {
                 let s = &net.connection.joined.session;
-                let mut origins: Vec<(u32, Vec3)> = s
+                let mut origins: Vec<(u32, Vec3, [f32; 3])> = s
                     .state
                     .entities
                     .iter()
                     .filter(|(_, e)| e.active && e.model != 0 && e.tag_entity == 0 && e.flags & netview::RENDER_VIEWMODEL != 0)
-                    .map(|(n, e)| (*n, Vec3::from(e.origin)))
+                    .map(|(n, e)| (*n, Vec3::from(e.origin), e.angles))
                     .collect();
-                origins.sort_by_key(|(n, _)| *n);
-                if origins.len() >= 2 {
-                    // Right (negative left) first.
-                    origins.sort_by(|a, b| a.1.y.total_cmp(&b.1.y));
-                    hands = origins.iter().take(2).map(|(_, o)| *o).collect();
-                }
+                // Right (negative left) first.
+                origins.sort_by(|a, b| a.1.y.total_cmp(&b.1.y).then(a.0.cmp(&b.0)));
+                hands = origins.iter().take(2).map(|(_, o, a)| (*o, *a)).collect();
                 let n = nethud::status(&s.stats.0, &s.weapon_list, s.state.clock.time as f32);
                 let shown = matches!(nethud::view_mode(&s.stats.0, s.own_entity), nethud::ViewMode::Playing | nethud::ViewMode::Following(_));
                 if !shown || n.health <= 0.0 || n.current.is_empty() || self.third_person {
@@ -653,17 +652,23 @@ impl App {
         let bob = self.gun_bob.offset(clock, on_ground, speed, -left, up);
         let axes = viewmodel::model_axes(forward, view.lowered);
         let (hand_parts, gun_parts) = model.pose(&view);
-        // A pair: each hand at its view model's offset.
+        // The server's view models: each hand at its offset, turned by
+        // its angles (which carry the lowering, so the local one is not
+        // added).
         let at = |o: Vec3| eye + bob + forward * o.x + left * o.y + up * o.z;
-        let right_at = hands.first().map_or(eye + bob, |&o| at(o));
-        let mut posed = vec![(*hand, viewmodel::place(&self.map, &hand_parts, right_at, axes, eye))];
+        let turned = |angles: [f32; 3]| {
+            let view_axes = viewmodel::view_axes(forward);
+            netview::axes(angles).map(|a| view_axes[0] * a[0] + view_axes[1] * a[1] + view_axes[2] * a[2])
+        };
+        let (right_at, right_axes) = hands.first().map_or((eye + bob, axes), |&(o, a)| (at(o), turned(a)));
+        let mut posed = vec![(*hand, viewmodel::place(&self.map, &hand_parts, right_at, right_axes, eye))];
         if let Some(gun) = gun {
-            posed.push((*gun, viewmodel::place(&self.map, &gun_parts, right_at, axes, eye)));
+            posed.push((*gun, viewmodel::place(&self.map, &gun_parts, right_at, right_axes, eye)));
         }
-        if let (Some(&o), Some((left_hand, left_gun))) = (hands.get(1), self.left_weapons.get(index)) {
-            posed.push((*left_hand, viewmodel::place(&self.map, &hand_parts, at(o), axes, eye)));
+        if let (Some(&(o, a)), Some((left_hand, left_gun))) = (hands.get(1), self.left_weapons.get(index)) {
+            posed.push((*left_hand, viewmodel::place(&self.map, &hand_parts, at(o), turned(a), eye)));
             if let Some(g) = left_gun {
-                posed.push((*g, viewmodel::place(&self.map, &gun_parts, at(o), axes, eye)));
+                posed.push((*g, viewmodel::place(&self.map, &gun_parts, at(o), turned(a), eye)));
             }
         }
         // `weapon_attach_to_shotorg`: the flash on the `shot` bone, 5 units
