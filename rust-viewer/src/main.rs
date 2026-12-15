@@ -2172,6 +2172,15 @@ impl App {
 
 /// The game's side of the window's events, called by [`shell::Shell`].
 impl App {
+    /// Make the drawing surface again (Android, back from the
+    /// background).
+    fn recreate_surface(&mut self) -> anyhow::Result<()> {
+        match &mut self.renderer {
+            Some(renderer) => renderer.gpu_mut().recreate_surface(),
+            None => Ok(()),
+        }
+    }
+
     /// Draw with `quality` from now: the renderer is built again on the
     /// same GPU (textures, lightmaps, sky). If that fails, it is built
     /// with the quality before, and the error returned.
@@ -2664,7 +2673,36 @@ fn burning_origins(player: &Player, dead: bool, fire: fire::Fire, figures: &[Fig
     at
 }
 
+#[cfg_attr(target_os = "android", allow(dead_code))]
 fn main() -> Result<()> {
+    run(std::env::args().skip(1).collect(), || Ok(EventLoop::new()?))
+}
+
+/// Android's entry point (`android-activity`, a `NativeActivity`): the
+/// app's external files directory (`/sdcard/Android/data/PACKAGE/files`,
+/// reachable over USB) stands for the home directory, so the game data
+/// goes in its `Rexuiz/data` and the settings and downloads in its
+/// `.rexuiz/data`, as on a computer. Then the menus, with no arguments.
+#[cfg(target_os = "android")]
+#[unsafe(no_mangle)]
+fn android_main(app: winit::platform::android::activity::AndroidApp) {
+    use winit::platform::android::EventLoopBuilderExtAndroid;
+    if let Some(home) = app.external_data_path().or_else(|| app.internal_data_path()) {
+        let _ = std::fs::create_dir_all(home.join("Rexuiz/data"));
+        let _ = std::fs::create_dir_all(home.join(".rexuiz/data"));
+        // Single-threaded here: nothing else reads the environment yet.
+        unsafe { std::env::set_var("HOME", &home) };
+    }
+    let result = run(Vec::new(), move || Ok(EventLoop::builder().with_android_app(app).build()?));
+    if let Err(e) = result {
+        eprintln!("rexuiz-viewer: {e:#}");
+    }
+}
+
+/// The viewer with the command line `arguments` (without the program's
+/// name); `event_loop` makes the window's event loop when the window is
+/// needed.
+fn run(arguments: Vec<String>, event_loop: impl FnOnce() -> Result<EventLoop<()>>) -> Result<()> {
     // The saved settings first; the command line's options win.
     let saved = config::Config::load();
     let mut map_name = None;
@@ -2691,7 +2729,7 @@ fn main() -> Result<()> {
     let mut play: Option<std::net::SocketAddr> = None;
     let mut list_servers_masters = true;
     let mut extra_servers = Vec::new();
-    let mut args = std::env::args().skip(1);
+    let mut args = arguments.into_iter();
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--serverlist" => list_servers = true,
@@ -3130,7 +3168,7 @@ fn main() -> Result<()> {
         (None, None) => Start::Menu,
     };
     let mut shell = shell::Shell::new(options, start);
-    EventLoop::new()?.run_app(&mut shell)?;
+    event_loop()?.run_app(&mut shell)?;
     Ok(())
 }
 

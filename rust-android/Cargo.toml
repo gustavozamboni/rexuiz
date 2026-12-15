@@ -1,0 +1,39 @@
+# The viewer as an Android app: its source (`../rust-viewer/src`) built
+# as the `libmain.so` a `NativeActivity` loads. Kept out of the main
+# workspace (its own `[workspace]`) so desktop builds and CI do not
+# change; built with `build-apk.sh` (cargo-ndk and the Android SDK).
+[package]
+name = "rexuiz-android"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+name = "main"
+path = "../rust-viewer/src/main.rs"
+crate-type = ["cdylib"]
+
+[features]
+default = ["sound"]
+sound = ["dep:cpal"]
+
+# The viewer's dependencies, with Android's window and input glue in
+# place of the desktop's (no X11, Wayland or clipboard).
+[dependencies]
+anyhow = "1.0.105"
+bytemuck = { version = "1.25.2", features = ["derive"] }
+cpal = { version = "0.18.2", optional = true }
+glam = "0.34.3"
+pollster = "1.0.3"
+rexuiz-assets = { version = "0.1.0", path = "../rust-assets" }
+ureq = "3"
+wgpu = "30"
+egui = { version = "0.38", features = ["default_fonts"] }
+egui-wgpu = "0.38"
+egui-winit = { version = "0.38", default-features = false, features = ["links"] }
+winit = { version = "0.30.13", features = ["android-native-activity"] }
+
+[workspace]
+
+[profile.release]
+panic = "abort"

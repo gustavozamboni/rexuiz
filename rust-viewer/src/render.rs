@@ -196,6 +196,8 @@ pub struct Gpu {
     /// Whether indirect draws run on the GPU
     /// (`DownlevelFlags::INDIRECT_EXECUTION`).
     pub indirect_execution: bool,
+    /// What made the surface, to make it again ([`Gpu::recreate_surface`]).
+    instance: wgpu::Instance,
 }
 
 /// A frame being drawn: the surface texture and a view of it.
@@ -239,7 +241,21 @@ impl Gpu {
         config.present_mode = if vsync { wgpu::PresentMode::AutoVsync } else { wgpu::PresentMode::AutoNoVsync };
         surface.configure(&device, &config);
         let indirect_execution = adapter.get_downlevel_capabilities().flags.contains(wgpu::DownlevelFlags::INDIRECT_EXECUTION);
-        Ok(Self { window, surface, device, queue, config, adapter_name, indirect_execution })
+        Ok(Self { window, surface, device, queue, config, adapter_name, indirect_execution, instance })
+    }
+
+    /// Make the surface again on the same window, at its size now: on
+    /// Android the window's native surface goes while the app is in the
+    /// background (`suspended`) and a new one comes when it returns.
+    pub fn recreate_surface(&mut self) -> anyhow::Result<()> {
+        self.surface = self.instance.create_surface(self.window.clone())?;
+        let size = self.window.inner_size();
+        if size.width > 0 && size.height > 0 {
+            self.config.width = size.width;
+            self.config.height = size.height;
+        }
+        self.surface.configure(&self.device, &self.config);
+        Ok(())
     }
 
     /// Follow the window's new size (nothing for an empty one).
@@ -400,6 +416,11 @@ impl Renderer {
     }
 
     /// Give the GPU back, for the menus or the next game.
+    /// The GPU drawn on, to make its surface again.
+    pub fn gpu_mut(&mut self) -> &mut Gpu {
+        &mut self.gpu
+    }
+
     pub fn into_gpu(self) -> Gpu {
         self.gpu
     }

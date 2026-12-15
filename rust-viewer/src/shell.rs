@@ -150,6 +150,18 @@ fn console_overlay(ctx: &egui::Context, console: &mut Console, actions: &mut Vec
     });
 }
 
+/// egui's built-in fonts, with Hack (its monospace font) as the last
+/// fallback of the proportional one: without egui's emoji fonts, the
+/// proportional font only falls back to `egui-icons`, which lacks the
+/// geometric shapes (▲, ▼, ■...) Hack has.
+fn fonts() -> egui::FontDefinitions {
+    let mut fonts = egui::FontDefinitions::default();
+    if let Some(family) = fonts.families.get_mut(&egui::FontFamily::Proportional) {
+        family.push("Hack".to_owned());
+    }
+    fonts
+}
+
 /// `text` with its colour codes as an egui text, `size` points high.
 fn coloured(text: &str, size: f32) -> egui::text::LayoutJob {
     let mut job = egui::text::LayoutJob::default();
@@ -1030,8 +1042,18 @@ impl Shell {
     /// a dark background.
     fn redraw(&mut self, event_loop: &ActiveEventLoop) {
         let (Some(window), Some(ui)) = (self.window.clone(), self.ui.as_mut()) else { return };
-        let input = ui.state.take_egui_input(&window);
         let ctx = ui.ctx.clone();
+        // Phones (Android): a landscape screen is only about 400 points
+        // high at the system's scale, too little for the menus; zoomed out
+        // to 600 points at least (not below 0.6, for touch).
+        if cfg!(target_os = "android") {
+            let points = window.inner_size().height as f32 / window.scale_factor() as f32;
+            let zoom = (points / 600.0).clamp(0.6, 1.0);
+            if (ctx.zoom_factor() - zoom).abs() > 0.01 {
+                ctx.set_zoom_factor(zoom);
+            }
+        }
+        let input = ui.state.take_egui_input(&window);
         let mut actions = Vec::new();
         if let Some(game) = &mut self.game {
             for line in game.take_console_lines() {
@@ -1242,9 +1264,9 @@ fn server_table(ui: &mut egui::Ui, servers: &[serverlist::Entry], max_height: f3
     let mut x = header.left();
     for (n, (title, w)) in ["Server", "Map", "Game", "Players", "Ping"].into_iter().zip(widths).enumerate() {
         let cell = egui::Rect::from_min_size(egui::pos2(x, header.top()), egui::vec2(w, header.height()));
-        // ⏷ and ⏶: in egui's `emoji-icon-font`, which the proportional
-        // font falls back to (▲ and ▼ are only in its monospace font).
-        let arrow = if sort.0 == n { if sort.1 { " ⏷" } else { " ⏶" } } else { "" };
+        // ▲ and ▼ come from Hack, the proportional font's last fallback
+        // ([`fonts`]).
+        let arrow = if sort.0 == n { if sort.1 { " ▼" } else { " ▲" } } else { "" };
         let response = ui.interact(cell, egui::Id::unique(("server column", n)), egui::Sense::click());
         if response.hovered() {
             ui.painter().rect_filled(cell, 2.0, ui.visuals().widgets.hovered.weak_bg_fill);
@@ -1332,7 +1354,19 @@ fn wide_button(ui: &mut egui::Ui, text: &str) -> egui::Response {
 
 impl ApplicationHandler for Shell {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-        if self.window.is_some() {
+        // Back from the background (Android): the same window, with a
+        // new native surface to draw on.
+        if let Some(window) = &self.window {
+            let result = match (&mut self.gpu, &mut self.game) {
+                (Some(gpu), _) => gpu.recreate_surface(),
+                (None, Some(game)) => game.recreate_surface(),
+                (None, None) => Ok(()),
+            };
+            if let Err(e) = result {
+                eprintln!("cannot draw again: {e:#}");
+                event_loop.exit();
+            }
+            window.request_redraw();
             return;
         }
         let icon = logo().and_then(|l| Icon::from_rgba(l.rgba, l.width, l.height).ok());
@@ -1365,6 +1399,7 @@ impl ApplicationHandler for Shell {
         println!("GPU: {}", gpu.adapter_name);
         let ctx = egui::Context::default();
         ctx.set_visuals(egui::Visuals::dark());
+        ctx.set_fonts(fonts());
         let max_texture = gpu.device.limits().max_texture_dimension_2d as usize;
         let state = egui_winit::State::new(ctx.clone(), egui::ViewportId::ROOT, &window, Some(window.scale_factor() as f32), None, Some(max_texture));
         let painter = egui_wgpu::Renderer::new(&gpu.device, gpu.config.format, egui_wgpu::RendererOptions::default());
@@ -1558,6 +1593,20 @@ mod tests {
         let words: Vec<String> = ["say", "hello world", "x;y", ""].iter().map(|w| w.to_string()).collect();
         assert_eq!(command_text(&words), "say \"hello world\" \"x;y\" \"\"");
         assert_eq!(crate::client::commands(&command_text(&words)), [words]);
+    }
+
+    #[test]
+    fn labels_have_the_sort_arrows() {
+        let ctx = egui::Context::default();
+        ctx.set_fonts(fonts());
+        let _ = ctx.run_ui(Default::default(), |_| {});
+        ctx.fonts_mut(|f| {
+            let font = egui::FontId::proportional(14.0);
+            for arrow in ['▲', '▼'] {
+                assert!(f.has_glyph(&font, arrow), "{arrow} has no glyph");
+            }
+            assert!(!f.has_glyph(&font, '⏶'), "the check finds missing glyphs");
+        });
     }
 
     #[test]
