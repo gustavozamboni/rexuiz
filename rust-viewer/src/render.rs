@@ -106,6 +106,12 @@ struct DrawBatch {
     /// Part of the first-person weapon: drawn in the front sixteenth of
     /// the depth range (`GL_DepthRange(0, 0.0625)` for `RENDER_VIEWMODEL`).
     view_model: bool,
+    /// Back faces are not drawn: a world surface whose shader does not say
+    /// `cull none` (Quake 3's default, `cull front` in its words). Map
+    /// triangles are clockwise seen from their front, flat faces and
+    /// patches alike. The black inside-out copy of a cel-shaded map's
+    /// walls (`q3map_invert`, `_celshader`) only shows its outline so.
+    one_sided: bool,
 }
 
 /// What a range of indices belongs to, for culling.
@@ -277,7 +283,8 @@ pub struct Renderer {
     depth: wgpu::TextureView,
     camera_buffer: wgpu::Buffer,
     camera_group: wgpu::BindGroup,
-    pipelines: Vec<(Pass, wgpu::RenderPipeline)>,
+    /// Each pass's pipeline, two-sided (false) and one-sided (true).
+    pipelines: Vec<(Pass, bool, wgpu::RenderPipeline)>,
     vertex_buffer: wgpu::Buffer,
     /// Vertices of each moving brush model: first vertex and the model's
     /// vertices as stored in the map, to transform when it moves.
@@ -605,7 +612,11 @@ impl Renderer {
                 let pass = pass_for(map.materials.get(b.shader)?)?;
                 let lightmap = usize::try_from(b.lightmap).ok().filter(|&l| l < map_lightmaps.len()).unwrap_or(white_lightmap);
                 let parts = faces.iter().map(|&f| (map.world.face_ranges[f as usize].clone(), Cull::Face(f))).collect();
-                Some(DrawBatch { pass, material: b.shader, lightmap, parts, runs: Vec::new(), first_indirect: 0, view_model: false })
+                let material = map.materials.get(b.shader)?;
+                // Autosprites turn to the camera in the vertex shader, so
+                // their winding is not the map's.
+                let one_sided = material.info.as_ref().is_some_and(|i| !i.two_sided && !i.autosprite);
+                Some(DrawBatch { pass, material: b.shader, lightmap, parts, runs: Vec::new(), first_indirect: 0, view_model: false, one_sided })
             })
             .collect();
 
@@ -632,7 +643,9 @@ impl Renderer {
                     parts.push((start..all_indices.len() as u32, Cull::Instance(first_instance + n as u32)));
                     instance_parts[first_instance as usize + n].push(base);
                 }
-                batches.push(DrawBatch { pass, material, lightmap: white_lightmap, parts, runs: Vec::new(), first_indirect: 0, view_model: false });
+                // Models stay two-sided: their formats' windings are not
+                // all checked yet.
+                batches.push(DrawBatch { pass, material, lightmap: white_lightmap, parts, runs: Vec::new(), first_indirect: 0, view_model: false, one_sided: false });
             }
             first_instance += model.instances.len() as u32;
         }
@@ -677,11 +690,12 @@ impl Renderer {
             immediate_size: 0,
         });
         let vertex_attributes = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x2, 2 => Float32x2, 3 => Unorm8x4, 4 => Float32x4, 5 => Float32x3];
-        let pipeline_biased = |entry: &str,
+        let pipeline_culled = |entry: &str,
                                blend: Option<wgpu::BlendState>,
                                depth_write: bool,
                                compare: wgpu::CompareFunction,
-                               bias: wgpu::DepthBiasState| {
+                               bias: wgpu::DepthBiasState,
+                               one_sided: bool| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(entry),
                 layout: Some(&layout),
@@ -695,8 +709,13 @@ impl Renderer {
                         attributes: &vertex_attributes,
                     })],
                 },
-                // Culling stays off until face winding is checked on every map.
-                primitive: wgpu::PrimitiveState { cull_mode: None, ..Default::default() },
+                // One-sided surfaces lose their back faces; the map's
+                // triangles are clockwise seen from the front.
+                primitive: wgpu::PrimitiveState {
+                    front_face: wgpu::FrontFace::Cw,
+                    cull_mode: one_sided.then_some(wgpu::Face::Back),
+                    ..Default::default()
+                },
                 depth_stencil: Some(wgpu::DepthStencilState {
                     format: DEPTH_FORMAT,
                     depth_write_enabled: Some(depth_write),
@@ -719,6 +738,9 @@ impl Renderer {
                 cache: None,
             })
         };
+        // Each pass twice: two-sided, then one-sided.
+        let one_sided = std::cell::Cell::new(false);
+        let pipeline_biased = |entry: &str, blend, depth_write, compare, bias| pipeline_culled(entry, blend, depth_write, compare, bias, one_sided.get());
         let pipeline = |entry: &str, blend: Option<wgpu::BlendState>, depth_write: bool, compare: wgpu::CompareFunction| {
             pipeline_biased(entry, blend, depth_write, compare, Default::default())
         };
@@ -727,7 +749,7 @@ impl Renderer {
         let additive = wgpu::BlendState { color: component(F::One, F::One), alpha: component(F::One, F::One) };
         let filter = wgpu::BlendState { color: component(F::Dst, F::Zero), alpha: component(F::Zero, F::One) };
         use wgpu::CompareFunction::LessEqual;
-        let pipelines = vec![
+        let passes = || vec![
             (Pass::Opaque, pipeline("fs_opaque", None, true, LessEqual)),
             (Pass::AlphaTest, pipeline("fs_alpha_test", None, true, LessEqual)),
             (Pass::Blend, pipeline("fs_blend", Some(wgpu::BlendState::ALPHA_BLENDING), false, LessEqual)),
@@ -746,6 +768,9 @@ impl Renderer {
                 ),
             ),
         ];
+        let mut pipelines: Vec<(Pass, bool, wgpu::RenderPipeline)> = passes().into_iter().map(|(p, r)| (p, false, r)).collect();
+        one_sided.set(true);
+        pipelines.extend(passes().into_iter().map(|(p, r)| (p, true, r)));
 
         // The sky box surrounds the camera, behind everything: drawn first,
         // without depth, with a view matrix that has no translation.
@@ -1092,10 +1117,10 @@ impl Renderer {
                     front = batch.view_model;
                     pass.set_viewport(0.0, 0.0, width, height, 0.0, if front { 0.0625 } else { 1.0 });
                 }
-                if current != Some(batch.pass) {
-                    let pipeline = &self.pipelines.iter().find(|(p, _)| *p == batch.pass).unwrap().1;
+                if current != Some((batch.pass, batch.one_sided)) {
+                    let pipeline = &self.pipelines.iter().find(|(p, o, _)| *p == batch.pass && *o == batch.one_sided).unwrap().2;
                     pass.set_pipeline(pipeline);
-                    current = Some(batch.pass);
+                    current = Some((batch.pass, batch.one_sided));
                 }
                 pass.set_bind_group(1, self.materials[batch.material].frame(time), &[]);
                 pass.set_bind_group(2, &self.lightmaps[batch.lightmap], &[]);
