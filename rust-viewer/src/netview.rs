@@ -36,6 +36,15 @@ const RENDER_COLORMAPPED: i32 = 32;
 /// `RENDER_VIEWMODEL`, `RENDER_EXTERIORMODEL`.
 const RENDER_VIEWMODEL: i32 = 4;
 const RENDER_EXTERIORMODEL: i32 = 8;
+
+/// `EF_FULLBRIGHT`: the entity is not lit (no `RENDER_LIGHT`), drawn at
+/// its textures' own brightness; the game's items have it.
+const EF_FULLBRIGHT: u32 = 512;
+
+/// The vertex colour of an unlit model: models draw at `colour ×
+/// overbright` (`world.wgsl`), so 1 at the default overbright factor 2
+/// (`O` changes the factor, and this brightness with it).
+const FULLBRIGHT_COLOR: u8 = 128;
 /// `CL_UpdateNetworkEntity`'s recursion limit for attachments.
 const RECURSION_LIMIT: usize = 32;
 
@@ -486,6 +495,13 @@ impl NetModels {
         self.world(n, state, 0, &HashMap::new(), RECURSION_LIMIT).map(|(m, _)| Vec3::from(m.translation))
     }
 
+    /// Whether entity `n` is drawn in the world when the view follows
+    /// `view_entity` ([`Self::world`]'s flags, without bones); `None`
+    /// when it is not placed at all.
+    pub fn drawn_in_world(&self, n: u32, state: &crate::client::ParseState, view_entity: u32) -> Option<bool> {
+        self.world(n, state, view_entity, &HashMap::new(), RECURSION_LIMIT).map(|(_, f)| f & (RENDER_VIEWMODEL | RENDER_EXTERIORMODEL) == 0)
+    }
+
     /// How many models loaded.
     pub fn loaded(&self) -> usize {
         self.models.iter().flatten().count()
@@ -730,12 +746,21 @@ fn place_entity(map: &Map, parts: &[Vec<Vertex>], e: &NetEntity, m: Affine3A) ->
     let origin: [f32; 3] = Vec3::from(m.translation).into();
     let identity = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
     let mut placed = map.place_vertices_axes(turned.iter().map(Vec::as_slice), origin, identity, origin);
-    if e.alpha < 255 {
-        for v in placed.iter_mut().flatten() {
+    unlit_and_alpha(&mut placed, e);
+    placed
+}
+
+/// The lit vertices of `e` made full bright for `EF_FULLBRIGHT`, then
+/// given its alpha.
+fn unlit_and_alpha(placed: &mut [Vec<Vertex>], e: &NetEntity) {
+    for v in placed.iter_mut().flatten() {
+        if e.effects & EF_FULLBRIGHT != 0 {
+            v.color = [FULLBRIGHT_COLOR, FULLBRIGHT_COLOR, FULLBRIGHT_COLOR, 255];
+        }
+        if e.alpha < 255 {
             v.color[3] = e.alpha as u8;
         }
     }
-    placed
 }
 
 #[cfg(test)]
@@ -845,6 +870,17 @@ mod tests {
         state.entities.insert(4, NetEntity { tag_entity: 5, ..at([0.0; 3], 0.0) });
         state.entities.insert(5, NetEntity { tag_entity: 4, ..at([0.0; 3], 0.0) });
         assert!(models.world(4, &state, 0, &poses, RECURSION_LIMIT).is_none());
+    }
+
+    #[test]
+    fn full_bright_entities_are_not_lit() {
+        let dark = Vertex { position: [0.0; 3], texcoord: [0.0; 2], lightmap_coord: [0.0; 2], normal: [0.0, 0.0, 1.0], color: [3, 4, 5, 255] };
+        let mut placed = vec![vec![dark]];
+        unlit_and_alpha(&mut placed, &NetEntity { alpha: 255, ..NetEntity::default() });
+        assert_eq!(placed[0][0].color, [3, 4, 5, 255]);
+        // An item (`EF_FULLBRIGHT` with `EF_LOWPRECISION`), half seen.
+        unlit_and_alpha(&mut placed, &NetEntity { effects: 0x400200, alpha: 128, ..NetEntity::default() });
+        assert_eq!(placed[0][0].color, [FULLBRIGHT_COLOR, FULLBRIGHT_COLOR, FULLBRIGHT_COLOR, 128]);
     }
 
     #[test]

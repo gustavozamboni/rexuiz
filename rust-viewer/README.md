@@ -29,6 +29,19 @@ sent again). The game then ends without leaving: its connection goes to
 a thread that waits for the new sign-on and DLC packages, as a join
 does, and the game is built again on the new map.
 
+On a server, a note at the top says whom the view shows, from
+`STAT_SPECSTATUS` as `CSQC_UpdateView` reads it, with the spectator
+note's words (`spectator_note_message`): Observing, Spectating a player
+(and the keys to change), Dead; nothing while playing. The first-person
+weapon is the server's (`STAT_SWITCHWEAPON`, the followed player's while
+spectating), in its idle pose, shown while playing alive or following;
+only your own entity's view is predicted, so following a player shows
+their smoothed position. Entities with `EF_FULLBRIGHT` (the items) are
+not lit, as without `RENDER_LIGHT`. The sound device opens once for the
+window; each game stops every sound when it ends. Bullets are
+projectiles that go through walls thinner than their penetration
+(`bullet_leave_solid`), as in the game.
+
 `--no-window` builds the game (the map, or the server's after the
 join; on a server, it then stays 20 s and builds the game again at each
 map change), prints a line each time and stops, without a window: a check of the loading

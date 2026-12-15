@@ -603,17 +603,36 @@ const VIEW_WEAPONS: [&str; 21] = [
 impl App {
     /// The weapon in hand in first person, alive (`r_drawviewmodel 1`),
     /// posed at the eye with the gun bob: its copies and their vertices.
+    /// On a server, the weapon is the server's (`STAT_SWITCHWEAPON`, of
+    /// the player viewed), in its idle pose, shown while playing alive or
+    /// following a live player; not while observing.
     fn pose_view_weapon(&mut self, clock: f32) -> Vec<(usize, Vec<Vec<rexuiz_assets::bsp::Vertex>>)> {
-        let Some(player) = &self.player else { return Vec::new() };
-        if self.third_person || self.health.is_dead() {
-            return Vec::new();
-        }
-        let view = self.arsenal.view();
+        let mut view = self.arsenal.view();
+        let (on_ground, speed) = match (&self.player, &self.net) {
+            (_, Some(net)) => {
+                let s = &net.connection.joined.session;
+                let n = nethud::status(&s.stats.0, &s.weapon_list, s.state.clock.time as f32);
+                let shown = matches!(nethud::view_mode(&s.stats.0, s.own_entity), nethud::ViewMode::Playing | nethud::ViewMode::Following(_));
+                if !shown || n.health <= 0.0 || n.current.is_empty() || self.third_person {
+                    return Vec::new();
+                }
+                view.weapon = n.current;
+                let speed = s.client_data.map_or(0.0, |d| Vec3::from(d.velocity).truncate().length());
+                (true, speed)
+            }
+            (Some(player), None) => {
+                if self.third_person || self.health.is_dead() {
+                    return Vec::new();
+                }
+                (player.on_ground, player.velocity.truncate().length())
+            }
+            (None, None) => return Vec::new(),
+        };
         let Some((model, hand, gun)) = self.view_weapons.iter().find(|(m, _, _)| m.name == view.weapon) else { return Vec::new() };
         let forward = self.camera.forward();
         let [_, left, up] = viewmodel::view_axes(forward);
         let eye = self.camera.position;
-        let bob = self.gun_bob.offset(clock, player.on_ground, player.velocity.truncate().length(), -left, up);
+        let bob = self.gun_bob.offset(clock, on_ground, speed, -left, up);
         let axes = viewmodel::model_axes(forward, view.lowered);
         let (hand_parts, gun_parts) = model.pose(&view);
         let mut posed = vec![(*hand, viewmodel::place(&self.map, &hand_parts, eye + bob, axes, eye))];
@@ -1219,14 +1238,17 @@ impl App {
             }
         }
         // Your eyes: predicted from the inputs the server has not run yet
-        // (`physics_view_origin`), else your entity's smoothed origin plus
-        // the view height.
+        // (`physics_view_origin`), else the viewed entity's smoothed
+        // origin plus the view height. Only your own entity is predicted
+        // (`CL_UpdateNetworkEntity`): following a player, the view is
+        // theirs.
         let collision = &self.map.collision;
         let movers = &self.movers;
         let trace = |a: Vec3, b: Vec3, mins: Vec3, maxs: Vec3| movers.trace(collision, a, b, mins, maxs);
         let contents = |p: Vec3| collision.point_contents(p.into());
         let env = player::Env { trace: &trace, contents: &contents };
-        let predicted = s.physics.predict(s.server_move_sequence, s.client_sequence(), |q| s.move_command(q).copied(), &env);
+        let own_view = s.own_entity == 0 || s.view_entity == s.own_entity;
+        let predicted = own_view.then(|| s.physics.predict(s.server_move_sequence, s.client_sequence(), |q| s.move_command(q).copied(), &env)).flatten();
         if let Some(eye) = predicted {
             self.camera.position = eye;
         } else if let Some((origin, _)) = s.state.placed(s.view_entity) {
@@ -1952,6 +1974,18 @@ impl App {
         self.net.take().map(|n| n.connection)
     }
 
+    /// What the view shows on a server, for the shell to say
+    /// ([`nethud::mode_note`]): `None` while playing, or locally.
+    fn mode_note(&self) -> Option<String> {
+        let s = &self.net.as_ref()?.connection.joined.session;
+        let mode = nethud::view_mode(&s.stats.0, s.own_entity);
+        let name = match mode {
+            nethud::ViewMode::Following(n) => s.scores.get((n as usize).wrapping_sub(1)).map_or("", |p| p.name.as_str()),
+            _ => "",
+        };
+        nethud::mode_note(mode, name)
+    }
+
     /// Drop held keys and buttons (the menu opened over the game).
     fn release_input(&mut self) {
         self.set_capture(false);
@@ -2497,6 +2531,30 @@ fn main() -> Result<()> {
                 for t in tagged.iter().take(12) {
                     println!("  {t}");
                 }
+                // What is drawn around your own entity: in first person,
+                // only what is meant for others should be hidden.
+                let none = netview::NetModels::none();
+                let own_at = none.world_origin(s.view_entity, &s.state);
+                let mut near: Vec<String> = s
+                    .state
+                    .entities
+                    .iter()
+                    .filter(|(_, e)| e.active && e.model != 0)
+                    .filter_map(|(n, e)| {
+                        let at = none.world_origin(*n, &s.state)?;
+                        let distance = (at - own_at?).length();
+                        (distance < 96.0).then(|| {
+                            let name = model_names.get((e.model as usize).wrapping_sub(1)).map_or("-", String::as_str);
+                            let drawn = none.drawn_in_world(*n, &s.state, s.view_entity);
+                            format!("{n} {name} {distance:.0} units, tag {} flags {} effects {:#x} alpha {} drawn {drawn:?}", e.tag_entity, e.flags, e.effects, e.alpha)
+                        })
+                    })
+                    .collect();
+                near.sort();
+                println!("around the view entity {} at {own_at:?}:", s.view_entity);
+                for t in &near {
+                    println!("  {t}");
+                }
                 println!("sprite entities seen: {sprites:?}");
                 for (name, seen) in vertex_frames.iter().filter(|(_, f)| f.len() > 1 || f.first() != Some(&0)) {
                     println!("animated {name}: frames {seen:?}");
@@ -2647,8 +2705,27 @@ fn main() -> Result<()> {
             }
             None => (open_vfs(&options.dirs)?, None),
         };
-        let mut game = build_game(&options, vfs, map_name, connection)?;
+        let mut game = build_game(&options, vfs, map_name, connection, None)?;
         println!("built the game on {}: {} models", game.map.name, game.models.len());
+        // The server's items: full bright (`EF_FULLBRIGHT`), else lit
+        // where they stand.
+        if let Some(net) = &mut game.net {
+            let until = Instant::now() + std::time::Duration::from_secs(3);
+            while Instant::now() < until {
+                net.connection.poll()?;
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            let s = &net.connection.joined.session;
+            let names = s.info.as_ref().map(|i| i.models.as_slice()).unwrap_or_default();
+            let items: Vec<_> = s
+                .state
+                .entities
+                .values()
+                .filter(|e| e.active && names.get((e.model as usize).wrapping_sub(1)).is_some_and(|m| m.starts_with("models/items/")))
+                .collect();
+            let bright = items.iter().filter(|e| e.effects & 512 != 0).count();
+            println!("server items: {}, {bright} full bright", items.len());
+        }
         // On a server, stay 20 s more and follow its map changes, as the
         // shell does.
         let until = Instant::now() + std::time::Duration::from_secs(20);
@@ -2657,7 +2734,7 @@ fn main() -> Result<()> {
                 let c = game.take_connection().context("a server game")?;
                 println!("{} changes level", c.server);
                 let (c, vfs) = settle(c, &options.dirs, &mut |s| println!("{s}"))?;
-                game = build_game(&options, vfs, None, Some(c))?;
+                game = build_game(&options, vfs, None, Some(c), None)?;
                 println!("built the game on {}: {} models", game.map.name, game.models.len());
             } else if let Some(net) = &mut game.net {
                 net.connection.poll()?;
@@ -2775,7 +2852,8 @@ fn open_vfs(dirs: &[PathBuf]) -> Result<Vfs> {
 /// the map, its models and pools, the players or the server's entities
 /// when `connection` is given (its map is then the server's). `vfs` is
 /// the game data, with a server's DLC packages mounted.
-fn build_game(o: &Options, mut vfs: Vfs, map_name: Option<String>, connection: Option<client::Connection>) -> Result<App> {
+/// Its sounds play on `mixer` (none: silently).
+fn build_game(o: &Options, mut vfs: Vfs, map_name: Option<String>, connection: Option<client::Connection>, mixer: Option<audio::SharedMixer>) -> Result<App> {
     let Options {
         dirs,
         dlc_dir,
@@ -2793,6 +2871,7 @@ fn build_game(o: &Options, mut vfs: Vfs, map_name: Option<String>, connection: O
         weapon_name,
     } = o.clone();
     let mut map_name = map_name;
+    let on_server = connection.is_some();
     if let Some(c) = &connection {
         let s = &c.joined.session;
         let world = s.info.as_ref().and_then(|i| i.models.first()).context("the server sent no map")?;
@@ -3187,7 +3266,8 @@ fn build_game(o: &Options, mut vfs: Vfs, map_name: Option<String>, connection: O
     }
     // The first-person weapons, one copy each, posed every frame.
     let mut view_weapons = Vec::new();
-    if show_players && !benchmark {
+    // On a server, the server's weapon in hand ([`App::pose_view_weapon`]).
+    if (show_players || on_server) && !benchmark {
         for name in VIEW_WEAPONS {
             let Some(model) = viewmodel::WeaponModel::load(&vfs, &shaders, name) else { continue };
             let still = weapons::WeaponView { weapon: name.to_string(), scene: weapons::ViewScene::Idle, seconds: 0.0, lowered: 0.0 };
@@ -3404,7 +3484,7 @@ fn build_game(o: &Options, mut vfs: Vfs, map_name: Option<String>, connection: O
         death_scored: false,
         map_short_name: map_name.rsplit('/').next().unwrap_or(&map_name).trim_end_matches(".bsp").to_string(),
         map_description: map_description(&vfs, &map_name),
-        sounds: audio::Sounds::open(vfs, &[weapons::SOUNDS, pickups::SOUNDS, announcer::SOUNDS, debris::SOUNDS].concat()),
+        sounds: audio::Sounds::open(vfs, mixer, &[weapons::SOUNDS, pickups::SOUNDS, announcer::SOUNDS, debris::SOUNDS].concat()),
     };
     // The movers' sounds that play from the start.
     // The speakers nobody targets loop from the start (`ambientsound`);

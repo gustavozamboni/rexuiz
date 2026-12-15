@@ -128,6 +128,9 @@ pub struct Shell {
     gpu: Option<Gpu>,
     ui: Option<Ui>,
     game: Option<App>,
+    /// The sound output, opened at the first game and kept for the next
+    /// ones: `None` before, `Some(None)` without a device.
+    audio: Option<Option<(crate::audio::SharedMixer, crate::audio_out::Output)>>,
     /// The game menu is open over the game.
     menu_open: bool,
     menus: Menus,
@@ -148,6 +151,7 @@ impl Shell {
             gpu: None,
             ui: None,
             game: None,
+            audio: None,
             menu_open: false,
             menus: Menus::default(),
             joining: None,
@@ -232,9 +236,10 @@ impl Shell {
     /// Build the game asked for and give it the GPU.
     fn build(&mut self) {
         let Some((what, joined)) = self.load.take() else { return };
+        let mixer = self.audio.get_or_insert_with(|| crate::audio_out::open(crate::audio::Settings::default())).as_ref().map(|(m, _)| m.clone());
         let built = match (what, joined) {
-            (Start::Join(_), Some((connection, vfs))) => crate::build_game(&self.options, vfs, None, Some(connection)),
-            (Start::Map(map), _) => crate::open_vfs(&self.options.dirs).and_then(|vfs| crate::build_game(&self.options, vfs, Some(map), None)),
+            (Start::Join(_), Some((connection, vfs))) => crate::build_game(&self.options, vfs, None, Some(connection), mixer),
+            (Start::Map(map), _) => crate::open_vfs(&self.options.dirs).and_then(|vfs| crate::build_game(&self.options, vfs, Some(map), None, mixer)),
             _ => return,
         };
         match built {
@@ -302,7 +307,23 @@ impl Shell {
                     ui.label(busy);
                 });
             });
-        } else if self.game.is_some() {
+        } else if let Some(game) = &self.game {
+            // Whether you observe, follow a player or are dead, at the top.
+            if let Some(note) = game.mode_note() {
+                egui::Area::new(egui::Id::unique("mode note")).anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 24.0)).interactable(false).show(&ctx, |ui| {
+                    egui::Frame::popup(ui.style()).show(ui, |ui| {
+                        let mut lines = note.lines();
+                        if let Some(title) = lines.next() {
+                            ui.vertical_centered(|ui| {
+                                ui.heading(strip_colours(title));
+                                for line in lines {
+                                    ui.label(line);
+                                }
+                            });
+                        }
+                    });
+                });
+            }
             if self.menu_open {
                 card(&ctx, "game menu", |ui| {
                     ui.heading("Rexuiz");

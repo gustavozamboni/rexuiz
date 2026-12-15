@@ -80,6 +80,56 @@ pub struct NetStatus {
     pub time_limit: f32,
 }
 
+/// Whom the view shows, from `STAT_SPECSTATUS` as `CSQC_UpdateView`
+/// reads it: 0 before the server says (`sbar_hidescores`); else the low
+/// byte is the entity viewed (slot + 1), bit 256 the spectator's zoom
+/// button and bit 512, when the entity is yours, observing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ViewMode {
+    /// The server has not said yet.
+    Waiting,
+    /// Flying free as an observer.
+    Observing,
+    /// Spectating the player of this entity.
+    Following(u32),
+    /// In the game, alive.
+    Playing,
+    /// In the game, dead (health 0 or less).
+    Dead,
+}
+
+/// What the spectator note says (`spectator_note_message`) in `mode`,
+/// keys named as bound by default (`+attack` the left button, `+attack2`
+/// the right one, `+jump` Space); `name` is the player followed. `None`
+/// while playing alive.
+pub fn mode_note(mode: ViewMode, name: &str) -> Option<String> {
+    match mode {
+        ViewMode::Playing => None,
+        ViewMode::Waiting => Some("Joining...".into()),
+        ViewMode::Observing => Some("Observing\nLeft click: spectate a player  ·  Space: join".into()),
+        ViewMode::Following(_) => Some(format!("Spectating {name}\nLeft click: next player  ·  Right click: observe  ·  Space: join")),
+        ViewMode::Dead => Some("Dead\nLeft click: respawn".into()),
+    }
+}
+
+/// The [`ViewMode`] of `stats` for your own entity `own_entity`.
+pub fn view_mode(stats: &[i32], own_entity: u32) -> ViewMode {
+    let spec = int(stats, SPECSTATUS);
+    if spec == 0 {
+        return ViewMode::Waiting;
+    }
+    let viewed = (spec & 255) as u32;
+    if viewed != own_entity {
+        ViewMode::Following(viewed)
+    } else if spec & 512 != 0 {
+        ViewMode::Observing
+    } else if int(stats, HEALTH) <= 0 {
+        ViewMode::Dead
+    } else {
+        ViewMode::Playing
+    }
+}
+
 /// `sbar_draw`'s clock and `sbar_timer` (`sbar_increment_maptime 0`, the
 /// game's default) from `STAT_GAMESTARTTIME` and `STAT_TIMELIMIT` at
 /// `time`: the timer, the seconds left and the time limit. A negative
@@ -306,6 +356,27 @@ mod tests {
         stats[BULLETS_LOADED] = 0;
         let s = status(&stats, &list, 30.0);
         assert_eq!((s.powerups.len(), s.fuel, s.clip), (0, None, None));
+    }
+
+    #[test]
+    fn the_spectatee_status_tells_the_view_mode() {
+        let mut stats = vec![0; 256];
+        stats[HEALTH] = 100;
+        // Nothing yet: waiting (`sbar_hidescores`).
+        assert_eq!(view_mode(&stats, 1), ViewMode::Waiting);
+        stats[SPECSTATUS] = 1;
+        assert_eq!(view_mode(&stats, 1), ViewMode::Playing);
+        stats[SPECSTATUS] = 1 | 512;
+        assert_eq!(view_mode(&stats, 1), ViewMode::Observing);
+        // Another entity, the zoom bit aside: following player 3.
+        stats[SPECSTATUS] = 3 | 256;
+        assert_eq!(view_mode(&stats, 1), ViewMode::Following(3));
+        stats[SPECSTATUS] = 1;
+        stats[HEALTH] = 0;
+        assert_eq!(view_mode(&stats, 1), ViewMode::Dead);
+        assert_eq!(mode_note(ViewMode::Playing, ""), None);
+        assert!(mode_note(ViewMode::Following(3), "Hellfire").unwrap().starts_with("Spectating Hellfire\n"));
+        assert!(mode_note(ViewMode::Observing, "").unwrap().starts_with("Observing\n"));
     }
 
     #[test]

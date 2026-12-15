@@ -183,7 +183,6 @@ impl Mixer {
     }
 
     /// `S_StopAllSounds`, statics included, as on a new map.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn clear(&mut self) {
         self.dynamic.clear();
         self.statics.clear();
@@ -364,13 +363,25 @@ impl SoundCache {
     }
 }
 
-/// The viewer's sound system: the game files, the sounds loaded, and the
-/// mixer of the output device if one opened.
+/// The mixer of the output device, shared by the window's games (the
+/// device opens once, [`crate::audio_out::open`]).
+pub type SharedMixer = Arc<std::sync::Mutex<Mixer>>;
+
+/// A game's sound system: the game files, the sounds loaded, and the
+/// mixer of the output device if one opened. Dropped (the game ends),
+/// it stops every sound of the mixer.
 pub struct Sounds {
     vfs: rexuiz_assets::vfs::Vfs,
     cache: SoundCache,
-    mixer: Option<std::sync::Arc<std::sync::Mutex<Mixer>>>,
-    _output: Option<crate::audio_out::Output>,
+    mixer: Option<SharedMixer>,
+}
+
+impl Drop for Sounds {
+    fn drop(&mut self) {
+        if let Some(Ok(mut m)) = self.mixer.as_ref().map(|m| m.lock()) {
+            m.clear();
+        }
+    }
 }
 
 /// `ambientsound`'s message (`svc_spawnstaticsound`): the volume as a
@@ -385,14 +396,14 @@ pub fn ambient_bytes(volume: f32, attenuation: f32) -> (f32, f32) {
 }
 
 impl Sounds {
-    /// Opens the output and loads `precache` (`S_PrecacheSound` at map
-    /// load), so that the first shot does not wait for its sound.
-    pub fn open(vfs: rexuiz_assets::vfs::Vfs, precache: &[&str]) -> Self {
-        let (mixer, output) = match crate::audio_out::open(Settings::default()) {
-            Some((m, o)) => (Some(m), Some(o)),
-            None => (None, None),
-        };
-        let mut sounds = Self { vfs, cache: SoundCache::default(), mixer, _output: output };
+    /// Plays on `mixer` (none: silently), from a new map
+    /// (`S_StopAllSounds`), and loads `precache` (`S_PrecacheSound` at
+    /// map load), so that the first shot does not wait for its sound.
+    pub fn open(vfs: rexuiz_assets::vfs::Vfs, mixer: Option<SharedMixer>, precache: &[&str]) -> Self {
+        if let Some(Ok(mut m)) = mixer.as_ref().map(|m| m.lock()) {
+            m.clear();
+        }
+        let mut sounds = Self { vfs, cache: SoundCache::default(), mixer };
         if sounds.mixer.is_some() {
             let missing: Vec<&str> = precache.iter().copied().filter(|name| sounds.cache.get(&sounds.vfs, name).is_none()).collect();
             if !missing.is_empty() {
