@@ -7,6 +7,8 @@ on:
       - Cargo.lock
       - rust-engine/**
       - rust-game/**
+      - rust-assets/**
+      - rust-viewer/**
       - .github/workflows/rust-portability.yml
   pull_request:
     paths:
@@ -14,6 +16,8 @@ on:
       - Cargo.lock
       - rust-engine/**
       - rust-game/**
+      - rust-assets/**
+      - rust-viewer/**
       - .github/workflows/rust-portability.yml
   workflow_dispatch:
 
@@ -31,6 +35,9 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      # The viewer's sound output (cpal) builds against ALSA on Linux.
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev
       - run: cargo test --workspace --locked
       - run: cargo build --workspace --release --locked
       - if: runner.os == 'Linux'
