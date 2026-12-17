@@ -106,7 +106,10 @@ impl Vfs {
                     self.sources.push(source);
                     mounted += 1;
                 }
-                Err(e) => eprintln!("skipping {}: {e:#}", path.display()),
+                Err(e) => {
+                    eprintln!("skipping {}: {e:#}", path.display());
+                    crate::image::note_error(|| format!("opening {}: {e:#}", path.display()));
+                }
             }
         }
         self.sources.push(Source::Dir(dir.to_path_buf()));
@@ -183,6 +186,18 @@ impl Vfs {
             .map(|(i, name)| (name.to_ascii_lowercase(), (i, name)))
             .collect();
         Ok(Source::Pk3 { path: path.to_path_buf(), archive: Mutex::new(archive), index })
+    }
+
+    /// The mounted archives, in mounting order: path, files indexed (by
+    /// name, directories left out) and entries in the archive.
+    pub fn archives(&self) -> Vec<(&Path, usize, usize)> {
+        self.sources
+            .iter()
+            .filter_map(|s| match s {
+                Source::Pk3 { path, archive, index } => Some((path.as_path(), index.len(), archive.lock().map_or(0, |a| a.len()))),
+                Source::Dir(_) => None,
+            })
+            .collect()
     }
 
     /// Read a whole file, or `None` when no mounted source has it.

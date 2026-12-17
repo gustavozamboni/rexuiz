@@ -1160,8 +1160,14 @@ impl Shell {
                 });
             }
             if self.menu_open {
+                // The GPU and the textures not found: what a phone with no
+                // log to read can tell about a map drawn wrong.
+                let texture_report = self.game.as_ref().map(App::texture_report);
                 card(&ctx, "game menu", |ui| {
                     ui.heading("Rexuiz");
+                    if let Some(report) = &texture_report {
+                        ui.label(egui::RichText::new(report).small().color(egui::Color32::from_rgb(255, 160, 120)));
+                    }
                     ui.add_space(8.0);
                     if wide_button(ui, "Resume").clicked() {
                         actions.push(Action::Resume);

@@ -445,6 +445,9 @@ struct App {
     config: config::Config,
     /// The chat and notify lines ([`chat`]).
     chat: chat::Chat,
+    /// The map's textures not found and the first error, if any: shown in
+    /// the game menu for as long as the map lasts.
+    texture_report: Option<String>,
     /// The centred messages ([`chat::Center`]).
     center: chat::Center,
     /// `messagemode` (false) or `messagemode2` (true) asked for the chat
@@ -869,6 +872,17 @@ impl App {
 
     /// The key or button `name` (DarkPlaces' name) went down or up: run
     /// what it is bound to.
+    /// For the game menu: the GPU and its backend, then the map's
+    /// textures not found with the first error, or that all were found.
+    pub fn texture_report(&self) -> String {
+        let gpu = self.renderer.as_ref().map_or("no GPU yet", |r| r.adapter_name());
+        let textures = self.texture_report.clone().unwrap_or_else(|| {
+            let error = rexuiz_assets::image::first_error().map_or(String::new(), |e| format!(" (first error: {e})"));
+            format!("every texture of the map was found{error}")
+        });
+        format!("{gpu}\n{textures}")
+    }
+
     /// A Joy-Con button or stick direction ([`joycon`]), by its key name.
     pub fn joycon_key(&mut self, name: &str, pressed: bool) {
         self.bound(name, pressed, false);
@@ -2748,8 +2762,37 @@ fn android_main(app: winit::platform::android::activity::AndroidApp) {
     // The process ends with the event loop (Quit, an error): Android would
     // otherwise keep it, and the next launch would call `android_main`
     // again in it, where winit cannot make a second event loop; the app
-    // would not open until Android killed the process.
+    // would not open until Android killed the process. The task goes
+    // first, or its card would stay in the recent apps.
+    finish_task();
     std::process::exit(0);
+}
+
+/// `Activity.finishAndRemoveTask()` (raw JNI): the app's card leaves the
+/// recent apps as the process ends. Errors are cleared and ignored: the
+/// process ends anyway.
+#[cfg(target_os = "android")]
+fn finish_task() {
+    use jni_sys::*;
+    let Some(app) = ANDROID_APP.get() else { return };
+    let vm = app.vm_as_ptr() as *mut JavaVM;
+    let activity = app.activity_as_ptr() as jobject;
+    // SAFETY: the VM and the activity are android-activity's, live for the
+    // process; this thread is attached first, and each call's exception
+    // is cleared.
+    unsafe {
+        let mut env: *mut std::ffi::c_void = std::ptr::null_mut();
+        if ((**vm).v1_2.AttachCurrentThread)(vm, &mut env, std::ptr::null_mut()) != JNI_OK || env.is_null() {
+            return;
+        }
+        let env = env as *mut JNIEnv;
+        let class = ((**env).v1_1.GetObjectClass)(env, activity);
+        let method = ((**env).v1_1.GetMethodID)(env, class, c"finishAndRemoveTask".as_ptr(), c"()V".as_ptr());
+        if !method.is_null() {
+            ((**env).v1_1.CallVoidMethodA)(env, activity, method, std::ptr::null());
+        }
+        ((**env).v1_1.ExceptionClear)(env);
+    }
 }
 
 /// The activity, for what winit does not pass on ([`visible_height`]).
@@ -3499,7 +3542,34 @@ fn build_game(o: &Options, mut vfs: Vfs, map_name: Option<String>, connection: O
     let texture_report = (!missing.is_empty()).then(|| {
         let shown: Vec<&str> = missing.iter().take(3).copied().collect();
         let error = rexuiz_assets::image::first_error().map_or(String::new(), |e| format!(" (first error: {e})"));
-        format!("{} of {} textures not found: {}{}{error}", missing.len(), map.materials.len(), shown.join(", "), if missing.len() > shown.len() { ", ..." } else { "" })
+        // The packages mounted outside the download cache, with their
+        // files indexed and entries: a package that opens but lists
+        // nothing shows here.
+        let archives: Vec<String> = vfs
+            .archives()
+            .into_iter()
+            .filter(|(path, _, _)| !path.components().any(|c| c.as_os_str() == "dlcache"))
+            .map(|(path, files, entries)| format!("{} {files}/{entries}", path.file_name().map_or(String::new(), |n| n.to_string_lossy().into_owned())))
+            .collect();
+        // The data folders searched, with the packages each holds now.
+        let folders: Vec<String> = o
+            .dirs
+            .iter()
+            .map(|d| {
+                let pk3s = std::fs::read_dir(d).map_or(0, |e| e.filter_map(Result::ok).filter(|e| e.path().extension().is_some_and(|x| x.eq_ignore_ascii_case("pk3"))).count());
+                format!("{} ({pk3s} packages)", d.display())
+            })
+            .collect();
+        format!(
+            "{} of {} textures not found: {}{}{error}\nfolders: {}; HOME {}\npackages: {}",
+            missing.len(),
+            map.materials.len(),
+            shown.join(", "),
+            if missing.len() > shown.len() { ", ..." } else { "" },
+            if folders.is_empty() { "none".to_string() } else { folders.join(", ") },
+            std::env::var("HOME").unwrap_or_default(),
+            archives.join(", ")
+        )
     });
     if let Some(report) = &texture_report {
         eprintln!("{report}");
@@ -4059,6 +4129,7 @@ fn build_game(o: &Options, mut vfs: Vfs, map_name: Option<String>, connection: O
         settings: Settings { overbright: 2.0, lighting_only: false },
         config: config.clone(),
         chat: chat::Chat::default(),
+        texture_report: texture_report.clone(),
         center: chat::Center::default(),
         chat_request: None,
         captured: false,
@@ -4094,8 +4165,10 @@ fn build_game(o: &Options, mut vfs: Vfs, map_name: Option<String>, connection: O
     // The movers' sounds that play from the start.
     // The speakers nobody targets loop from the start (`ambientsound`);
     // on a server, the server sends them.
+    // A chat line (30 seconds, the notify area's 3 would pass while a
+    // server's data loads); the game menu keeps it.
     if let Some(report) = texture_report {
-        app.chat.print(&format!("^1{report}\n"), 0.0);
+        app.chat.print(&format!("\u{3}^1{report}\n"), 0.0);
     }
     for sp in app.speakers.iter().filter(|sp| sp.targetname.is_none() && app.net.is_none()) {
         app.sounds.play_static(&sp.noise, sp.origin, sp.volume, sp.attenuation);

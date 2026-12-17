@@ -7,7 +7,10 @@
      AAudio, which the sound output uses. configChanges lists every
      change the app takes in place (the surface is resized or made again):
      a restart would destroy the activity, which only ends the process
-     (`DestroyWatch`). -->
+     (`DestroyWatch`). adjustNothing: the on-screen keyboard neither
+     resizes nor pans the window (some phones did, and the menus' own
+     layout above the keyboard then lost the text field's focus, the
+     keyboard closing and opening for ever). -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="org.rexuiz.viewer"
     android:versionCode="1"
@@ -29,6 +32,7 @@
             android:name="android.app.NativeActivity"
             android:exported="true"
             android:screenOrientation="sensorLandscape"
+            android:windowSoftInputMode="adjustNothing"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|keyboard|navigation|uiMode|density|fontScale|fontWeightAdjustment|locale|layoutDirection|colorMode|touchscreen"
             android:theme="@android:style/Theme.NoTitleBar.Fullscreen">
             <meta-data android:name="android.app.lib_name" android:value="main" />
