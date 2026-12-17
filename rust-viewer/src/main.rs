@@ -75,6 +75,7 @@ mod config;
 mod csqc;
 mod entframe;
 mod lerp;
+mod markers;
 mod fire;
 mod health;
 mod hud;
@@ -517,6 +518,9 @@ struct App {
     scores: scoreboard::Scores,
     scoreboard: scoreboard::Scoreboard,
     score_font: scoreboard::Font,
+    /// The waypoint sprites' frame counts by name
+    /// ([`markers::frame_counts`]).
+    sprite_frames: std::collections::HashMap<String, u32>,
     /// Tab held (`+showscores`).
     show_scores: bool,
     /// Your death was counted (`score_give_frag` once per death).
@@ -835,6 +839,9 @@ impl App {
     /// else the status bar. Nothing but the scoreboard until the server
     /// says whom you view (`STAT_SPECSTATUS` 0: `sbar_hidescores`).
     fn net_hud(&mut self, console_width: f32) -> Vec<hud::Pic> {
+        // The waypoint sprites first, under the HUD (`draw2d` before
+        // `sbar_draw`).
+        let marker_pics = self.marker_pics(console_width);
         let Some(net) = &mut self.net else { return Vec::new() };
         let s = &net.connection.joined.session;
         let time = s.state.clock.time as f32;
@@ -846,7 +853,7 @@ impl App {
         let dead = n.health <= 0.0;
         let voting = n.time_left < 0.0 && n.time_limit != 0.0;
         let scores_shown = if !voting && (dead || observer) { self.show_scores || (dead && !hide_scores) } else { self.show_scores };
-        let mut pics = Vec::new();
+        let mut pics = marker_pics;
         if scores_shown {
             // `sbar_scoreboard_draw` asks for the pings every 10 s.
             if time > net.pinged + 10.0 {
@@ -899,6 +906,49 @@ impl App {
         };
         pics.extend(hud::draw(&status, console_width));
         pics
+    }
+
+    /// The waypoint sprites ([`markers`]) seen from the camera, with the
+    /// game's cvars.
+    fn marker_pics(&self, console_width: f32) -> Vec<hud::Pic> {
+        let Some(net) = &self.net else { return Vec::new() };
+        let s = &net.connection.joined.session;
+        if s.markers.0.is_empty() {
+            return Vec::new();
+        }
+        let view_proj = self.camera.view_proj(console_width / hud::CONSOLE_HEIGHT);
+        let project = |p: Vec3| {
+            let c = view_proj * p.extend(1.0);
+            let (x, y) = if c.w != 0.0 { (c.x / c.w, c.y / c.w) } else { (0.0, 0.0) };
+            Vec3::new((x + 1.0) * 0.5 * console_width, (1.0 - y) * 0.5 * hud::CONSOLE_HEIGHT, c.w)
+        };
+        // `team_my`: the team of the player viewed (`player_color`).
+        let teams = s.teams.map_or(0, |t| t.0);
+        let slot = (s.view_entity as usize).wrapping_sub(1);
+        let team = match s.player_scores.values().find(|r| r.slot == Some(slot)) {
+            None => markers::SPECTATOR,
+            Some(r) if s.score_labels.iter().any(|l| l == "team") && r.get(&s.score_labels, "team") < 0 => markers::SPECTATOR,
+            Some(_) if teams <= 1 => 0,
+            Some(r) => r.get(&s.score_labels, "team"),
+        };
+        let world = self.map.bsp.models.first();
+        let map_size = world.map_or(1000.0, |m| (Vec3::from(m.maxs) - Vec3::from(m.mins)).length());
+        let pixels = self.renderer.as_ref().map_or(600, Renderer::pixel_height) as f32;
+        let frames = |name: &str| self.sprite_frames.get(name).copied().unwrap_or(0);
+        let view = markers::View {
+            project: &project,
+            eye: self.camera.position,
+            width: console_width,
+            height: hud::CONSOLE_HEIGHT,
+            vidscale: hud::CONSOLE_HEIGHT / pixels,
+            map_size,
+            time: s.state.clock.time as f32,
+            team,
+            teams,
+            frames: &frames,
+        };
+        let settings = markers::Settings::from_cvars(&|name, fallback| self.config.game_number(name, fallback));
+        markers::draw(&s.markers, &settings, &view)
     }
 
     /// Your velocity, or the player's you follow: the server's (the
@@ -3734,6 +3784,10 @@ fn run(arguments: Vec<String>, event_loop: impl FnOnce() -> Result<EventLoop<()>
             let now = s.state.clock.time;
             let old: Vec<String> = s.projectiles.list.iter().filter(|(_, p)| now - p.spawn_time > 3.0).map(|(n, p)| format!("#{n} cnt {} at {:.0?}, {:.1} s", p.cnt, p.origin, now - p.spawn_time)).collect();
             println!("projectiles: {} in flight, older than 3 s: {old:?}", s.projectiles.list.len());
+            // The waypoint sprites, and what the HUD draws of them.
+            let mut marks: Vec<String> = s.markers.0.values().map(|m| format!("{}/{}/{} team {} at {:.0?}", m.names[0], m.names[1], m.names[2], m.team, m.origin.to_array())).collect();
+            marks.sort();
+            println!("waypoint sprites: {marks:?}");
             if let (n, Some(z)) = &zappers {
                 let view = netzapper::View { origin: Vec3::ZERO, forward: Vec3::X, right: Vec3::NEG_Y, up: Vec3::Z, entity: 0, third_person: true };
                 let d = z.drawn(&view, net.connection.joined.session.state.clock.time);
@@ -3751,6 +3805,9 @@ fn run(arguments: Vec<String>, event_loop: impl FnOnce() -> Result<EventLoop<()>
             let ghosts: Vec<String> = items.iter().filter(|e| e.alpha < 255).map(|e| format!("{} alpha {}", names[e.model as usize - 1], e.alpha)).collect();
             println!("server items: {}, {bright} full bright, translucent: {ghosts:?}", items.len());
         }
+        let console_width = hud::CONSOLE_HEIGHT * 16.0 / 9.0;
+        let drawn: Vec<String> = game.marker_pics(console_width).iter().filter(|p| p.name.starts_with("models/sprites/")).map(|p| format!("{} {:?} at {:.0?}", p.name, p.region, p.pos.to_array())).collect();
+        println!("sprites drawn: {drawn:?}, camera at {:.0?} yaw {:.0} pitch {:.0}", game.camera.position.to_array(), game.camera.yaw.to_degrees(), game.camera.pitch.to_degrees());
         // On a server, stay 20 s more and follow its map changes, as the
         // shell does.
         let until = Instant::now() + std::time::Duration::from_secs(20);
@@ -4585,6 +4642,12 @@ fn build_game(o: &Options, mut vfs: Vfs, map_name: Option<String>, connection: O
     } else {
         Vec::new()
     };
+    // The waypoint sprites' pictures, for a game on a server.
+    let sprite_pictures: Vec<String> = if net.is_some() {
+        vfs.list("models/sprites/", ".tga").iter().map(|n| n.trim_end_matches(".tga").trim_end_matches(".TGA").to_string()).collect()
+    } else {
+        Vec::new()
+    };
     let mut app = App {
         map,
         player_model,
@@ -4658,6 +4721,7 @@ fn build_game(o: &Options, mut vfs: Vfs, map_name: Option<String>, connection: O
         // A file first, else the engine's own picture (`Draw_CachePic`).
         hud_pictures: hud::pictures()
             .into_iter()
+            .chain(sprite_pictures.iter().cloned())
             .chain(scoreboard::pictures())
             .chain(infobar::pictures())
             .chain(touch::Touch::pictures(&touch_areas))
@@ -4677,6 +4741,7 @@ fn build_game(o: &Options, mut vfs: Vfs, map_name: Option<String>, connection: O
         announcer: announcer::Announcer::default(),
         scores: scoreboard::Scores { players: score_players, ..scoreboard::Scores::default() },
         scoreboard: scoreboard::Scoreboard::default(),
+        sprite_frames: markers::frame_counts(sprite_pictures.iter().map(String::as_str)),
         score_font: vfs
             .read(&format!("{}.width", scoreboard::FONT))
             .map(|d| scoreboard::Font::parse(&String::from_utf8_lossy(&d)))

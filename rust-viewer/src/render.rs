@@ -1229,6 +1229,11 @@ impl Renderer {
         self.depth = Self::create_depth(&self.device, &self.gpu.config, self.samples);
     }
 
+    /// The drawing's height in pixels.
+    pub fn pixel_height(&self) -> u32 {
+        self.gpu.config.height.max(1)
+    }
+
     pub fn aspect(&self) -> f32 {
         self.gpu.config.width as f32 / self.gpu.config.height.max(1) as f32
     }

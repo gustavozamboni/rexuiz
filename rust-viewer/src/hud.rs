@@ -47,6 +47,9 @@ pub enum Region {
     /// The top left part of the picture, as a fraction of its size
     /// (`drawsubpic` from the corner, for tiling).
     Corner(Vec2),
+    /// The whole picture turned this many quarter turns clockwise in its
+    /// box (`drawrotpic` by right angles).
+    Turned(u8),
 }
 
 /// What the HUD shows.

@@ -632,6 +632,18 @@ fn interface_settings(ui: &mut egui::Ui, c: &mut crate::config::Config) {
         ui.label("Pressed keys");
         game_choice(ui, c, "cl_showpressedkeys", &[(0, "Never"), (1, "When spectating"), (2, "Always")], 1.0);
         ui.end_row();
+        // The game's HUD & Waypoints dialog (`dialog_hud.qc`): the
+        // waypoint sprites ([`crate::markers`]).
+        ui.label("Waypoints").on_hover_text("cl_hidewaypoints: 1 hides the fixed ones (bases, control points), 2 all");
+        game_choice(ui, c, "cl_hidewaypoints", &[(0, "All"), (1, "Team waypoints only"), (2, "None")], 0.0);
+        ui.end_row();
+        let shown = c.game_number("cl_hidewaypoints", 0.0) == 0.0;
+        ui.label("Waypoint scale");
+        ui.add_enabled_ui(shown, |ui| game_slider(ui, c, "g_waypointsprite_scale", 0.5..=1.5, 0.01, 1.0));
+        ui.end_row();
+        ui.label("Waypoint alpha");
+        ui.add_enabled_ui(shown, |ui| game_slider(ui, c, "g_waypointsprite_alpha", 0.1..=1.0, 0.01, 1.0));
+        ui.end_row();
         ui.label("Show binds").on_hover_text("How messages name a command's key");
         game_choice(ui, c, "sbar_showbinds", &[(0, "Actions"), (1, "Bound keys"), (2, "Both")], 1.0);
         ui.end_row();

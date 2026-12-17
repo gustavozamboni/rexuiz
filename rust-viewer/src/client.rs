@@ -1155,6 +1155,8 @@ pub struct Session {
     pub projectiles: crate::netproj::Projectiles,
     /// The zapper's beams and shields ([`crate::netzapper`]).
     pub zappers: crate::netzapper::Zappers,
+    /// The waypoint sprites ([`crate::markers`]).
+    pub markers: crate::markers::Markers,
     /// The score labels of `score_info_read`, by field (empty: unused).
     pub score_labels: Vec<String>,
     /// The players' scores (`score_player_read`), by client QuakeC entity.
@@ -1328,6 +1330,8 @@ impl Session {
                     self.physics = crate::predict::NetPhysics::default();
                     self.scores = vec![Score::default(); info.max_clients.max(0) as usize];
                     self.statics.clear();
+                    // The client QuakeC's entities go with the level.
+                    self.markers = crate::markers::Markers::default();
                     self.own_entity = 0;
                     self.signon = 0;
                     // The list is a CSQC entity, sent again at each level.
@@ -1394,6 +1398,7 @@ impl Session {
                             self.player_scores.remove(number);
                             self.projectiles.remove(*number);
                             self.zappers.remove(*number);
+                            self.markers.remove(*number);
                         }
                         if let crate::csqc::EntityMessage::Update { number, new, entity } = m {
                             self.physics.absorb(entity);
@@ -1426,6 +1431,7 @@ impl Session {
                                 }
                                 "PROJECTILE" => self.projectiles.absorb(*number, *new, entity, self.state.clock.time, &self.stats.0),
                                 "ZAPPER" | "ZAPPER_SHIELD" => self.zappers.absorb(*number, *new, entity, self.state.clock.time, &self.stats.0),
+                                "WAYPOINT" => self.markers.absorb(*number, *new, entity, self.state.clock.mtime[0] as f32),
                                 "SCORES" => {
                                     let row = self.player_scores.entry(*number).or_default();
                                     if *new {

@@ -245,6 +245,18 @@ Options has the game's Interface tab, also in the in-game menu:
 - Its pressed keys `cl_showpressedkeys` (1: while spectating someone, 2:
   always, 0 never), from the server's `STAT_PRESSED_KEYS`, at
   `cl_showpressedkeys_position` "0.5 0.8".
+- The waypoint sprites of the game's HUD & Waypoints dialog
+  (`client/marker.qc`): the markers the server sends (flags and their
+  carriers, bases, keys, control points, help and danger pings, race
+  checkpoints...) drawn at their place, or on the screen's edge with
+  their arrow turned towards it when out of view; each team sees its own
+  picture (or text), animated sprites run at 2 frames a second, and
+  health or building bars show under them. They fade with time, beyond
+  their range, near the edges (`g_waypointsprite_edgefade*`) and the
+  crosshair (`_crosshairfade*`) and with distance (`_distancefade*`).
+  Settings: `cl_hidewaypoints` (0 all, 1 team waypoints only, 2 none),
+  `g_waypointsprite_scale` (1) and `g_waypointsprite_alpha` (1). A
+  moving marker stands where it was last sent (no smoothing).
 - `sbar_showbinds` (1): how a message's `{command}` reads: 0 the action,
   1 its first key, 2 both ("action (KEY)", or "(not bound)").
 - Added: DarkPlaces' chat and notify lines, `con_chat` (Rexuiz's 5) for
@@ -252,7 +264,8 @@ Options has the game's Interface tab, also in the in-game menu:
   0 lines hides them.
 
 The speedometer, accelerometer and keys hide with the scoreboard. Not
-ported: the menu skins, the language choice, `cl_font_iceland` (big
+ported: the HUD & Waypoints dialog's HUD backgrounds (`viewsize`,
+`sbar_alpha_bg`, `sbar_color_bg_*`) and team radar (`cl_teamradar*`), the menu skins, the language choice, `cl_font_iceland` (big
 prints use the game font) and `cl_showpressedkeys_old`.
 
 ## Network settings

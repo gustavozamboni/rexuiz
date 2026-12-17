@@ -196,12 +196,17 @@ impl Overlay {
             let color = [pic.color.x, pic.color.y, pic.color.z, pic.alpha];
             let (a, b) = (pic.pos, pic.pos + pic.size);
             let (lo, hi) = match pic.region {
-                Region::Whole => (Vec2::ZERO, Vec2::ONE),
+                Region::Whole | Region::Turned(_) => (Vec2::ZERO, Vec2::ONE),
                 Region::Glyph { ch, width } => glyph_cell(ch, width, picture.size),
                 Region::Corner(part) => (Vec2::ZERO, part),
             };
-            let corner = |x: f32, y: f32, u: f32, v: f32| Vertex { position: ndc(Vec2::new(x, y)), texcoord: [u, v], color, ramp, saturation };
-            let (tl, tr, bl, br) = (corner(a.x, a.y, lo.x, lo.y), corner(b.x, a.y, hi.x, lo.y), corner(a.x, b.y, lo.x, hi.y), corner(b.x, b.y, hi.x, hi.y));
+            // The texture's corners, clockwise from its top left; a turned
+            // picture's box corner takes the one `k` before it.
+            let uv = [[lo.x, lo.y], [hi.x, lo.y], [hi.x, hi.y], [lo.x, hi.y]];
+            let k = if let Region::Turned(k) = pic.region { usize::from(k % 4) } else { 0 };
+            let at = |corner: usize| uv[(corner + 4 - k) % 4];
+            let corner = |x: f32, y: f32, [u, v]: [f32; 2]| Vertex { position: ndc(Vec2::new(x, y)), texcoord: [u, v], color, ramp, saturation };
+            let (tl, tr, br, bl) = (corner(a.x, a.y, at(0)), corner(b.x, a.y, at(1)), corner(b.x, b.y, at(2)), corner(a.x, b.y, at(3)));
             vertices.extend([tl, bl, tr, tr, bl, br]);
         }
         let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {

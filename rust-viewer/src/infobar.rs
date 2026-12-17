@@ -98,7 +98,13 @@ pub fn local_time(format: &str) -> String {
     out
 }
 
-fn glyphs(pics: &mut Vec<Pic>, pos: Vec2, text: &str, size: f32, color: Vec3, alpha: f32) {
+/// `text`'s width in the console font at `size` (square characters).
+pub fn text_width(text: &str, size: f32) -> f32 {
+    text.len() as f32 * size
+}
+
+/// `text` in the console font, `size` units a character, from `pos`.
+pub fn glyphs(pics: &mut Vec<Pic>, pos: Vec2, text: &str, size: f32, color: Vec3, alpha: f32) {
     for (i, ch) in text.bytes().enumerate() {
         let at = pos + Vec2::new(size * i as f32, 0.0);
         pics.push(Pic { name: FONT.into(), pos: at, size: Vec2::splat(size), color, alpha, additive: false, region: Region::Glyph { ch, width: 1.0 } });
