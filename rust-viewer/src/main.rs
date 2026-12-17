@@ -1564,7 +1564,10 @@ impl App {
                         _ => Some(format!("{text}\n")),
                     };
                     for sound in line.map(|l| self.chat.print(&l, now)).unwrap_or_default() {
-                        self.sounds.play(audio::WORLD, audio::CHAN_AUTO, sound.path(), self.camera.position, audio::VOL_BASE, audio::ATTN_NONE);
+                        // `con_chatsound` (1): the beep.
+                        if self.config.game_number("con_chatsound", 1.0) != 0.0 {
+                            self.sounds.play(audio::WORLD, audio::CHAN_AUTO, sound.path(), self.camera.position, audio::VOL_BASE, audio::ATTN_NONE);
+                        }
                     }
                 }
                 // `effect_hit_read`: you hurt someone this frame
@@ -1670,8 +1673,11 @@ impl App {
         // The server's text: chat lines with their sound, to you alone.
         let now = self.started.elapsed().as_secs_f32();
         for text in std::mem::take(&mut s.prints) {
+            let beep = self.config.game_number("con_chatsound", 1.0) != 0.0;
             for sound in self.chat.print(&text, now) {
-                self.sounds.play(audio::WORLD, audio::CHAN_AUTO, sound.path(), self.camera.position, audio::VOL_BASE, audio::ATTN_NONE);
+                if beep {
+                    self.sounds.play(audio::WORLD, audio::CHAN_AUTO, sound.path(), self.camera.position, audio::VOL_BASE, audio::ATTN_NONE);
+                }
             }
         }
         // The zapper's beam and shield loops (`zapper_read`), on
@@ -4416,6 +4422,11 @@ fn build_game(o: &Options, mut vfs: Vfs, map_name: Option<String>, connection: O
     // A chat line (30 seconds, the notify area's 3 would pass while a
     // server's data loads); the game menu keeps it.
     app.apply_effect_limits();
+    // The players' entities, for the per-channel volumes.
+    if let Some(n) = &app.net {
+        let max = n.connection.joined.session.info.as_ref().map_or(0, |i| i.max_clients.max(0) as u32);
+        app.sounds.set_max_clients(max);
+    }
     if let Some(report) = texture_report {
         app.chat.print(&format!("\u{3}^1{report}\n"), 0.0);
     }

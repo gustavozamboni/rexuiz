@@ -864,6 +864,23 @@ impl Config {
         self.binds.iter().filter(|(_, c)| c.as_str() == command).map(|(k, _)| k.clone()).collect()
     }
 
+    /// The mixer's settings from the Audio cvars, at the defaults of
+    /// `default.cfg` (`volume` 0.5, `snd_perchannelvolumecontrol` 0).
+    pub fn sound_settings(&self) -> crate::audio::Settings {
+        let n = |name: &str, fallback: f32| self.game_number(name, fallback);
+        let channels = |kind: &str| std::array::from_fn(|i| n(&format!("snd_{kind}channel{i}volume"), 1.0).max(0.0));
+        crate::audio::Settings {
+            volume: n("volume", 0.5).max(0.0),
+            master_volume: n("mastervolume", 1.0).max(0.0),
+            static_volume: n("snd_staticvolume", 1.0).max(0.0),
+            swap_stereo: n("snd_swapstereo", 0.0) != 0.0,
+            mono: n("snd_channels", 2.0) == 1.0,
+            headphones: n("snd_spatialization_control", 0.0) != 0.0,
+            channel_volumes: (n("snd_perchannelvolumecontrol", 0.0) != 0.0).then(|| [channels("world"), channels("player"), channels("ent")]),
+            ..crate::audio::Settings::default()
+        }
+    }
+
     /// The player settings sent to a server.
     /// With the cvars the server asks for ([`crate::cvars::SENT`]) that
     /// have a value.
@@ -876,6 +893,16 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_audio_cvars_set_the_mixer() {
+        let c = Config::parse("seta volume 0.25\nseta snd_swapstereo 1\nseta snd_channels 1\nseta snd_perchannelvolumecontrol 1\nseta snd_playerchannel1volume 0.5\n");
+        let s = c.sound_settings();
+        assert_eq!((s.volume, s.swap_stereo, s.mono, s.headphones), (0.25, true, true, false));
+        let v = s.channel_volumes.unwrap();
+        assert_eq!((v[1][1], v[0][1], v[2][7]), (0.5, 1.0, 1.0));
+        assert_eq!(Config::parse("").sound_settings().channel_volumes, None);
+    }
 
     #[test]
     fn multisampling_is_1_2_or_4_and_saved() {

@@ -272,9 +272,6 @@ fn player_settings(ui: &mut egui::Ui, c: &mut crate::config::Config) {
             c.m_pitch = if inverted { -c.m_pitch.abs() } else { c.m_pitch.abs() };
         }
         ui.end_row();
-        ui.label("");
-        ui.checkbox(&mut c.hit_sound, "Beep when you hit someone").on_hover_text("cl_hitsound");
-        ui.end_row();
         // Aiming by turning the phone, where there is a gyroscope.
         if cfg!(target_os = "android") {
             ui.label("Gyroscope");
@@ -341,6 +338,110 @@ fn game_choice(ui: &mut egui::Ui, c: &mut crate::config::Config, name: &str, cho
                 c.set_game(name, n.to_string());
             }
         }
+    });
+}
+
+/// A choice among `choices` (title, value) for the game cvar `name`, its
+/// values numbers compared within 0.001.
+fn game_float_choice(ui: &mut egui::Ui, c: &mut crate::config::Config, name: &str, choices: &[(&str, &str)], fallback: f32) {
+    let now = c.game_number(name, fallback);
+    let shown = choices.iter().find(|(_, v)| v.parse::<f32>().is_ok_and(|v| (v - now).abs() < 0.001)).map_or("?", |(t, _)| t);
+    egui::ComboBox::from_id_salt(name).selected_text(shown).show_ui(ui, |ui| {
+        for (title, value) in choices {
+            if ui.selectable_label(shown == *title, *title).clicked() {
+                c.set_game(name, value.to_string());
+            }
+        }
+    });
+}
+
+/// A volume as the game's decibel sliders (`slider_decibels.qc`): −20 to
+/// 0 dB in half steps, the cvar being `10^(dB / 10)`, and a box that
+/// mutes it (0) or gives it back. `others` take the same value (the
+/// game's `gui_make_multi`).
+fn volume_slider(ui: &mut egui::Ui, c: &mut crate::config::Config, label: &str, name: &str, others: &[&str], fallback: f32) {
+    let value = c.game_number(name, fallback);
+    let set = |c: &mut crate::config::Config, v: f32| {
+        let text = format!("{}", (v * 10000.0).round() / 10000.0);
+        for n in std::iter::once(&name).chain(others) {
+            c.set_game(n, text.clone());
+        }
+    };
+    let mut on = value > 0.0;
+    if ui.checkbox(&mut on, label).on_hover_text(name).changed() {
+        set(c, if on { 1.0 } else { 0.0 });
+    }
+    let mut db = if value > 0.0 { (10.0 * value.log10()).clamp(-20.0, 0.0) } else { -20.0 };
+    if ui.add_enabled(on, egui::Slider::new(&mut db, -20.0..=0.0).step_by(0.5).suffix(" dB")).changed() {
+        set(c, 10f32.powf(db / 10.0));
+    }
+}
+
+/// The game's Audio tab: the volumes, the speakers, the voices and the
+/// sounds the server plays for you, heard at once.
+fn audio_settings(ui: &mut egui::Ui, c: &mut crate::config::Config) {
+    egui::Grid::new("audio settings").num_columns(2).show(ui, |ui| {
+        volume_slider(ui, c, "Master", "mastervolume", &[], 1.0);
+        ui.end_row();
+        volume_slider(ui, c, "Effects", "volume", &[], 0.5);
+        ui.end_row();
+        volume_slider(ui, c, "Ambient", "snd_staticvolume", &[], 1.0);
+        ui.end_row();
+        game_check(ui, c, "snd_perchannelvolumecontrol", "Per-channel volumes", false);
+        ui.end_row();
+        if c.game_number("snd_perchannelvolumecontrol", 0.0) != 0.0 {
+            // The game's groups: a slider sets every channel of its group.
+            for (label, name, others) in [
+                ("  Info", "snd_worldchannel0volume", &["snd_csqcchannel0volume"][..]),
+                ("  Items", "snd_entchannel3volume", &["snd_entchannel0volume", "snd_playerchannel0volume", "snd_playerchannel3volume"][..]),
+                ("  Pain", "snd_playerchannel6volume", &["snd_csqcchannel6volume", "snd_entchannel6volume"][..]),
+                ("  Player", "snd_playerchannel7volume", &["snd_entchannel7volume"][..]),
+                ("  Shots", "snd_entchannel4volume", &["snd_playerchannel4volume", "snd_csqcchannel4volume"][..]),
+                ("  Voice", "snd_playerchannel2volume", &["snd_entchannel2volume"][..]),
+                ("  Weapons", "snd_playerchannel1volume", &["snd_playerchannel5volume", "snd_entchannel1volume", "snd_entchannel5volume"][..]),
+            ] {
+                volume_slider(ui, c, label, name, others, 1.0);
+                ui.end_row();
+            }
+        }
+        ui.label("Channels");
+        game_choice(ui, c, "snd_channels", &[(1, "Mono"), (2, "Stereo")], 2.0);
+        ui.end_row();
+        game_check(ui, c, "snd_swapstereo", "Swap stereo", false);
+        ui.end_row();
+        game_check(ui, c, "snd_spatialization_control", "Headphone friendly mode", false);
+        ui.end_row();
+        // Sent to the server, which plays the voices and taunts.
+        ui.label("Spatial voices");
+        game_choice(ui, c, "cl_voice_directional", &[(0, "None"), (2, "Taunts"), (1, "All")], 1.0);
+        ui.end_row();
+        if c.game_number("cl_voice_directional", 1.0) != 0.0 {
+            ui.label("Taunt range");
+            game_float_choice(
+                ui,
+                c,
+                "cl_voice_directional_taunt_attenuation",
+                &[("Very short", "3"), ("Short", "2"), ("Normal", "0.5"), ("Long", "0.25"), ("Very long", "0.015625")],
+                0.5,
+            );
+            ui.end_row();
+        }
+        // `cl_autotaunt`: 0 off, else the chance (the menu's 0.65 when
+        // turned on).
+        let mut taunt = c.game_number("cl_autotaunt", 0.0);
+        let mut on = taunt > 0.0;
+        if ui.checkbox(&mut on, "Automatic taunts").on_hover_text("cl_autotaunt").changed() {
+            c.set_game("cl_autotaunt", if on { "0.65" } else { "0" }.into());
+        }
+        if ui.add_enabled(on, egui::Slider::new(&mut taunt, 0.15..=1.0).step_by(0.05).text("frequency")).changed() {
+            c.set_game("cl_autotaunt", format!("{}", (taunt * 100.0).round() / 100.0));
+        }
+        ui.end_row();
+        ui.label("");
+        ui.checkbox(&mut c.hit_sound, "Hit indicator").on_hover_text("cl_hitsound");
+        ui.end_row();
+        game_check(ui, c, "con_chatsound", "Chat beep", false);
+        ui.end_row();
     });
 }
 
@@ -967,16 +1068,7 @@ fn graphics_settings(ui: &mut egui::Ui, options: &mut crate::Options, actions: O
         game_slider(ui, c, "cl_particles_quality", 0.1..=1.0, 0.05, 1.0);
         ui.end_row();
         ui.label("Gibs");
-        let now = c.game_number("cl_nogibs", 0.0);
-        let gibs = [("Lots", "0"), ("Many", "0.5"), ("Few", "0.75"), ("None", "1")];
-        let shown = gibs.iter().find(|(_, v)| (v.parse::<f32>().unwrap() - now).abs() < 0.01).map_or("?", |(t, _)| t);
-        egui::ComboBox::from_id_salt("cl_nogibs").selected_text(shown).show_ui(ui, |ui| {
-            for (title, value) in gibs {
-                if ui.selectable_label(shown == title, title).clicked() {
-                    c.set_game("cl_nogibs", value.into());
-                }
-            }
-        });
+        game_float_choice(ui, c, "cl_nogibs", &[("Lots", "0"), ("Many", "0.5"), ("Few", "0.75"), ("None", "1")], 0.0);
         ui.end_row();
         ui.label("Gibs count");
         game_slider(ui, c, "cl_gibs_maxcount", 0.0..=100.0, 10.0, 100.0);
@@ -1502,6 +1594,12 @@ impl Shell {
         if let Some(game) = &mut self.game {
             game.set_config(&c);
         }
+        // The Audio settings, heard at once.
+        if let Some(Some((mixer, _))) = &self.audio
+            && let Ok(mut m) = mixer.lock()
+        {
+            m.settings = c.sound_settings();
+        }
         self.options.config = c.clone();
         self.menus.saved = Some(c);
     }
@@ -1627,7 +1725,7 @@ impl Shell {
     /// Build the game asked for and give it the GPU.
     fn build(&mut self) {
         let Some((what, joined)) = self.load.take() else { return };
-        let mixer = self.audio.get_or_insert_with(|| crate::audio_out::open(crate::audio::Settings::default())).as_ref().map(|(m, _)| m.clone());
+        let mixer = self.audio.get_or_insert_with(|| crate::audio_out::open(self.options.config.sound_settings())).as_ref().map(|(m, _)| m.clone());
         let built = match (what, joined) {
             (Start::Join(_), Some((connection, vfs))) => crate::build_game(&self.options, vfs, None, Some(connection), mixer),
             (Start::Map(map), _) => crate::open_local(&self.options.dirs, &self.options.config.client_dlcs()).and_then(|vfs| crate::build_game(&self.options, vfs, Some(map), None, mixer)),
@@ -2128,6 +2226,7 @@ fn settings_panel(ui: &mut egui::Ui, menus: &mut Menus, options: &mut crate::Opt
         }
         egui::CollapsingHeader::new("Graphics").show(ui, |ui| graphics_settings(ui, options, None));
         egui::CollapsingHeader::new("Player").show(ui, |ui| player_settings(ui, &mut options.config));
+        egui::CollapsingHeader::new("Audio").show(ui, |ui| audio_settings(ui, &mut options.config));
         egui::CollapsingHeader::new("Game").show(ui, |ui| game_settings(ui, &mut options.config, &options.dirs, &mut menus.crosshairs));
         egui::CollapsingHeader::new("Weapons").show(ui, |ui| weapon_settings(ui, &mut options.config));
         egui::CollapsingHeader::new("Controls").show(ui, |ui| controls_settings(ui, &mut options.config, &mut menus.binding, &menus.labels));

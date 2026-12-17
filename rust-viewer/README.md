@@ -190,6 +190,39 @@ Not ported yet from the Video tab: reflections (`r_water`), realtime
 lights and shadows, and the other DarkPlaces renderer switches
 (deluxe/offset/relief mapping, coronas, cel shading).
 
+## Audio settings
+
+Options has the game's Audio tab, heard at once:
+
+- The volumes as the game's decibel sliders (−20 to 0 dB, the cvar being
+  `10^(dB/10)`, a box muting it): `mastervolume` (1), `volume`, the
+  effects (the game's 0.5, −3 dB), `snd_staticvolume`, the ambient
+  sounds (1).
+- `snd_perchannelvolumecontrol` (the game's 0, "deprecated"): DarkPlaces'
+  per-channel volumes of the world's, the players' and the other
+  entities' sounds (`snd_worldchannelNvolume`, `snd_playerchannelNvolume`,
+  `snd_entchannelNvolume`, N 0 to 7), set by the game's seven groups
+  (Info, Items, Pain, Player, Shots, Voice, Weapons; each slider sets
+  every cvar of its group, `snd_csqcchannelN` included). Players are the
+  view, the local map's other players and a server's entities 1 to
+  `maxclients`.
+- `snd_channels` 1 (mono: both outputs carry their average) or 2,
+  `snd_swapstereo`, and `snd_spatialization_control`, the headphone
+  friendly mode: a sound's side is kept from 0.95 near (100 units) to
+  0.7 far (10000 units), on a log scale (`snd_spatialization_min`,
+  `_max`, `_min_radius`, `_max_radius`, `_power 0`).
+- Sent to the server: `cl_voice_directional` (None 0, Taunts 2, All 1),
+  `cl_voice_directional_taunt_attenuation` (Very short 3 to Very long
+  1/64, Normal 0.5), `cl_autotaunt` (off 0, else its frequency; the
+  menu's 0.65 when turned on), `cl_hitsound`.
+- `con_chatsound` (1): the chat beep.
+
+Not ported: the music volume `bgmvolume` (no music is played), voice
+chat (`voipvolume`, the microphone), `snd_speed` (the output device's
+rate is used) and channel layouts past stereo. `cl_sound_maptime_warning`
+is in the game's menu but only the server plays the time warnings, and
+Rexuiz's client never reads it.
+
 ## Touch controls
 
 On a phone the game shows DarkPlacesRM's touch controls

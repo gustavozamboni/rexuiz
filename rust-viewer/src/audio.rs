@@ -28,11 +28,45 @@ pub struct Settings {
     /// `snd_spatialization_occlusion 1`: sounds whose origin the
     /// listener's PVS does not hold are halved.
     pub occlusion: bool,
+    /// `snd_swapstereo`: the left and right outputs exchanged.
+    pub swap_stereo: bool,
+    /// `snd_channels 1`: both outputs carry their average.
+    pub mono: bool,
+    /// `snd_spatialization_control` (the menu's headphone friendly mode):
+    /// sounds pan less, the more so the farther they are
+    /// ([`headphone_pan`]).
+    pub headphones: bool,
+    /// `snd_perchannelvolumecontrol` (Rexuiz: 0, "deprecated"): the
+    /// volume of channels 0 to 7 of the world's sounds, the players' and
+    /// the other entities' (`snd_worldchannelNvolume`,
+    /// `snd_playerchannelNvolume`, `snd_entchannelNvolume`).
+    pub channel_volumes: Option<[[f32; 8]; 3]>,
+}
+
+/// `snd_spatialization_min` 0.7 and `_max` 0.95, between
+/// `snd_spatialization_min_radius` 10000 and `_max_radius` 100 units on a
+/// log scale (`snd_spatialization_power 0`): how much of a sound's side
+/// is kept at `dist` units in headphone mode.
+pub fn headphone_pan(dist: f32) -> f32 {
+    let (near, far) = (100.0f32.ln(), 10000.0f32.ln());
+    let t = if dist <= 0.0 { 1.0 } else { ((dist.ln() - far) / (near - far)).clamp(0.0, 1.0) };
+    0.7 + 0.25 * t
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { volume: 0.5, master_volume: 1.0, sound_radius: 1200.0, max_channel_volume: 10.0, static_volume: 1.0, occlusion: true }
+        Self {
+            volume: 0.5,
+            master_volume: 1.0,
+            sound_radius: 1200.0,
+            max_channel_volume: 10.0,
+            static_volume: 1.0,
+            occlusion: true,
+            swap_stereo: false,
+            mono: false,
+            headphones: false,
+            channel_volumes: None,
+        }
     }
 }
 
@@ -124,12 +158,15 @@ pub struct Mixer {
     dynamic: Vec<Channel>,
     statics: Vec<Channel>,
     listener: Listener,
+    /// `cl.maxclients` on a server: entities `NET + 1` to `NET +
+    /// max_clients` are players for [`Settings::channel_volumes`].
+    pub max_clients: u32,
 }
 
 impl Mixer {
     #[cfg_attr(not(any(test, feature = "sound")), allow(dead_code))]
     pub fn new(rate: u32, settings: Settings) -> Self {
-        Self { settings, rate, dynamic: Vec::new(), statics: Vec::new(), listener: Listener { origin: Vec3::ZERO, right: Vec3::NEG_Y } }
+        Self { settings, rate, dynamic: Vec::new(), statics: Vec::new(), listener: Listener { origin: Vec3::ZERO, right: Vec3::NEG_Y }, max_clients: 0 }
     }
 
     /// `S_StartSound`: `sound` from `entity` on `channel`, at `origin`,
@@ -256,6 +293,15 @@ impl Mixer {
         let mut volume = c.volume;
         if c.is_static {
             volume *= s.static_volume;
+        } else if let Some(v) = &s.channel_volumes
+            && (0..8).contains(&c.channel)
+        {
+            // World, player or other entity, as `SND_Spatialize_WithSfx`.
+            let player = c.entity == VIEW_ENTITY
+                || (FIGURES..NET).contains(&c.entity)
+                || (NET + 1..=NET + self.max_clients).contains(&c.entity);
+            let class = if c.entity == WORLD { 0 } else if player { 1 } else { 2 };
+            volume *= v[class][c.channel as usize];
         }
         volume *= s.volume;
         volume = volume.clamp(0.0, 10.0 * s.max_channel_volume);
@@ -275,7 +321,10 @@ impl Mixer {
         }
         // `VectorNormalize` leaves a zero vector at zero length.
         let dir = to.normalize_or_zero();
-        let right = dir.dot(self.listener.right);
+        let mut right = dir.dot(self.listener.right);
+        if s.headphones {
+            right *= headphone_pan(dist);
+        }
         let ear = |dot: f32| intensity * (dot * DOT_SCALE + DOT_BIAS).max(0.0);
         [ear(-right), ear(right)]
     }
@@ -341,6 +390,16 @@ impl Mixer {
                 self.dynamic.remove(i);
             } else {
                 self.statics.remove(i - dynamic);
+            }
+        }
+        if self.settings.mono || self.settings.swap_stereo {
+            for pair in out.chunks_exact_mut(2) {
+                if self.settings.mono {
+                    let m = (pair[0] + pair[1]) * 0.5;
+                    pair.fill(m);
+                } else {
+                    pair.swap(0, 1);
+                }
             }
         }
         for s in out.iter_mut() {
@@ -449,6 +508,13 @@ impl Sounds {
         }
     }
 
+    /// `cl.maxclients`, for [`Settings::channel_volumes`].
+    pub fn set_max_clients(&mut self, max_clients: u32) {
+        if let Some(Ok(mut m)) = self.mixer.as_ref().map(|m| m.lock()) {
+            m.max_clients = max_clients;
+        }
+    }
+
     /// [`Mixer::stop`].
     pub fn stop(&mut self, entity: u32, channel: i32) {
         if let Some(mixer) = &self.mixer
@@ -521,6 +587,44 @@ mod tests {
         // Out of the PVS: halved.
         m.spatialize(listener(), &|_| false);
         assert!((m.dynamic[0].gains[1] - 0.5 * 0.75 * 0.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn headphones_pan_less_and_channels_have_their_volume() {
+        // A sound 600 units to the right: 0.95 to 0.7 of the side kept,
+        // ln(600) between ln(100) and ln(10000): 0.95 - 0.25 × 0.389.
+        let pan = headphone_pan(600.0);
+        assert!((pan - (0.7 + 0.25 * (1.0 - (600.0f32 / 100.0).ln() / 100.0f32.ln()))).abs() < 1e-5, "{pan}");
+        let mut m = Mixer::new(100, Settings { headphones: true, ..Settings::default() });
+        m.start(WORLD, CHAN_AUTO, tone(10, 100, None), Vec3::new(0.0, -600.0, 0.0), 1.0, ATTN_NORM);
+        m.spatialize(listener(), &|_| true);
+        let g = m.dynamic[0].gains;
+        assert!(g[0] > 0.0 && g[1] > g[0], "{g:?}");
+        // Per channel: the view entity is a player; weapons (1) at half.
+        let mut v = [[1.0; 8]; 3];
+        v[1][1] = 0.5;
+        let mut m = Mixer::new(100, Settings { channel_volumes: Some(v), ..Settings::default() });
+        m.start(VIEW_ENTITY, CHAN_WEAPON, tone(10, 100, None), Vec3::ZERO, 1.0, ATTN_NORM);
+        m.start(WORLD, CHAN_WEAPON, tone(10, 100, None), Vec3::ZERO, 1.0, ATTN_NONE);
+        m.spatialize(listener(), &|_| true);
+        assert_eq!(m.dynamic[0].gains[0], 0.25);
+        assert_eq!(m.dynamic[1].gains[0], 0.5);
+    }
+
+    #[test]
+    fn stereo_swaps_or_becomes_mono() {
+        let mut m = Mixer::new(100, Settings { volume: 1.0, swap_stereo: true, ..Settings::default() });
+        m.start(WORLD, CHAN_AUTO, tone(10, 100, None), Vec3::new(0.0, -600.0, 0.0), 1.0, ATTN_NORM);
+        m.spatialize(listener(), &|_| true);
+        let mut out = vec![0.0; 4];
+        m.mix(&mut out);
+        // Heard on the right, played on the left.
+        assert!(out[0] > 0.0 && out[1].abs() < 1e-6, "{out:?}");
+        m.settings = Settings { volume: 1.0, mono: true, ..Settings::default() };
+        m.spatialize(listener(), &|_| true);
+        let mut out = vec![0.0; 4];
+        m.mix(&mut out);
+        assert!(out[0] > 0.0 && out[0] == out[1], "{out:?}");
     }
 
     #[test]
