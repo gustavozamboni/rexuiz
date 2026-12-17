@@ -13,6 +13,11 @@
 - MD3 models (first frame), with the `<model>_0.skin` file if it exists.
   Entity items and weapons use the default models of `1vs1/qcsrc`
   (`items.rs`); the `sv_model_*` cvars are not read;
+- Inter-Quake Models (`iqm.rs`, `INTERQUAKEMODEL` version 2),
+  recognised by their header whatever their extension, as DarkPlacesRM
+  does (the `newnex` DLC's `v_nex.md3` is one): each mesh a surface named
+  after it for the skin files, float positions, texture coordinates and
+  normals in the rest pose; skeletons and animations are not read yet;
 - Quake 1 models (`mdl.rs`, `IDPO`), recognised by their first bytes
   since several `.mdl` files of the game are MD3s: first pose and first
   skin, as in DarkPlacesRM's `Mod_IDP0_Load` (seam vertices, the 162

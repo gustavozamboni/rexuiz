@@ -7,6 +7,7 @@ pub mod collision;
 pub mod colormap;
 pub mod entities;
 pub mod image;
+pub mod iqm;
 pub mod items;
 pub mod map;
 pub mod md3;
