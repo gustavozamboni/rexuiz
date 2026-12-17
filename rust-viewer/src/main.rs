@@ -1537,7 +1537,9 @@ impl App {
     /// where the server has them, both smoothed between frames.
     fn update_net(&mut self, dt: f32) {
         let Some(net) = &mut self.net else { return };
-        net.connection.joined.session.state.clock.advance(dt as f64);
+        // A demo's clock runs at its speed, or stands paused.
+        let scale = net.connection.playback.as_ref().map_or(1.0, demo::Playback::time_scale);
+        net.connection.joined.session.state.clock.advance(f64::from(dt) * scale);
         if let Err(e) = net.connection.poll() {
             eprintln!("connection: {e}");
         }
@@ -2544,6 +2546,25 @@ impl App {
         }
     }
 
+    /// The demo being played, if any, and the client clock (seconds of
+    /// server time).
+    fn playback(&mut self) -> Option<(&mut demo::Playback, f64)> {
+        let c = &mut self.net.as_mut()?.connection;
+        let time = c.joined.session.state.clock.time;
+        Some((c.playback.as_mut()?, time))
+    }
+
+    /// The name of the demo played at its speed (not a timedemo), if any.
+    fn demo_name(&self) -> Option<&str> {
+        let p = self.net.as_ref()?.connection.playback.as_ref()?;
+        p.timedemo.is_none().then_some(p.name.as_str())
+    }
+
+    /// Whether the game holds the mouse.
+    fn captured(&self) -> bool {
+        self.captured
+    }
+
     /// Whether a demo is played as fast as it draws (`timedemo`).
     fn timedemo(&self) -> bool {
         self.net.as_ref().and_then(|n| n.connection.playback.as_ref()).is_some_and(|p| p.timedemo.is_some())
@@ -3218,6 +3239,8 @@ fn run(arguments: Vec<String>, event_loop: impl FnOnce() -> Result<EventLoop<()>
     let mut play: Option<std::net::SocketAddr> = None;
     let mut demo_file: Option<(PathBuf, bool)> = None;
     let mut host_map: Option<String> = None;
+    let mut demo_resume = demo::Resume::default();
+    let mut demo_skip: Option<f64> = None;
     let mut campaign_level: Option<campaign::Start> = None;
     let mut list_servers_masters = true;
     let mut extra_servers = Vec::new();
@@ -3243,6 +3266,10 @@ fn run(arguments: Vec<String>, event_loop: impl FnOnce() -> Result<EventLoop<()>
                 let path = args.next().with_context(|| format!("{arg} needs a demo file"))?;
                 demo_file = Some((PathBuf::from(path), arg == "--timedemo"));
             }
+            // That demo's speed (`slowmo`), and a jump of SECONDS ahead
+            // as it starts (`rewind`).
+            "--slowmo" => demo_resume.speed = args.next().and_then(|v| v.parse().ok()).filter(|v: &f32| *v >= 0.0).context("--slowmo needs a speed")?,
+            "--rewind" => demo_skip = Some(args.next().and_then(|v| v.parse().ok()).filter(|v: &f64| *v >= 0.0).context("--rewind needs seconds ahead")?),
             // Host the map with the Create tab's settings and join it
             // (with `--no-window`, as `--play`).
             "--host" => host_map = Some(args.next().context("--host needs a map")?),
@@ -3596,9 +3623,12 @@ fn run(arguments: Vec<String>, event_loop: impl FnOnce() -> Result<EventLoop<()>
         }
         if let Some((path, timedemo)) = &demo_file {
             let name = path.display().to_string();
-            let (c, vfs) = play_demo(path, &name, *timedemo, &options.dirs, &options.config.client_dlcs(), options.config.player_info(), &mut |s| println!("{s}"))?;
+            let (c, vfs) = play_demo(path, &name, *timedemo, demo_resume, &options.dirs, &options.config.client_dlcs(), options.config.player_info(), &mut |s| println!("{s}"))?;
             let mut game = build_game(&options, vfs, None, Some(c), None)?;
             println!("built the game on {}: {} models", game.map.name, game.models.len());
+            if let (Some(skip), Some((p, time))) = (demo_skip, game.playback()) {
+                p.seek_to = Some(time + skip);
+            }
             let started = Instant::now();
             let mut last = started;
             let mut seen = std::collections::BTreeSet::new();
@@ -3611,7 +3641,8 @@ fn run(arguments: Vec<String>, event_loop: impl FnOnce() -> Result<EventLoop<()>
                 }
                 let now = Instant::now();
                 if let Some(net) = &mut game.net {
-                    net.connection.joined.session.state.clock.advance(now.duration_since(last).as_secs_f64());
+                    let scale = net.connection.playback.as_ref().map_or(1.0, demo::Playback::time_scale);
+                    net.connection.joined.session.state.clock.advance(now.duration_since(last).as_secs_f64() * scale);
                     net.connection.poll()?;
                     let s = &net.connection.joined.session;
                     seen.extend(s.state.entities.iter().filter(|(_, e)| e.active).map(|(n, _)| *n));
@@ -3764,8 +3795,11 @@ fn join(server: std::net::SocketAddr, dirs: &[PathBuf], dlcs: &[&str], player: c
 /// Play demo file `path`, named `name` (`playdemo`; `timedemo` as fast
 /// as it draws): its sign-on read, then its DLC packages mounted, as a
 /// [`join`].
-fn play_demo(path: &std::path::Path, name: &str, timedemo: bool, dirs: &[PathBuf], dlcs: &[&str], player: client::PlayerInfo, status: &mut dyn FnMut(String)) -> Result<(client::Connection, Vfs)> {
-    let demo = demo::Playback::open(path, name, timedemo)?;
+fn play_demo(path: &std::path::Path, name: &str, timedemo: bool, resume: demo::Resume, dirs: &[PathBuf], dlcs: &[&str], player: client::PlayerInfo, status: &mut dyn FnMut(String)) -> Result<(client::Connection, Vfs)> {
+    let mut demo = demo::Playback::open(path, name, timedemo)?;
+    demo.seek_to = resume.seek_to;
+    demo.speed = resume.speed;
+    demo.paused = resume.paused;
     let c = client::Connection::play_demo(demo, player)?;
     status(format!("playing demo {name}"));
     settle(c, dirs, dlcs, status)

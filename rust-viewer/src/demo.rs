@@ -141,12 +141,55 @@ impl Drop for Recorder {
     }
 }
 
+/// The demo the demo player's previous or next button plays after
+/// `current` (`demo_track`): among the demos directly in `demos/` of
+/// `list` ([`list`]'s names), the one before (`forward` false) or after,
+/// wrapping round; `None` when `current` is not one of them (the player
+/// then stops).
+pub fn track<'a>(list: &'a [(String, PathBuf)], current: &str, forward: bool) -> Option<&'a (String, PathBuf)> {
+    let demos: Vec<&(String, PathBuf)> = list.iter().filter(|(n, _)| n.strip_prefix("demos/").is_some_and(|rest| !rest.contains('/'))).collect();
+    let i = demos.iter().position(|(n, _)| n == current)?;
+    let n = demos.len();
+    Some(demos[if forward { (i + 1) % n } else { (i + n - 1) % n }])
+}
+
+/// The demo player's title for demo `name`: without `demos/` and `.dem`.
+pub fn title(name: &str) -> &str {
+    let name = name.strip_prefix("demos/").unwrap_or(name);
+    name.strip_suffix(".dem").unwrap_or(name)
+}
+
+/// How a demo started again for a seek back goes on: where to read up
+/// to without waiting, its speed and whether it stays paused.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Resume {
+    pub seek_to: Option<f64>,
+    pub speed: f32,
+    pub paused: bool,
+}
+
+impl Default for Resume {
+    fn default() -> Self {
+        Self { seek_to: None, speed: 1.0, paused: false }
+    }
+}
+
 /// A demo being played (`CL_PlayDemo_f`, `CL_ReadDemoMessage`).
 #[derive(Debug)]
 pub struct Playback {
     data: Vec<u8>,
     at: usize,
     pub name: String,
+    /// The file, to start again for a seek back (empty when read from
+    /// bytes).
+    pub path: PathBuf,
+    /// `pausedemo`: the clock stands still (`cls.demopaused`).
+    pub paused: bool,
+    /// `slowmo`: how fast the clock runs, 1 the recorded speed.
+    pub speed: f32,
+    /// `rewind`'s target (`cls.td_starttime` abused): the messages are
+    /// read without waiting until the clock passes this server time.
+    pub seek_to: Option<f64>,
     /// `cl.mviewangles`: the angles of the newest message with a new
     /// server time, and of the one before.
     pub angles: [[f32; 3]; 2],
@@ -174,7 +217,9 @@ impl Playback {
     /// Read demo file `path`, shown as `name`.
     pub fn open(path: &Path, name: &str, timedemo: bool) -> Result<Self> {
         let data = std::fs::read(path).with_context(|| format!("cannot read {}", path.display()))?;
-        Self::from_bytes(data, name, timedemo)
+        let mut p = Self::from_bytes(data, name, timedemo)?;
+        p.path = path.to_path_buf();
+        Ok(p)
     }
 
     /// A demo of `data`: past its CD track line.
@@ -186,6 +231,10 @@ impl Playback {
             data,
             at: newline + 1,
             name: name.to_string(),
+            path: PathBuf::new(),
+            paused: false,
+            speed: 1.0,
+            seek_to: None,
             angles: [[0.0; 3]; 2],
             timedemo: timedemo.then_some(TimeDemo { frames: 0, start: None }),
         })
@@ -213,6 +262,23 @@ impl Playback {
         }
     }
 
+    /// How much of a frame's time the clock moves on: 0 paused, else
+    /// [`Self::speed`] (DarkPlaces' `clframetime *= slowmo`).
+    pub fn time_scale(&self) -> f64 {
+        if self.paused { 0.0 } else { f64::from(self.speed.max(0.0)) }
+    }
+
+    /// Whether to read the next message now: always before the sign-on
+    /// ends (`signed_on` false) and during a seek, else once the clock
+    /// `time` passed the newest server time `mtime` (`CL_ReadDemoMessage`).
+    /// A seek ends when the clock passed its target.
+    pub fn wants_message(&mut self, signed_on: bool, time: f64, mtime: f64) -> bool {
+        if self.seek_to.is_some_and(|t| t < time) {
+            self.seek_to = None;
+        }
+        !signed_on || self.seek_to.is_some() || time > mtime
+    }
+
     /// The view angles at `frac` (0 the older message, 1 the newer), the
     /// shortest way round (`CL_LerpPoint`'s `mviewangles` blend).
     pub fn view_angles(&self, frac: f32) -> [f32; 3] {
@@ -232,6 +298,37 @@ impl Playback {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_player_goes_round_the_demos() {
+        let list: Vec<(String, PathBuf)> = ["autodemos/a.dem", "demos/b.dem", "demos/c.dem", "demos/sub/d.dem"].iter().map(|n| (n.to_string(), PathBuf::from(n))).collect();
+        assert_eq!(track(&list, "demos/b.dem", true).unwrap().0, "demos/c.dem");
+        assert_eq!(track(&list, "demos/c.dem", true).unwrap().0, "demos/b.dem");
+        assert_eq!(track(&list, "demos/b.dem", false).unwrap().0, "demos/c.dem");
+        assert!(track(&list, "autodemos/a.dem", true).is_none());
+        assert_eq!(title("demos/b.dem"), "b");
+    }
+
+    #[test]
+    fn pause_speed_and_seek() {
+        let mut p = Playback::from_bytes(b"-1\n".to_vec(), "x", false).unwrap();
+        assert_eq!(p.time_scale(), 1.0);
+        p.speed = 2.0;
+        assert_eq!(p.time_scale(), 2.0);
+        p.paused = true;
+        assert_eq!(p.time_scale(), 0.0);
+        // Before the sign-on: always; after it, once the clock passed the
+        // newest server time.
+        assert!(p.wants_message(false, 0.0, 5.0));
+        assert!(!p.wants_message(true, 4.0, 5.0));
+        assert!(p.wants_message(true, 5.5, 5.0));
+        // A seek reads on until the clock passed its target, then ends.
+        p.seek_to = Some(20.0);
+        assert!(p.wants_message(true, 4.0, 5.0));
+        assert!(p.wants_message(true, 19.9, 20.0));
+        assert!(!p.wants_message(true, 20.05, 20.1));
+        assert_eq!(p.seek_to, None);
+    }
 
     #[test]
     fn a_recorded_demo_plays_back_its_messages() {
@@ -274,7 +371,8 @@ mod tests {
 
     #[test]
     fn view_angles_turn_the_short_way() {
-        let p = Playback { data: Vec::new(), at: 0, name: String::new(), angles: [[0.0, -170.0, 0.0], [10.0, 170.0, 0.0]], timedemo: None };
+        let mut p = Playback::from_bytes(b"-1\n".to_vec(), "x", false).unwrap();
+        p.angles = [[0.0, -170.0, 0.0], [10.0, 170.0, 0.0]];
         let a = p.view_angles(0.5);
         assert_eq!(a[0], 5.0);
         assert!((a[1] - 180.0).abs() < 1e-4, "{a:?}");

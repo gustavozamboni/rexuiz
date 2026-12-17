@@ -1355,6 +1355,8 @@ enum Action {
     Campaign(crate::campaign::Start),
     /// Play a demo: its file, its name, and whether as a timedemo.
     PlayDemo(std::path::PathBuf, String, bool),
+    /// The demo played: pause or go on, seek, change its speed.
+    Demo(DemoControl),
     /// Send the chat line: to the team, the text.
     Say(bool, String),
     /// Close the chat line without sending.
@@ -1453,6 +1455,34 @@ impl Drop for Browse {
     }
 }
 
+/// The demo controls (`pausedemo`, `rewind`, `slowmo`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum DemoControl {
+    TogglePause,
+    /// `rewind SECONDS`: forward when positive, back when negative (the
+    /// demo is read again from its start).
+    Seek(f64),
+    /// `slowmo`: the speed, 1 as recorded.
+    Speed(f32),
+    /// The demo player's previous (`false`) or next demo.
+    Track(bool),
+}
+
+/// The demo player's buttons (`demo_hud_draw`): picture, what it does
+/// (`None`: not ported) and its tip.
+const DEMO_HUD_BUTTONS: [(&str, Option<DemoControl>, &str); 7] = [
+    ("gfx/demo_previoustrack", Some(DemoControl::Track(false)), "Previous demo"),
+    ("gfx/demo_fastbackward", Some(DemoControl::Seek(-30.0)), "30 s back"),
+    ("gfx/demo_pause", Some(DemoControl::TogglePause), "Pause or play"),
+    ("gfx/demo_fastforward", Some(DemoControl::Seek(30.0)), "30 s ahead"),
+    ("gfx/demo_nexttrack", Some(DemoControl::Track(true)), "Next demo"),
+    ("gfx/demo_stop", None, "Stop (Esc)"),
+    ("gfx/demo_record", None, "Record a video: not ported"),
+];
+
+/// The speeds the demo controls offer.
+const DEMO_SPEEDS: [f32; 6] = [0.25, 0.5, 1.0, 1.5, 2.0, 4.0];
+
 /// What [`Shell::host`] starts.
 enum Hosting {
     /// The Create tab's match on this map.
@@ -1521,12 +1551,17 @@ struct Menus {
     /// (read again after a game) and the level selected.
     campaign_progress: Option<std::collections::BTreeMap<String, String>>,
     campaign_level: Option<usize>,
+    /// The demo player's pictures: [`DEMO_HUD_BUTTONS`]' then
+    /// `gfx/demo_play` (`None` for one not found).
+    demo_hud_pics: Option<Vec<Option<egui::TextureHandle>>>,
 }
 
 pub struct Shell {
     options: Options,
     /// `record NAME`: the demo file the next join records to.
     record_next: Option<std::path::PathBuf>,
+    /// `slowmo` for the demos played: kept from one demo to the next.
+    demo_speed: f32,
     /// What to do once the window is open.
     start: Option<Start>,
     window: Option<Arc<Window>>,
@@ -1576,6 +1611,7 @@ impl Shell {
         let mut shell = Self {
             options,
             record_next: None,
+            demo_speed: 1.0,
             start: Some(start),
             window: None,
             gpu: None,
@@ -1686,6 +1722,16 @@ impl Shell {
             // `quickload`: the single player saves are not ported.
             "quickload" => self.console.print("quickload: saved games are not ported yet"),
             "disconnect" => self.act(Action::Leave, event_loop),
+            // The demo controls, as DarkPlaces' console has them.
+            "pausedemo" => self.act(Action::Demo(DemoControl::TogglePause), event_loop),
+            "rewind" => match words.get(1).and_then(|w| w.parse::<f64>().ok()) {
+                Some(seconds) => self.act(Action::Demo(DemoControl::Seek(seconds)), event_loop),
+                None => self.console.print("rewind <rewindtime> : rewind a demo"),
+            },
+            "slowmo" if words.len() >= 2 => match words[1].parse::<f32>() {
+                Ok(speed) if speed >= 0.0 => self.act(Action::Demo(DemoControl::Speed(speed)), event_loop),
+                _ => self.console.print("slowmo: a speed of 0 or more"),
+            },
             // `playdemo NAME`, `timedemo NAME`: a demo of the data
             // folders (`demos/` added to a bare name, `.dem` when missing).
             "playdemo" | "timedemo" if words.len() >= 2 => {
@@ -1950,20 +1996,10 @@ impl Shell {
                 self.end_game(Some("The game data is missing: download it first (Game data, in the Multiplayer tab).".into()));
             }
             Action::PlayDemo(path, name, timedemo) => {
-                self.end_game(None);
-                let (tx, rx) = mpsc::channel();
-                let dirs = self.options.dirs.clone();
-                let dlcs = self.options.config.client_dlcs();
-                let player = self.options.config.player_info();
-                let label = name.clone();
-                let task = std::thread::spawn(move || {
-                    crate::play_demo(&path, &label, timedemo, &dirs, &dlcs, player, &mut |s| {
-                        println!("{s}");
-                        let _ = tx.send(s);
-                    })
-                });
-                self.joining = Some(Joining { start: Start::Demo(name.clone()), status: rx, said: format!("playing demo {name}"), task });
+                let resume = crate::demo::Resume { speed: self.demo_speed, ..Default::default() };
+                self.start_demo(path, name, timedemo, resume);
             }
+            Action::Demo(control) => self.demo_control(control),
             Action::Host(_) if !crate::has_game_data(&self.options.dirs) => {
                 self.end_game(Some("The game data is missing: download it first (Game data, in the Multiplayer tab).".into()));
             }
@@ -2025,6 +2061,80 @@ impl Shell {
             })
         });
         self.joining = Some(Joining { start: Start::Join(server), status: rx, said, task });
+    }
+
+    /// Play demo `path`, named `name` (as a timedemo when asked), going on
+    /// as `resume` says.
+    fn start_demo(&mut self, path: std::path::PathBuf, name: String, timedemo: bool, resume: crate::demo::Resume) {
+        self.end_game(None);
+        let (tx, rx) = mpsc::channel();
+        let dirs = self.options.dirs.clone();
+        let dlcs = self.options.config.client_dlcs();
+        let player = self.options.config.player_info();
+        let label = name.clone();
+        let task = std::thread::spawn(move || {
+            crate::play_demo(&path, &label, timedemo, resume, &dirs, &dlcs, player, &mut |s| {
+                println!("{s}");
+                let _ = tx.send(s);
+            })
+        });
+        self.joining = Some(Joining { start: Start::Demo(name.clone()), status: rx, said: format!("playing demo {name}"), task });
+    }
+
+    /// Apply `control` to the demo played; a note on the console when
+    /// none is.
+    fn demo_control(&mut self, control: DemoControl) {
+        if let DemoControl::Speed(speed) = control {
+            self.demo_speed = speed;
+        }
+        let Some((p, time)) = self.game.as_mut().and_then(App::playback) else {
+            if !matches!(control, DemoControl::Speed(_)) {
+                self.console.print("No demo playing");
+            }
+            return;
+        };
+        match control {
+            DemoControl::TogglePause => {
+                p.paused = !p.paused;
+                let note = if p.paused { "Demo paused" } else { "Demo unpaused" };
+                self.console.print(note);
+            }
+            DemoControl::Speed(speed) => p.speed = speed,
+            DemoControl::Track(forward) => {
+                let name = p.name.clone();
+                self.demo_track(&name, forward);
+            }
+            DemoControl::Seek(seconds) if seconds >= 0.0 => p.seek_to = Some(time + seconds),
+            DemoControl::Seek(seconds) => {
+                // Back: from the start again, read up to the time wanted
+                // (`CL_RewindDemo_f`).
+                let resume = crate::demo::Resume { seek_to: Some((time + seconds).max(0.0)), speed: p.speed, paused: p.paused };
+                let (path, name) = (p.path.clone(), p.name.clone());
+                if !path.as_os_str().is_empty() {
+                    self.start_demo(path, name, false, resume);
+                }
+            }
+        }
+    }
+
+    /// `demo_track`: play the demo before or after `current` in
+    /// `demos/`, else stop.
+    fn demo_track(&mut self, current: &str, forward: bool) {
+        let list = crate::demo::list(&self.demo_dirs());
+        match crate::demo::track(&list, current, forward).cloned() {
+            Some((name, path)) => {
+                let resume = crate::demo::Resume { speed: self.demo_speed, ..Default::default() };
+                self.start_demo(path, name, false, resume);
+            }
+            None => self.end_game(None),
+        }
+    }
+
+    /// Whether the demo player shows (`menu_demo_hud`, "Enable demo
+    /// player" in the Demos tab): a demo is played at its speed. It
+    /// takes the mouse and Esc, as the game's does.
+    fn demo_hud(&self) -> bool {
+        self.options.config.game_number("menu_demo_hud", 0.0) != 0.0 && self.game.as_ref().and_then(App::demo_name).is_some()
     }
 
     /// End the game, if any, back to the main menu with `error`.
@@ -2150,6 +2260,25 @@ impl Shell {
             })
         };
         let ctx = ui.ctx().clone();
+        // The demo played (not a timedemo): name, clock, paused, speed;
+        // the demo player's pictures once it shows.
+        let demo = self.game.as_mut().and_then(App::playback).filter(|(p, _)| p.timedemo.is_none()).map(|(p, t)| (p.name.clone(), t, p.paused, p.speed));
+        let hud = self.demo_hud();
+        if hud && self.menus.demo_hud_pics.is_none() {
+            let vfs = crate::open_vfs(&self.options.dirs).ok();
+            self.menus.demo_hud_pics = Some(
+                DEMO_HUD_BUTTONS
+                    .iter()
+                    .chain([&("gfx/demo_play", None, "")])
+                    .map(|(name, _, _)| {
+                        let image = vfs.as_ref().and_then(|v| rexuiz_assets::image::load(v, name))?;
+                        let pixels = egui::ColorImage::from_rgba_unmultiplied([image.width as usize, image.height as usize], &image.rgba);
+                        Some(ctx.load_texture(*name, pixels, egui::TextureOptions::LINEAR))
+                    })
+                    .collect(),
+            );
+        }
+        let hud_pics = &self.menus.demo_hud_pics;
         let window = self.window.clone();
         let display = &mut self.menus.display;
         let binding = &mut self.menus.binding;
@@ -2238,6 +2367,10 @@ impl Shell {
                     if wide_button(ui, "Leave the game").clicked() {
                         actions.push(Action::Leave);
                     }
+                    if let Some(demo) = &demo {
+                        ui.add_space(8.0);
+                        demo_controls(ui, demo, &mut actions);
+                    }
                     ui.add_space(8.0);
                     if let Some(window) = &window {
                         egui::CollapsingHeader::new("Display").show(ui, |ui| display_settings(ui, window, display));
@@ -2256,6 +2389,8 @@ impl Shell {
                         actions.push(Action::Quit);
                     }
                 });
+            } else if let (true, Some(demo)) = (hud, &demo) {
+                demo_player(&ctx, demo, hud_pics.as_deref().unwrap_or_default(), &mut actions);
             }
         } else {
             self.main_menu(&ctx, &mut actions);
@@ -3007,11 +3142,78 @@ fn campaign_panel(ui: &mut egui::Ui, menus: &mut Menus, c: &mut crate::config::C
     }
 }
 
+/// The demo player (`demo_hud_draw`): a bar to drag by its title, with
+/// the demo's name and [`DEMO_HUD_BUTTONS`] drawn with `pics` (the
+/// button's tip as text when its picture is missing), at the bottom of
+/// the screen to begin with.
+fn demo_player(ctx: &egui::Context, demo: &(String, f64, bool, f32), pics: &[Option<egui::TextureHandle>], actions: &mut Vec<Action>) {
+    let (name, time, paused, _) = demo;
+    egui::Window::new(crate::demo::title(name))
+        .id(egui::Id::unique("demo player"))
+        .anchor(egui::Align2::CENTER_BOTTOM, egui::vec2(0.0, -24.0))
+        .collapsible(false)
+        .resizable(false)
+        .movable(true)
+        .show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                for (i, (_, control, tip)) in DEMO_HUD_BUTTONS.iter().enumerate() {
+                    // Pause shows play while paused.
+                    let pic = if i == 2 && *paused { pics.get(DEMO_HUD_BUTTONS.len()) } else { pics.get(i) };
+                    let button = match pic.and_then(Option::as_ref) {
+                        Some(texture) => egui::Button::image(egui::Image::new(texture).fit_to_exact_size(egui::vec2(40.0, 40.0))),
+                        None => egui::Button::new(*tip),
+                    };
+                    let enabled = control.is_some() || i == 5;
+                    if ui.add_enabled(enabled, button).on_hover_text(*tip).on_disabled_hover_text(*tip).clicked() {
+                        actions.push(match control {
+                            Some(c) => Action::Demo(*c),
+                            None => Action::Leave,
+                        });
+                    }
+                }
+            });
+            let t = time.max(0.0) as u64;
+            ui.small(format!("{}:{:02}", t / 60, t % 60));
+        });
+}
+
+/// The game menu's controls of the demo played `(name, clock seconds,
+/// paused, speed)`: pause, seek 10 or 30 s, the speed.
+fn demo_controls(ui: &mut egui::Ui, demo: &(String, f64, bool, f32), actions: &mut Vec<Action>) {
+    let (name, time, paused, speed) = demo;
+    let t = time.max(0.0) as u64;
+    ui.strong(format!("Demo {name}: {}:{:02}", t / 60, t % 60));
+    ui.horizontal_wrapped(|ui| {
+        for (label, seconds) in [("◀◀ 30 s", -30.0), ("◀ 10 s", -10.0)] {
+            if ui.button(label).on_hover_text(format!("rewind {seconds}")).clicked() {
+                actions.push(Action::Demo(DemoControl::Seek(seconds)));
+            }
+        }
+        if ui.button(if *paused { "▶ Play" } else { "Pause" }).on_hover_text("pausedemo").clicked() {
+            actions.push(Action::Demo(DemoControl::TogglePause));
+        }
+        for (label, seconds) in [("10 s ▶", 10.0), ("30 s ▶▶", 30.0)] {
+            if ui.button(label).on_hover_text(format!("rewind {seconds}")).clicked() {
+                actions.push(Action::Demo(DemoControl::Seek(seconds)));
+            }
+        }
+    });
+    ui.horizontal_wrapped(|ui| {
+        ui.label("Speed").on_hover_text("slowmo");
+        for s in DEMO_SPEEDS {
+            if ui.selectable_label((s - speed).abs() < 1e-3, format!("×{s}")).clicked() {
+                actions.push(Action::Demo(DemoControl::Speed(s)));
+            }
+        }
+    });
+}
+
 /// The Demos tab: `cl_autodemo`, the filter, and the demos found, each
 /// to play or to run as a timedemo, in `height` points.
 fn demos_panel(ui: &mut egui::Ui, menus: &mut Menus, c: &mut crate::config::Config, height: f32, actions: &mut Vec<Action>) {
     ui.horizontal(|ui| {
         game_check(ui, c, "cl_autodemo", "Record demos while playing", false);
+        game_check(ui, c, "menu_demo_hud", "Enable demo player", false);
         let format = c.game_cvar("cl_autodemo_nameformat").unwrap_or_else(|| "autodemos/%Y-%m-%d_%H-%M".into());
         ui.label(egui::RichText::new(format!("(to ~/.rexuiz/data/{format}_MAP.dem)")).weak());
     });
@@ -3435,6 +3637,10 @@ impl ApplicationHandler for Shell {
                     self.act(Action::CloseChat, event_loop);
                     return;
                 }
+                if self.demo_hud() && !self.menu_open {
+                    self.act(Action::Leave, event_loop);
+                    return;
+                }
                 self.menu_open = !self.menu_open;
                 if let Some(game) = &mut self.game {
                     if self.menu_open {
@@ -3449,14 +3655,15 @@ impl ApplicationHandler for Shell {
             _ => {}
         }
         // The menus take the input while they show; the game the rest.
-        let menus_shown = self.game.is_none() || self.menu_open || self.typing.is_some() || self.console.open;
+        let hud = self.demo_hud();
+        let menus_shown = self.game.is_none() || self.menu_open || self.typing.is_some() || self.console.open || hud;
         if let (Some(window), Some(ui)) = (&self.window, &mut self.ui)
             && menus_shown
         {
             let _ = ui.state.on_window_event(window, &event);
         }
         if let Some(game) = &mut self.game
-            && ((!self.menu_open && self.typing.is_none() && !self.console.open) || matches!(event, WindowEvent::Resized(_)))
+            && ((!self.menu_open && self.typing.is_none() && !self.console.open && !hud) || matches!(event, WindowEvent::Resized(_)))
         {
             game.window_event(event_loop, event, &mut |_, _, _| {});
         }
@@ -3488,7 +3695,17 @@ impl ApplicationHandler for Shell {
         if self.load.is_some() && self.load_shown {
             self.build();
         }
-        if self.game.as_ref().is_some_and(App::disconnected) {
+        // The demo player has the mouse: the game lets it go.
+        if self.demo_hud()
+            && let Some(game) = self.game.as_mut().filter(|g| g.captured())
+        {
+            game.release_input();
+        }
+        if self.demo_hud() && self.game.as_ref().is_some_and(App::disconnected) {
+            // The demo player goes on with the next demo.
+            let name = self.game.as_ref().and_then(App::demo_name).unwrap_or_default().to_string();
+            self.demo_track(&name, true);
+        } else if self.game.as_ref().is_some_and(App::disconnected) {
             let note = self.game.as_ref().and_then(App::end_note);
             if let Some(note) = &note {
                 self.console.print(note.clone());
@@ -3669,6 +3886,34 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "needs the Rexuiz game data"]
+    fn the_demo_player_pictures_are_in_the_game() {
+        let mut vfs = rexuiz_assets::Vfs::new();
+        for dir in rexuiz_assets::default_game_dirs() {
+            vfs.mount_game_dir(&dir).unwrap();
+        }
+        for name in DEMO_HUD_BUTTONS.iter().map(|b| b.0).chain(["gfx/demo_play"]) {
+            assert!(rexuiz_assets::image::load(&vfs, name).is_some(), "{name}");
+        }
+    }
+
+    #[test]
+    fn the_demo_player_draws_and_acts() {
+        let ctx = egui::Context::default();
+        ctx.set_fonts(fonts());
+        let mut actions = Vec::new();
+        let demo = ("demos/x.dem".to_string(), 75.0, true, 1.0);
+        ctx.run_ui(Default::default(), |ui| {
+            demo_player(ui.ctx(), &demo, &[], &mut actions);
+            demo_controls(ui, &demo, &mut actions);
+        })
+        .textures_delta
+        .clear();
+        assert!(actions.is_empty());
+        assert_eq!(DEMO_HUD_BUTTONS[2].1, Some(DemoControl::TogglePause));
+    }
+
+    #[test]
     fn labels_have_the_sort_arrows() {
         let ctx = egui::Context::default();
         ctx.set_fonts(fonts());
@@ -3677,7 +3922,7 @@ mod tests {
         ctx.run_ui(Default::default(), |_| {}).textures_delta.clear();
         ctx.fonts_mut(|f| {
             let font = egui::FontId::proportional(14.0);
-            for arrow in ['▲', '▼'] {
+            for arrow in ['▲', '▼', '▶', '◀', '×'] {
                 assert!(f.has_glyph(&font, arrow), "{arrow} has no glyph");
             }
             assert!(!f.has_glyph(&font, '⏶'), "the check finds missing glyphs");

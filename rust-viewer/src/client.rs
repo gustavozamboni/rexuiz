@@ -1793,8 +1793,8 @@ impl Connection {
         let mut read = false;
         loop {
             if s.signon == SIGNONS {
-                let waiting = if p.timedemo.is_some() { read } else { s.state.clock.time <= s.state.clock.mtime[0] };
-                if waiting {
+                let wanted = if p.timedemo.is_some() { !read } else { p.wants_message(true, s.state.clock.time, s.state.clock.mtime[0]) };
+                if !wanted {
                     return;
                 }
             }

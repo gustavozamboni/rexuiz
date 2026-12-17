@@ -318,10 +318,25 @@ angles and bytes), to watch again.
   frame, without the `cl_maxfps` cap, and ends with DarkPlaces' report
   ("N frames S seconds F fps").
 - Without a window, `--playdemo FILE` and `--timedemo FILE` play a demo
-  through and print what it showed (a check, not a benchmark).
+  through and print what it showed (a check, not a benchmark);
+  `--slowmo SPEED` plays it at that speed and `--rewind SECONDS` jumps
+  that far ahead as it starts.
+- Controls, as DarkPlaces has them: `pausedemo` stops and starts the
+  clock (`cls.demopaused`), `slowmo SPEED` sets the playback speed (1 as
+  recorded; kept for the next demos), `rewind SECONDS` jumps ahead
+  (the messages read without waiting until the clock passes the target)
+  or back (the demo read again from its start up to the target,
+  `CL_RewindDemo_f`). The game menu (Esc) shows them while a demo plays:
+  back 30 and 10 s, pause, ahead 10 and 30 s, and the speeds ×0.25 to ×4.
+- The demo player ("Enable demo player" in the Demos tab,
+  `menu_demo_hud`, off by default; `menu/demo.qc`): a bar with the
+  demo's name to drag by its title and the game's buttons
+  (`gfx/demo_*`): previous demo, 30 s back, pause and play, 30 s ahead,
+  next demo, stop. It has the mouse, Esc stops the demo, and a demo's
+  end plays the next one in `demos/` (`demo_track`). Its video
+  recording button (`cl_capturevideo`) is not ported.
 
-Not ported: the demo player HUD (`menu_demo_hud`: pause, speed and
-seeking), `cl_autodemo_delete`, and the `csprogs.dat` DarkPlaces adds
+Not ported: `cl_autodemo_delete`, and the `csprogs.dat` DarkPlaces adds
 to its demos (the viewer uses none; DarkPlaces plays these with the
 game's own).
 
