@@ -278,6 +278,22 @@ settings apply from the next join:
   `--maxspeed=` winning, for the server's DLC and map packages.
 - `cl_port` (0, any): the local UDP port; when taken, any port is used.
 
+## Advanced settings
+
+Options and the in-game menu end with the game's Advanced tab's
+settings list: every cvar the game's configs set (about 5000, with
+their descriptions from `seta NAME VALUE "DESCRIPTION"`), the client
+QuakeC's own defaults, and the engine settings the viewer follows that
+the configs leave out (`showfps`, `con_notify`, `snd_swapstereo`...,
+with DarkPlaces' descriptions). The filter keeps the settings whose
+name or description holds every word typed. A value is set on Enter or
+when its field is left, and saved; a changed one shows in yellow, and
+Default forgets it. Settings the viewer does not use are kept and saved
+but change nothing, and some apply at the next join or launch.
+
+The tab's other choices are left out: the Discord status (no Discord
+integration) and `sv_threaded` (the viewer runs no local server).
+
 ## Touch controls
 
 On a phone the game shows DarkPlacesRM's touch controls

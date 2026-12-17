@@ -11,6 +11,9 @@ use std::sync::RwLock;
 
 /// The defaults, empty until [`load`] found the game's configs.
 static DEFAULTS: RwLock<Option<HashMap<String, String>>> = RwLock::new(None);
+/// The configs' descriptions (`seta NAME VALUE "DESCRIPTION"`), for the
+/// settings editor.
+static DESCRIPTIONS: RwLock<Option<HashMap<String, String>>> = RwLock::new(None);
 
 /// The deepest `exec` chain followed (the game's is 3 long).
 const MAX_DEPTH: usize = 8;
@@ -22,23 +25,91 @@ const NOT_CVARS: [&str; 12] = ["exec", "bind", "unbind", "alias", "echo", "toggl
 /// The cvars `text` sets (`set`, `seta`, `NAME VALUE`), following `exec
 /// FILE` through `read` (a file's text, `None` when missing), into
 /// `out`: later lines win, as when the engine runs them.
+#[cfg(test)]
 pub fn parse(text: &str, read: &dyn Fn(&str) -> Option<String>, out: &mut HashMap<String, String>, depth: usize) {
+    visit(text, read, depth, &mut |name, value, _| {
+        out.insert(name, value.to_string());
+    });
+}
+
+/// [`parse`]'s walk: `found` hears each cvar's lower-case name, value and
+/// description (a `set` or `seta` line's fourth word).
+fn visit(text: &str, read: &dyn Fn(&str) -> Option<String>, depth: usize, found: &mut dyn FnMut(String, &str, Option<&str>)) {
     for words in crate::client::commands(text) {
         match words.first().map(String::as_str) {
             Some("set" | "seta") if words.len() >= 3 => {
-                out.insert(words[1].to_ascii_lowercase(), words[2].clone());
+                found(words[1].to_ascii_lowercase(), &words[2], words.get(3).map(String::as_str).filter(|d| !d.is_empty()));
             }
             Some("exec") if words.len() >= 2 && depth < MAX_DEPTH => {
                 if let Some(text) = read(&words[1]) {
-                    parse(&text, read, out, depth + 1);
+                    visit(&text, read, depth + 1, found);
                 }
             }
             Some(name) if words.len() == 2 && !NOT_CVARS.contains(&name) && !name.starts_with(['+', '-']) && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') => {
-                out.insert(name.to_ascii_lowercase(), words[1].clone());
+                found(name.to_ascii_lowercase(), &words[1], None);
             }
             _ => {}
         }
     }
+}
+
+/// The engine's cvars the viewer follows that the game's configs leave
+/// out: name, DarkPlaces' default (`None` where the viewer's differs:
+/// `_cl_rate` falls back to the game's `rate`, `vid_touchscreen` is on
+/// on a phone) and description. Only the settings editor reads them; the
+/// code keeps its own fallbacks.
+pub const ENGINE: [(&str, Option<&str>, &str); 25] = [
+    ("_cl_rate", None, "internal storage cvar for current rate (changed by rate command)"),
+    ("cl_forwardspeed", Some("400"), "forward movement speed"),
+    ("cl_pitchspeed", Some("150"), "keyboard pitch turning speed"),
+    ("cl_sidespeed", Some("350"), "strafe movement speed"),
+    ("cl_yawspeed", Some("140"), "keyboard yaw turning speed"),
+    ("con_chatsound", Some("1"), "enables chat sound to play on message"),
+    ("con_chattime", Some("30"), "how long chat lines last, in seconds"),
+    ("con_notify", Some("4"), "how many notify lines to show"),
+    ("con_notifytime", Some("3"), "how long notify lines last, in seconds"),
+    ("showdate", Some("0"), "shows current date (useful on screenshots)"),
+    ("showdate_format", Some("%Y-%m-%d"), "format string for date"),
+    ("showfps", Some("0"), "shows your rendered fps (frames per second)"),
+    ("shownetgraph", Some("0"), "shows a graph of packet sizes and other information"),
+    ("showtime", Some("0"), "shows current time of day (useful on screenshots)"),
+    ("showtime_format", Some("%H:%M:%S"), "format string for time of day"),
+    ("snd_channels", Some("2"), "number of channels for the sound output (1 mono, 2 stereo)"),
+    ("snd_spatialization_control", Some("0"), "enable spatialization control (headphone friendly mode)"),
+    ("snd_swapstereo", Some("0"), "swaps left/right speakers for old ISA soundblaster cards"),
+    ("v_brightness", Some("0"), "brightness of black, useful for monitors that are too dark"),
+    ("v_contrast", Some("1"), "brightness of white (values above 1 give a brighter image with increased color saturation, unlike v_gamma)"),
+    ("v_contrastboost", Some("1"), "by how much to multiply the contrast in dark areas (1 is no change)"),
+    ("vid_touchscreen", None, "Use touchscreen input"),
+    ("vid_touchscreen_mirror", Some("0"), "mirroring position of touchscreen in-game items"),
+    ("vid_touchscreen_scale", Some("1"), "scale of touchscreen items"),
+    ("vid_touchscreen_sensitivity", Some("0.25"), "sensitivity of virtual touchpad"),
+];
+
+/// An [`ENGINE`] cvar's default, for the settings editor.
+pub fn engine_default(name: &str) -> Option<&'static str> {
+    ENGINE.iter().find(|(n, _, _)| *n == name).and_then(|(_, d, _)| *d)
+}
+
+/// Every cvar with a default (the configs', [`BUILT_IN`] and
+/// [`ENGINE`]), sorted; none before the configs are read.
+pub fn names() -> Vec<String> {
+    let mut names: Vec<String> = DEFAULTS.read().ok().and_then(|d| Some(d.as_ref()?.keys().cloned().collect())).unwrap_or_default();
+    if names.is_empty() {
+        return names;
+    }
+    names.extend(BUILT_IN.iter().map(|(n, _)| n.to_string()));
+    names.extend(ENGINE.iter().map(|(n, _, _)| n.to_string()));
+    names.sort();
+    names.dedup();
+    names
+}
+
+/// The configs' description of cvar `name`, if they give one.
+pub fn description(name: &str) -> Option<String> {
+    let name = name.to_ascii_lowercase();
+    let configs = DESCRIPTIONS.read().ok().and_then(|d| d.as_ref()?.get(&name).cloned());
+    configs.or_else(|| ENGINE.iter().find(|(n, _, _)| *n == name).map(|(_, _, d)| d.to_string()))
 }
 
 /// Read the defaults from `vfs` (`default.cfg` and what it runs), unless
@@ -52,7 +123,16 @@ pub fn load(vfs: &rexuiz_assets::Vfs) -> usize {
     let read = |name: &str| vfs.read(name).map(|d| String::from_utf8_lossy(&d).into_owned());
     let Some(text) = read("default.cfg") else { return 0 };
     let mut out = HashMap::new();
-    parse(&text, &read, &mut out, 0);
+    let mut descriptions = HashMap::new();
+    visit(&text, &read, 0, &mut |name, value, description| {
+        if let Some(d) = description {
+            descriptions.insert(name.clone(), d.to_string());
+        }
+        out.insert(name, value.to_string());
+    });
+    if let Ok(mut d) = DESCRIPTIONS.write() {
+        *d = Some(descriptions);
+    }
     let n = out.len();
     if n > 0
         && let Ok(mut d) = DEFAULTS.write()
@@ -217,6 +297,21 @@ pub(crate) fn set_defaults_for_tests(values: &[(&str, &str)]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn descriptions_are_the_fourth_word() {
+        let mut found = Vec::new();
+        visit("seta fov 90 \"field of view\"\nset a 1\nseta b 2 \"\"\ncrosshair 3\n", &|_| None, 0, &mut |n, v, d| found.push((n, v.to_string(), d.map(str::to_string))));
+        assert_eq!(
+            found,
+            [
+                ("fov".to_string(), "90".to_string(), Some("field of view".to_string())),
+                ("a".to_string(), "1".to_string(), None),
+                ("b".to_string(), "2".to_string(), None),
+                ("crosshair".to_string(), "3".to_string(), None),
+            ]
+        );
+    }
 
     #[test]
     fn reads_the_configs_through_their_execs() {

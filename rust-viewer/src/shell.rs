@@ -472,6 +472,89 @@ const WEAPON_TITLES: [(u32, &str); 19] = [
 /// Settings > Game (`tab_settings_game`): the zoom and the crosshair.
 /// The crosshairs' pictures are made once into `crosshairs` from the game
 /// data in `dirs` (the engine's own for 1 to 6).
+/// The Advanced settings editor's state: the filter, and the setting
+/// being edited with its text.
+#[derive(Default)]
+struct CvarEditor {
+    filter: String,
+    editing: Option<(String, String)>,
+}
+
+/// The cvars whose name or description holds every word of `filter`
+/// (case ignored), with their description; all when it is empty.
+fn filter_cvars(names: &[String], filter: &str, description: impl Fn(&str) -> Option<String>) -> Vec<(String, Option<String>)> {
+    let words: Vec<String> = filter.split_whitespace().map(str::to_lowercase).collect();
+    names
+        .iter()
+        .map(|n| (n.clone(), description(n)))
+        .filter(|(n, d)| {
+            let d = d.as_deref().unwrap_or_default().to_lowercase();
+            words.iter().all(|w| n.contains(w.as_str()) || d.contains(w.as_str()))
+        })
+        .collect()
+}
+
+/// The game's Advanced tab's settings list (`gui_rexuiz_cvarlist`): every
+/// game cvar, filtered by name or description, a changed one in yellow
+/// with a button back to the game's default. A value is set on Enter or
+/// when the field is left. Some take effect at the next join or launch.
+fn advanced_settings(ui: &mut egui::Ui, c: &mut crate::config::Config, editor: &mut CvarEditor) {
+    ui.horizontal(|ui| {
+        ui.label("Filter");
+        ui.add(egui::TextEdit::singleline(&mut editor.filter).hint_text("name or description").desired_width(240.0));
+        if ui.button("Clear").clicked() {
+            editor.filter.clear();
+        }
+        let changed = c.game.len();
+        ui.label(format!("{changed} changed"));
+    });
+    let names = crate::cvars::names();
+    let shown = filter_cvars(&names, &editor.filter, crate::cvars::description);
+    if names.is_empty() {
+        ui.label("The game data's settings are not loaded yet.");
+        return;
+    }
+    ui.label(format!("{} of {} settings", shown.len(), names.len()));
+    let row = ui.text_style_height(&egui::TextStyle::Body) + 6.0;
+    egui::ScrollArea::vertical().id_salt("cvars").max_height(320.0).show_rows(ui, row, shown.len(), |ui, range| {
+        egui::Grid::new("cvar_rows").num_columns(3).striped(true).min_col_width(60.0).show(ui, |ui| {
+            for (name, description) in &shown[range] {
+                let changed = c.game.contains_key(name);
+                let label = egui::RichText::new(name.as_str()).monospace();
+                let label = if changed { label.color(egui::Color32::YELLOW) } else { label };
+                let response = ui.label(label);
+                if let Some(d) = description {
+                    response.on_hover_text(d);
+                }
+                let value = c.game_cvar(name).or_else(|| crate::cvars::engine_default(name).map(str::to_string)).unwrap_or_default();
+                let text = match &mut editor.editing {
+                    Some((n, text)) if n == name => text,
+                    // Others show their value; what is typed in one goes
+                    // once it has the focus.
+                    _ => &mut value.clone(),
+                };
+                let edit = ui.add(egui::TextEdit::singleline(text).desired_width(180.0));
+                if edit.gained_focus() {
+                    editor.editing = Some((name.clone(), value.clone()));
+                }
+                if edit.lost_focus() {
+                    if let Some((n, text)) = editor.editing.take()
+                        && n == *name
+                        && text != value
+                    {
+                        c.set_game(name, text);
+                    }
+                }
+                if ui.add_enabled(changed, egui::Button::new("Default")).on_hover_text(crate::cvars::default(name).or_else(|| crate::cvars::engine_default(name).map(str::to_string)).unwrap_or_default()).clicked() {
+                    c.game.remove(name);
+                    editor.editing = None;
+                }
+                ui.end_row();
+            }
+        });
+    });
+}
+
 /// The game's Network tab (`tab_settings_network.qc`): used from the next
 /// join.
 fn network_settings(ui: &mut egui::Ui, c: &mut crate::config::Config) {
@@ -1398,6 +1481,8 @@ struct Menus {
     team_select: bool,
     /// The crosshairs' pictures for the Game settings, made once.
     crosshairs: Option<Vec<(String, egui::TextureHandle)>>,
+    /// The Advanced settings editor's state.
+    cvars: CvarEditor,
 }
 
 pub struct Shell {
@@ -1888,6 +1973,7 @@ impl Shell {
         let binding = &mut self.menus.binding;
         let labels = &self.menus.labels;
         let crosshairs = &mut self.menus.crosshairs;
+        let cvar_editor = &mut self.menus.cvars;
         let options = &mut self.options;
         if let Some(busy) = busy {
             card(&ctx, "busy", |ui| {
@@ -1982,6 +2068,7 @@ impl Shell {
                     egui::CollapsingHeader::new("Game").show(ui, |ui| game_settings(ui, &mut options.config, &options.dirs, crosshairs));
                     egui::CollapsingHeader::new("Weapons").show(ui, |ui| weapon_settings(ui, &mut options.config));
                     egui::CollapsingHeader::new("Controls").show(ui, |ui| controls_settings(ui, &mut options.config, binding, labels));
+                    egui::CollapsingHeader::new("Advanced").show(ui, |ui| advanced_settings(ui, &mut options.config, cvar_editor));
                     ui.add_space(8.0);
                     if wide_button(ui, "Quit").clicked() {
                         actions.push(Action::Quit);
@@ -2329,6 +2416,7 @@ fn settings_panel(ui: &mut egui::Ui, menus: &mut Menus, options: &mut crate::Opt
         egui::CollapsingHeader::new("Game").show(ui, |ui| game_settings(ui, &mut options.config, &options.dirs, &mut menus.crosshairs));
         egui::CollapsingHeader::new("Weapons").show(ui, |ui| weapon_settings(ui, &mut options.config));
         egui::CollapsingHeader::new("Controls").show(ui, |ui| controls_settings(ui, &mut options.config, &mut menus.binding, &menus.labels));
+        egui::CollapsingHeader::new("Advanced").show(ui, |ui| advanced_settings(ui, &mut options.config, &mut menus.cvars));
     });
 }
 
@@ -2735,6 +2823,18 @@ fn frame_wait(fps: f32, playing: bool, now: std::time::Instant, next: &mut std::
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_settings_filter_matches_every_word_in_names_or_descriptions() {
+        let names = vec!["cl_showfps".to_string(), "fov".to_string(), "volume".to_string()];
+        let describe = |n: &str| (n == "fov").then(|| "Field of View".to_string());
+        let names_of = |f: &str| filter_cvars(&names, f, describe).into_iter().map(|(n, _)| n).collect::<Vec<_>>();
+        assert_eq!(names_of(""), ["cl_showfps", "fov", "volume"]);
+        assert_eq!(names_of("FIELD view"), ["fov"]);
+        assert_eq!(names_of("o"), ["cl_showfps", "fov", "volume"]);
+        assert_eq!(names_of("show fps"), ["cl_showfps"]);
+        assert!(names_of("show volume").is_empty());
+    }
 
     #[test]
     fn cl_maxfps_spaces_the_frames() {
