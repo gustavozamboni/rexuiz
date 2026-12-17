@@ -198,6 +198,9 @@ pub struct Gpu {
     pub indirect_execution: bool,
     /// What made the surface, to make it again ([`Gpu::recreate_surface`]).
     instance: wgpu::Instance,
+    /// Where to save the next frame shown (`screenshot`), taken by
+    /// [`Gpu::present`].
+    pub screenshot: std::cell::Cell<Option<std::path::PathBuf>>,
 }
 
 /// A frame being drawn: the surface texture and a view of it.
@@ -239,9 +242,13 @@ impl Gpu {
             config.format = *format;
         }
         config.present_mode = if vsync { wgpu::PresentMode::AutoVsync } else { wgpu::PresentMode::AutoNoVsync };
+        // Screenshots copy the frame out, where the surface allows it.
+        if caps.usages.contains(wgpu::TextureUsages::COPY_SRC) {
+            config.usage |= wgpu::TextureUsages::COPY_SRC;
+        }
         surface.configure(&device, &config);
         let indirect_execution = adapter.get_downlevel_capabilities().flags.contains(wgpu::DownlevelFlags::INDIRECT_EXECUTION);
-        Ok(Self { window, surface, device, queue, config, adapter_name, indirect_execution, instance })
+        Ok(Self { window, surface, device, queue, config, adapter_name, indirect_execution, instance, screenshot: std::cell::Cell::new(None) })
     }
 
     /// Make the surface again on the same window, at its size now: on
@@ -284,11 +291,73 @@ impl Gpu {
         Some(Frame { texture, view })
     }
 
-    /// Submit `encoder`'s commands and show `frame`.
-    pub fn present(&self, encoder: wgpu::CommandEncoder, frame: Frame) {
+    /// Submit `encoder`'s commands and show `frame`; the frame is saved
+    /// first when a screenshot was asked for ([`Gpu::screenshot`]).
+    pub fn present(&self, mut encoder: wgpu::CommandEncoder, frame: Frame) {
+        let shot = self.screenshot.take().map(|path| (path, self.copy_out(&mut encoder, &frame.texture.texture)));
         self.queue.submit([encoder.finish()]);
+        if let Some((path, copy)) = shot {
+            match copy {
+                Some((buffer, row)) => self.save_copy(path, &buffer, row, frame.texture.texture.size()),
+                None => eprintln!("screenshot: this surface cannot be copied"),
+            }
+        }
         self.window.pre_present_notify();
         self.queue.present(frame.texture);
+    }
+
+    /// Copy `texture` (the frame) into a buffer readable from the CPU, with
+    /// its rows' length (a multiple of 256 bytes, as copies need); `None`
+    /// when the surface cannot be a copy's source.
+    fn copy_out(&self, encoder: &mut wgpu::CommandEncoder, texture: &wgpu::Texture) -> Option<(wgpu::Buffer, u32)> {
+        if !self.config.usage.contains(wgpu::TextureUsages::COPY_SRC) {
+            return None;
+        }
+        let size = texture.size();
+        let row = (size.width * 4).div_ceil(256) * 256;
+        let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("screenshot"),
+            size: u64::from(row) * u64::from(size.height),
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        encoder.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo { texture, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+            wgpu::TexelCopyBufferInfo { buffer: &buffer, layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: Some(size.height) } },
+            size,
+        );
+        Some((buffer, row))
+    }
+
+    /// Wait for the copy, turn it into RGBA rows (BGRA surfaces swapped)
+    /// and write `path` in a thread.
+    fn save_copy(&self, path: std::path::PathBuf, buffer: &wgpu::Buffer, row: u32, size: wgpu::Extent3d) {
+        let slice = buffer.slice(..);
+        slice.map_async(wgpu::MapMode::Read, |_| {});
+        if let Err(e) = self.device.poll(wgpu::PollType::wait_indefinitely()) {
+            eprintln!("screenshot: {e}");
+            return;
+        }
+        let data = match slice.get_mapped_range() {
+            Ok(data) => data,
+            Err(e) => {
+                eprintln!("screenshot: {e}");
+                return;
+            }
+        };
+        let bgra = matches!(self.config.format, wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb);
+        let width = size.width as usize * 4;
+        let mut rgba = Vec::with_capacity(width * size.height as usize);
+        for y in 0..size.height as usize {
+            let line = &data[y * row as usize..][..width];
+            rgba.extend(line.chunks_exact(4).flat_map(|p| if bgra { [p[2], p[1], p[0], 255] } else { [p[0], p[1], p[2], 255] }));
+        }
+        drop(data);
+        buffer.unmap();
+        std::thread::spawn(move || match rexuiz_assets::image::save(&path, size.width, size.height, &rgba) {
+            Ok(()) => println!("Wrote {}", path.display()),
+            Err(e) => eprintln!("screenshot: {e:#}"),
+        });
     }
 }
 
@@ -1009,6 +1078,11 @@ impl Renderer {
             let offset = u64::from(first) * std::mem::size_of::<GpuVertex>() as u64;
             self.queue.write_buffer(&self.vertex_buffer, offset, bytemuck::cast_slice(&gpu));
         }
+    }
+
+    /// The GPU drawn with.
+    pub fn gpu(&self) -> &Gpu {
+        &self.gpu
     }
 
     /// Draw part `part` of model `model` (in the order given to

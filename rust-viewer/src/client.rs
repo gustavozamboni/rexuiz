@@ -1094,6 +1094,14 @@ pub struct Session {
     pub stats: Stats,
     /// The server's weapons (`weapon_info_read`): number and short name.
     pub weapon_list: Vec<(u32, String)>,
+    /// `main_init_read`'s flags byte, once sent: 16 says the secondary
+    /// fire is not a client choice (`input_button_attack2_allowed` is
+    /// false: the Nex's secondary does not zoom).
+    pub init_flags: Option<i32>,
+    /// `main_init_read`'s `team_teams` (how many teams, 0 without) and
+    /// `_teams_available` (a bit per team the player may join: red 1,
+    /// blue 2, yellow 4, pink 8), once sent.
+    pub teams: Option<(i32, i32)>,
     /// The server's DLC packages by name (`dlc_read`), once it sent them:
     /// each is `zzz-rexdlc_<name>.pk3`, holding `rexdlc_<name>.serverpackage`.
     pub dlc: Option<Vec<String>>,
@@ -1355,7 +1363,19 @@ impl Session {
                         if let crate::csqc::EntityMessage::Update { number, new, entity } = m {
                             self.physics.absorb(entity);
                             match entity.kind_name() {
-                                "INIT" => self.weapon_list = weapon_list(entity),
+                                "INIT" => {
+                                    self.weapon_list = weapon_list(entity);
+                                    let int = |name: &str| match entity.get(name) {
+                                        Some(crate::csqc::Value::Int(n)) => Some(*n),
+                                        _ => None,
+                                    };
+                                    if let Some(flags) = int("flags") {
+                                        self.init_flags = Some(flags);
+                                    }
+                                    if let (Some(teams), Some(available)) = (int("team_teams"), int("_teams_available")) {
+                                        self.teams = Some((teams, available));
+                                    }
+                                }
                                 "SCORES_INFO" => self.score_labels = score_labels(entity),
                                 "DLC_LIST" => {
                                     let words = |name: &str| match entity.get(name) {

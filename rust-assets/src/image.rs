@@ -3,6 +3,7 @@
 use crate::bsp::{Bsp, INTERNAL_LIGHTMAP_SIZE};
 use crate::shader::ShaderLibrary;
 use crate::vfs::Vfs;
+use image::ImageEncoder;
 use std::sync::Arc;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -59,6 +60,23 @@ pub fn decode(data: &[u8], extension: &str) -> Option<Image> {
         }
     };
     Some(Image { width: image.width(), height: image.height(), rgba: Arc::new(image.into_raw()) })
+}
+
+/// Write `rgba` (`width` × `height`, rows from the top) to `path`: a JPEG
+/// at quality 90 (DarkPlaces' `scr_screenshot_jpeg_quality 0.9`, without
+/// alpha) for a `.jpg`, else a PNG.
+pub fn save(path: &std::path::Path, width: u32, height: u32, rgba: &[u8]) -> anyhow::Result<()> {
+    use anyhow::Context;
+    let jpeg = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("jpg") || e.eq_ignore_ascii_case("jpeg"));
+    let file = std::fs::File::create(path).with_context(|| format!("cannot create {}", path.display()))?;
+    let mut out = std::io::BufWriter::new(file);
+    if jpeg {
+        let rgb: Vec<u8> = rgba.chunks_exact(4).flat_map(|p| [p[0], p[1], p[2]]).collect();
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 90).encode(&rgb, width, height, image::ExtendedColorType::Rgb8)?;
+    } else {
+        image::codecs::png::PngEncoder::new(&mut out).write_image(rgba, width, height, image::ExtendedColorType::Rgba8)?;
+    }
+    Ok(())
 }
 
 /// Load an image by name, trying each extension in DarkPlacesRM's order.

@@ -417,6 +417,15 @@ fn presets() -> [(&'static str, crate::render::Quality, bool, bool); 4] {
 /// packages from the Rexuiz mirrors ([`crate::gamedata`]), on a click
 /// (430 MB: not without asking, on a phone's data plan), with the
 /// progress; once there, the maps are listed again.
+/// Where the next screenshot goes: `screenshots/rexuizNNNN.jpg` in the
+/// user folder (`~/.rexuiz/data`), the first number free, as DarkPlaces
+/// names them (`scr_screenshot_name`, JPEG by default).
+fn screenshot_path() -> Option<std::path::PathBuf> {
+    let dir = crate::config::path()?.parent()?.join("screenshots");
+    std::fs::create_dir_all(&dir).ok()?;
+    (0..10000).map(|n| dir.join(format!("rexuiz{n:04}.jpg"))).find(|p| !p.exists())
+}
+
 /// The viewer's update in the main menu: offered when a newer release is
 /// there, then its download; nothing while checking or when up to date (a
 /// failed check only goes to the log, the game works without it).
@@ -567,7 +576,7 @@ fn graphics_settings(ui: &mut egui::Ui, options: &mut crate::Options, actions: O
 /// The display settings: fullscreen, its resolution and the window's size.
 fn display_settings(ui: &mut egui::Ui, window: &Window, display: &mut Display) {
     let mut full = window.fullscreen().is_some();
-    if ui.checkbox(&mut full, "Fullscreen (F11)").changed() {
+    if ui.checkbox(&mut full, "Fullscreen (Alt+Enter)").changed() {
         toggle_fullscreen(window, display);
     }
     let label = |m: Option<(u32, u32, u32)>| match m {
@@ -765,6 +774,9 @@ struct Menus {
     error: Option<String>,
     /// The viewer's own update ([`crate::update`]), asked for at launch.
     update: crate::update::Progress,
+    /// The team selection (`menu_showteamselect`, F5) shows in the game
+    /// menu.
+    team_select: bool,
 }
 
 pub struct Shell {
@@ -862,6 +874,39 @@ impl Shell {
                 self.console.print("On a server, other commands go to it (kill, ready, vote, cmd ...).");
             }
             "quit" | "exit" => self.act(Action::Quit, event_loop),
+            // `cmd X`: X to the server as it is (`CL_ForwardToServer_f`).
+            "cmd" => match self.game.as_mut().filter(|g| g.on_server()) {
+                Some(game) => game.forward(&command_text(&words[1..])),
+                None => self.console.print("cmd: not on a server"),
+            },
+            // The game's aliases (`vyes`, `spec`, `team_auto`...).
+            name if crate::config::alias(name).is_some() => match self.game.as_mut().filter(|g| g.on_server()) {
+                Some(game) => {
+                    for command in crate::config::alias(name).unwrap_or_default() {
+                        game.forward(command);
+                    }
+                }
+                None => self.console.print(format!("{name}: not on a server")),
+            },
+            "menu_showteamselect" if self.game.as_ref().is_some_and(App::on_server) => {
+                self.menus.team_select = true;
+                self.menu_open = true;
+                if let Some(game) = &mut self.game {
+                    game.release_input();
+                }
+            }
+            "screenshot" => match self.window.is_some().then(screenshot_path).flatten() {
+                Some(path) => {
+                    let gpu = self.game.as_ref().and_then(App::gpu).or(self.gpu.as_ref());
+                    match gpu {
+                        Some(gpu) => gpu.screenshot.set(Some(path)),
+                        None => self.console.print("screenshot: nothing is drawn yet"),
+                    }
+                }
+                None => self.console.print("screenshot: no folder to write to"),
+            },
+            // `quickload`: the single player saves are not ported.
+            "quickload" => self.console.print("quickload: saved games are not ported yet"),
             "disconnect" => self.act(Action::Leave, event_loop),
             "connect" => match std::net::ToSocketAddrs::to_socket_addrs(rest.trim()).ok().and_then(|mut a| a.next()) {
                 Some(server) => {
@@ -1219,7 +1264,44 @@ impl Shell {
                     });
                 });
             }
-            if self.menu_open {
+            if self.menu_open && self.menus.team_select {
+                // `dialog_teamselect`: the best team, the teams the server
+                // has (`_teams_available`), or spectating.
+                let available = self.game.as_ref().and_then(App::teams).map_or(0, |(_, a)| a);
+                let mut chosen = None;
+                card(&ctx, "team selection", |ui| {
+                    ui.heading("Team Selection");
+                    ui.add_space(8.0);
+                    if wide_button(ui, "Join the best team (auto-select)").clicked() {
+                        chosen = Some("cmd selectteam auto; cmd join");
+                    }
+                    for (bit, name, color, command) in [
+                        (1, "Red Team", egui::Color32::from_rgb(255, 128, 128), "cmd selectteam red; cmd join"),
+                        (2, "Blue Team", egui::Color32::from_rgb(128, 128, 255), "cmd selectteam blue; cmd join"),
+                        (4, "Yellow Team", egui::Color32::from_rgb(255, 255, 128), "cmd selectteam yellow; cmd join"),
+                        (8, "Pink Team", egui::Color32::from_rgb(255, 128, 255), "cmd selectteam pink; cmd join"),
+                    ] {
+                        let button = egui::Button::new(egui::RichText::new(name).color(color)).min_size(egui::vec2(ui.available_width(), 32.0));
+                        if ui.add_enabled(available & bit != 0, button).clicked() {
+                            chosen = Some(command);
+                        }
+                    }
+                    ui.add_space(8.0);
+                    if wide_button(ui, "Spectate").clicked() {
+                        chosen = Some("cmd spectate");
+                    }
+                    if wide_button(ui, "Back").clicked() {
+                        chosen = Some("");
+                    }
+                });
+                if let Some(command) = chosen {
+                    self.menus.team_select = false;
+                    if !command.is_empty() {
+                        actions.push(Action::Console(command.into()));
+                    }
+                    actions.push(Action::Resume);
+                }
+            } else if self.menu_open {
                 // The GPU and the textures not found: what a phone with no
                 // log to read can tell about a map drawn wrong.
                 let texture_report = self.game.as_ref().map(App::texture_report);
@@ -1839,12 +1921,10 @@ impl ApplicationHandler for Shell {
                 }
                 return;
             }
-            // F11 or Alt+Enter: fullscreen and back, in menus and games.
+            // Alt+Enter: fullscreen and back, in menus and games (F11 is
+            // the game's `disconnect`).
             WindowEvent::KeyboardInput { event: key, .. }
-                if key.state == ElementState::Pressed
-                    && !key.repeat
-                    && (key.physical_key == PhysicalKey::Code(KeyCode::F11)
-                        || (key.physical_key == PhysicalKey::Code(KeyCode::Enter) && self.alt)) =>
+                if key.state == ElementState::Pressed && !key.repeat && key.physical_key == PhysicalKey::Code(KeyCode::Enter) && self.alt =>
             {
                 if let Some(window) = &self.window {
                     toggle_fullscreen(window, &self.menus.display);
@@ -1895,9 +1975,15 @@ impl ApplicationHandler for Shell {
         }
     }
 
-    fn about_to_wait(&mut self, _: &ActiveEventLoop) {
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         self.poll_join();
         self.joycon_keys();
+        // The bound commands the game left to the console (F1 to F12...).
+        for line in self.game.as_mut().map(App::take_console_requests).unwrap_or_default() {
+            for words in crate::client::commands(&line) {
+                self.run_console(&words, event_loop);
+            }
+        }
         // `messagemode`: open the chat line.
         if let Some(team) = self.game.as_mut().and_then(App::take_chat_request)
             && !self.menu_open

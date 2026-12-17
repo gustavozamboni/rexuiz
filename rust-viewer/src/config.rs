@@ -35,6 +35,13 @@ pub struct Config {
     /// `fov`: the horizontal field of view in degrees of a 4:3 screen, 1
     /// to 170 (90); wider screens see more at the sides.
     pub fov: f32,
+    /// The zoom ([`crate::zoom`]): `cl_zoomfactor` (5), `cl_zoomspeed`
+    /// (3.5), `cl_zoomsensitivity` (0), and `cl_nex_secondary_zoom_disable`
+    /// (0: the Nex's secondary fire zooms).
+    pub zoom_factor: f32,
+    pub zoom_speed: f32,
+    pub zoom_sensitivity: f32,
+    pub nex_zoom_disabled: bool,
     /// `sensitivity`: the mouse's speed multiplier (3).
     pub sensitivity: f32,
     /// `m_yaw`, `m_pitch`: degrees turned per mouse count and unit of
@@ -96,7 +103,7 @@ pub struct Config {
 
 /// The default binds' version: 2 added chat (`t` `messagemode`, `y` and
 /// `z` `messagemode2`) and moved the third person from `t` to `h`.
-pub const BINDS_VERSION: u32 = 3;
+pub const BINDS_VERSION: u32 = 4;
 
 impl Default for Config {
     fn default() -> Self {
@@ -104,6 +111,10 @@ impl Default for Config {
             name: "player".into(),
             color: 0,
             fov: 90.0,
+            zoom_factor: 5.0,
+            zoom_speed: 3.5,
+            zoom_sensitivity: 0.0,
+            nex_zoom_disabled: false,
             sensitivity: 3.0,
             m_yaw: 0.022,
             m_pitch: 0.022,
@@ -177,6 +188,7 @@ pub fn default_binds() -> BTreeMap<String, String> {
         b.extend([("ALT", "+attack"), ("c", "+attack2")]);
         b.extend(JOYCON_BINDS);
     }
+    b.extend(FUNCTION_KEY_BINDS);
     let digits: Vec<(String, String)> = (1..=9).map(|n| (n.to_string(), format!("impulse {n}"))).collect();
     let mut out: BTreeMap<String, String> = b.drain(..).map(|(k, c)| (k.to_string(), c.to_string())).collect();
     out.extend(digits);
@@ -222,8 +234,40 @@ pub const JOYCON_BINDS: [(&str, &str); 24] = [
 /// `cl_electromodel` (-1 Nexuiz 2.3).
 pub const WEAPON_MODEL_CVARS: [&str; 8] = ["cl_oldnexmodel", "cl_lasermodel", "cl_glmodel", "cl_rlmodel", "cl_hagarmodel", "cl_sgmodel", "cl_uzimodel", "cl_electromodel"];
 
+/// The game's function keys (`rexuiz-extra.cfg`); F9 is unbound there.
+/// Fullscreen is Alt+Enter, F11 being the game's `disconnect`.
+pub const FUNCTION_KEY_BINDS: [(&str, &str); 11] = [
+    ("F1", "vyes"),
+    ("F2", "vno"),
+    ("F3", "spec"),
+    ("F4", "ready"),
+    ("F5", "menu_showteamselect"),
+    ("F6", "team_auto"),
+    ("F7", "quicksave"),
+    ("F8", "quickload"),
+    ("F10", "quit"),
+    ("F11", "disconnect"),
+    ("F12", "screenshot"),
+];
+
+/// The game's aliases the binds use (`rexuiz-extra.cfg`), as the server
+/// commands they send (`cmd X` sends `X`); the menu and local ones
+/// (`menu_showteamselect`, `screenshot`, `quit`, `disconnect`,
+/// `quickload`) are the shell's own.
+pub fn alias(name: &str) -> Option<&'static [&'static str]> {
+    Some(match name {
+        "vyes" => &["vote yes"],
+        "vno" => &["vote no"],
+        "spec" => &["spectate"],
+        "ready" => &["ready"],
+        "team_auto" => &["selectteam auto", "join"],
+        "quicksave" => &["quicksave"],
+        _ => return None,
+    })
+}
+
 /// The commands the menus offer to bind, with what they do.
-pub const BINDABLE: [(&str, &str); 29] = [
+pub const BINDABLE: [(&str, &str); 40] = [
     ("+forward", "Move forward"),
     ("+back", "Move back"),
     ("+moveleft", "Strafe left"),
@@ -253,6 +297,17 @@ pub const BINDABLE: [(&str, &str); 29] = [
     ("+showscores", "Scores"),
     ("messagemode", "Chat"),
     ("messagemode2", "Team chat"),
+    ("vyes", "Vote yes"),
+    ("vno", "Vote no"),
+    ("spec", "Spectate"),
+    ("ready", "Ready"),
+    ("menu_showteamselect", "Team selection"),
+    ("team_auto", "Join the best team"),
+    ("quicksave", "Quick save"),
+    ("quickload", "Quick load"),
+    ("screenshot", "Screenshot"),
+    ("disconnect", "Disconnect"),
+    ("quit", "Quit"),
 ];
 
 /// The viewer's own commands the menus offer to bind.
@@ -444,6 +499,10 @@ impl Config {
             "_cl_name" => self.name = value.to_string(),
             "_cl_color" => self.color = number::<f32>(value).map_or(self.color, |c| (c as i32).clamp(0, 255)),
             "fov" => self.fov = number::<f32>(value).map_or(self.fov, |f| f.clamp(1.0, 170.0)),
+            "cl_zoomfactor" => self.zoom_factor = number::<f32>(value).unwrap_or(self.zoom_factor),
+            "cl_zoomspeed" => self.zoom_speed = number::<f32>(value).unwrap_or(self.zoom_speed),
+            "cl_zoomsensitivity" => self.zoom_sensitivity = number::<f32>(value).unwrap_or(self.zoom_sensitivity),
+            "cl_nex_secondary_zoom_disable" => self.nex_zoom_disabled = flag(value).unwrap_or(self.nex_zoom_disabled),
             "sensitivity" => self.sensitivity = number(value).unwrap_or(self.sensitivity),
             "m_yaw" => self.m_yaw = number(value).unwrap_or(self.m_yaw),
             "m_pitch" => self.m_pitch = number(value).unwrap_or(self.m_pitch),
@@ -524,6 +583,12 @@ impl Config {
                 self.binds.entry(key.into()).or_insert_with(|| command.into());
             }
         }
+        // 4: the game's function keys, where free.
+        if self.binds_version < 4 {
+            for (key, command) in FUNCTION_KEY_BINDS {
+                self.binds.entry(key.into()).or_insert_with(|| command.into());
+            }
+        }
         self.binds_version = BINDS_VERSION;
     }
 
@@ -579,6 +644,10 @@ impl Config {
             ("_cl_name", self.name.clone()),
             ("_cl_color", self.color.to_string()),
             ("fov", self.fov.to_string()),
+            ("cl_zoomfactor", self.zoom_factor.to_string()),
+            ("cl_zoomspeed", self.zoom_speed.to_string()),
+            ("cl_zoomsensitivity", self.zoom_sensitivity.to_string()),
+            ("cl_nex_secondary_zoom_disable", u8::from(self.nex_zoom_disabled).to_string()),
             ("sensitivity", self.sensitivity.to_string()),
             ("m_yaw", self.m_yaw.to_string()),
             ("m_pitch", self.m_pitch.to_string()),
@@ -791,5 +860,22 @@ mod tests {
         assert_eq!(c.client_dlcs(), ["qanrl", "n11uzi"]);
         assert_eq!(Config::parse(&c.to_text()).weapon_models, c.weapon_models);
         assert_eq!(Config::parse("seta cl_oldnexmodel -1").client_dlcs(), ["xonnex"]);
+    }
+
+    #[test]
+    fn the_function_keys_are_the_games() {
+        let c = Config::default();
+        assert_eq!(c.binds["F1"], "vyes");
+        assert_eq!(c.binds["F5"], "menu_showteamselect");
+        assert_eq!(c.binds["F12"], "screenshot");
+        assert!(!c.binds.contains_key("F9"));
+        // A file of older binds gets them where its keys are free.
+        let old = Config::parse("viewer_binds_version 3\nbind F1 \"say hi\"\n");
+        assert_eq!(old.binds["F1"], "say hi");
+        assert_eq!(old.binds["F11"], "disconnect");
+        assert_eq!(old.binds_version, BINDS_VERSION);
+        assert_eq!(alias("team_auto"), Some(&["selectteam auto", "join"][..]));
+        assert_eq!(alias("vyes"), Some(&["vote yes"][..]));
+        assert_eq!(alias("screenshot"), None);
     }
 }

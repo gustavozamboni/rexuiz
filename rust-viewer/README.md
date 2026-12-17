@@ -41,6 +41,38 @@ shown, and Update is offered again. A development build (no
 | `viewer_update_check` | 1 | 0: never ask for a newer release |
 | `viewer_update_url` | `https://github.com/gustavozamboni/rexuiz/releases/latest/download/` | where the release's files are; trials point it at a local server |
 
+## Function keys, zoom and screenshots
+
+The function keys are bound as the game binds them (`rexuiz-extra.cfg`);
+a settings file of older binds gets them where its keys are free
+(`viewer_binds_version 4`):
+
+| key | command | does |
+| --- | --- | --- |
+| F1, F2 | `vyes`, `vno` | `cmd vote yes`, `cmd vote no` |
+| F3 | `spec` | `cmd spectate` |
+| F4 | `ready` | `cmd ready` |
+| F5 | `menu_showteamselect` | the team selection: the best team, the teams the server has (`_teams_available`), spectate |
+| F6 | `team_auto` | `cmd selectteam auto; cmd join` |
+| F7 | `quicksave` | `cmd quicksave` |
+| F8 | `quickload` | not ported (single player saves) |
+| F10 | `quit` | quit |
+| F11 | `disconnect` | leave the game |
+| F12 | `screenshot` | the next frame to `~/.rexuiz/data/screenshots/rexuizNNNN.jpg` (JPEG at 90, the first number free) |
+
+`cmd TEXT` sends TEXT to the server, as in the game. A bound command
+the game does not run itself goes to the console, which forwards it to
+the server.
+
+The zoom is the client QuakeC's (`view_fov_calculate`): `+zoom` held, or
+the Nex's secondary fire held when the server leaves the secondary to
+the client (its init message's flag 16 clear) and
+`cl_nex_secondary_zoom_disable` is 0, narrows the view; the server is
+then told the zoom button too (`+button4`). `cl_zoomfactor` (5),
+`cl_zoomspeed` (3.5, negative zooms at once) and `cl_zoomsensitivity`
+(0: the aim slows by the zoom; 1: not at all) are the game's cvars; the
+phone's and the Joy-Cons' aim slow like the mouse.
+
 ## Menus
 
 A server's map packages (`curl --pak --forthismap --as NAME --for
@@ -56,8 +88,9 @@ at a line's start or after a space, so `http://` addresses stay whole.
 
 The window's icon is the Rexuiz logo (`assets/rexuiz_icon.png`, the
 launcher's `rexuiz_icon.png`), built into the binary; Wayland takes
-icons from desktop files instead. F11 or Alt+Enter switch borderless
+icons from desktop files instead. Alt+Enter switches borderless
 fullscreen on and off, in menus and games; `--fullscreen` starts in it.
+(F11 is the game's `disconnect`.)
 The main menu's header shows the logo; its left column lists the public
 servers, asked for as the menu opens (Refresh asks again), filtered by
 name or map, in columns that fit (long names are cut short, whole on
@@ -81,7 +114,7 @@ directory is added and the maps are listed again. The download starts
 only on a click (430 MB, perhaps over a phone's data plan). Nothing is
 fetched at start-up otherwise.
 
-Display: fullscreen (F11), its resolution — Desktop (borderless at the
+Display: fullscreen (Alt+Enter), its resolution — Desktop (borderless at the
 desktop's resolution, the default) or one of the screen's video modes,
 largest first at its fastest refresh rate, which the screen switches to
 (exclusive fullscreen; fewer pixels to draw) — and the window's size

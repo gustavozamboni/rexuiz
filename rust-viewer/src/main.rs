@@ -58,6 +58,7 @@ mod gamedata;
 mod gyro;
 mod joycon;
 mod update;
+mod zoom;
 mod client;
 mod config;
 mod csqc;
@@ -425,6 +426,14 @@ struct App {
     weapon_params: weapons::Params,
     /// Primary and secondary fire held.
     fire: (bool, bool),
+    /// `+zoom` held, the view's zoom ([`zoom`]), and whether the Nex's
+    /// secondary zooms it now (the server is then told `+button4`, the
+    /// zoom button, as `CSQC_UpdateView` does).
+    zoom_held: bool,
+    zoom: zoom::Zoom,
+    nex_zooming: bool,
+    /// Bound commands for the shell's console ([`App::take_console_requests`]).
+    console_requests: Vec<String>,
     /// State of [`coin`].
     rng: u32,
     /// Health of each standing player, in `figures` order.
@@ -884,6 +893,22 @@ impl App {
         format!("{gpu}\n{textures}")
     }
 
+    /// The GPU the game draws with, once it has one.
+    pub fn gpu(&self) -> Option<&render::Gpu> {
+        self.renderer.as_ref().map(render::Renderer::gpu)
+    }
+
+    /// The bound commands the game does not run itself, oldest first.
+    pub fn take_console_requests(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.console_requests)
+    }
+
+    /// The server's teams (`main_init_read`): how many, and a bit per
+    /// team the player may join (red 1, blue 2, yellow 4, pink 8).
+    pub fn teams(&self) -> Option<(i32, i32)> {
+        self.net.as_ref()?.connection.joined.session.teams
+    }
+
     /// A Joy-Con button or stick direction ([`joycon`]), by its key name.
     pub fn joycon_key(&mut self, name: &str, pressed: bool) {
         self.bound(name, pressed, false);
@@ -918,6 +943,9 @@ impl App {
             "+attack2" => self.fire.1 = pressed,
             "+showscores" => self.show_scores = pressed,
             "+zoom" | "+hook" | "+use" => {
+                if command == "+zoom" {
+                    self.zoom_held = pressed;
+                }
                 if let Some(net) = &mut self.net {
                     let bit = match command {
                         "+zoom" => client::buttons::ZOOM,
@@ -985,6 +1013,11 @@ impl App {
                         None if (1..=9).contains(&n) || n == 14 => self.select_slot(if n == 14 { 0 } else { n }),
                         None => {}
                     }
+                } else {
+                    // The rest (the function keys' aliases, `quit`,
+                    // `screenshot`, a server command...) is the shell's
+                    // console's.
+                    self.console_requests.push(command.to_string());
                 }
             }
         }
@@ -1366,7 +1399,8 @@ impl App {
         net.connection.angles = [-self.camera.pitch.to_degrees(), self.camera.yaw.to_degrees(), 0.0];
         let k = &self.keys;
         net.connection.keys = client::MoveKeys { forward: k.forward, back: k.back, left: k.left, right: k.right, ..client::MoveKeys::default() };
-        net.connection.buttons = net_buttons(k, self.fire, net.held);
+        let zoom = if self.nex_zooming { client::buttons::ZOOM } else { 0 };
+        net.connection.buttons = net_buttons(k, self.fire, net.held | zoom);
         // Doors, platforms and other brush models (`*N`), on the server's
         // clock alone.
         let names = s.info.as_ref().map(|i| i.models.as_slice()).unwrap_or_default();
@@ -1639,20 +1673,38 @@ impl App {
     }
 
     fn update(&mut self, dt: f32) {
+        // The zoom (`view_fov_calculate`): `+zoom`, or the Nex's secondary.
+        let (weapon, attack2_allowed) = match &self.net {
+            Some(net) => {
+                let s = &net.connection.joined.session;
+                // Before the server's init message the QuakeC's flag is
+                // still 0: no secondary zoom.
+                (nethud::status(&s.stats.0, &s.weapon_list, s.state.clock.time as f32).current, s.init_flags.is_some_and(|f| f & 16 == 0))
+            }
+            None => (self.arsenal.wanted().to_string(), true),
+        };
+        let c = &self.config;
+        self.nex_zooming = zoom::wanted(false, &weapon, self.fire.1, attack2_allowed, c.nex_zoom_disabled);
+        let zooming = self.zoom_held || self.nex_zooming;
+        self.zoom.step(zooming, dt, zoom::factor(c.zoom_factor), zoom::speed(c.zoom_speed));
+        self.camera.fov_y = self.zoom.fov_y(c.fov);
+        // The aim slows with the zoom (`setsensitivityscale`, the mouse's
+        // in the game; the phone's and the Joy-Cons' here too).
+        let aim = self.zoom.sensitivity_scale(c.zoom_sensitivity);
         // The phone's turn (Android), while the game has the input; taken
         // either way, so the view does not jump when it gets it back.
         let turn = gyro::take();
         if self.captured && self.config.gyro {
             let sign = if self.config.gyro_invert { -1.0 } else { 1.0 };
-            self.camera.yaw += turn.yaw * self.config.gyro_sensitivity;
-            self.camera.pitch = (self.camera.pitch + sign * turn.pitch * self.config.gyro_sensitivity).clamp(-1.55, 1.55);
+            self.camera.yaw += turn.yaw * self.config.gyro_sensitivity * aim;
+            self.camera.pitch = (self.camera.pitch + sign * turn.pitch * self.config.gyro_sensitivity * aim).clamp(-1.55, 1.55);
         }
         // The Joy-Cons' turn, the same way.
         let (yaw, pitch) = joycon::take_turn(self.config.joycon_axis);
         if self.captured {
             let sign = if self.config.joycon_invert { -1.0 } else { 1.0 };
-            self.camera.yaw += yaw * self.config.joycon_sensitivity;
-            self.camera.pitch = (self.camera.pitch + sign * pitch * self.config.joycon_sensitivity).clamp(-1.55, 1.55);
+            self.camera.yaw += yaw * self.config.joycon_sensitivity * aim;
+            self.camera.pitch = (self.camera.pitch + sign * pitch * self.config.joycon_sensitivity * aim).clamp(-1.55, 1.55);
         }
         // `zapper_lightning_arc_draw`: alpha down by 3 a second.
         self.arcs.retain_mut(|a| {
@@ -2659,8 +2711,9 @@ impl App {
         if let DeviceEvent::MouseMotion { delta: (dx, dy) } = event {
             if self.captured {
                 let (yaw, pitch) = self.config.mouse_turn(dx, dy);
-                self.camera.yaw += yaw;
-                self.camera.pitch = (self.camera.pitch + pitch).clamp(-1.55, 1.55);
+                let aim = self.zoom.sensitivity_scale(self.config.zoom_sensitivity);
+                self.camera.yaw += yaw * aim;
+                self.camera.pitch = (self.camera.pitch + pitch * aim).clamp(-1.55, 1.55);
             }
         }
     }
@@ -4151,6 +4204,10 @@ fn build_game(o: &Options, mut vfs: Vfs, map_name: Option<String>, connection: O
         arsenal: weapons::Arsenal::new(PLAYER_WEAPON, &weapon_params),
         weapon_params,
         fire: (false, false),
+        zoom_held: false,
+        zoom: zoom::Zoom::default(),
+        nex_zooming: false,
+        console_requests: Vec::new(),
         rng: 0x1234_5679,
         figure_health: vec![Health::spawn(&health::Params::default()); figure_count],
         player_fire: fire::Fire::default(),
