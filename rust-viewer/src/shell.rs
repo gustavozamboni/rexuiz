@@ -1010,9 +1010,10 @@ impl Shell {
                 self.end_game(None);
                 let (tx, rx) = mpsc::channel();
                 let dirs = self.options.dirs.clone();
+                let dlcs = self.options.config.client_dlcs();
                 let player = self.options.config.player_info();
                 let task = std::thread::spawn(move || {
-                    crate::join(server, &dirs, player, &mut |s| {
+                    crate::join(server, &dirs, &dlcs, player, &mut |s| {
                         println!("{s}");
                         let _ = tx.send(s);
                     })
@@ -1060,8 +1061,9 @@ impl Shell {
         println!("{server} changes level");
         let (tx, rx) = mpsc::channel();
         let dirs = self.options.dirs.clone();
+        let dlcs = self.options.config.client_dlcs();
         let task = std::thread::spawn(move || {
-            crate::settle(connection, &dirs, &mut |s| {
+            crate::settle(connection, &dirs, &dlcs, &mut |s| {
                 println!("{s}");
                 let _ = tx.send(s);
             })
@@ -1075,7 +1077,7 @@ impl Shell {
         let mixer = self.audio.get_or_insert_with(|| crate::audio_out::open(crate::audio::Settings::default())).as_ref().map(|(m, _)| m.clone());
         let built = match (what, joined) {
             (Start::Join(_), Some((connection, vfs))) => crate::build_game(&self.options, vfs, None, Some(connection), mixer),
-            (Start::Map(map), _) => crate::open_vfs(&self.options.dirs).and_then(|vfs| crate::build_game(&self.options, vfs, Some(map), None, mixer)),
+            (Start::Map(map), _) => crate::open_local(&self.options.dirs, &self.options.config.client_dlcs()).and_then(|vfs| crate::build_game(&self.options, vfs, Some(map), None, mixer)),
             _ => return,
         };
         match built {

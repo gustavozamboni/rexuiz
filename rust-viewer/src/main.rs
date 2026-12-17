@@ -1531,6 +1531,18 @@ impl App {
                     }
                     self.arcs.push((from, to, 1.0, netzapper::arc_texture(team)));
                 }
+                // `particles_nex_beam_read`: the muzzle flash, then the
+                // beam from the gun to the hit (`nex_beam`; the old v2.3
+                // beam only with `cl_particles_oldnexbeam`, off by
+                // default).
+                client::Message::CsqcTemp(csqc::TempEvent::NexBeam(from, to)) => {
+                    let (from, to) = (Vec3::from(from), Vec3::from(to));
+                    if let Some((particles, _)) = &mut self.particles {
+                        let under = |p: Vec3| self.map.collision.point_contents(p.into()) & (CONTENTS_WATER | CONTENTS_SLIME) != 0;
+                        particles.effect_count("nex_muzzleflash", from, (to - from).normalize_or_zero() * 1000.0, under(from), 1.0);
+                        particles.trail("nex_beam", from, to, Vec3::ZERO, under(to));
+                    }
+                }
                 // `particles_zcurve_read`: a bullet's trail, each segment
                 // curved and drawn from the same start, as the game does.
                 client::Message::CsqcTemp(csqc::TempEvent::ZCurve { effect, start, segments }) => {
@@ -3226,10 +3238,10 @@ fn run(arguments: Vec<String>, event_loop: impl FnOnce() -> Result<EventLoop<()>
     if no_window {
         let (vfs, connection) = match play {
             Some(server) => {
-                let (c, vfs) = join(server, &options.dirs, options.config.player_info(), &mut |s| println!("{s}"))?;
+                let (c, vfs) = join(server, &options.dirs, &options.config.client_dlcs(), options.config.player_info(), &mut |s| println!("{s}"))?;
                 (vfs, Some(c))
             }
-            None => (open_vfs(&options.dirs)?, None),
+            None => (open_local(&options.dirs, &options.config.client_dlcs())?, None),
         };
         let mut game = build_game(&options, vfs, map_name, connection, None)?;
         println!("built the game on {}: {} models", game.map.name, game.models.len());
@@ -3297,7 +3309,7 @@ fn run(arguments: Vec<String>, event_loop: impl FnOnce() -> Result<EventLoop<()>
             if game.level_changed() {
                 let c = game.take_connection().context("a server game")?;
                 println!("{} changes level", c.server);
-                let (c, vfs) = settle(c, &options.dirs, &mut |s| println!("{s}"))?;
+                let (c, vfs) = settle(c, &options.dirs, &options.config.client_dlcs(), &mut |s| println!("{s}"))?;
                 game = build_game(&options, vfs, None, Some(c), None)?;
                 println!("built the game on {}: {} models", game.map.name, game.models.len());
             } else if let Some(net) = &mut game.net {
@@ -3325,16 +3337,16 @@ fn run(arguments: Vec<String>, event_loop: impl FnOnce() -> Result<EventLoop<()>
 /// downloaded ([`dlc`]) to the user directory's `dlcache` while the
 /// connection keeps polling. Returns the connection and the game data
 /// with the packages mounted. `status` hears what is being done.
-fn join(server: std::net::SocketAddr, dirs: &[PathBuf], player: client::PlayerInfo, status: &mut dyn FnMut(String)) -> Result<(client::Connection, Vfs)> {
+fn join(server: std::net::SocketAddr, dirs: &[PathBuf], dlcs: &[&str], player: client::PlayerInfo, status: &mut dyn FnMut(String)) -> Result<(client::Connection, Vfs)> {
     let c = client::Connection::open(server, player)?;
     status(format!("joining {server}"));
-    settle(c, dirs, status)
+    settle(c, dirs, dlcs, status)
 }
 
 /// Wait on `c` for the end of a sign-on (the join's, or a new level's
 /// after a map change), [`JOIN_TIMEOUT`] seconds at most from now, then
 /// mount the level's DLC packages as [`join`] says.
-fn settle(mut c: client::Connection, dirs: &[PathBuf], status: &mut dyn FnMut(String)) -> Result<(client::Connection, Vfs)> {
+fn settle(mut c: client::Connection, dirs: &[PathBuf], dlcs: &[&str], status: &mut dyn FnMut(String)) -> Result<(client::Connection, Vfs)> {
     let server = c.server;
     let mut vfs = open_vfs(dirs)?;
     let deadline = c.elapsed() + JOIN_TIMEOUT;
@@ -3361,8 +3373,11 @@ fn settle(mut c: client::Connection, dirs: &[PathBuf], status: &mut dyn FnMut(St
         c.poll()?;
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
+    // The player's own DLC first (`dlcs`: the weapon models the menu
+    // loads at start, [`config::Config::client_dlcs`]), then the server's.
     let mut missing = Vec::new();
-    for name in c.joined.session.dlc.clone().unwrap_or_default() {
+    let own = dlcs.iter().map(|d| d.to_string());
+    for name in own.chain(c.joined.session.dlc.clone().unwrap_or_default()) {
         if !dlc::valid_name(&name) || vfs.exists(&dlc::marker(&name)) {
             continue;
         }
@@ -3454,6 +3469,21 @@ fn settle(mut c: client::Connection, dirs: &[PathBuf], status: &mut dyn FnMut(St
 /// without which a server's map has little to draw with.
 pub fn has_game_data(dirs: &[PathBuf]) -> bool {
     dirs.iter().any(|d| std::fs::read_dir(d).is_ok_and(|mut e| e.any(|e| e.is_ok_and(|e| e.path().extension().is_some_and(|x| x.eq_ignore_ascii_case("pk3"))))))
+}
+
+/// [`open_vfs`] for a local map, with the player's own DLC (`dlcs`,
+/// [`config::Config::client_dlcs`]) found in a `dlcache` mounted over it;
+/// one not there yet is left out (a server's join downloads it).
+pub fn open_local(dirs: &[PathBuf], dlcs: &[&str]) -> Result<Vfs> {
+    let mut vfs = open_vfs(dirs)?;
+    for name in dlcs {
+        if !vfs.exists(&dlc::marker(name))
+            && let Some(path) = vfs.mount_cached_pk3(dirs, &dlc::pk3_name(name))
+        {
+            println!("DLC {name}: {}", path.display());
+        }
+    }
+    Ok(vfs)
 }
 
 /// The game data of `dirs`, mounted in order.

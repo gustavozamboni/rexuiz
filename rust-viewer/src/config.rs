@@ -78,6 +78,9 @@ pub struct Config {
     /// `viewer_joycon_pointer` (1): the speed of the pointer a Joy-Con
     /// moves in the menus (0.1 to 10).
     pub joycon_pointer: f32,
+    /// The weapon model choices, by [`WEAPON_MODEL_CVARS`] (all 0, the
+    /// game's defaults): which DLC each loads, [`Config::client_dlcs`].
+    pub weapon_models: [i32; 8],
     /// `viewer_binds_version`: the default binds the file was written
     /// with ([`BINDS_VERSION`]); 1 when the file does not say.
     pub binds_version: u32,
@@ -111,6 +114,7 @@ impl Default for Config {
             joycon_invert: false,
             joycon_axis: [1.0, 0.0, 0.0],
             joycon_pointer: 1.0,
+            weapon_models: [0; 8],
             binds_version: BINDS_VERSION,
         }
     }
@@ -199,6 +203,14 @@ pub const JOYCON_BINDS: [(&str, &str); 24] = [
     ("JOY_L_LEFT", "+moveleft"),
     ("JOY_L_RIGHT", "+moveright"),
 ];
+
+/// The game's weapon model cvars (`rexuiz.pk3`'s defaults all 0), in the
+/// order of [`Config::weapon_models`]: `cl_oldnexmodel` (-1 Xonotic, 0
+/// default, 1 classic, 2 Nexuiz 1.1), `cl_lasermodel` (1 Xonotic),
+/// `cl_glmodel`, `cl_rlmodel` (2 QuanRL), `cl_hagarmodel` (1 Xonotic, -1
+/// Nexuiz 2.3), `cl_sgmodel`, `cl_uzimodel` (-1 Nexuiz 2.3, -2 1.1),
+/// `cl_electromodel` (-1 Nexuiz 2.3).
+pub const WEAPON_MODEL_CVARS: [&str; 8] = ["cl_oldnexmodel", "cl_lasermodel", "cl_glmodel", "cl_rlmodel", "cl_hagarmodel", "cl_sgmodel", "cl_uzimodel", "cl_electromodel"];
 
 /// The commands the menus offer to bind, with what they do.
 pub const BINDABLE: [(&str, &str); 29] = [
@@ -414,6 +426,10 @@ impl Config {
             return;
         }
         let flag = |v: &str| number::<f32>(v).map(|n| n != 0.0);
+        if let Some(i) = WEAPON_MODEL_CVARS.iter().position(|c| *c == name) {
+            self.weapon_models[i] = number::<f32>(value).map_or(self.weapon_models[i], |n| n as i32);
+            return;
+        }
         match name {
             "_cl_name" => self.name = value.to_string(),
             "_cl_color" => self.color = number::<f32>(value).map_or(self.color, |c| (c as i32).clamp(0, 255)),
@@ -547,7 +563,7 @@ impl Config {
         let mode = self.fullscreen_mode.unwrap_or((0, 0, 0));
         let window = self.window_size.unwrap_or((0, 0));
         let q = &self.quality;
-        vec![
+        let mut out = vec![
             ("_cl_name", self.name.clone()),
             ("_cl_color", self.color.to_string()),
             ("fov", self.fov.to_string()),
@@ -576,7 +592,60 @@ impl Config {
             ("viewer_joycon_invert", u8::from(self.joycon_invert).to_string()),
             ("viewer_joycon_axis", self.joycon_axis.map(|n| n.to_string()).join(" ")),
             ("viewer_binds_version", self.binds_version.to_string()),
-        ]
+        ];
+        out.extend(WEAPON_MODEL_CVARS.iter().zip(self.weapon_models).map(|(name, n)| (*name, n.to_string())));
+        out
+    }
+
+    /// The DLC the player's weapon model choices load (`dlc.qc`'s
+    /// `dlc_menu_init` list, its weapon part), whatever the server: with
+    /// the defaults `newnex` only, the Nex every Rexuiz client shows
+    /// (`cl_oldnexmodel 1` keeps the base one).
+    pub fn client_dlcs(&self) -> Vec<&'static str> {
+        let [nex, laser, gl, rl, hagar, sg, uzi, electro] = self.weapon_models;
+        let mut out = Vec::new();
+        if nex != 1 {
+            out.push(match nex {
+                2 => "n11nex",
+                n if n < 0 => "xonnex",
+                _ => "newnex",
+            });
+        }
+        out.extend(match laser {
+            1 => Some("xonlaser"),
+            _ => None,
+        });
+        out.extend(match gl {
+            1 => Some("xongl"),
+            -1 => Some("n23gl"),
+            _ => None,
+        });
+        out.extend(match rl {
+            2 => Some("qanrl"),
+            1 => Some("xonrl"),
+            -1 => Some("n23rl"),
+            _ => None,
+        });
+        out.extend(match hagar {
+            1 => Some("xonhagar"),
+            -1 => Some("n23hagar"),
+            _ => None,
+        });
+        out.extend(match sg {
+            -1 => Some("n23shotgun"),
+            -2 => Some("n11shotgun"),
+            _ => None,
+        });
+        out.extend(match uzi {
+            -1 => Some("n23uzi"),
+            -2 => Some("n11uzi"),
+            _ => None,
+        });
+        out.extend(match electro {
+            -1 => Some("n23electro"),
+            _ => None,
+        });
+        out
     }
 
     /// The value of cvar `name`, if it is one of the saved ones.
@@ -698,5 +767,15 @@ mod tests {
         for bad in ["1 0", "0 0 0", "a b c"] {
             assert_eq!(Config::parse(&format!("seta viewer_joycon_axis \"{bad}\"")).joycon_axis, [1.0, 0.0, 0.0]);
         }
+    }
+
+    #[test]
+    fn weapon_models_choose_dlcs() {
+        // The defaults load the new Nex only.
+        assert_eq!(Config::default().client_dlcs(), ["newnex"]);
+        let c = Config::parse("seta cl_oldnexmodel 1\nseta cl_rlmodel 2\nseta cl_uzimodel -2\n");
+        assert_eq!(c.client_dlcs(), ["qanrl", "n11uzi"]);
+        assert_eq!(Config::parse(&c.to_text()).weapon_models, c.weapon_models);
+        assert_eq!(Config::parse("seta cl_oldnexmodel -1").client_dlcs(), ["xonnex"]);
     }
 }

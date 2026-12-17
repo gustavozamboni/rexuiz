@@ -914,6 +914,23 @@ each request has 120 s and each package 1 GiB at most. Not yet: the
 DLC's client configs (`rexdlc_<name>_client.cfg`), its extra packages
 and sounds, and downloads while already in the game.
 
+The player's own DLC come first, as the game's menu loads them at start
+(`dlc.qc`): the weapon model cvars choose them. With the defaults (all
+0) that is `newnex`, the Nex model every Rexuiz client shows; a local
+map mounts it when a `dlcache` has it, a join downloads it.
+
+| cvar | DLC |
+| --- | --- |
+| `cl_oldnexmodel` | 0 `newnex`, -1 `xonnex`, 2 `n11nex`; 1 the base model |
+| `cl_lasermodel` | 1 `xonlaser` |
+| `cl_glmodel`, `cl_hagarmodel` | 1 `xongl`/`xonhagar`, -1 `n23gl`/`n23hagar` |
+| `cl_rlmodel` | 1 `xonrl`, 2 `qanrl`, -1 `n23rl` |
+| `cl_sgmodel`, `cl_uzimodel` | -1 `n23shotgun`/`n23uzi`, -2 `n11shotgun`/`n11uzi` |
+| `cl_electromodel` | -1 `n23electro` |
+
+On a server, the Nex's beam (`particles_nex_beam_read`) draws its muzzle
+flash and `nex_beam` from the gun to the hit.
+
 Encryption (`d0_blind_id`), downloads, the old NetQuake connect request
 and the QuakeWorld protocol are not ported.
 
