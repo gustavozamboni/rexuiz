@@ -3884,7 +3884,7 @@ fn build_game(o: &Options, mut vfs: Vfs, map_name: Option<String>, connection: O
     // One copy holding every impact particle, drawn with the particle font.
     let particles = match rexuiz_assets::image::load(&vfs, particles::FONT) {
         Some(mut image) => {
-            particles::premultiply(&mut image.rgba);
+            particles::premultiply(std::sync::Arc::<Vec<u8>>::make_mut(&mut image.rgba));
             let layout = vfs.read(&format!("{}.txt", particles::FONT)).map(|d| String::from_utf8_lossy(&d).into_owned());
             let first = models.iter().map(|m| m.instances.len()).sum::<usize>();
             for blend in [rexuiz_assets::shader::Blend::Additive, rexuiz_assets::shader::Blend::Alpha] {
@@ -3943,7 +3943,7 @@ fn build_game(o: &Options, mut vfs: Vfs, map_name: Option<String>, connection: O
         };
         let blend_mode = match blend {
             beams::Blend::Add => {
-                particles::premultiply(&mut image.rgba);
+                particles::premultiply(std::sync::Arc::<Vec<u8>>::make_mut(&mut image.rgba));
                 rexuiz_assets::shader::Blend::Additive
             }
             beams::Blend::Alpha => rexuiz_assets::shader::Blend::Alpha,
@@ -4001,7 +4001,7 @@ fn build_game(o: &Options, mut vfs: Vfs, map_name: Option<String>, connection: O
                             info.two_sided = true;
                             material.info = Some(info);
                             if let Some(image) = &mut material.image {
-                                particles::premultiply(&mut image.rgba);
+                                particles::premultiply(std::sync::Arc::<Vec<u8>>::make_mut(&mut image.rgba));
                             }
                         }
                         let vertices: Vec<Vec<rexuiz_assets::bsp::Vertex>> = parts.iter().map(|p| p.vertices.clone()).collect();

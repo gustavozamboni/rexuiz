@@ -328,6 +328,33 @@ pub struct Renderer {
     repeat: wgpu::Sampler,
     identity: wgpu::Buffer,
     picmip: u32,
+    /// The textures uploaded, shared by the materials whose images share
+    /// their pixels ([`cached_texture`]).
+    textures: std::cell::RefCell<TextureCache>,
+}
+
+/// The GPU textures by their pixels' address, mipmaps and halvings, with
+/// a weak reference to the pixels: an entry whose pixels were freed (their
+/// address may be another image's now) is never used.
+type TextureCache = std::collections::HashMap<(usize, bool, u32), (std::sync::Weak<Vec<u8>>, wgpu::TextureView)>;
+
+/// [`upload_texture`] once per pixel buffer: the many models of a server
+/// that use one texture (their images sharing their pixels, see
+/// `rexuiz_assets::image::load`) share its GPU copy too.
+fn cached_texture(cache: &mut TextureCache, device: &wgpu::Device, queue: &wgpu::Queue, image: &Image, mipmaps: bool, skip: u32) -> wgpu::TextureView {
+    let key = (std::sync::Arc::as_ptr(&image.rgba) as usize, mipmaps, skip);
+    if let Some((pixels, view)) = cache.get(&key)
+        && pixels.strong_count() > 0
+    {
+        return view.clone();
+    }
+    // Dropped entries go at times: the map stays as large as what lives.
+    if cache.len() >= 4096 {
+        cache.retain(|_, (pixels, _)| pixels.strong_count() > 0);
+    }
+    let view = upload_texture(device, queue, image, mipmaps, skip);
+    cache.insert(key, (std::sync::Arc::downgrade(&image.rgba), view.clone()));
+    view
 }
 
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
@@ -350,7 +377,7 @@ fn downsample(image: &Image) -> Image {
             }
         }
     }
-    Image { width: w, height: h, rgba }
+    Image { width: w, height: h, rgba: std::sync::Arc::new(rgba) }
 }
 
 /// Upload `image` as a texture, with its mipmaps when asked. `skip` drops
@@ -402,7 +429,7 @@ fn upload_texture(device: &wgpu::Device, queue: &wgpu::Queue, image: &Image, mip
 fn placeholder() -> Image {
     // Magenta and black checkerboard, the usual sign of a missing texture.
     let rgba = [[255, 0, 255, 255], [0, 0, 0, 255], [0, 0, 0, 255], [255, 0, 255, 255]].concat();
-    Image { width: 2, height: 2, rgba }
+    Image { width: 2, height: 2, rgba: std::sync::Arc::new(rgba) }
 }
 
 impl Renderer {
@@ -535,7 +562,8 @@ impl Renderer {
             ..Default::default()
         });
 
-        let upload_reduced = |image: &Image, mipmaps: bool, skip: u32| upload_texture(&device, &queue, image, mipmaps, skip);
+        let textures = std::cell::RefCell::new(TextureCache::new());
+        let upload_reduced = |image: &Image, mipmaps: bool, skip: u32| cached_texture(&mut textures.borrow_mut(), &device, &queue, image, mipmaps, skip);
         let upload = |image: &Image, mipmaps: bool| upload_reduced(image, mipmaps, 0);
         let lightmap_group = |view: &wgpu::TextureView| {
             device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -581,7 +609,7 @@ impl Renderer {
             }
         };
         let mut materials: Vec<GpuMaterial> = map.materials.iter().map(|m| gpu_material(m, quality.picmip_world)).collect();
-        let white = Image { width: 1, height: 1, rgba: vec![255; 4] };
+        let white = Image { width: 1, height: 1, rgba: std::sync::Arc::new(vec![255; 4]) };
         let map_lightmaps: &[Image] = if quality.lightmaps { &map.lightmaps } else { &[] };
         let mut lightmaps: Vec<_> = map_lightmaps.iter().map(|l| lightmap_group(&upload(l, false))).collect();
         let white_lightmap = lightmaps.len();
@@ -866,6 +894,7 @@ impl Renderer {
                 repeat,
                 identity,
                 picmip: quality.picmip,
+                textures,
                 overlay,
                 gpu,
                 device,
@@ -988,7 +1017,7 @@ impl Renderer {
     /// texture becomes this one image. A part not drawn is left alone.
     pub fn set_part_image(&mut self, model: usize, part: usize, image: &Image) {
         let Some(&Some(m)) = self.model_materials.get(model).and_then(|p| p.get(part)) else { return };
-        let view = upload_texture(&self.device, &self.queue, image, true, self.picmip);
+        let view = cached_texture(&mut self.textures.borrow_mut(), &self.device, &self.queue, image, true, self.picmip);
         let transform = self.materials[m].transform.as_ref().unwrap_or(&self.identity);
         let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: None,

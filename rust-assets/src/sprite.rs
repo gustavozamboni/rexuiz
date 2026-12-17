@@ -115,7 +115,7 @@ pub fn parse(data: &[u8], palette: &[[u8; 3]; 256]) -> Option<Sprite> {
             Some(colors) => c.bytes(pixels)?.iter().flat_map(|&i| colors[i as usize]).collect(),
             None => c.bytes(pixels.checked_mul(4)?)?.to_vec(),
         };
-        Some(Frame { origin: [x, y], image: Image { width: w, height: h, rgba } })
+        Some(Frame { origin: [x, y], image: Image { width: w, height: h, rgba: std::sync::Arc::new(rgba) } })
     };
     let mut scenes = Vec::new();
     for _ in 0..frame_count.max(0) {
@@ -172,7 +172,7 @@ mod tests {
         frame(&mut d, [-1, 1], 2, 1, &[7, 255]);
         let s = parse(&d, &palette).unwrap();
         assert_eq!((s.orientation, s.additive, s.scenes[0].frames[0].origin), (VP_PARALLEL, false, [-1, 1]));
-        assert_eq!(s.scenes[0].frames[0].image.rgba, [1, 2, 3, 255, 0, 0, 0, 0]);
+        assert_eq!(s.scenes[0].frames[0].image.rgba[..], [1, 2, 3, 255, 0, 0, 0, 0]);
         // DarkPlaces: RGBA.
         let mut d = header(32, None, 1);
         frame(&mut d, [0, 0], 2, 1, &[9, 9, 9, 128, 1, 1, 1, 255]);
@@ -185,7 +185,7 @@ mod tests {
         d.extend(own);
         frame(&mut d, [0, 0], 1, 1, &[1]);
         let s = parse(&d, &palette).unwrap();
-        assert_eq!((s.additive, s.scenes[0].frames[0].image.rgba.clone()), (true, vec![4, 5, 6, 255]));
+        assert_eq!((s.additive, s.scenes[0].frames[0].image.rgba.to_vec()), (true, vec![4, 5, 6, 255]));
         // Cut short, or not a sprite.
         assert!(parse(&d[..d.len() - 1], &palette).is_none());
         assert!(parse(b"IDPO", &palette).is_none());

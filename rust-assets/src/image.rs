@@ -3,13 +3,17 @@
 use crate::bsp::{Bsp, INTERNAL_LIGHTMAP_SIZE};
 use crate::shader::ShaderLibrary;
 use crate::vfs::Vfs;
+use std::sync::Arc;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Image {
     pub width: u32,
     pub height: u32,
-    /// Rows from top to bottom, 4 bytes per pixel.
-    pub rgba: Vec<u8>,
+    /// Rows from top to bottom, 4 bytes per pixel. Shared: a copy of the
+    /// image (the skins and materials of several models using one
+    /// texture) costs no pixels; `Arc::make_mut` gives a changed copy its
+    /// own.
+    pub rgba: Arc<Vec<u8>>,
 }
 
 /// Extensions tried in DarkPlacesRM's order when a name has none or the
@@ -54,7 +58,7 @@ pub fn decode(data: &[u8], extension: &str) -> Option<Image> {
             return None;
         }
     };
-    Some(Image { width: image.width(), height: image.height(), rgba: image.into_raw() })
+    Some(Image { width: image.width(), height: image.height(), rgba: Arc::new(image.into_raw()) })
 }
 
 /// Load an image by name, trying each extension in DarkPlacesRM's order.
@@ -65,12 +69,35 @@ pub fn decode(data: &[u8], extension: &str) -> Option<Image> {
 /// A name without a directory, such as a skin's `marine`, is looked up as
 /// DarkPlacesRM's `imageformats_nopath` does: `override/`, then
 /// `textures/`, then as given.
+///
+/// An image still held from an earlier load of `name` with these
+/// packages is shared, not decoded again ([`Vfs`]'s cache).
 pub fn load(vfs: &Vfs, name: &str) -> Option<Image> {
-    let base = strip_extension(name);
-    if !base.contains('/') {
-        return ["override/", "textures/", ""].iter().find_map(|dir| load_exact(vfs, &format!("{dir}{base}")));
+    // The extension does not choose the file (each one is tried in
+    // order), so names differing only by it share an entry.
+    let key = strip_extension(name).to_ascii_lowercase();
+    let cached = vfs.images.lock().ok().and_then(|images| {
+        let (width, height, rgba) = images.get(&key)?;
+        Some(Image { width: *width, height: *height, rgba: rgba.upgrade()? })
+    });
+    if cached.is_some() {
+        return cached;
     }
-    load_exact(vfs, base)
+    let base = strip_extension(name);
+    let image = if !base.contains('/') {
+        ["override/", "textures/", ""].iter().find_map(|dir| load_exact(vfs, &format!("{dir}{base}")))
+    } else {
+        load_exact(vfs, base)
+    }?;
+    if let Ok(mut images) = vfs.images.lock() {
+        // The entries whose images are all gone go at times, so the map
+        // stays as small as what is held.
+        if images.len() >= 4096 {
+            images.retain(|_, (_, _, rgba)| rgba.strong_count() > 0);
+        }
+        images.insert(key, (image.width, image.height, Arc::downgrade(&image.rgba)));
+    }
+    Some(image)
 }
 
 /// Try each extension for exactly `base`.
@@ -80,7 +107,7 @@ fn load_exact(vfs: &Vfs, base: &str) -> Option<Image> {
         if *ext == "jpg" {
             let alpha = vfs.read(&format!("{base}_alpha.jpg")).and_then(|d| decode(&d, "jpg"));
             if let Some(alpha) = alpha.filter(|a| a.width == image.width && a.height == image.height) {
-                for (dst, src) in image.rgba.chunks_exact_mut(4).zip(alpha.rgba.chunks_exact(4)) {
+                for (dst, src) in Arc::make_mut(&mut image.rgba).chunks_exact_mut(4).zip(alpha.rgba.chunks_exact(4)) {
                     dst[3] = src[2];
                 }
             }
@@ -106,7 +133,7 @@ pub fn load_lightmaps(vfs: &Vfs, map_name: &str, bsp: &Bsp) -> Vec<Image> {
             .map(|rgb| Image {
                 width: size,
                 height: size,
-                rgba: rgb.chunks_exact(3).flat_map(|p| [p[0], p[1], p[2], 255]).collect(),
+                rgba: Arc::new(rgb.chunks_exact(3).flat_map(|p| [p[0], p[1], p[2], 255]).collect()),
             })
             .collect();
     }
@@ -133,6 +160,34 @@ pub fn load_sky_box(vfs: &Vfs, base: &str) -> Option<Vec<Image>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A folder holding `textures/a.png` (one red pixel) as a game folder.
+    fn png_folder(tag: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("rexuiz-image-cache-{tag}-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("textures")).unwrap();
+        image::RgbaImage::from_pixel(1, 1, image::Rgba([255, 0, 0, 255])).save(dir.join("textures/a.png")).unwrap();
+        dir
+    }
+
+    #[test]
+    fn a_held_image_is_shared_not_decoded_again() {
+        let dir = png_folder("shared");
+        let mut vfs = Vfs::new();
+        vfs.mount_game_dir(&dir).unwrap();
+        let first = load(&vfs, "textures/a").unwrap();
+        let second = load(&vfs, "TEXTURES/A.tga").unwrap();
+        assert!(Arc::ptr_eq(&first.rgba, &second.rgba));
+        assert_eq!((second.width, second.height, second.rgba[0]), (1, 1, 255));
+        // Once nothing holds it, it is decoded again.
+        drop((first, second));
+        let again = load(&vfs, "textures/a").unwrap();
+        assert_eq!(again.rgba[..], [255, 0, 0, 255]);
+        // A mount can change what a name finds: the cache empties.
+        vfs.mount_game_dir(&dir).unwrap();
+        let after_mount = load(&vfs, "textures/a").unwrap();
+        assert!(!Arc::ptr_eq(&again.rgba, &after_mount.rgba));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn strips_only_a_final_extension() {

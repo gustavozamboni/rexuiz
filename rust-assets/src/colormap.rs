@@ -90,7 +90,7 @@ pub fn apply(base: &Image, shirt: Option<&Image>, pants: Option<&Image>, shirt_c
                 let mx = x * mw / w;
                 let m = &mask.rgba[(my * mw + mx) * 4..][..4];
                 let alpha = f32::from(m[3]) / 255.0;
-                let texel = &mut out.rgba[(y * w + x) * 4..][..3];
+                let texel = &mut std::sync::Arc::make_mut(&mut out.rgba)[(y * w + x) * 4..][..3];
                 for k in 0..3 {
                     let added = f32::from(m[k]) * color[k] * alpha;
                     texel[k] = (f32::from(texel[k]) + added).round().min(255.0) as u8;
@@ -123,9 +123,9 @@ mod tests {
 
     #[test]
     fn masks_add_their_colour_and_clamp() {
-        let base = Image { width: 2, height: 1, rgba: vec![100, 100, 100, 255, 250, 0, 0, 255] };
+        let base = Image { width: 2, height: 1, rgba: std::sync::Arc::new(vec![100, 100, 100, 255, 250, 0, 0, 255]) };
         // A 1x1 white mask covers both texels.
-        let mask = Image { width: 1, height: 1, rgba: vec![255, 255, 255, 255] };
+        let mask = Image { width: 1, height: 1, rgba: std::sync::Arc::new(vec![255, 255, 255, 255]) };
         let out = apply(&base, Some(&mask), None, [0.5, 0.0, 0.0], [0.0; 3]);
         assert_eq!(&out.rgba[..4], &[228, 100, 100, 255]);
         assert_eq!(&out.rgba[4..], &[255, 0, 0, 255]);

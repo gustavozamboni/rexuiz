@@ -1269,7 +1269,7 @@ impl Shell {
         let logo = menus
             .logo
             .get_or_insert_with(|| {
-                let image = logo().unwrap_or(rexuiz_assets::image::Image { width: 1, height: 1, rgba: vec![0; 4] });
+                let image = logo().unwrap_or(rexuiz_assets::image::Image { width: 1, height: 1, rgba: std::sync::Arc::new(vec![0; 4]) });
                 let pixels = egui::ColorImage::from_rgba_unmultiplied([image.width as usize, image.height as usize], &image.rgba);
                 ctx.load_texture("rexuiz logo", pixels, egui::TextureOptions::LINEAR)
             })
@@ -1715,7 +1715,7 @@ impl ApplicationHandler for Shell {
             window.request_redraw();
             return;
         }
-        let icon = logo().and_then(|l| Icon::from_rgba(l.rgba, l.width, l.height).ok());
+        let icon = logo().and_then(|l| Icon::from_rgba(std::sync::Arc::unwrap_or_clone(l.rgba), l.width, l.height).ok());
         let attributes = Window::default_attributes()
             .with_title("Rexuiz viewer")
             .with_window_icon(icon)
@@ -1985,7 +1985,7 @@ mod tests {
     fn the_logo_is_built_in() {
         let logo = logo().unwrap();
         assert_eq!((logo.width, logo.height, logo.rgba.len()), (128, 128, 128 * 128 * 4));
-        assert!(Icon::from_rgba(logo.rgba, logo.width, logo.height).is_ok());
+        assert!(Icon::from_rgba(logo.rgba.to_vec(), logo.width, logo.height).is_ok());
     }
 
     #[test]

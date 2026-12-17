@@ -163,7 +163,7 @@ fn load_mdl(vfs: &Vfs, shaders: &ShaderLibrary, path: &str, data: &[u8]) -> Resu
         material.image = model
             .skin
             .as_ref()
-            .map(|skin| Image { width: skin.width, height: skin.height, rgba: skin.to_rgba(&palette) });
+            .map(|skin| Image { width: skin.width, height: skin.height, rgba: std::sync::Arc::new(skin.to_rgba(&palette)) });
     }
     let vertices = model
         .vertices

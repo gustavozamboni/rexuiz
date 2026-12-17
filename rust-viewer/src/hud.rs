@@ -149,7 +149,7 @@ const CROSSHAIR1: [&str; 16] = [
 /// file provides.
 pub fn embedded(name: &str) -> Option<rexuiz_assets::image::Image> {
     if name == FILL {
-        return Some(rexuiz_assets::image::Image { width: 1, height: 1, rgba: vec![255; 4] });
+        return Some(rexuiz_assets::image::Image { width: 1, height: 1, rgba: std::sync::Arc::new(vec![255; 4]) });
     }
     if name != CROSSHAIR {
         return None;
@@ -162,7 +162,7 @@ pub fn embedded(name: &str) -> Option<rexuiz_assets::image::Image> {
             rgba.extend([255, 255, 255, alpha as u8]);
         }
     }
-    Some(rexuiz_assets::image::Image { width: 16, height: 16, rgba })
+    Some(rexuiz_assets::image::Image { width: 16, height: 16, rgba: std::sync::Arc::new(rgba) })
 }
 
 /// The `WEAPON_*` number of a weapon, for its icon (`inv_weapon<n - 1>`)

@@ -36,6 +36,11 @@ enum Source {
 pub struct Vfs {
     /// Mount order: the last source has the highest priority.
     sources: Vec<Source>,
+    /// The images [`crate::image::load`] decoded, by name: their pixels
+    /// are shared while something holds them (weak references, freed
+    /// with their last user). Emptied by each mount, which can change
+    /// what a name finds.
+    pub(crate) images: std::sync::Mutex<std::collections::HashMap<String, (u32, u32, std::sync::Weak<Vec<u8>>)>>,
 }
 
 /// Find a loose file, matching each path component without case when the
@@ -85,6 +90,13 @@ fn link_target(name: &str, link: &str) -> Option<String> {
 }
 
 impl Vfs {
+    /// Empty the image cache ([`Vfs::images`]) before a mount.
+    fn forget_images(&mut self) {
+        if let Ok(images) = self.images.get_mut() {
+            images.clear();
+        }
+    }
+
     pub fn new() -> Self {
         Self::default()
     }
@@ -103,7 +115,8 @@ impl Vfs {
         for path in pk3s {
             match Self::open_pk3(&path) {
                 Ok(source) => {
-                    self.sources.push(source);
+                    self.forget_images();
+        self.sources.push(source);
                     mounted += 1;
                 }
                 Err(e) => {
@@ -112,6 +125,7 @@ impl Vfs {
                 }
             }
         }
+        self.forget_images();
         self.sources.push(Source::Dir(dir.to_path_buf()));
         Ok(mounted)
     }
@@ -146,7 +160,8 @@ impl Vfs {
             for path in pk3s {
                 let Ok(source) = Self::open_pk3(&path) else { continue };
                 if matches!(&source, Source::Pk3 { index, .. } if index.contains_key(&bsp)) {
-                    self.sources.push(source);
+                    self.forget_images();
+        self.sources.push(source);
                     return Some(path);
                 }
             }
@@ -172,6 +187,7 @@ impl Vfs {
     /// Mount a single archive with the highest priority so far.
     pub fn mount_pk3(&mut self, path: &Path) -> Result<()> {
         let source = Self::open_pk3(path)?;
+        self.forget_images();
         self.sources.push(source);
         Ok(())
     }

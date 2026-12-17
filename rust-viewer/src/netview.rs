@@ -822,7 +822,7 @@ mod tests {
     }
 
     fn image(v: u8) -> Image {
-        Image { width: 1, height: 1, rgba: vec![v, v, v, 255] }
+        Image { width: 1, height: 1, rgba: std::sync::Arc::new(vec![v, v, v, 255]) }
     }
 
     /// A model of one part, with a shirt mask when `colored`, and `skins`
