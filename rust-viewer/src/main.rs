@@ -56,6 +56,7 @@ mod beams;
 mod bloom;
 mod motionblur;
 mod infobar;
+mod netgraph;
 mod blend;
 mod chat;
 mod gamedata;
@@ -960,6 +961,13 @@ impl App {
                     ));
                 }
             }
+        }
+        // `shownetgraph` on a server.
+        if let Some(net) = &self.net
+            && c.game_number("shownetgraph", 0.0) != 0.0
+        {
+            let con = &net.connection;
+            pics.extend(netgraph::draw(&con.incoming, &con.outgoing, con.elapsed(), c.rate() as f32, console_width));
         }
         let mut lines = Vec::new();
         let fps = c.game_number("showfps", 0.0) as i32;
@@ -3706,11 +3714,15 @@ fn settle(mut c: client::Connection, dirs: &[PathBuf], dlcs: &[&str], status: &m
     }
     if let (false, Some(cache)) = (paks.is_empty(), dlc::cache_dir()) {
         status(format!("downloading {}", paks.iter().map(|p| p.name.as_str()).collect::<Vec<_>>().join(", ")));
+        // `cl_curl_maxdownloads` at a time, sharing `cl_curl_maxspeed`
+        // or a server's slower `--maxspeed`.
+        let limits = c.downloads;
+        let throttle = dlc::Throttle::new(limits.bytes_per_second(paks.iter().map(|p| p.max_speed)));
         let fetch = std::thread::spawn(move || {
-            paks.into_iter().map(|p| {
-                let got = dlc::fetch_pak(&p.url, &p.name, &p.files, &cache);
+            dlc::parallel(paks, limits.parallel, |p| {
+                let got = dlc::fetch_pak(&p.url, &p.name, &p.files, &cache, &throttle);
                 (p.name, got)
-            }).collect::<Vec<_>>()
+            })
         });
         while !fetch.is_finished() {
             if !c.closed {
@@ -3728,18 +3740,17 @@ fn settle(mut c: client::Connection, dirs: &[PathBuf], dlcs: &[&str], status: &m
     if let (false, Some(cache)) = (missing.is_empty(), dlc::cache_dir()) {
         let repos = c.joined.session.dlc_repos.clone();
         status(format!("downloading {} to {}", missing.join(", "), cache.display()));
+        let limits = c.downloads;
+        let throttle = dlc::Throttle::new(limits.bytes_per_second([]));
         let fetch = std::thread::spawn(move || {
             let repo = dlc::find_repo(&repos);
-            missing
-                .into_iter()
-                .map(|name| {
-                    let got = match &repo {
-                        Some(repo) => dlc::fetch(repo, &name, &cache),
-                        None => Err(anyhow::anyhow!("no repository answered")),
-                    };
-                    (name, got)
-                })
-                .collect::<Vec<_>>()
+            dlc::parallel(missing, limits.parallel, |name| {
+                let got = match &repo {
+                    Some(repo) => dlc::fetch(repo, &name, &cache, &throttle),
+                    None => Err(anyhow::anyhow!("no repository answered")),
+                };
+                (name, got)
+            })
         });
         while !fetch.is_finished() {
             if !c.closed {

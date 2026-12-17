@@ -921,11 +921,29 @@ pub struct PlayerInfo {
     /// More cvars to answer the server's `sendcvar` with (the game's
     /// settings: `cl_autoswitch`, `cl_weaponpriority`...).
     pub cvars: Vec<(String, String)>,
+    /// `cl_netfps`: input packets a second (DarkPlaces' 72; kept within
+    /// 1 to 1000 as `CL_SendMove` does).
+    pub netfps: f32,
+    /// `cl_port`: the local UDP port, 0 for any.
+    pub port: u16,
+    /// The HTTP downloads' limits.
+    pub downloads: crate::dlc::Limits,
 }
 
 impl Default for PlayerInfo {
     fn default() -> Self {
-        Self { name: "player".into(), color: 0, rate: 40000, rate_burstsize: 1024, model: String::new(), skin: String::new(), cvars: Vec::new() }
+        Self {
+            name: "player".into(),
+            color: 0,
+            rate: 40000,
+            rate_burstsize: 1024,
+            model: String::new(),
+            skin: String::new(),
+            cvars: Vec::new(),
+            netfps: 72.0,
+            port: 0,
+            downloads: crate::dlc::Limits::default(),
+        }
     }
 }
 
@@ -933,11 +951,13 @@ impl Default for PlayerInfo {
 /// package its map needs, named `name`, needed only when one of `files`
 /// is missing, at `url` (`udp:/` for the game connection's own
 /// download).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct PakRequest {
     pub name: String,
     pub files: Vec<String>,
     pub url: String,
+    /// `--maxspeed=`: the server's download limit, KiB/s, 0 for none.
+    pub max_speed: f64,
 }
 
 impl PakRequest {
@@ -955,6 +975,7 @@ impl PakRequest {
         let url = words.last()?.clone();
         let mut name = None;
         let mut files = Vec::new();
+        let mut max_speed = 0.0;
         let mut i = 1;
         while i < words.len() - 1 {
             match words[i].as_str() {
@@ -962,6 +983,7 @@ impl PakRequest {
                     name = Some(words[i + 1].clone());
                     i += 1;
                 }
+                w if w.starts_with("--maxspeed=") => max_speed = w["--maxspeed=".len()..].parse().unwrap_or(0.0),
                 // `--for` takes every word up to the URL.
                 "--for" => {
                     files.extend(words[i + 1..words.len() - 1].iter().cloned());
@@ -972,7 +994,7 @@ impl PakRequest {
             i += 1;
         }
         let name = name.unwrap_or_else(|| url.rsplit('/').next().unwrap_or_default().to_string());
-        Some(Ok(Self { name, files, url }))
+        Some(Ok(Self { name, files, url, max_speed }))
     }
 }
 
@@ -1148,7 +1170,7 @@ impl Session {
             ("_cl_rate_burstsize", player.rate_burstsize.to_string()),
             ("_cl_playermodel", player.model.clone()),
             ("_cl_playerskin", player.skin.clone()),
-            ("cl_netfps", "72".to_string()),
+            ("cl_netfps", player.netfps.to_string()),
             // `CL_Input`'s speeds (`cl_input.c`); Rexuiz servers set them.
             ("cl_forwardspeed", "400".to_string()),
             ("cl_backspeed", "400".to_string()),
@@ -1642,6 +1664,36 @@ pub struct Connection {
     /// Set once the server refused, the handshake failed or the server
     /// disconnected: nothing more comes.
     pub closed: bool,
+    /// `cl_netfps`, within 1 to 1000.
+    net_fps: f64,
+    /// The HTTP downloads' limits, for the join ([`PlayerInfo::downloads`]).
+    pub downloads: crate::dlc::Limits,
+    /// The packets received and sent (`shownetgraph`), on the clock of
+    /// [`Self::elapsed`].
+    pub incoming: crate::netgraph::Graph,
+    pub outgoing: crate::netgraph::Graph,
+}
+
+/// The packet bytes, with their headers, of a game packet by its flags:
+/// (unreliable, reliable, acknowledgement).
+fn packet_bytes(packet: &[u8]) -> (u32, u32, u32) {
+    let size = packet.len() as u32 + crate::netgraph::HEADERS;
+    let flags = packet.get(..4).map_or(0, |w| u32::from_be_bytes(w.try_into().unwrap()));
+    if flags & crate::netchan::NETFLAG_ACK != 0 {
+        (0, 0, size)
+    } else if flags & crate::netchan::NETFLAG_DATA != 0 {
+        (0, size, 0)
+    } else {
+        (size, 0, 0)
+    }
+}
+
+/// Add `packet`'s bytes to `item`.
+fn count(item: &mut crate::netgraph::Item, packet: &[u8]) {
+    let (u, r, a) = packet_bytes(packet);
+    item.unreliable += u;
+    item.reliable += r;
+    item.ack += a;
 }
 
 impl Connection {
@@ -1649,7 +1701,17 @@ impl Connection {
     /// [`Self::poll`]).
     pub fn open(server: std::net::SocketAddr, player: PlayerInfo) -> std::io::Result<Self> {
         use crate::netchan::{NET_HEADERSIZE, NET_MAXMESSAGE};
-        let socket = std::net::UdpSocket::bind(if server.is_ipv6() { "[::]:0" } else { "0.0.0.0:0" })?;
+        // `cl_port`, else (or when taken) any port.
+        let any: std::net::IpAddr = if server.is_ipv6() { std::net::Ipv6Addr::UNSPECIFIED.into() } else { std::net::Ipv4Addr::UNSPECIFIED.into() };
+        let socket = match std::net::UdpSocket::bind((any, player.port)) {
+            Err(e) if player.port != 0 => {
+                eprintln!("cl_port {}: {e}; using any port", player.port);
+                std::net::UdpSocket::bind((any, 0))?
+            }
+            bound => bound?,
+        };
+        let net_fps = f64::from(player.netfps).clamp(1.0, 1000.0);
+        let downloads = player.downloads;
         socket.set_nonblocking(true)?;
         Ok(Self {
             socket,
@@ -1665,6 +1727,10 @@ impl Connection {
             buttons: 0,
             impulse: 0,
             closed: false,
+            net_fps,
+            downloads,
+            incoming: crate::netgraph::Graph::default(),
+            outgoing: crate::netgraph::Graph::default(),
         })
     }
 
@@ -1674,7 +1740,7 @@ impl Connection {
     }
 
     /// Read every packet waiting, then send what is due: a handshake
-    /// packet, or an input packet at most `cl_netfps` (72) times a second
+    /// packet, or an input packet at most `cl_netfps` times a second
     /// as `CL_SendMove` does, the reliable commands riding along. Does
     /// nothing once [`Self::closed`].
     /// `CL_DisconnectEx`: tell the server we leave, `clc_disconnect` sent
@@ -1697,7 +1763,7 @@ impl Connection {
 
     pub fn poll(&mut self) -> std::io::Result<()> {
         use crate::netchan::{Channel, Handshake};
-        const NET_FPS: f64 = 72.0;
+        let net_fps = self.net_fps;
         if self.closed {
             return Ok(());
         }
@@ -1731,7 +1797,10 @@ impl Connection {
             } else if let Some(c) = &mut self.channel {
                 out.session.move_sequence = c.unreliable_sequence();
                 let r = c.receive(now, packet);
+                self.incoming.lost(now, r.lost);
+                count(self.incoming.start(now), packet);
                 for p in r.send {
+                    count(self.outgoing.last(), &p);
                     self.socket.send_to(&p, self.server)?;
                 }
                 if let Some(message) = r.message {
@@ -1778,11 +1847,13 @@ impl Connection {
                 let moves = out.session.moves(&self.keys);
                 let time = out.session.state.clock.time;
                 out.session.build_move(time, self.angles, moves, self.buttons, self.impulse);
-                if now >= self.last_packet + 1.0 / NET_FPS || self.impulse != 0 {
-                    self.last_packet = (now * NET_FPS).floor() / NET_FPS;
+                if now >= self.last_packet + 1.0 / net_fps || self.impulse != 0 {
+                    self.last_packet = (now * net_fps).floor() / net_fps;
                     c.reliable.append(&mut out.session.reliable.0);
                     let unreliable = out.session.input_packet();
+                    let item = self.outgoing.start(now);
                     for p in c.send(now, &unreliable, false).unwrap_or_default() {
+                        count(item, &p);
                         self.socket.send_to(&p, self.server)?;
                     }
                     out.session.sent_move();
@@ -1833,6 +1904,7 @@ mod tests {
             name: "q3dust2-jb-beta6.pk3".into(),
             files: vec!["maps/q3dust2-jb-beta6.bsp".into()],
             url: "http://example.org/maps/q3dust2-jb-beta6.pk3".into(),
+            max_speed: 500.0,
         };
         assert_eq!(s.paks, [expected]);
         assert_eq!(s.ignored, ["curl --finish_autodownload"]);

@@ -886,13 +886,48 @@ impl Config {
     /// have a value.
     pub fn player_info(&self) -> crate::client::PlayerInfo {
         let cvars = crate::cvars::SENT.iter().filter_map(|n| Some((n.to_string(), self.game_cvar(n)?))).collect();
-        crate::client::PlayerInfo { name: self.name.clone(), color: self.color, cvars, ..Default::default() }
+        crate::client::PlayerInfo {
+            name: self.name.clone(),
+            color: self.color,
+            cvars,
+            rate: self.rate(),
+            netfps: self.game_number("cl_netfps", 72.0),
+            port: self.game_number("cl_port", 0.0).clamp(0.0, 65535.0) as u16,
+            downloads: crate::dlc::Limits {
+                parallel: self.game_number("cl_curl_maxdownloads", 5.0).max(1.0) as usize,
+                max_speed: self.game_number("cl_curl_maxspeed", 10000.0).into(),
+            },
+            ..Default::default()
+        }
+    }
+
+    /// `_cl_rate`, bytes a second: the player's, else the game's `rate`
+    /// command (Rexuiz's 128000), else DarkPlaces' 40000; at least
+    /// `NET_MINRATE` 1000.
+    pub fn rate(&self) -> i32 {
+        let rate = match self.game.get("_cl_rate") {
+            Some(v) => v.parse().unwrap_or(40000.0),
+            None => self.game_number("rate", 40000.0),
+        };
+        (rate as i32).max(1000)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_network_cvars_go_to_the_connection() {
+        let c = Config::parse("seta _cl_rate 24000\nseta cl_netfps 125\nseta cl_port 26000\nseta cl_curl_maxdownloads 0\nseta cl_curl_maxspeed 500\n");
+        let p = c.player_info();
+        assert_eq!((p.rate, p.netfps, p.port), (24000, 125.0, 26000));
+        assert_eq!(p.downloads, crate::dlc::Limits { parallel: 1, max_speed: 500.0 });
+        // The `rate` command's value when `_cl_rate` is not set, and
+        // `NET_MINRATE`.
+        assert_eq!(Config::parse("rate 64000\n").rate(), 64000);
+        assert_eq!(Config::parse("seta _cl_rate 10\n").rate(), 1000);
+    }
 
     #[test]
     fn the_audio_cvars_set_the_mixer() {

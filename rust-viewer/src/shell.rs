@@ -472,6 +472,43 @@ const WEAPON_TITLES: [(u32, &str); 19] = [
 /// Settings > Game (`tab_settings_game`): the zoom and the crosshair.
 /// The crosshairs' pictures are made once into `crosshairs` from the game
 /// data in `dirs` (the engine's own for 1 to 6).
+/// The game's Network tab (`tab_settings_network.qc`): used from the next
+/// join.
+fn network_settings(ui: &mut egui::Ui, c: &mut crate::config::Config) {
+    egui::Grid::new("network").num_columns(2).show(ui, |ui| {
+        ui.label("Net graph");
+        game_check(ui, c, "shownetgraph", "Show", false);
+        ui.end_row();
+        ui.label("Network speed").on_hover_text("_cl_rate");
+        let rate = c.rate();
+        let speeds = [(8000, "Low"), (24000, "Medium"), (64000, "High"), (128000, "Unlimited")];
+        let shown = speeds.iter().find(|(r, _)| *r == rate).map_or_else(|| format!("{rate} B/s"), |(_, t)| t.to_string());
+        egui::ComboBox::from_id_salt("_cl_rate").selected_text(shown).show_ui(ui, |ui| {
+            for (r, title) in speeds {
+                if ui.selectable_label(rate == r, title).clicked() {
+                    c.set_game("_cl_rate", r.to_string());
+                }
+            }
+        });
+        ui.end_row();
+        ui.label("Input packets/s");
+        game_slider(ui, c, "cl_netfps", 20.0..=125.0, 1.0, 72.0);
+        ui.end_row();
+        ui.label("HTTP downloads");
+        game_slider(ui, c, "cl_curl_maxdownloads", 1.0..=5.0, 1.0, 5.0);
+        ui.end_row();
+        ui.label("Download speed (KiB/s)");
+        game_slider(ui, c, "cl_curl_maxspeed", 100.0..=10000.0, 100.0, 10000.0);
+        ui.end_row();
+        ui.label("Client UDP port").on_hover_text("cl_port: keep 0 (any port) unless a firewall needs a fixed one");
+        let mut port = c.game_number("cl_port", 0.0) as i64;
+        if ui.add(egui::DragValue::new(&mut port).range(0..=65535)).changed() {
+            c.set_game("cl_port", port.to_string());
+        }
+        ui.end_row();
+    });
+}
+
 /// The game's Interface tab (`tab_settings_interface.qc`, without its
 /// menu skins, languages and big-print font), DarkPlaces' info lines and
 /// the console's chat and notify lines (`infobar`, `chat`).
@@ -1941,6 +1978,7 @@ impl Shell {
                     egui::CollapsingHeader::new("Player").show(ui, |ui| player_settings(ui, &mut options.config));
                     egui::CollapsingHeader::new("Audio").show(ui, |ui| audio_settings(ui, &mut options.config));
                     egui::CollapsingHeader::new("Interface").show(ui, |ui| interface_settings(ui, &mut options.config));
+                    egui::CollapsingHeader::new("Network").show(ui, |ui| network_settings(ui, &mut options.config));
                     egui::CollapsingHeader::new("Game").show(ui, |ui| game_settings(ui, &mut options.config, &options.dirs, crosshairs));
                     egui::CollapsingHeader::new("Weapons").show(ui, |ui| weapon_settings(ui, &mut options.config));
                     egui::CollapsingHeader::new("Controls").show(ui, |ui| controls_settings(ui, &mut options.config, binding, labels));
@@ -2287,6 +2325,7 @@ fn settings_panel(ui: &mut egui::Ui, menus: &mut Menus, options: &mut crate::Opt
         egui::CollapsingHeader::new("Player").show(ui, |ui| player_settings(ui, &mut options.config));
         egui::CollapsingHeader::new("Audio").show(ui, |ui| audio_settings(ui, &mut options.config));
         egui::CollapsingHeader::new("Interface").show(ui, |ui| interface_settings(ui, &mut options.config));
+        egui::CollapsingHeader::new("Network").show(ui, |ui| network_settings(ui, &mut options.config));
         egui::CollapsingHeader::new("Game").show(ui, |ui| game_settings(ui, &mut options.config, &options.dirs, &mut menus.crosshairs));
         egui::CollapsingHeader::new("Weapons").show(ui, |ui| weapon_settings(ui, &mut options.config));
         egui::CollapsingHeader::new("Controls").show(ui, |ui| controls_settings(ui, &mut options.config, &mut menus.binding, &menus.labels));

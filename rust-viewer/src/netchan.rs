@@ -149,6 +149,9 @@ pub struct Received {
     pub send: Vec<Vec<u8>>,
     /// A complete message (an unreliable one, or a whole reliable one).
     pub message: Option<Vec<u8>>,
+    /// Unreliable packets missed before this one (a gap in their
+    /// numbers), for the netgraph.
+    pub lost: u32,
 }
 
 /// One side of a connection (`netconn_t` for protocols other than
@@ -251,6 +254,7 @@ impl Channel {
         if flags & NETFLAG_UNRELIABLE != 0 {
             // Late or repeated ones are dropped; a gap is lost packets.
             if sequence >= self.unreliable_receive_sequence {
+                r.lost = sequence - self.unreliable_receive_sequence;
                 self.unreliable_receive_sequence = sequence.wrapping_add(1);
                 self.last_message = now;
                 if !data.is_empty() {
@@ -338,7 +342,8 @@ mod tests {
         let p1 = a.send(0.0, b"one", false).unwrap();
         let p2 = a.send(0.0, b"two", false).unwrap();
         assert_eq!(p1[0][..8], [0x00, 0x10, 0x00, 11, 0, 0, 0, 0]);
-        assert_eq!(b.receive(0.1, &p2[0]).message.as_deref(), Some(&b"two"[..]));
+        let r = b.receive(0.1, &p2[0]);
+        assert_eq!((r.message.as_deref(), r.lost), (Some(&b"two"[..]), 1));
         // The older one comes late: dropped.
         assert_eq!(b.receive(0.1, &p1[0]).message, None);
         // A wrong length word is ignored.

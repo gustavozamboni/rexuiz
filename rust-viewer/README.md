@@ -255,6 +255,29 @@ The speedometer, accelerometer and keys hide with the scoreboard. Not
 ported: the menu skins, the language choice, `cl_font_iceland` (big
 prints use the game font) and `cl_showpressedkeys_old`.
 
+## Network settings
+
+Options has the game's Network tab, also in the in-game menu; the
+settings apply from the next join:
+
+- `shownetgraph` (0): DarkPlaces' two graphs of the game connection's
+  last 4 seconds of packets, incoming and outgoing, above the bottom
+  right corner, with the bytes of the last second. Each packet is a
+  column (DarkPlaces draws lines) 1500 bytes high: orange unreliable,
+  white reliable, green acknowledgements, a red column a lost packet, a
+  yellow mark one over the rate. Packets count 28 bytes more for their
+  UDP and IP headers. The blue rate-limit line and a hosting server's
+  graphs are not drawn.
+- `_cl_rate`, the network speed (Low 8000, Medium 24000, High 64000,
+  Unlimited 128000 bytes a second): the game's `rate 128000`, else
+  DarkPlaces' 40000, at least 1000.
+- `cl_netfps`, input packets a second (the game's 125; 1 to 1000), and
+  the value told to a server's `sendcvar`.
+- `cl_curl_maxdownloads` (5) downloads at a time, and `cl_curl_maxspeed`
+  (10000 KiB/s; 0 none) for all of them together, a server's slower
+  `--maxspeed=` winning, for the server's DLC and map packages.
+- `cl_port` (0, any): the local UDP port; when taken, any port is used.
+
 ## Touch controls
 
 On a phone the game shows DarkPlacesRM's touch controls

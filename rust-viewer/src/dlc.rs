@@ -21,6 +21,109 @@ pub const TIMEOUT: Duration = Duration::from_secs(120);
 /// Largest package accepted, in bytes.
 pub const MAX_SIZE: u64 = 1 << 30;
 
+/// The player's download settings (`libcurl.c`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Limits {
+    /// `cl_curl_maxdownloads`: downloads at the same time (Rexuiz's 5;
+    /// at least 1).
+    pub parallel: usize,
+    /// `cl_curl_maxspeed`: KiB a second for all of them together
+    /// (Rexuiz's 10000; 0 or less: no limit).
+    pub max_speed: f64,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self { parallel: 5, max_speed: 10000.0 }
+    }
+}
+
+impl Limits {
+    /// `Curl_Run`'s speed: the player's limit, or a slower one a server
+    /// asks for (`--maxspeed=`, KiB/s, 0 none) when lower, in bytes a
+    /// second; `None` for no limit.
+    pub fn bytes_per_second(&self, server: impl IntoIterator<Item = f64>) -> Option<f64> {
+        let mut speed = self.max_speed;
+        for s in server {
+            if s > 0.0 && (s < speed || speed <= 0.0) {
+                speed = s;
+            }
+        }
+        (speed > 0.0).then_some(speed * 1024.0)
+    }
+}
+
+/// A speed limit the downloads running together share: each read waits
+/// until the bytes read so far fit the rate since the start.
+#[derive(Debug)]
+pub struct Throttle {
+    rate: Option<f64>,
+    state: std::sync::Mutex<(std::time::Instant, u64)>,
+}
+
+impl Throttle {
+    /// At most `rate` bytes a second, or no limit.
+    pub fn new(rate: Option<f64>) -> Self {
+        Self { rate, state: std::sync::Mutex::new((std::time::Instant::now(), 0)) }
+    }
+
+    /// How long to wait after `bytes` more were read, `elapsed` seconds
+    /// after the start with `total` before.
+    fn wait(rate: f64, total: u64, elapsed: f64) -> f64 {
+        (total as f64 / rate - elapsed).max(0.0)
+    }
+
+    /// Count `bytes` read, and sleep if they come too fast.
+    pub fn take(&self, bytes: usize) {
+        let Some(rate) = self.rate else { return };
+        let wait = {
+            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            state.1 += bytes as u64;
+            Self::wait(rate, state.1, state.0.elapsed().as_secs_f64())
+        };
+        if wait > 0.0 {
+            std::thread::sleep(Duration::from_secs_f64(wait));
+        }
+    }
+}
+
+/// Read a body of at most [`MAX_SIZE`] bytes through `throttle`.
+fn read_body(mut reader: impl Read, throttle: &Throttle, url: &str) -> Result<Vec<u8>> {
+    let mut body = Vec::new();
+    let mut chunk = vec![0u8; 16 * 1024];
+    loop {
+        let n = reader.read(&mut chunk).with_context(|| url.to_string())?;
+        if n == 0 {
+            return Ok(body);
+        }
+        body.extend_from_slice(&chunk[..n]);
+        if body.len() as u64 > MAX_SIZE {
+            bail!("{url}: larger than {MAX_SIZE} bytes");
+        }
+        throttle.take(n);
+    }
+}
+
+/// Run `work` on each of `items`, `parallel` at a time at most, and
+/// return the results in the items' order.
+pub fn parallel<T: Send, R: Send>(items: Vec<T>, parallel: usize, work: impl Fn(T) -> R + Sync) -> Vec<R> {
+    let count = items.len();
+    let queue = std::sync::Mutex::new(items.into_iter().enumerate().collect::<std::collections::VecDeque<_>>());
+    let results = std::sync::Mutex::new((0..count).map(|_| None).collect::<Vec<Option<R>>>());
+    std::thread::scope(|scope| {
+        for _ in 0..parallel.clamp(1, count.max(1)) {
+            scope.spawn(|| {
+                loop {
+                    let Some((i, item)) = queue.lock().unwrap_or_else(|e| e.into_inner()).pop_front() else { break };
+                    let r = work(item);
+                    results.lock().unwrap_or_else(|e| e.into_inner())[i] = Some(r);
+                }
+            });
+        }
+    });
+    results.into_inner().unwrap_or_else(|e| e.into_inner()).into_iter().map(|r| r.expect("every item ran")).collect()
+}
+
 /// `dlc_pk3_name`.
 pub fn pk3_name(name: &str) -> String {
     format!("zzz-rexdlc_{name}.pk3")
@@ -77,7 +180,7 @@ pub fn find_repo(repos: &[String]) -> Option<String> {
 
 /// Fetch package `name` from `repo` into `dir`, check it, and return
 /// where it now is.
-pub fn fetch(repo: &str, name: &str, dir: &Path) -> Result<PathBuf> {
+pub fn fetch(repo: &str, name: &str, dir: &Path, throttle: &Throttle) -> Result<PathBuf> {
     if !valid_name(name) {
         bail!("{name:?} is not a package name");
     }
@@ -87,11 +190,7 @@ pub fn fetch(repo: &str, name: &str, dir: &Path) -> Result<PathBuf> {
     let file = pk3_name(name);
     let url = format!("{repo}{file}");
     let response = agent().get(&url).call().with_context(|| url.clone())?;
-    let mut body = Vec::new();
-    response.into_body().into_reader().take(MAX_SIZE + 1).read_to_end(&mut body).with_context(|| url.clone())?;
-    if body.len() as u64 > MAX_SIZE {
-        bail!("{url}: larger than {MAX_SIZE} bytes");
-    }
+    let body = read_body(response.into_body().into_reader(), throttle, &url)?;
     std::fs::create_dir_all(dir).with_context(|| format!("cannot create {}", dir.display()))?;
     let part = dir.join(format!("{file}.part"));
     std::fs::write(&part, &body).with_context(|| format!("cannot write {}", part.display()))?;
@@ -117,7 +216,7 @@ pub fn valid_pak_name(name: &str) -> bool {
 
 /// Fetch a server's map package (`curl --pak`) from `url` into `dir` as
 /// `name`, check that it holds `files`, and return where it now is.
-pub fn fetch_pak(url: &str, name: &str, files: &[String], dir: &Path) -> Result<PathBuf> {
+pub fn fetch_pak(url: &str, name: &str, files: &[String], dir: &Path, throttle: &Throttle) -> Result<PathBuf> {
     if !valid_pak_name(name) {
         bail!("{name:?} is not a package name");
     }
@@ -125,11 +224,7 @@ pub fn fetch_pak(url: &str, name: &str, files: &[String], dir: &Path) -> Result<
         bail!("{url:?} is not an http(s) address");
     }
     let response = agent().get(url).call().with_context(|| url.to_string())?;
-    let mut body = Vec::new();
-    response.into_body().into_reader().take(MAX_SIZE + 1).read_to_end(&mut body).with_context(|| url.to_string())?;
-    if body.len() as u64 > MAX_SIZE {
-        bail!("{url}: larger than {MAX_SIZE} bytes");
-    }
+    let body = read_body(response.into_body().into_reader(), throttle, url)?;
     std::fs::create_dir_all(dir).with_context(|| format!("cannot create {}", dir.display()))?;
     let part = dir.join(format!("{name}.part"));
     std::fs::write(&part, &body).with_context(|| format!("cannot write {}", part.display()))?;
@@ -187,6 +282,30 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    #[test]
+    fn downloads_share_the_slowest_speed_and_run_a_few_at_a_time() {
+        let limits = Limits::default();
+        assert_eq!(limits.bytes_per_second([]), Some(10000.0 * 1024.0));
+        assert_eq!(limits.bytes_per_second([500.0, 0.0]), Some(500.0 * 1024.0));
+        assert_eq!(Limits { max_speed: 0.0, ..limits }.bytes_per_second([0.0]), None);
+        assert_eq!(Limits { max_speed: 0.0, ..limits }.bytes_per_second([300.0]), Some(300.0 * 1024.0));
+        // 2048 bytes at 1024 a second, 0.5 s in: 1.5 s more.
+        assert_eq!(Throttle::wait(1024.0, 2048, 0.5), 1.5);
+        assert_eq!(Throttle::wait(1024.0, 100, 0.5), 0.0);
+        let running = std::sync::atomic::AtomicUsize::new(0);
+        let most = std::sync::atomic::AtomicUsize::new(0);
+        let out = parallel((0..10).collect(), 3, |i: i32| {
+            use std::sync::atomic::Ordering::SeqCst;
+            let now = running.fetch_add(1, SeqCst) + 1;
+            most.fetch_max(now, SeqCst);
+            std::thread::sleep(Duration::from_millis(20));
+            running.fetch_sub(1, SeqCst);
+            i * 2
+        });
+        assert_eq!(out, (0..10).map(|i| i * 2).collect::<Vec<_>>());
+        assert!(most.into_inner() <= 3);
+    }
+
     /// Fetches a real package from Rexuiz's first repository: run by hand
     /// (`cargo test -- --ignored dlc`), it needs the network.
     #[test]
@@ -195,7 +314,7 @@ mod tests {
         let repos = vec!["https://kasymovga.github.io/rexdlc-web/".to_string()];
         let repo = find_repo(&repos).expect("no repository answered");
         let dir = std::env::temp_dir().join(format!("rexuiz-dlc-net-{}", std::process::id()));
-        let path = fetch(&repo, "axe_v2", &dir).unwrap();
+        let path = fetch(&repo, "axe_v2", &dir, &Throttle::new(None)).unwrap();
         assert!(path.is_file());
         std::fs::remove_dir_all(&dir).unwrap();
     }
