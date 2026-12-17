@@ -208,6 +208,7 @@ impl Vfs {
                         Ok(entry) => entry,
                         Err(e) => {
                             eprintln!("cannot read {name} in {}: {e}", path.display());
+                            crate::image::note_error(|| format!("reading {name}: {e}"));
                             continue;
                         }
                     };
@@ -216,6 +217,7 @@ impl Vfs {
                     let mut data = Vec::with_capacity(entry.size() as usize);
                     if let Err(e) = entry.read_to_end(&mut data) {
                         eprintln!("cannot read {name} in {}: {e}", path.display());
+                        crate::image::note_error(|| format!("reading {name}: {e}"));
                         continue;
                     }
                     if !symlink {

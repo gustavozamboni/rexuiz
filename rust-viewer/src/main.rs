@@ -3476,6 +3476,18 @@ fn build_game(o: &Options, mut vfs: Vfs, map_name: Option<String>, connection: O
         map.lightmaps.len(),
         start.elapsed().as_millis()
     );
+    // The textures drawn as the magenta checkerboard: reported in the
+    // log, and on screen (a phone has no log to read) with the first
+    // file that failed to read or decode.
+    let missing: Vec<&str> = map.materials.iter().filter(|m| m.image.is_none() && m.frames.is_empty() && !m.hidden()).map(|m| m.name.as_str()).collect();
+    let texture_report = (!missing.is_empty()).then(|| {
+        let shown: Vec<&str> = missing.iter().take(3).copied().collect();
+        let error = rexuiz_assets::image::first_error().map_or(String::new(), |e| format!(" (first error: {e})"));
+        format!("{} of {} textures not found: {}{}{error}", missing.len(), map.materials.len(), shown.join(", "), if missing.len() > shown.len() { ", ..." } else { "" })
+    });
+    if let Some(report) = &texture_report {
+        eprintln!("{report}");
+    }
 
     // Load each model once, then place a lit copy for every entity.
     let mut by_path: HashMap<String, usize> = HashMap::new();
@@ -4066,6 +4078,9 @@ fn build_game(o: &Options, mut vfs: Vfs, map_name: Option<String>, connection: O
     // The movers' sounds that play from the start.
     // The speakers nobody targets loop from the start (`ambientsound`);
     // on a server, the server sends them.
+    if let Some(report) = texture_report {
+        app.chat.print(&format!("^1{report}\n"), 0.0);
+    }
     for sp in app.speakers.iter().filter(|sp| sp.targetname.is_none() && app.net.is_none()) {
         app.sounds.play_static(&sp.noise, sp.origin, sp.volume, sp.attenuation);
     }

@@ -23,11 +23,37 @@ fn strip_extension(name: &str) -> &str {
     }
 }
 
+/// The first file that could not be read or decoded, and why, for the
+/// player's report when textures go missing ([`first_error`]).
+static FIRST_ERROR: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+/// Keep `text` as the first error, unless one is kept already.
+pub(crate) fn note_error(text: impl FnOnce() -> String) {
+    if let Ok(mut first) = FIRST_ERROR.lock()
+        && first.is_none()
+    {
+        *first = Some(text());
+    }
+}
+
+/// The first file the process failed to read or decode, with the reason;
+/// `None` while every one worked.
+pub fn first_error() -> Option<String> {
+    FIRST_ERROR.lock().ok().and_then(|f| f.clone())
+}
+
 /// Decode an image whose format is given by its extension. TGA files have
-/// no signature, so the format cannot be guessed from the bytes.
+/// no signature, so the format cannot be guessed from the bytes. A
+/// failure is kept for [`first_error`].
 pub fn decode(data: &[u8], extension: &str) -> Option<Image> {
     let format = image::ImageFormat::from_extension(extension)?;
-    let image = image::load_from_memory_with_format(data, format).ok()?.into_rgba8();
+    let image = match image::load_from_memory_with_format(data, format) {
+        Ok(image) => image.into_rgba8(),
+        Err(e) => {
+            note_error(|| format!("decoding a {extension} of {} bytes: {e}", data.len()));
+            return None;
+        }
+    };
     Some(Image { width: image.width(), height: image.height(), rgba: image.into_raw() })
 }
 
