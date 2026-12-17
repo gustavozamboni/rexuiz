@@ -593,6 +593,19 @@ impl Config {
         }
     }
 
+    /// The colour controls ([`crate::render::ColorControl`]) from
+    /// `v_gamma`, `v_contrast`, `v_brightness`, `v_contrastboost` and
+    /// `r_glsl_saturation`.
+    pub fn color_control(&self) -> crate::render::ColorControl {
+        crate::render::ColorControl {
+            gamma: self.game_number("v_gamma", 1.0),
+            contrast: self.game_number("v_contrast", 1.0),
+            brightness: self.game_number("v_brightness", 0.0),
+            boost: self.game_number("v_contrastboost", 1.0),
+            saturation: self.game_number("r_glsl_saturation", 1.0),
+        }
+    }
+
     /// [`Config::game_cvar`] as a number, `fallback` when missing or not
     /// one.
     pub fn game_number(&self, name: &str, fallback: f32) -> f32 {

@@ -121,6 +121,27 @@ Controls:
   items `chainsaw_v2`, `zapper_v2`, `supershotgun`, `powerups` and
   `simpleitems` or `simpleitems-luma` (`dlc.qc`'s order).
 
+## Colour and frame rate
+
+Graphics also has the game's Video settings that apply at once:
+
+- `cl_maxfps` (the game's 125; "No limit" is 0): while playing, the
+  frames wait for their time, which also saves a phone's battery.
+- The colour controls, DarkPlacesRM's gamma ramp (`BuildGammaTable16`)
+  after `r_glsl_saturation` (1): `v_contrastboost` (1), `v_gamma` (the
+  game's 1.125), `v_contrast` (1) and `v_brightness` (0). DarkPlaces
+  sets them as the display's gamma, for the whole screen at once; here
+  the world's, the sky's and the HUD's shaders apply them as they draw,
+  which costs no extra pass: exact on opaque surfaces, close on the
+  translucent ones drawn over them. The menus are not affected.
+- `r_ambient` (the game's 4): light added to every lit surface, in 64ths
+  of full light, outside the overbright factor.
+
+Not ported yet from the Video tab: the resolution scale, antialiasing,
+motion and damage blur, bloom, reflections, realtime lights and shadows,
+the tint of water, damage and powerups, and the particle, gib, casing
+and decal limits.
+
 ## Touch controls
 
 On a phone the game shows DarkPlacesRM's touch controls

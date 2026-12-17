@@ -12,8 +12,16 @@ struct Camera {
     // x: overbright multiplier, y: 1 to show the lighting alone,
     // z: time in seconds, w: number of lights.
     params: vec4<f32>,
+    // The colour controls' ramp (see `grade`).
+    ramp: vec4<f32>,
+    // x: saturation, y: ambient light (`r_ambient` / 64).
+    extra: vec4<f32>,
     lights: array<Light, 32>,
 };
+
+// `grade`, the colour controls' curve, is appended from render.rs
+// (`GRADE_WGSL`).
+
 
 // Texture coordinate transform of the material (tcMod), one row per axis.
 struct TexTransform {
@@ -102,14 +110,21 @@ fn shade(v: VertexOut) -> vec4<f32> {
     // Vertex-lit surfaces bind a white lightmap; lightmapped ones carry a
     // white vertex color, so one formula covers both. Dynamic lights add
     // to it.
-    let light = textureSample(lightmap, lightmap_sampler, v.lightmap_coord).rgb * v.color.rgb * camera.params.x + dynamic_light(v);
+    let light = textureSample(lightmap, lightmap_sampler, v.lightmap_coord).rgb * v.color.rgb * camera.params.x + dynamic_light(v) + camera.extra.y;
     let albedo = select(base.rgb, vec3<f32>(1.0), camera.params.y > 0.5);
     return vec4<f32>(min(albedo * light, vec3<f32>(1.0)), base.a * v.color.a);
 }
 
+// DarkPlaces applies the ramp to the whole screen (the display's gamma);
+// here each surface's colour as it is drawn: the same for opaque ones,
+// close for the blended ones over them.
+fn graded(c: vec4<f32>) -> vec4<f32> {
+    return vec4<f32>(grade(c.rgb, camera.ramp, camera.extra.x), c.a);
+}
+
 @fragment
 fn fs_opaque(v: VertexOut) -> @location(0) vec4<f32> {
-    return vec4<f32>(shade(v).rgb, 1.0);
+    return graded(vec4<f32>(shade(v).rgb, 1.0));
 }
 
 @fragment
@@ -118,12 +133,18 @@ fn fs_alpha_test(v: VertexOut) -> @location(0) vec4<f32> {
     if (c.a < 0.5) {
         discard;
     }
-    return vec4<f32>(c.rgb, 1.0);
+    return graded(vec4<f32>(c.rgb, 1.0));
 }
 
 @fragment
 fn fs_blend(v: VertexOut) -> @location(0) vec4<f32> {
-    return shade(v);
+    return graded(shade(v));
+}
+
+// The sky box: its texture, unlit.
+@fragment
+fn fs_sky(v: VertexOut) -> @location(0) vec4<f32> {
+    return graded(textureSample(diffuse, diffuse_sampler, v.texcoord));
 }
 
 // Multiply blending uses the texture as a filter without lighting.

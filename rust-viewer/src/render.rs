@@ -77,6 +77,9 @@ struct CameraUniform {
     view_proj: [[f32; 4]; 4],
     /// Overbright, lighting only, time, number of lights.
     params: [f32; 4],
+    /// The colour controls' ramp, then saturation and ambient light.
+    ramp: [f32; 4],
+    extra: [f32; 4],
     /// Per light: centre and radius, then colour.
     lights: [[f32; 8]; MAX_LIGHTS],
 }
@@ -176,10 +179,67 @@ impl Default for Quality {
     }
 }
 
-/// Drawing options changed from the keyboard.
+/// Drawing options.
 pub struct Settings {
     pub overbright: f32,
     pub lighting_only: bool,
+    /// The colour controls.
+    pub color: ColorControl,
+    /// `r_ambient` (the game's 4), light added to every lit surface, in
+    /// 64ths of full light.
+    pub ambient: f32,
+}
+
+/// The shaders' colour curve (`grade`), shared by the world's and the
+/// pictures' shaders.
+pub const GRADE_WGSL: &str = r#"
+// The colour controls (`ColorControl` in render.rs): saturation, then
+// DarkPlaces' gamma ramp (`BuildGammaTable16`): t' = boost t / ((boost - 1)
+// t + 1), then t'^(1 / gamma) times contrast plus brightness.
+// `ramp`: 1 / gamma, contrast, brightness, boost; `saturation.x`.
+fn grade(c: vec3<f32>, ramp: vec4<f32>, saturation: f32) -> vec3<f32> {
+    let y = dot(c, vec3<f32>(0.299, 0.587, 0.114));
+    let t = clamp(mix(vec3<f32>(y), c, saturation), vec3<f32>(0.0), vec3<f32>(1.0));
+    let boosted = ramp.w * t / ((ramp.w - 1.0) * t + 1.0);
+    return clamp(pow(boosted, vec3<f32>(ramp.x)) * ramp.y + ramp.z, vec3<f32>(0.0), vec3<f32>(1.0));
+}
+"#;
+
+/// DarkPlacesRM's colour controls: `r_glsl_saturation` (1), then the
+/// gamma ramp (`BuildGammaTable16`) of `v_contrastboost` (1), `v_gamma`
+/// (the game's 1.125), `v_contrast` (1) and `v_brightness` (0). They apply
+/// to the world, the sky and the HUD.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ColorControl {
+    pub gamma: f32,
+    pub contrast: f32,
+    pub brightness: f32,
+    pub boost: f32,
+    pub saturation: f32,
+}
+
+impl Default for ColorControl {
+    fn default() -> Self {
+        ColorControl { gamma: 1.0, contrast: 1.0, brightness: 0.0, boost: 1.0, saturation: 1.0 }
+    }
+}
+
+impl ColorControl {
+    /// The shaders' parameters: 1 / gamma (gamma at least 0.01),
+    /// contrast, brightness, boost (at least 1); then saturation.
+    pub fn uniform(&self) -> [[f32; 4]; 2] {
+        [[1.0 / self.gamma.max(0.01), self.contrast, self.brightness, self.boost.max(1.0)], [self.saturation, 0.0, 0.0, 0.0]]
+    }
+
+    /// The curve on one colour, as the shaders compute it.
+    #[cfg(test)]
+    pub fn apply(&self, c: glam::Vec3) -> glam::Vec3 {
+        let [r, s] = self.uniform();
+        let y = c.dot(glam::Vec3::new(0.299, 0.587, 0.114));
+        let t = (glam::Vec3::splat(y) + (c - y) * s[0]).clamp(glam::Vec3::ZERO, glam::Vec3::ONE);
+        let boosted = r[3] * t / ((r[3] - 1.0) * t + 1.0);
+        (boosted.powf(r[0]) * r[1] + r[2]).clamp(glam::Vec3::ZERO, glam::Vec3::ONE)
+    }
 }
 
 /// The window's GPU: its surface, device and queue. It lives for the
@@ -801,7 +861,8 @@ impl Renderer {
         // Opaque surfaces first, then each kind of transparency.
         batches.sort_by_key(|b| b.pass);
 
-        let module = device.create_shader_module(wgpu::include_wgsl!("world.wgsl"));
+        let source = format!("{}{GRADE_WGSL}", include_str!("world.wgsl"));
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("world"), source: wgpu::ShaderSource::Wgsl(source.into()) });
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("world"),
             bind_group_layouts: &[Some(&camera_layout), Some(&material_layout), Some(&texture_layout)],
@@ -921,7 +982,7 @@ impl Renderer {
                 mapped_at_creation: false,
             });
             Sky {
-                pipeline: pipeline("fs_filter", None, false, wgpu::CompareFunction::Always),
+                pipeline: pipeline("fs_sky", None, false, wgpu::CompareFunction::Always),
                 camera_group: device.create_bind_group(&wgpu::BindGroupDescriptor {
                     label: Some("sky camera"),
                     layout: &camera_layout,
@@ -1184,6 +1245,8 @@ impl Renderer {
         let uniform = CameraUniform {
             view_proj: view_proj.to_cols_array_2d(),
             params: [settings.overbright, f32::from(u8::from(settings.lighting_only)), time, count as f32],
+            ramp: settings.color.uniform()[0],
+            extra: [settings.color.saturation, settings.ambient / 64.0, 0.0, 0.0],
             lights: packed,
         };
         self.queue.write_buffer(&self.camera_buffer, 0, bytemuck::bytes_of(&uniform));
@@ -1216,6 +1279,8 @@ impl Renderer {
                 let uniform = CameraUniform {
                     view_proj: sky_view_proj.to_cols_array_2d(),
                     params: [1.0, 0.0, 0.0, 0.0],
+                    ramp: settings.color.uniform()[0],
+                    extra: [settings.color.saturation, 0.0, 0.0, 0.0],
                     lights: [[0.0; 8]; MAX_LIGHTS],
                 };
                 self.queue.write_buffer(&sky.camera_buffer, 0, bytemuck::bytes_of(&uniform));
@@ -1265,8 +1330,44 @@ impl Renderer {
                 }
             }
         }
-        self.overlay.draw(&self.device, &mut encoder, &view, pics, console_width);
+        self.overlay.draw(&self.device, &mut encoder, &view, pics, console_width, &settings.color);
         overlay(&self.gpu, &mut encoder, &view);
         self.gpu.present(encoder, frame);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use glam::Vec3;
+
+    /// `BuildGammaTable16` for one value, in 0 to 1.
+    fn darkplaces(t: f32, gamma: f32, contrast: f32, brightness: f32, boost: f32) -> f32 {
+        let t = boost * t / ((boost - 1.0) * t + 1.0);
+        (t.powf(1.0 / gamma) * contrast + brightness).clamp(0.0, 1.0)
+    }
+
+    #[test]
+    fn the_colour_controls_follow_darkplaces_ramp() {
+        assert!((ColorControl::default().apply(Vec3::new(0.2, 0.5, 0.9)) - Vec3::new(0.2, 0.5, 0.9)).length() < 1e-6);
+        let c = ColorControl { gamma: 1.125, contrast: 1.4, brightness: 0.1, boost: 2.0, saturation: 1.0 };
+        for t in [0.0, 0.1, 0.5, 0.8, 1.0] {
+            let got = c.apply(Vec3::splat(t)).x;
+            assert!((got - darkplaces(t, 1.125, 1.4, 0.1, 2.0)).abs() < 1e-5, "{t}: {got}");
+        }
+        // The game's gamma 1.125 lifts the middle tones.
+        assert!(ColorControl { gamma: 1.125, ..ColorControl::default() }.apply(Vec3::splat(0.5)).x > 0.5);
+        // No saturation: grey by the luma.
+        let grey = ColorControl { saturation: 0.0, ..ColorControl::default() }.apply(Vec3::new(1.0, 0.0, 0.0));
+        assert!((grey - Vec3::splat(0.299)).length() < 1e-6);
+    }
+
+    #[test]
+    fn the_shaders_parse() {
+        for (name, source) in [("world", format!("{}{GRADE_WGSL}", include_str!("world.wgsl"))), ("overlay", crate::overlay::shader_source())] {
+            if let Err(e) = wgpu::naga::front::wgsl::parse_str(&source) {
+                panic!("{name}: {}", e.emit_to_string(&source));
+            }
+        }
     }
 }

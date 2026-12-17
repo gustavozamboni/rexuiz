@@ -896,6 +896,35 @@ fn graphics_settings(ui: &mut egui::Ui, options: &mut crate::Options, actions: O
         ui.checkbox(&mut options.particles, "Particles");
         ui.checkbox(&mut options.decals, "Scorch marks");
     });
+    // The game's Video tab's colour and frame rate settings, applied at
+    // once.
+    let c = &mut options.config;
+    egui::Grid::new("video settings").num_columns(2).show(ui, |ui| {
+        ui.label("Max FPS");
+        ui.horizontal(|ui| {
+            let mut fps = c.game_number("cl_maxfps", 0.0);
+            let mut unlimited = fps <= 0.0;
+            if !unlimited && ui.add(egui::Slider::new(&mut fps, 20.0..=500.0).step_by(5.0)).on_hover_text("cl_maxfps").changed() {
+                c.set_game("cl_maxfps", format!("{fps}"));
+            }
+            if ui.checkbox(&mut unlimited, "No limit").changed() {
+                c.set_game("cl_maxfps", if unlimited { "0" } else { "125" }.into());
+            }
+        });
+        ui.end_row();
+        for (label, name, range, step, fallback) in [
+            ("Brightness", "v_brightness", 0.0..=0.5, 0.02, 0.0),
+            ("Contrast", "v_contrast", 1.0..=3.0, 0.05, 1.0),
+            ("Gamma", "v_gamma", 0.5..=2.0, 0.05, 1.0),
+            ("Contrast boost", "v_contrastboost", 1.0..=5.0, 0.1, 1.0),
+            ("Saturation", "r_glsl_saturation", 0.5..=2.0, 0.05, 1.0),
+            ("Ambient light", "r_ambient", 0.0..=20.0, 1.0, 0.0),
+        ] {
+            ui.label(label);
+            game_slider(ui, c, name, range, step, fallback);
+            ui.end_row();
+        }
+    });
     match actions {
         Some(actions) => {
             if ui.button("Apply now").on_hover_text("Rebuilds the textures and the map's drawing").clicked() {
@@ -1144,6 +1173,8 @@ pub struct Shell {
     joy_hold: Option<std::time::Instant>,
     /// Alt is held (for Alt+Enter).
     alt: bool,
+    /// When the next game frame may be drawn (`cl_maxfps`).
+    next_frame: std::time::Instant,
     /// The chat line being typed: to the team (`messagemode2`), the text.
     typing: Option<(bool, String)>,
     /// The console, open or not.
@@ -1176,6 +1207,7 @@ impl Shell {
             joy_moved: None,
             joy_hold: None,
             alt: false,
+            next_frame: std::time::Instant::now(),
             typing: None,
             console: Console::default(),
             menus: Menus { display: Display { mode }, sort: (4, false), ..Menus::default() },
@@ -2368,15 +2400,60 @@ impl ApplicationHandler for Shell {
         } else if self.game.as_ref().is_some_and(App::level_changed) {
             self.change_level();
         }
+        // `cl_maxfps` (the game's 125, 0 for no limit) while playing:
+        // wait for the next frame's time.
+        let fps = self.options.config.game_number("cl_maxfps", 0.0);
+        let now = std::time::Instant::now();
+        if let Some(wait) = frame_wait(fps, self.game.is_some(), now, &mut self.next_frame) {
+            event_loop.set_control_flow(winit::event_loop::ControlFlow::WaitUntil(wait));
+            return;
+        }
+        event_loop.set_control_flow(winit::event_loop::ControlFlow::Wait);
         if let Some(window) = &self.window {
             window.request_redraw();
         }
     }
 }
 
+/// `cl_maxfps`: when a game draws at most `fps` frames a second (none
+/// when `fps` is 0 or less, or out of a game), `Some` time to wait for
+/// before the next at `now`; `None` to draw it now, moving `next` a frame
+/// on (from `now` when it is late by a frame or more, so a stall is not
+/// caught up).
+fn frame_wait(fps: f32, playing: bool, now: std::time::Instant, next: &mut std::time::Instant) -> Option<std::time::Instant> {
+    if fps <= 0.0 || !playing {
+        *next = now;
+        return None;
+    }
+    if now < *next {
+        return Some(*next);
+    }
+    let frame = std::time::Duration::from_secs_f32(1.0 / fps.max(1.0));
+    *next = if now - *next >= frame { now + frame } else { *next + frame };
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cl_maxfps_spaces_the_frames() {
+        let start = std::time::Instant::now();
+        let ms = |n: u64| start + std::time::Duration::from_millis(n);
+        let mut next = start;
+        // 100 a second: a frame now, then wait until 10 ms.
+        assert_eq!(frame_wait(100.0, true, start, &mut next), None);
+        assert_eq!(frame_wait(100.0, true, ms(4), &mut next), Some(ms(10)));
+        assert_eq!(frame_wait(100.0, true, ms(11), &mut next), None);
+        assert_eq!(next, ms(20));
+        // Late by a frame or more: counted from now.
+        assert_eq!(frame_wait(100.0, true, ms(45), &mut next), None);
+        assert_eq!(next, ms(55));
+        // No limit, or the menus.
+        assert_eq!(frame_wait(0.0, true, ms(46), &mut next), None);
+        assert_eq!(frame_wait(100.0, false, ms(46), &mut next), None);
+    }
 
     #[test]
     fn the_joycon_pointer_is_finer_when_slow() {

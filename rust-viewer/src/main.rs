@@ -2479,6 +2479,8 @@ impl App {
     fn set_config(&mut self, c: &config::Config) {
         self.config = c.clone();
         self.camera.fov_y = c.fov_y();
+        self.settings.color = c.color_control();
+        self.settings.ambient = c.game_number("r_ambient", 0.0);
     }
 
     fn release_input(&mut self) {
@@ -4292,7 +4294,7 @@ fn build_game(o: &Options, mut vfs: Vfs, map_name: Option<String>, connection: O
         mover_placed: vec![None; movers.movers.len()],
         movers,
         keys: Keys::default(),
-        settings: Settings { overbright: 2.0, lighting_only: false },
+        settings: Settings { overbright: 2.0, lighting_only: false, color: config.color_control(), ambient: config.game_number("r_ambient", 0.0) },
         config: config.clone(),
         chat: chat::Chat::default(),
         texture_report: texture_report.clone(),

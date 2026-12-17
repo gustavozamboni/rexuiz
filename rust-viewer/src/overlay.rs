@@ -17,6 +17,9 @@ struct Vertex {
     position: [f32; 2],
     texcoord: [f32; 2],
     color: [f32; 4],
+    /// The colour controls ([`crate::render::ColorControl::uniform`]).
+    ramp: [f32; 4],
+    saturation: [f32; 4],
 }
 
 const SHADER: &str = r"
@@ -24,25 +27,35 @@ struct In {
     @location(0) position: vec2<f32>,
     @location(1) texcoord: vec2<f32>,
     @location(2) color: vec4<f32>,
+    @location(3) ramp: vec4<f32>,
+    @location(4) saturation: vec4<f32>,
 };
 struct Out {
     @builtin(position) position: vec4<f32>,
     @location(0) texcoord: vec2<f32>,
     @location(1) color: vec4<f32>,
+    @location(2) ramp: vec4<f32>,
+    @location(3) saturation: vec4<f32>,
 };
 @group(0) @binding(0) var picture: texture_2d<f32>;
 @group(0) @binding(1) var picture_sampler: sampler;
 
 @vertex
 fn vs_main(v: In) -> Out {
-    return Out(vec4<f32>(v.position, 0.0, 1.0), v.texcoord, v.color);
+    return Out(vec4<f32>(v.position, 0.0, 1.0), v.texcoord, v.color, v.ramp, v.saturation);
 }
 
 @fragment
 fn fs_main(v: Out) -> @location(0) vec4<f32> {
-    return textureSample(picture, picture_sampler, v.texcoord) * v.color;
+    let c = textureSample(picture, picture_sampler, v.texcoord) * v.color;
+    return vec4<f32>(grade(c.rgb, v.ramp, v.saturation.x), c.a);
 }
 ";
+
+/// The pictures' shader with the colour curve.
+pub fn shader_source() -> String {
+    format!("{SHADER}{}", crate::render::GRADE_WGSL)
+}
 
 /// A loaded picture: its texture's bind group.
 struct Picture {
@@ -82,13 +95,14 @@ impl Overlay {
                 },
             ],
         });
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("overlay"), source: wgpu::ShaderSource::Wgsl(SHADER.into()) });
+        let source = shader_source();
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("overlay"), source: wgpu::ShaderSource::Wgsl(source.into()) });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("overlay"),
             bind_group_layouts: &[Some(&layout)],
             immediate_size: 0,
         });
-        let attributes = wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2, 2 => Float32x4];
+        let attributes = wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2, 2 => Float32x4, 3 => Float32x4, 4 => Float32x4];
         let pipeline = |blend: wgpu::BlendState| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some("overlay"),
@@ -168,8 +182,10 @@ impl Overlay {
         name.split('|').find_map(|n| self.pictures.get(n))
     }
 
-    /// Draw `pics` over `view`, on a console `width` units wide.
-    pub fn draw(&self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, view: &wgpu::TextureView, pics: &[Pic], width: f32) {
+    /// Draw `pics` over `view` on a console `width` units wide, through
+    /// the colour controls `color`.
+    pub fn draw(&self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, view: &wgpu::TextureView, pics: &[Pic], width: f32, color: &crate::render::ColorControl) {
+        let [ramp, saturation] = color.uniform();
         let drawn: Vec<(&Pic, &Picture)> = pics.iter().filter_map(|p| Some((p, self.find(&p.name)?))).collect();
         if drawn.is_empty() {
             return;
@@ -184,7 +200,7 @@ impl Overlay {
                 Region::Glyph { ch, width } => glyph_cell(ch, width, picture.size),
                 Region::Corner(part) => (Vec2::ZERO, part),
             };
-            let corner = |x: f32, y: f32, u: f32, v: f32| Vertex { position: ndc(Vec2::new(x, y)), texcoord: [u, v], color };
+            let corner = |x: f32, y: f32, u: f32, v: f32| Vertex { position: ndc(Vec2::new(x, y)), texcoord: [u, v], color, ramp, saturation };
             let (tl, tr, bl, br) = (corner(a.x, a.y, lo.x, lo.y), corner(b.x, a.y, hi.x, lo.y), corner(a.x, b.y, lo.x, hi.y), corner(b.x, b.y, hi.x, hi.y));
             vertices.extend([tl, bl, tr, tr, bl, br]);
         }
