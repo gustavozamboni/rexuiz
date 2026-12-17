@@ -245,8 +245,10 @@ pub enum Status {
 struct Tracker {
     pads: [Pad; 2],
     status: Status,
-    /// The turn since the last [`take_turn`], radians: yaw, pitch.
+    /// The turn since the last [`take_turn`], radians: yaw, pitch; and
+    /// the same since the last [`take_pointer`] (the menus' pointer).
     turn: (f32, f32),
+    pointer: (f32, f32),
     /// Key changes since the last [`take_keys`].
     keys: Vec<(&'static str, bool)>,
     /// The pointing axis (body, unit) for the next reports.
@@ -320,8 +322,11 @@ impl Tracker {
         let Some(up) = normalized(gravity) else { return };
         let (yaw, pitch) = aim_rates(rate, up, pointing);
         let dead = |r: f32| if r.abs() < DEAD_RATE { 0.0 } else { r };
-        self.turn.0 += dead(yaw) * interval;
-        self.turn.1 += dead(pitch) * interval;
+        let (yaw, pitch) = (dead(yaw) * interval, dead(pitch) * interval);
+        self.turn.0 += yaw;
+        self.turn.1 += pitch;
+        self.pointer.0 += yaw;
+        self.pointer.1 += pitch;
     }
 
     fn state(&mut self, side: Option<Side>, state: i32, text: String) {
@@ -393,6 +398,20 @@ pub fn take_turn(pointing: [f32; 3]) -> (f32, f32) {
     with(|t| {
         t.pointing = normalized(pointing).unwrap_or([1.0, 0.0, 0.0]);
         std::mem::take(&mut t.turn)
+    })
+}
+
+/// The turn since the last call, as [`take_turn`] gives it but kept apart:
+/// the menus move their pointer with it while the game does not aim.
+pub fn take_pointer() -> (f32, f32) {
+    with(|t| std::mem::take(&mut t.pointer))
+}
+
+/// The connected Joy-Cons' sticks pushed furthest up or down, -1 to 1 (up
+/// positive), for the menus' scrolling; `None` with none connected.
+pub fn stick_y() -> Option<f32> {
+    with(|t| {
+        t.pads.iter().filter(|p| p.connected).filter_map(|p| p.last.as_ref().map(|r| r.stick.1)).max_by(|a, b| a.abs().total_cmp(&b.abs()))
     })
 }
 

@@ -75,6 +75,9 @@ pub struct Config {
     pub joycon_sensitivity: f32,
     pub joycon_invert: bool,
     pub joycon_axis: [f32; 3],
+    /// `viewer_joycon_pointer` (1): the speed of the pointer a Joy-Con
+    /// moves in the menus (0.1 to 10).
+    pub joycon_pointer: f32,
     /// `viewer_binds_version`: the default binds the file was written
     /// with ([`BINDS_VERSION`]); 1 when the file does not say.
     pub binds_version: u32,
@@ -107,6 +110,7 @@ impl Default for Config {
             joycon_sensitivity: 1.0,
             joycon_invert: false,
             joycon_axis: [1.0, 0.0, 0.0],
+            joycon_pointer: 1.0,
             binds_version: BINDS_VERSION,
         }
     }
@@ -446,6 +450,7 @@ impl Config {
             "viewer_gyro_sensitivity" => self.gyro_sensitivity = number::<f32>(value).map_or(self.gyro_sensitivity, |n| n.clamp(0.1, 10.0)),
             "viewer_gyro_invert" => self.gyro_invert = flag(value).unwrap_or(self.gyro_invert),
             "viewer_joycon_sensitivity" => self.joycon_sensitivity = number::<f32>(value).map_or(self.joycon_sensitivity, |n| n.clamp(0.1, 10.0)),
+            "viewer_joycon_pointer" => self.joycon_pointer = number::<f32>(value).map_or(self.joycon_pointer, |n| n.clamp(0.1, 10.0)),
             "viewer_joycon_invert" => self.joycon_invert = flag(value).unwrap_or(self.joycon_invert),
             "viewer_joycon_axis" => {
                 let axis: Vec<f32> = value.split_whitespace().filter_map(|w| w.parse().ok()).filter(|n: &f32| n.is_finite()).collect();
@@ -567,6 +572,7 @@ impl Config {
             ("viewer_gyro_sensitivity", self.gyro_sensitivity.to_string()),
             ("viewer_gyro_invert", u8::from(self.gyro_invert).to_string()),
             ("viewer_joycon_sensitivity", self.joycon_sensitivity.to_string()),
+            ("viewer_joycon_pointer", self.joycon_pointer.to_string()),
             ("viewer_joycon_invert", u8::from(self.joycon_invert).to_string()),
             ("viewer_joycon_axis", self.joycon_axis.map(|n| n.to_string()).join(" ")),
             ("viewer_binds_version", self.binds_version.to_string()),

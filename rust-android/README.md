@@ -152,6 +152,13 @@ sensors need commands Android does not let an app send without root.
   | `viewer_joycon_sensitivity` | 1 | view turn per Joy-Con turn (0.1 to 10) |
   | `viewer_joycon_invert` | 0 | 1: lifting the tip looks down |
   | `viewer_joycon_axis` | "1 0 0" | the body axis it points along (x y z); Home sets it |
+  | `viewer_joycon_pointer` | 1 | the menu pointer's speed (0.1 to 10) |
+
+- In the menus the Joy-Con is a mouse: turning it moves a pointer
+  (slow turns finely, fast ones across the screen; it holds still for a
+  fifth of a second as a button goes down), ZR or A clicks and the stick
+  scrolls. Player shows what it sends (reports, latched buttons, command
+  responses, raw bytes), to try one without a game.
 
   Not connecting leaves everything as before.
 - How it works: `java/org/rexuiz/viewer/Joycon2.java` scans for

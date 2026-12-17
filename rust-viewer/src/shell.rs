@@ -292,6 +292,21 @@ fn player_settings(ui: &mut egui::Ui, c: &mut crate::config::Config) {
     ui.small("The name and colours are sent when you next join a server.");
 }
 
+/// How far the menus' pointer moves for a Joy-Con turn of `yaw` and
+/// `pitch` (radians, left and up positive) over `dt` seconds on a screen
+/// `width` points wide, at `speed` (`viewer_joycon_pointer`, 1 = a fast
+/// sweep of about 70 degrees crosses the screen). Like a mouse's
+/// acceleration: under 0.03 rad/s nothing (hand tremor), slow turns move
+/// it down to a fifth as far per degree, for small buttons.
+fn pointer_step(yaw: f32, pitch: f32, dt: f32, width: f32, speed: f32) -> egui::Vec2 {
+    let rate = (yaw * yaw + pitch * pitch).sqrt() / dt;
+    if rate < 0.03 {
+        return egui::Vec2::ZERO;
+    }
+    let gain = (rate / 1.5).clamp(0.2, 1.0);
+    egui::vec2(-yaw, -pitch) * (width / 1.2) * gain * speed
+}
+
 /// The Switch 2 Joy-Cons (Android): connect, what they do, and their aim.
 fn joycon_settings(ui: &mut egui::Ui, c: &mut crate::config::Config) {
     use crate::joycon::Status;
@@ -335,6 +350,9 @@ fn joycon_settings(ui: &mut egui::Ui, c: &mut crate::config::Config) {
         ui.end_row();
         ui.ctx().request_repaint();
     }
+    ui.label("Joy-Con menu pointer");
+    ui.add(egui::Slider::new(&mut c.joycon_pointer, 0.2..=3.0).step_by(0.1));
+    ui.end_row();
     ui.label("Joy-Con sensitivity");
     ui.add(egui::Slider::new(&mut c.joycon_sensitivity, 0.2..=4.0).step_by(0.1));
     ui.end_row();
@@ -718,6 +736,14 @@ pub struct Shell {
     audio: Option<Option<(crate::audio::SharedMixer, crate::audio_out::Output)>>,
     /// The game menu is open over the game.
     menu_open: bool,
+    /// The Joy-Con's pointer in the menus (points), and its clicks for
+    /// the next frame.
+    joy_pointer: Option<egui::Pos2>,
+    joy_events: Vec<egui::Event>,
+    /// When the pointer last moved, and until when it holds still (a
+    /// click's press shakes the Joy-Con).
+    joy_moved: Option<std::time::Instant>,
+    joy_hold: Option<std::time::Instant>,
     /// Alt is held (for Alt+Enter).
     alt: bool,
     /// The chat line being typed: to the team (`messagemode2`), the text.
@@ -746,6 +772,10 @@ impl Shell {
             game: None,
             audio: None,
             menu_open: false,
+            joy_pointer: None,
+            joy_events: Vec::new(),
+            joy_moved: None,
+            joy_hold: None,
             alt: false,
             typing: None,
             console: Console::default(),
@@ -835,8 +865,18 @@ impl Shell {
     /// (at the ceiling) its pointing axis, and the game takes the rest
     /// while it has the input (and every release, so none stays held).
     fn joycon_keys(&mut self) {
+        let menus_shown = self.game.is_none() || self.menu_open || self.typing.is_some() || self.console.open;
         for (name, pressed) in crate::joycon::take_keys() {
             match name {
+                // The menus' pointer clicks with ZR or A.
+                "JOY_ZR" | "JOY_A" if menus_shown && self.menus.binding.is_none() => {
+                    let pos = *self.joy_pointer.get_or_insert(egui::pos2(200.0, 200.0));
+                    self.joy_hold = Some(std::time::Instant::now() + std::time::Duration::from_millis(200));
+                    self.joy_events.push(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
+                    if let Some(window) = &self.window {
+                        window.request_redraw();
+                    }
+                }
                 _ if pressed && self.menus.binding.is_some() && !matches!(name, "JOY_PLUS" | "JOY_MINUS" | "JOY_HOME") => {
                     if let Some(command) = self.menus.binding.take() {
                         self.options.config.binds.insert(name.into(), command);
@@ -1221,6 +1261,41 @@ impl Shell {
             }
         }
         let mut input = ui.state.take_egui_input(&window);
+        // A Joy-Con points in the menus: its turn moves a pointer, ZR or A
+        // clicks ([`Self::joycon_keys`]), its stick scrolls.
+        let (yaw, pitch) = crate::joycon::take_pointer();
+        let menus_shown = self.game.is_none() || self.menu_open || self.typing.is_some() || self.console.open;
+        let now = std::time::Instant::now();
+        let dt = self.joy_moved.map_or(0.016, |t| now.duration_since(t).as_secs_f32()).clamp(0.001, 0.1);
+        self.joy_moved = Some(now);
+        if let (true, Some(stick)) = (menus_shown, crate::joycon::stick_y()) {
+            let screen = ctx.content_rect();
+            let start = self.joy_pointer.unwrap_or(screen.center());
+            let held = self.joy_hold.is_some_and(|until| now < until);
+            let pos = if held {
+                start
+            } else {
+                (start + pointer_step(yaw, pitch, dt, screen.width(), self.options.config.joycon_pointer)).clamp(screen.min, screen.max)
+            };
+            if pos != start || self.joy_pointer.is_none() {
+                input.events.push(egui::Event::PointerMoved(pos));
+            }
+            self.joy_pointer = Some(pos);
+            input.events.append(&mut self.joy_events);
+            if stick.abs() > 0.3 {
+                input.events.push(egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0.0, stick * 15.0),
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Unknown,
+                    modifiers: egui::Modifiers::NONE,
+                });
+            }
+            ctx.request_repaint();
+        } else {
+            self.joy_events.clear();
+        }
+        let joy_pointer = self.joy_pointer.filter(|_| menus_shown && crate::joycon::stick_y().is_some());
         // The on-screen keyboard covers the window's bottom (Android): the
         // menus are laid out above it, and egui scrolls the focused field
         // into what shows. Android tells how much shows only to windows
@@ -1244,6 +1319,11 @@ impl Shell {
             actions = self.menus(root);
             if self.console.open {
                 console_overlay(root.ctx(), &mut self.console, &mut actions);
+            }
+            // The Joy-Con's pointer, over everything.
+            if let Some(pos) = joy_pointer {
+                let painter = root.ctx().layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("joycon pointer")));
+                painter.circle(pos, 7.0, egui::Color32::from_rgba_unmultiplied(255, 255, 255, 200), egui::Stroke::new(2.0, egui::Color32::BLACK));
             }
         });
         self.keep_settings();
@@ -1759,6 +1839,20 @@ impl ApplicationHandler for Shell {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_joycon_pointer_is_finer_when_slow() {
+        // Tremor: nothing. Left and up move left and up.
+        assert_eq!(pointer_step(0.0002, 0.0, 0.016, 1200.0, 1.0), egui::Vec2::ZERO);
+        let fast = pointer_step(0.05, 0.0, 0.016, 1200.0, 1.0);
+        assert!(fast.x < 0.0 && fast.y == 0.0);
+        assert!(pointer_step(0.0, 0.05, 0.016, 1200.0, 1.0).y < 0.0);
+        // The same angle turned slowly goes a fifth as far.
+        let slow = pointer_step(0.05, 0.0, 0.016 * 30.0, 1200.0, 1.0);
+        assert!((slow.x / fast.x - 0.2).abs() < 1e-4, "{slow:?} {fast:?}");
+        // A fast sweep of 1.2 rad crosses the screen.
+        assert!((pointer_step(1.2, 0.0, 0.1, 1200.0, 1.0).x + 1200.0).abs() < 1e-3);
+    }
 
     #[test]
     fn servers_sort_by_any_column_both_ways() {
