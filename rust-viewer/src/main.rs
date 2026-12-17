@@ -77,6 +77,7 @@ mod entframe;
 mod lerp;
 mod markers;
 mod radar;
+mod saves;
 mod fire;
 mod health;
 mod hud;
@@ -3387,6 +3388,12 @@ fn run(arguments: Vec<String>, event_loop: impl FnOnce() -> Result<EventLoop<()>
     let mut demo_resume = demo::Resume::default();
     let mut demo_skip: Option<f64> = None;
     let mut campaign_level: Option<campaign::Start> = None;
+    // `--load SLOT`: host a saved game; `--save SLOT`: save the hosted
+    // game there after the check's ten seconds.
+    let mut load_slot: Option<u32> = None;
+    let mut save_slot: Option<u32> = None;
+    // `--server-command TEXT`: run on the hosted server's console then.
+    let mut server_command: Option<String> = None;
     let mut list_servers_masters = true;
     let mut extra_servers = Vec::new();
     let mut args = arguments.into_iter();
@@ -3417,6 +3424,9 @@ fn run(arguments: Vec<String>, event_loop: impl FnOnce() -> Result<EventLoop<()>
             "--rewind" => demo_skip = Some(args.next().and_then(|v| v.parse().ok()).filter(|v: &f64| *v >= 0.0).context("--rewind needs seconds ahead")?),
             // Host the map with the Create tab's settings and join it
             // (with `--no-window`, as `--play`).
+            "--server-command" => server_command = Some(args.next().context("--server-command needs a command")?),
+            "--load" => load_slot = Some(args.next().and_then(|v| v.parse().ok()).context("--load needs a slot, 1 to 14")?),
+            "--save" => save_slot = Some(args.next().and_then(|v| v.parse().ok()).context("--save needs a slot, 1 to 10")?),
             "--host" => host_map = Some(args.next().context("--host needs a map")?),
             // Play level LEVEL (from 1) of campaign NAME (`rexuiz`,
             // `rexclassic`...) with `menu_campaign_skill`, as `--host`.
@@ -3809,10 +3819,18 @@ fn run(arguments: Vec<String>, event_loop: impl FnOnce() -> Result<EventLoop<()>
         }
         // The hosted server lives until the check ends.
         let mut _hosted = None;
-        if host_map.is_some() || campaign_level.is_some() {
+        if host_map.is_some() || campaign_level.is_some() || load_slot.is_some() {
             let folders = shell::server_folders(&options).context("Rexuiz's dedicated server was not found")?;
             let name = shell::strip_colours(&options.config.name);
-            let (map, hosted) = match campaign_level.take() {
+            let (map, hosted) = match (load_slot, campaign_level.take()) {
+                (Some(slot), _) => {
+                    let data = folders.data();
+                    let config = std::fs::read_to_string(data.join("config.cfg")).unwrap_or_default();
+                    let saved = saves::list(&data, &config).into_iter().find(|s| s.number == slot).context("that slot holds no game")?;
+                    println!("loading slot {slot}: {}", saved.description);
+                    (saved.map.clone(), server::host_load(&options.config, &folders, slot, &saved.map, &name)?)
+                }
+                (None, level) => match level {
                 Some(mut level) => {
                     level.difficulty = options.config.game_number("menu_campaign_skill", 1.0) as i32;
                     let progress = std::fs::read_to_string(folders.data().join(campaign::PROGRESS_FILE)).map(|t| campaign::read_progress(&t)).unwrap_or_default();
@@ -3824,8 +3842,9 @@ fn run(arguments: Vec<String>, event_loop: impl FnOnce() -> Result<EventLoop<()>
                     let hosted = server::host(&options.config, &folders, &map, &name)?;
                     (map, hosted)
                 }
+                },
             };
-            println!("started {} (pid {}) on {map}, {}", folders.program.display(), hosted.id(), hosted.address);
+            println!("started {} (pid {}) on {map}, {}", hosted.program.display(), hosted.id(), hosted.address);
             server::wait_ready(&hosted.log, std::time::Duration::from_secs(90))?;
             play = Some(hosted.address);
             _hosted = Some(hosted);
@@ -3874,6 +3893,30 @@ fn run(arguments: Vec<String>, event_loop: impl FnOnce() -> Result<EventLoop<()>
             }
             println!("events: {kinds:?}");
             println!("particle events: {effects:?}");
+            {
+                let s = &net.connection.joined.session;
+                let at = s.state.entities.get(&s.view_entity).map(|e| e.origin);
+                println!("player at {at:.0?}, health {}", s.stats.0[0]);
+            }
+            if let (Some(_), Some(hosted)) = (load_slot, _hosted.as_ref()) {
+                let h: &server::Hosted = hosted;
+                let said: Vec<String> = h.log.lock().map(|l| l.lines.iter().filter(|l| l.contains("oad") || l.contains("RestoreGame")).cloned().collect()).unwrap_or_default();
+                println!("the server on loading: {said:?}");
+            }
+            if let (Some(command), Some(hosted)) = (&server_command, _hosted.as_mut()) {
+                let h: &mut server::Hosted = hosted;
+                h.command(command);
+                std::thread::sleep(std::time::Duration::from_secs(2));
+                println!("ran on the server: {command}");
+            }
+            if let (Some(slot), Some(hosted)) = (save_slot, _hosted.as_mut()) {
+                let h: &mut server::Hosted = hosted;
+                h.save(slot, &saves::description(&game.map_short_name));
+                std::thread::sleep(std::time::Duration::from_secs(2));
+                let file = server::Folders::data(&shell::server_folders(&options).context("no server")?).join(saves::file_name(slot));
+                println!("saved slot {slot}: {}", if file.exists() { "written" } else { "missing" });
+                println!("server said:\n{}", h.log.lock().map(|l| l.tail(8)).unwrap_or_default());
+            }
             // Projectiles older than 3 s: a shot stuck where it hit.
             let s = &net.connection.joined.session;
             let now = s.state.clock.time;

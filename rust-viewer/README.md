@@ -55,7 +55,7 @@ a settings file of older binds gets them where its keys are free
 | F5 | `menu_showteamselect` | the team selection: the best team, the teams the server has (`_teams_available`), spectate |
 | F6 | `team_auto` | `cmd selectteam auto; cmd join` |
 | F7 | `quicksave` | `cmd quicksave` |
-| F8 | `quickload` | not ported (single player saves) |
+| F8 | `quickload` | load the last quick save (see [Saved games](#saved-games)) |
 | F10 | `quit` | quit |
 | F11 | `disconnect` | leave the game |
 | F12 | `screenshot` | the next frame to `~/.rexuiz/data/screenshots/rexuizNNNN.jpg` (JPEG at 90, the first number free) |
@@ -450,6 +450,44 @@ file Rexuiz itself keeps), which the tab reads. The maps of the
 campaigns other than Arena Training come from the game's DLC packs,
 which the server and the viewer load. Without a window,
 `--campaign NAME:LEVEL` (LEVEL from 1) starts a level as `--host` does.
+
+### Saved games
+
+Rexuiz saves single player games with DarkPlaces' `save` and `load`,
+in 14 slots of the player's `data/` folder, `slot1.sav` to
+`slot14.sav`: 1 to 10 the player's, 11 and 13 the autosaves, 12 and 14
+the quick saves (F7 `quicksave`, the server's game code saving in turn
+into each). A slot's line is the `_slot_descriptionN` cvar of the
+player's `config.cfg` ("MAP - DATE"), the files and cvars Rexuiz's own
+Load Game dialog reads.
+
+- The dedicated server is built without `save` and `load`
+  (`CONFIG_SV`). So a game only this computer joins (Singleplayer,
+  campaigns, a Create tab game on "This computer only", a load) runs on
+  the game's own program with `-dedicated` (`linux-bins/<arch>/rexuiz-sdl`
+  on Linux; on Windows and macOS the install's `rexuiz-sdl` names are
+  tried), and the dedicated server is kept for the others or when that
+  program is missing. A campaign level without bots gets one player slot,
+  as in Rexuiz, so its saves load back the same way.
+- Loading starts that program with `+exec viewer-server.cfg +set
+  _restore_game 1 +load slotN` and `maxplayers 1`, as the dialog's
+  `set _restore_game 1; maxplayers 1; load slotN`. The config first
+  mounts with `curl --pak` the downloaded DLC packs (`dlcache/`) the
+  saved game used: the map's, and for each model or sound of its
+  precache lists the game folders lack, the first `zzz-rexdlc_*.pk3`
+  holding it. Packs that only replace a model the game has stay out.
+- The Singleplayer tab's folded Load game section lists the slots; a
+  double click or Load loads one. In a game this computer hosts, the game
+  menu's Save or load game section also saves into slots 1 to 10. Console
+  commands: `quickload` (the last quick save, `_slot_quick_secondary`),
+  `load slotN` and `save slotN`.
+- The game's server code runs `saveconfig` after each save. On a server
+  sharing the player's folder, that writes the server's cvars over the
+  player's `config.cfg`, binds included. While the viewer hosts, it checks
+  the file twice a second and when the server stops, and puts the player's
+  file back with only the `_slot_*` lines the server wrote.
+- Not ported: Rexuiz's fallback when a load fails (`loadfallback`:
+  starting the save's campaign level again with its spawn parameters).
 
 ## Touch controls
 

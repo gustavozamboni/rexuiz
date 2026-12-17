@@ -527,6 +527,11 @@ pub struct Start {
     pub port: u16,
     /// A campaign level instead of the Create tab's match.
     pub campaign: Option<crate::campaign::Start>,
+    /// A saved game's slot to load instead ([`crate::saves`]), and the
+    /// downloaded packs (`dlcache/`) to mount first: the one holding its
+    /// map, which a server mounts only as a map starts.
+    pub load: Option<u32>,
+    pub packs: Vec<String>,
 }
 
 impl Start {
@@ -542,14 +547,20 @@ impl Start {
         let bots = cvar("bot_number").max(0.0) as u32;
         let max_players = (bots + 1).max(min_players).max(cvar("menu_maxplayers").max(0.0) as u32).max(2);
         let hostname = (cvar("menu_use_default_hostname") != 0.0).then(|| format!("{name}'s Rexuiz server"));
-        Self { map: map.to_string(), mode, max_players, min_players, hostname, port, campaign: None }
+        Self { map: map.to_string(), mode, max_players, min_players, hostname, port, campaign: None, load: None, packs: Vec::new() }
     }
 
     /// A campaign level (`campaign_setup`): single player, its bots'
     /// slots, the player's server name.
     pub fn campaign(level: crate::campaign::Start, name: &str, port: u16) -> Self {
         let map = level.level().map.to_string();
-        Self { map, mode: Mode::Single, max_players: level.max_players(), min_players: 0, hostname: Some(format!("{name}'s Rexuiz server")), port, campaign: Some(level) }
+        Self { map, mode: Mode::Single, max_players: level.max_players(), min_players: 0, hostname: Some(format!("{name}'s Rexuiz server")), port, campaign: Some(level), load: None, packs: Vec::new() }
+    }
+
+    /// The saved game of `slot` on `map` (`gui_rexuiz_dialog_saveload_game_load`:
+    /// `set _restore_game 1; maxplayers 1; load slotN`).
+    pub fn load(slot: u32, map: &str, name: &str, port: u16) -> Self {
+        Self { map: map.to_string(), mode: Mode::Single, max_players: 1, min_players: 0, hostname: Some(format!("{name}'s Rexuiz server")), port, campaign: None, load: Some(slot), packs: Vec::new() }
     }
 
     /// The text of [`CFG_NAME`]: the player's game cvars `game` (name,
@@ -570,9 +581,12 @@ impl Start {
             Mode::Public => 1,
         };
         text.push_str(&format!("set sv_public {public}\nset minplayers {}\n", self.min_players));
-        match &self.campaign {
-            Some(level) => text.push_str(&level.config()),
-            None => text.push_str("set g_campaign 0\n"),
+        match (&self.campaign, self.load) {
+            (Some(level), _) => text.push_str(&level.config()),
+            // The save's server code sets the campaign up again
+            // (`campaign_preinit` with `_restore_game`).
+            (None, Some(_)) => {}
+            (None, None) => text.push_str("set g_campaign 0\n"),
         }
         if self.mode == Mode::Single {
             text.push_str("set net_address 127.0.0.1\nset net_address_ipv6 ::1\n");
@@ -582,8 +596,18 @@ impl Start {
             text.push_str(&format!("set hostname \"{h}\"\n"));
         }
         // `menu_loadmap_prepare`'s shuffle of the rotation (the `_init`
-        // map's game code runs it), then the map to go to.
-        text.push_str(&format!("g_maplist_shufflenow\nset nextmap \"{}\"\n", self.map));
+        // map's game code runs it), then the map to go to; a load starts
+        // from the command line instead ([`Start::arguments`]).
+        if self.load.is_none() {
+            text.push_str(&format!("g_maplist_shufflenow\nset nextmap \"{}\"\n", self.map));
+        }
+        // `curl --pak` mounts a pack already downloaded at once, as the
+        // game's `dlc_load` does (in the file: on the command line its
+        // `--pak` would start a new option).
+        for pack in &self.packs {
+            let pack: String = pack.chars().filter(|c| !matches!(c, '"' | '\n' | '\r' | ';')).collect();
+            text.push_str(&format!("curl --pak \"{pack}\"\n"));
+        }
         text
     }
 
@@ -600,6 +624,13 @@ impl Start {
             a.push(format!("+{command}"));
             a.push(value);
         }
+        // A load runs the config itself and then loads: a server running
+        // after the command line skips `startmap_dm` (and its `map
+        // _init/_init`, which would replace the loaded game).
+        if let Some(slot) = self.load {
+            a.extend(["+exec".into(), CFG_NAME.into()]);
+            a.extend(["+set".into(), "_restore_game".into(), "1".into(), "+load".into(), format!("slot{slot}")]);
+        }
         a
     }
 }
@@ -613,6 +644,10 @@ pub struct Folders {
     pub base: PathBuf,
     /// `-userdir`: the folder of the player's own `data/` (`~/.rexuiz`).
     pub user: Option<PathBuf>,
+    /// The game's own program, run with `-dedicated` for the games only
+    /// this computer joins: the dedicated build leaves out `save` and
+    /// `load` (`CONFIG_SV`), which single player needs ([`crate::saves`]).
+    pub game: Option<PathBuf>,
 }
 
 impl Folders {
@@ -643,6 +678,23 @@ fn candidates(base: &Path) -> Vec<PathBuf> {
     }
 }
 
+/// The game's own program in a Rexuiz install, as [`candidates`] the
+/// server's: `linux-bins/<arch>/rexuiz-sdl` on Linux.
+fn game_candidates(base: &Path) -> Vec<PathBuf> {
+    let arch = match std::env::consts::ARCH {
+        "x86" => "i686",
+        other => other,
+    };
+    if cfg!(target_os = "linux") {
+        vec![base.join("linux-bins").join(arch).join("rexuiz-sdl")]
+    } else if cfg!(windows) {
+        let bits = if cfg!(target_pointer_width = "64") { "x86_64" } else { "i686" };
+        vec![base.join(format!("rexuiz-sdl-{bits}.exe")), base.join(format!("rexuiz-{bits}.exe")), base.join("rexuiz-sdl.exe"), base.join("rexuiz.exe")]
+    } else {
+        vec![base.join("Rexuiz.app/Contents/MacOS/rexuiz-sdl"), base.join("rexuiz-sdl")]
+    }
+}
+
 /// Find the dedicated server for the game folders `dirs` (the install's
 /// `data/` first, then the user's, as [`rexuiz_assets::default_game_dirs`]
 /// gives them): `program` when given (`viewer_server_binary`), else the
@@ -658,7 +710,8 @@ pub fn find(dirs: &[PathBuf], program: Option<&Path>) -> Option<Folders> {
         Some(p) => p.is_file().then(|| p.to_path_buf())?,
         None => candidates(&base).into_iter().find(|p| p.is_file())?,
     };
-    Some(Folders { program, base, user })
+    let game = game_candidates(&base).into_iter().find(|p| p.is_file());
+    Some(Folders { program, base, user, game })
 }
 
 /// A UDP port free on this computer from `first` (the `port` cvar) on:
@@ -705,9 +758,18 @@ impl Log {
 /// seconds).
 pub struct Hosted {
     child: std::process::Child,
+    /// The player's `config.cfg`, kept from the server's `saveconfig`
+    /// ([`crate::saves::ConfigGuard`]), checked twice a second until the
+    /// server stops, and the flag that stops the checks.
+    pub guard: Arc<Mutex<crate::saves::ConfigGuard>>,
+    guarding: Arc<std::sync::atomic::AtomicBool>,
     /// The address to join: the loopback and the server's port.
     pub address: std::net::SocketAddr,
     pub log: Arc<Mutex<Log>>,
+    /// The program started: the dedicated server or the game's own.
+    pub program: PathBuf,
+    /// It is the game's own, which can `save` (a game for this computer).
+    pub saves: bool,
 }
 
 impl Hosted {
@@ -719,23 +781,34 @@ impl Hosted {
         std::fs::create_dir_all(&data).with_context(|| format!("creating {}", data.display()))?;
         let cfg = data.join(CFG_NAME);
         std::fs::write(&cfg, start.config(game)).with_context(|| format!("writing {}", cfg.display()))?;
-        // The install ships it without its executable bit; the game's own
-        // launch script (`server/rexuiz-linux-dedicated-*`) sets 755 at
-        // each start, and so does the viewer when the bit is missing.
+        // The game's own program for a game only this computer joins (it
+        // can save and load), else the dedicated server.
+        let (program, game_program) = match (&folders.game, start.mode) {
+            (Some(g), Mode::Single) => (g.clone(), true),
+            _ => (folders.program.clone(), false),
+        };
+        // The install ships the server without its executable bit; the
+        // game's own launch script (`server/rexuiz-linux-dedicated-*`)
+        // sets 755 at each start, and so does the viewer when the bit is
+        // missing.
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            if let Ok(meta) = std::fs::metadata(&folders.program) {
+            if let Ok(meta) = std::fs::metadata(&program) {
                 if meta.permissions().mode() & 0o111 == 0 {
-                    std::fs::set_permissions(&folders.program, std::fs::Permissions::from_mode(0o755)).with_context(|| format!("making {} executable", folders.program.display()))?;
+                    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).with_context(|| format!("making {} executable", program.display()))?;
                 }
             }
         }
-        let mut command = std::process::Command::new(&folders.program);
+        let mut command = std::process::Command::new(&program);
+        if game_program {
+            // No window, sound nor input: SDL's dummy video if it looks.
+            command.arg("-dedicated").env("SDL_VIDEODRIVER", "dummy");
+        }
         command.args(start.arguments(folders)).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
         // Its libraries (libcurl's fallback) lie beside it.
         if cfg!(target_os = "linux") {
-            if let Some(dir) = folders.program.parent() {
+            if let Some(dir) = program.parent() {
                 let mut paths: Vec<PathBuf> = std::env::var_os("LD_LIBRARY_PATH").map(|p| std::env::split_paths(&p).collect()).unwrap_or_default();
                 paths.push(dir.to_path_buf());
                 if let Ok(joined) = std::env::join_paths(paths) {
@@ -743,7 +816,7 @@ impl Hosted {
                 }
             }
         }
-        let mut child = command.spawn().with_context(|| format!("starting {}", folders.program.display()))?;
+        let mut child = command.spawn().with_context(|| format!("starting {}", program.display()))?;
         let log = Arc::new(Mutex::new(Log::default()));
         // Both outputs read to their end, so the server never blocks on a
         // full pipe; the log ends with the first to close.
@@ -759,7 +832,33 @@ impl Hosted {
             });
         }
         let address = std::net::SocketAddr::from(([127, 0, 0, 1], start.port));
-        Ok(Self { child, address, log })
+        let guard = Arc::new(Mutex::new(crate::saves::ConfigGuard::new(&data)));
+        let guarding = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        {
+            let (guard, guarding) = (guard.clone(), guarding.clone());
+            std::thread::spawn(move || {
+                while guarding.load(std::sync::atomic::Ordering::Relaxed) {
+                    guard.lock().unwrap_or_else(|e| e.into_inner()).check();
+                    std::thread::sleep(std::time::Duration::from_millis(500));
+                }
+            });
+        }
+        Ok(Self { child, address, log, guard, guarding, program, saves: game_program })
+    }
+
+    /// Run `command` on the server's console.
+    pub fn command(&mut self, command: &str) {
+        if let Some(stdin) = &mut self.child.stdin {
+            let line: String = command.chars().filter(|c| *c != '\n').collect();
+            let _ = stdin.write_all(format!("{line}\n").as_bytes()).and_then(|()| stdin.flush());
+        }
+    }
+
+    /// Save the game in the player's `slot` with the `description`
+    /// (`gui_rexuiz_dialog_saveload_game_save`).
+    pub fn save(&mut self, slot: u32, description: &str) {
+        self.guard.lock().unwrap_or_else(|e| e.into_inner()).set(&format!("_slot_description{slot}"), description);
+        self.command(&format!("save slot{slot}"));
     }
 
     /// The process id.
@@ -780,6 +879,24 @@ pub fn host(config: &crate::config::Config, folders: &Folders, map: &str, name: 
 pub fn host_campaign(config: &crate::config::Config, folders: &Folders, level: crate::campaign::Start, name: &str) -> anyhow::Result<Hosted> {
     let port = free_port(config.game_number("port", 26000.0).clamp(1.0, 65535.0) as u16);
     host_start(config, folders, &Start::campaign(level, name, port))
+}
+
+/// Load the saved game of `slot` (on `map`) with `folders`' server, as
+/// [`host`] does a map.
+pub fn host_load(config: &crate::config::Config, folders: &Folders, slot: u32, map: &str, name: &str) -> anyhow::Result<Hosted> {
+    let port = free_port(config.game_number("port", 26000.0).clamp(1.0, 65535.0) as u16);
+    let mut start = Start::load(slot, map, name, port);
+    let dirs: Vec<PathBuf> = std::iter::once(folders.base.join("data")).chain(folders.user.as_ref().map(|u| u.join("data"))).collect();
+    // The packs of what the saved game had loaded, its map's first.
+    let pack = rexuiz_assets::vfs::Vfs::new().mount_cached_map(&dirs, map);
+    start.packs = pack.and_then(|p| Some(p.file_name()?.to_string_lossy().into_owned())).into_iter().collect();
+    let text = std::fs::read(folders.data().join(crate::saves::file_name(slot))).map(|t| String::from_utf8_lossy(&t).into_owned()).unwrap_or_default();
+    for pack in crate::saves::packs_for(&dirs, &crate::saves::precached(&text)) {
+        if !start.packs.contains(&pack) {
+            start.packs.push(pack);
+        }
+    }
+    host_start(config, folders, &start)
 }
 
 /// Start the server of `start` with the player's game cvars and the
@@ -821,14 +938,16 @@ impl Drop for Hosted {
             let _ = stdin.write_all(b"quit\n").and_then(|()| stdin.flush());
         }
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
-        while std::time::Instant::now() < deadline {
-            if !matches!(self.child.try_wait(), Ok(None)) {
-                return;
-            }
+        while std::time::Instant::now() < deadline && matches!(self.child.try_wait(), Ok(None)) {
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        if matches!(self.child.try_wait(), Ok(None)) {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+        // A last look once it is gone.
+        self.guarding.store(false, std::sync::atomic::Ordering::Relaxed);
+        self.guard.lock().unwrap_or_else(|e| e.into_inner()).check();
     }
 }
 
@@ -977,7 +1096,7 @@ mod tests {
         assert!(cfg.contains("set hostname \"abquit\"\n"));
         // The Create tab's settings come last, so they win.
         assert!(cfg.ends_with("set sv_public 0\nset minplayers 3\nset g_campaign 0\nset hostname \"Gus's Rexuiz server\"\ng_maplist_shufflenow\nset nextmap \"accident\"\n"));
-        let folders = Folders { program: "/r/linux-bins/x86_64/rexuiz-dedicated".into(), base: "/r".into(), user: Some("/home/p/.rexuiz".into()) };
+        let folders = Folders { program: "/r/linux-bins/x86_64/rexuiz-dedicated".into(), base: "/r".into(), user: Some("/home/p/.rexuiz".into()), game: None };
         assert_eq!(folders.data(), PathBuf::from("/home/p/.rexuiz/data"));
         assert_eq!(s.arguments(&folders).join(" "), "-basedir /r -userdir /home/p/.rexuiz +set serverconfig viewer-server.cfg +port 26000 +maxplayers 10");
         // Single player: no extra players, and the loopback only.

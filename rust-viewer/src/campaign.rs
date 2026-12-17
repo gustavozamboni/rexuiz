@@ -192,10 +192,11 @@ impl Start {
         &self.campaign.levels[self.level]
     }
 
-    /// `maxplayers`: the bots and the player, at least 2 (DarkPlaces only
-    /// opens its UDP ports for more than one).
+    /// `maxplayers`: the bots and the player (the dedicated server takes
+    /// network players with one slot too), so a level without bots saves
+    /// games a one-slot `load` takes back, as Rexuiz's own.
     pub fn max_players(&self) -> u32 {
-        (self.level().bots + 1).max(2)
+        self.level().bots + 1
     }
 
     /// The config lines after the player's cvars; the server's campaign
@@ -248,6 +249,6 @@ mod tests {
         assert_eq!(start.max_players(), 3);
         let text = start.config();
         assert!(text.contains("set _campaign_name \"rexuiz\"\nset _campaign_index 2\nset _gametype dm\nset g_campaign_skill 1\nset g_campaignrexuiz_index 4\n"));
-        assert_eq!(Start { campaign: find("rexclassic"), level: 0, difficulty: 0, reached: 0 }.max_players(), 2);
+        assert_eq!(Start { campaign: find("rexclassic"), level: 0, difficulty: 0, reached: 0 }.max_players(), 1);
     }
 }

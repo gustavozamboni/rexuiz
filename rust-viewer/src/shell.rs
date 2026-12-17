@@ -1438,6 +1438,11 @@ enum Action {
     Host(String),
     /// Start a campaign level on Rexuiz's dedicated server and join it.
     Campaign(crate::campaign::Start),
+    /// Load the saved game of a slot (1 to 14) and join it
+    /// ([`crate::saves`]).
+    LoadGame(u32),
+    /// Save the hosted game in one of the player's slots (1 to 10).
+    SaveGame(u32),
     /// Play a demo: its file, its name, and whether as a timedemo.
     PlayDemo(std::path::PathBuf, String, bool),
     /// The demo played: pause or go on, seek, change its speed.
@@ -1573,6 +1578,8 @@ enum Hosting {
     /// The Create tab's match on this map.
     Map(String),
     Campaign(crate::campaign::Start),
+    /// A saved game: its slot and its map.
+    Load(u32, String),
 }
 
 /// The menus' state between frames.
@@ -1627,6 +1634,10 @@ struct Menus {
     host_maps: Option<Vec<(String, crate::server::MapInfo)>>,
     host_map: Option<String>,
     host_folders: Option<Option<crate::server::Folders>>,
+    /// The saved games, read when a list of them shows (`None` reads
+    /// again), and the slot selected.
+    saves: Option<Vec<crate::saves::Slot>>,
+    save_slot: Option<u32>,
     /// The map information dialog: the map it shows (`None` when closed)
     /// and that map's picture, loaded when it opens (`None` inside when
     /// no picture loads).
@@ -1812,7 +1823,18 @@ impl Shell {
                 }
             }
             // `quickload`: the single player saves are not ported.
-            "quickload" => self.console.print("quickload: saved games are not ported yet"),
+            // `quickload`: the last quick save (`quickloadslot`), on the
+            // game's own program; `load slotN` and `save slotN` too.
+            "quickload" => {
+                let data = self.menus.host_folders.clone().flatten().or_else(|| server_folders(&self.options)).map(|f| f.data());
+                let config = data.and_then(|d| std::fs::read_to_string(d.join("config.cfg")).ok()).unwrap_or_default();
+                self.act(Action::LoadGame(crate::saves::quick_slot(&config)), event_loop);
+            }
+            "load" | "save" if words.len() >= 2 => match words[1].trim_start_matches("slot").trim_end_matches(".sav").parse::<u32>() {
+                Ok(n) if first == "load" && (1..=crate::saves::SLOTS).contains(&n) => self.act(Action::LoadGame(n), event_loop),
+                Ok(n) if first == "save" && (1..=crate::saves::PLAYER_SLOTS).contains(&n) => self.act(Action::SaveGame(n), event_loop),
+                _ => self.console.print(format!("{first} slotN: a slot from 1 to {}", if first == "load" { crate::saves::SLOTS } else { crate::saves::PLAYER_SLOTS })),
+            },
             "disconnect" => self.act(Action::Leave, event_loop),
             // The demo controls, as DarkPlaces' console has them.
             "pausedemo" => self.act(Action::Demo(DemoControl::TogglePause), event_loop),
@@ -2020,6 +2042,8 @@ impl Shell {
         match action {
             Action::Resume => {
                 self.menu_open = false;
+                // Read the slots again at the next menu: F7 saves too.
+                self.menus.saves = None;
                 // A phone: no click to take the input back with.
                 if cfg!(target_os = "android")
                     && let Some(game) = &mut self.game
@@ -2103,6 +2127,38 @@ impl Shell {
                 self.end_game(None);
                 self.host(Hosting::Campaign(level));
             }
+            Action::LoadGame(slot) => {
+                self.menus.saves = None;
+                let folders = self.menus.host_folders.clone().flatten().or_else(|| server_folders(&self.options));
+                let Some(folders) = folders else {
+                    self.menus.error = Some("Rexuiz's dedicated server was not found.".into());
+                    return;
+                };
+                if folders.game.is_none() {
+                    self.menus.error = Some("Loading a game needs Rexuiz's game program (rexuiz-sdl), which was not found.".into());
+                    return;
+                }
+                let data = folders.data();
+                let config = std::fs::read_to_string(data.join("config.cfg")).unwrap_or_default();
+                match crate::saves::list(&data, &config).into_iter().find(|s| s.number == slot) {
+                    Some(saved) => {
+                        self.end_game(None);
+                        self.host(Hosting::Load(slot, saved.map));
+                    }
+                    None => self.console.print(format!("load: slot {slot} holds no game")),
+                }
+            }
+            Action::SaveGame(slot) => {
+                self.menus.saves = None;
+                let map = self.game.as_ref().map(|g| g.map_short_name.clone()).unwrap_or_default();
+                match self.hosted.as_mut().filter(|h| h.saves) {
+                    Some(hosted) => {
+                        hosted.save(slot, &crate::saves::description(&map));
+                        self.console.print(format!("Saved the game in slot {slot}."));
+                    }
+                    None => self.console.print("save: only a game this computer hosts alone saves"),
+                }
+            }
             Action::Map(map) => {
                 self.end_game(None);
                 self.load = Some((Start::Map(map), None));
@@ -2123,6 +2179,7 @@ impl Shell {
         let (map, started) = match what {
             Hosting::Map(map) => (map.clone(), crate::server::host(c, &folders, &map, &name)),
             Hosting::Campaign(level) => (level.level().map.to_string(), crate::server::host_campaign(c, &folders, level, &name)),
+            Hosting::Load(slot, map) => (map.clone(), crate::server::host_load(c, &folders, slot, &map, &name)),
         };
         // The progress may change as the levels are won.
         self.menus.campaign_progress = None;
@@ -2135,7 +2192,7 @@ impl Shell {
             }
         };
         let server = hosted.address;
-        println!("started {} (pid {}) on {map}, {server}", folders.program.display(), hosted.id());
+        println!("started {} (pid {}) on {map}, {server}", hosted.program.display(), hosted.id());
         let log = hosted.log.clone();
         self.hosted = Some(hosted);
         let (tx, rx) = mpsc::channel();
@@ -2231,6 +2288,8 @@ impl Shell {
 
     /// End the game, if any, back to the main menu with `error`.
     fn end_game(&mut self, error: Option<String>) {
+        // The game may have saved (`quicksave`, autosaves).
+        self.menus.saves = None;
         if let Some(mut game) = self.game.take() {
             game.leave();
             self.give_back_gpu(game);
@@ -2355,6 +2414,9 @@ impl Shell {
         // The demo played (not a timedemo): name, clock, paused, speed;
         // the demo player's pictures once it shows.
         let demo = self.game.as_mut().and_then(App::playback).filter(|(p, _)| p.timedemo.is_none()).map(|(p, t)| (p.name.clone(), t, p.paused, p.speed));
+        // The slots of a game this computer hosts on the game's own
+        // program, which saves.
+        let save_data = self.hosted.as_ref().filter(|h| h.saves).and(self.menus.host_folders.clone().flatten().or_else(|| server_folders(&self.options))).map(|f| f.data());
         let hud = self.demo_hud();
         if hud && self.menus.demo_hud_pics.is_none() {
             let vfs = crate::open_vfs(&self.options.dirs).ok();
@@ -2376,6 +2438,8 @@ impl Shell {
         let binding = &mut self.menus.binding;
         let labels = &self.menus.labels;
         let crosshairs = &mut self.menus.crosshairs;
+        let saves = &mut self.menus.saves;
+        let save_slot = &mut self.menus.save_slot;
         let cvar_editor = &mut self.menus.cvars;
         let options = &mut self.options;
         if let Some(busy) = busy {
@@ -2464,6 +2528,9 @@ impl Shell {
                         demo_controls(ui, demo, &mut actions);
                     }
                     ui.add_space(8.0);
+                    if let Some(data) = &save_data {
+                        egui::CollapsingHeader::new("Save or load game").show(ui, |ui| saved_games(ui, saves, save_slot, data, true, &mut actions));
+                    }
                     if let Some(window) = &window {
                         egui::CollapsingHeader::new("Display").show(ui, |ui| display_settings(ui, window, display));
                     }
@@ -3182,6 +3249,9 @@ fn campaign_panel(ui: &mut egui::Ui, menus: &mut Menus, c: &mut crate::config::C
         return;
     };
     let data = folders.data();
+    // Rexuiz's Load Game dialog, folded.
+    let saved = menus.saves.get_or_insert_with(|| crate::saves::list(&data, &std::fs::read_to_string(data.join("config.cfg")).unwrap_or_default())).len();
+    egui::CollapsingHeader::new(format!("Load game ({saved} saved)")).id_salt("load game").show(ui, |ui| saved_games(ui, &mut menus.saves, &mut menus.save_slot, &data, false, actions));
     let progress = menus.campaign_progress.get_or_insert_with(|| std::fs::read_to_string(data.join(campaign::PROGRESS_FILE)).map(|t| campaign::read_progress(&t)).unwrap_or_default());
     let current = campaign::find(&c.game_cvar("g_campaign_name").unwrap_or_default());
     ui.horizontal_wrapped(|ui| {
@@ -3232,6 +3302,52 @@ fn campaign_panel(ui: &mut egui::Ui, menus: &mut Menus, c: &mut crate::config::C
         let difficulty = c.game_number("menu_campaign_skill", 1.0) as i32;
         actions.push(Action::Campaign(campaign::Start { campaign: current, level: selected, difficulty, reached }));
     }
+}
+
+/// Rexuiz's Load Game dialog (`dialog_saveload.qc`): the 14 slots in two
+/// columns, the autosaves and quick saves last, then Save (`saving`: in a
+/// game this computer hosts; the player's slots 1 to 10) and Load. A
+/// double click loads. `saves` is read from `data` when `None`.
+fn saved_games(ui: &mut egui::Ui, saves: &mut Option<Vec<crate::saves::Slot>>, selected: &mut Option<u32>, data: &std::path::Path, saving: bool, actions: &mut Vec<Action>) {
+    use crate::saves;
+    let list = saves.get_or_insert_with(|| saves::list(data, &std::fs::read_to_string(data.join("config.cfg")).unwrap_or_default()));
+    let full = |n: u32| list.iter().find(|s| s.number == n);
+    egui::Grid::new("save slots").num_columns(2).show(ui, |ui| {
+        for row in 0..saves::SLOTS / 2 {
+            if row == 5 {
+                ui.label(egui::RichText::new("Autosave:").weak());
+                ui.label(egui::RichText::new("Quicksave:").weak());
+                ui.end_row();
+            }
+            for n in [row * 2 + 1, row * 2 + 2] {
+                let text = full(n).map_or_else(|| if n <= saves::PLAYER_SLOTS { format!("{} {n}", saves::kind(n)) } else { saves::kind(n).to_string() }, |s| s.description.clone());
+                let usable = full(n).is_some() || (saving && n <= saves::PLAYER_SLOTS);
+                let text = if full(n).is_some() { egui::RichText::new(text) } else { egui::RichText::new(text).weak() };
+                let button = ui.add_enabled(usable, egui::Button::selectable(*selected == Some(n), text).min_size(egui::vec2(170.0, 0.0)));
+                if button.clicked() {
+                    *selected = Some(n);
+                }
+                if button.double_clicked() && full(n).is_some() {
+                    actions.push(Action::LoadGame(n));
+                }
+            }
+            ui.end_row();
+        }
+    });
+    ui.horizontal(|ui| {
+        let chosen = *selected;
+        if saving && ui.add_enabled(chosen.is_some_and(|n| n <= saves::PLAYER_SLOTS), egui::Button::new("Save")).on_hover_text("save slotN").clicked() {
+            if let Some(n) = chosen {
+                actions.push(Action::SaveGame(n));
+                actions.push(Action::Resume);
+            }
+        }
+        if ui.add_enabled(chosen.is_some_and(|n| full(n).is_some()), egui::Button::new("Load")).on_hover_text("load slotN; quickload, the last quick save").clicked() {
+            if let Some(n) = chosen {
+                actions.push(Action::LoadGame(n));
+            }
+        }
+    });
 }
 
 /// The demo player (`demo_hud_draw`): a bar to drag by its title, with
@@ -3965,7 +4081,7 @@ mod tests {
         std::fs::create_dir_all(dir.join("data")).unwrap();
         std::fs::write(dir.join("data").join(crate::campaign::PROGRESS_FILE), "set g_campaignrexuiz_index 2\n").unwrap();
         let mut menus = Menus::default();
-        menus.host_folders = Some(Some(crate::server::Folders { program: dir.join("server"), base: dir.clone(), user: None }));
+        menus.host_folders = Some(Some(crate::server::Folders { program: dir.join("server"), base: dir.clone(), user: None, game: None }));
         let mut c = crate::config::Config::default();
         c.set_game("g_campaign_name", "rexuiz".into());
         let ctx = egui::Context::default();
@@ -3973,6 +4089,27 @@ mod tests {
         let mut actions = Vec::new();
         ctx.run_ui(Default::default(), |ui| campaign_panel(ui, &mut menus, &mut c, 400.0, &mut actions)).textures_delta.clear();
         assert_eq!(menus.campaign_progress.as_ref().and_then(|p| p.get("g_campaignrexuiz_index")).map(String::as_str), Some("2"));
+        assert!(actions.is_empty());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_saved_games_list_their_slots_and_load() {
+        let dir = std::env::temp_dir().join(format!("viewer-saves-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut save = String::from("5\nx\n");
+        for _ in 0..17 {
+            save.push_str("0\n");
+        }
+        save.push_str("e1m1\n");
+        std::fs::write(dir.join("slot12.sav"), &save).unwrap();
+        std::fs::write(dir.join("config.cfg"), "seta _slot_description12 \"e1m1 - today\"\n").unwrap();
+        let ctx = egui::Context::default();
+        ctx.set_fonts(fonts());
+        let (mut saves, mut selected, mut actions) = (None, Some(12), Vec::new());
+        ctx.run_ui(Default::default(), |ui| saved_games(ui, &mut saves, &mut selected, &dir, true, &mut actions)).textures_delta.clear();
+        let list = saves.unwrap();
+        assert_eq!((list.len(), list[0].number, list[0].description.as_str(), list[0].map.as_str()), (1, 12, "e1m1 - today", "e1m1"));
         assert!(actions.is_empty());
         std::fs::remove_dir_all(&dir).unwrap();
     }
