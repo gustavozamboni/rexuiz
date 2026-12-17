@@ -740,6 +740,9 @@ pub struct Shell {
     /// the next frame.
     joy_pointer: Option<egui::Pos2>,
     joy_events: Vec<egui::Event>,
+    /// The text field with the focus, and whether the menus are laid out
+    /// above the on-screen keyboard for it (Android).
+    keyboard_lift: Option<(egui::Id, bool)>,
     /// When the pointer last moved, and until when it holds still (a
     /// click's press shakes the Joy-Con).
     joy_moved: Option<std::time::Instant>,
@@ -774,6 +777,7 @@ impl Shell {
             menu_open: false,
             joy_pointer: None,
             joy_events: Vec::new(),
+            keyboard_lift: None,
             joy_moved: None,
             joy_hold: None,
             alt: false,
@@ -1314,10 +1318,25 @@ impl Shell {
         // that are not full-screen; else, while a text field has the focus
         // (the keyboard is up), the top 45%, what a landscape keyboard
         // leaves.
+        //
+        // Only for a field the keyboard would cover (its bottom below that
+        // 45%), decided once per field: re-laying out for a field already
+        // in view scrolled the page under it, and on some phones the field
+        // lost and took back the focus for ever, the keyboard closing and
+        // opening.
         let height = window.inner_size().height;
-        let fraction = crate::visible_height(height)
-            .map(|v| v as f32 / height as f32)
-            .or_else(|| (cfg!(target_os = "android") && ctx.egui_wants_keyboard_input()).then_some(0.45));
+        let focused = ctx.egui_wants_keyboard_input().then(|| ctx.memory(|m| m.focused())).flatten();
+        let lift = match (focused, self.keyboard_lift) {
+            (None, _) => None,
+            (Some(id), Some((same, lift))) if id == same => Some((id, lift)),
+            (Some(id), _) => {
+                let bottom = ctx.read_response(id).map_or(f32::MAX, |r| r.rect.bottom());
+                Some((id, bottom > ctx.content_rect().height() * 0.45))
+            }
+        };
+        self.keyboard_lift = lift;
+        let fraction = (cfg!(target_os = "android") && lift.is_some_and(|(_, lift)| lift))
+            .then(|| crate::visible_height(height).map_or(0.45, |v| v as f32 / height as f32));
         if let (Some(fraction), Some(rect)) = (fraction, input.screen_rect.as_mut()) {
             rect.max.y = rect.min.y + rect.height() * fraction;
         }
