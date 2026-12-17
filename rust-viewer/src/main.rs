@@ -58,6 +58,7 @@ mod motionblur;
 mod infobar;
 mod demo;
 mod netgraph;
+mod campaign;
 mod server;
 mod blend;
 mod chat;
@@ -3217,6 +3218,7 @@ fn run(arguments: Vec<String>, event_loop: impl FnOnce() -> Result<EventLoop<()>
     let mut play: Option<std::net::SocketAddr> = None;
     let mut demo_file: Option<(PathBuf, bool)> = None;
     let mut host_map: Option<String> = None;
+    let mut campaign_level: Option<campaign::Start> = None;
     let mut list_servers_masters = true;
     let mut extra_servers = Vec::new();
     let mut args = arguments.into_iter();
@@ -3244,6 +3246,15 @@ fn run(arguments: Vec<String>, event_loop: impl FnOnce() -> Result<EventLoop<()>
             // Host the map with the Create tab's settings and join it
             // (with `--no-window`, as `--play`).
             "--host" => host_map = Some(args.next().context("--host needs a map")?),
+            // Play level LEVEL (from 1) of campaign NAME (`rexuiz`,
+            // `rexclassic`...) with `menu_campaign_skill`, as `--host`.
+            "--campaign" => {
+                let a = args.next().context("--campaign needs NAME:LEVEL")?;
+                let (name, level) = a.split_once(':').context("--campaign needs NAME:LEVEL")?;
+                let c = campaign::CAMPAIGNS.iter().find(|c| c.name == name).with_context(|| format!("no campaign {name}"))?;
+                let level: usize = level.parse().ok().filter(|l| (1..=c.levels.len()).contains(l)).with_context(|| format!("{name} has levels 1 to {}", c.levels.len()))?;
+                campaign_level = Some(campaign::Start { campaign: c, level: level - 1, difficulty: 1, reached: 0 });
+            }
             "--play" => {
                 let a = args.next().context("--play needs HOST:PORT")?;
                 play = Some(std::net::ToSocketAddrs::to_socket_addrs(&a)?.next().context("--play: no address")?);
@@ -3622,9 +3633,22 @@ fn run(arguments: Vec<String>, event_loop: impl FnOnce() -> Result<EventLoop<()>
         }
         // The hosted server lives until the check ends.
         let mut _hosted = None;
-        if let Some(map) = &host_map {
+        if host_map.is_some() || campaign_level.is_some() {
             let folders = shell::server_folders(&options).context("Rexuiz's dedicated server was not found")?;
-            let hosted = server::host(&options.config, &folders, map, &shell::strip_colours(&options.config.name))?;
+            let name = shell::strip_colours(&options.config.name);
+            let (map, hosted) = match campaign_level.take() {
+                Some(mut level) => {
+                    level.difficulty = options.config.game_number("menu_campaign_skill", 1.0) as i32;
+                    let progress = std::fs::read_to_string(folders.data().join(campaign::PROGRESS_FILE)).map(|t| campaign::read_progress(&t)).unwrap_or_default();
+                    level.reached = campaign::reached(level.campaign, &progress);
+                    (level.level().map.to_string(), server::host_campaign(&options.config, &folders, level, &name)?)
+                }
+                None => {
+                    let map = host_map.clone().unwrap_or_default();
+                    let hosted = server::host(&options.config, &folders, &map, &name)?;
+                    (map, hosted)
+                }
+            };
             println!("started {} (pid {}) on {map}, {}", folders.program.display(), hosted.id(), hosted.address);
             server::wait_ready(&hosted.log, std::time::Duration::from_secs(90))?;
             play = Some(hosted.address);

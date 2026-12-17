@@ -525,6 +525,8 @@ pub struct Start {
     pub hostname: Option<String>,
     /// The UDP port (`port`).
     pub port: u16,
+    /// A campaign level instead of the Create tab's match.
+    pub campaign: Option<crate::campaign::Start>,
 }
 
 impl Start {
@@ -540,7 +542,14 @@ impl Start {
         let bots = cvar("bot_number").max(0.0) as u32;
         let max_players = (bots + 1).max(min_players).max(cvar("menu_maxplayers").max(0.0) as u32).max(2);
         let hostname = (cvar("menu_use_default_hostname") != 0.0).then(|| format!("{name}'s Rexuiz server"));
-        Self { map: map.to_string(), mode, max_players, min_players, hostname, port }
+        Self { map: map.to_string(), mode, max_players, min_players, hostname, port, campaign: None }
+    }
+
+    /// A campaign level (`campaign_setup`): single player, its bots'
+    /// slots, the player's server name.
+    pub fn campaign(level: crate::campaign::Start, name: &str, port: u16) -> Self {
+        let map = level.level().map.to_string();
+        Self { map, mode: Mode::Single, max_players: level.max_players(), min_players: 0, hostname: Some(format!("{name}'s Rexuiz server")), port, campaign: Some(level) }
     }
 
     /// The text of [`CFG_NAME`]: the player's game cvars `game` (name,
@@ -560,7 +569,11 @@ impl Start {
             Mode::Private => 0,
             Mode::Public => 1,
         };
-        text.push_str(&format!("set sv_public {public}\nset minplayers {}\nset g_campaign 0\n", self.min_players));
+        text.push_str(&format!("set sv_public {public}\nset minplayers {}\n", self.min_players));
+        match &self.campaign {
+            Some(level) => text.push_str(&level.config()),
+            None => text.push_str("set g_campaign 0\n"),
+        }
         if self.mode == Mode::Single {
             text.push_str("set net_address 127.0.0.1\nset net_address_ipv6 ::1\n");
         }
@@ -760,14 +773,25 @@ impl Hosted {
 /// `port`'s, or the next free one.
 pub fn host(config: &crate::config::Config, folders: &Folders, map: &str, name: &str) -> anyhow::Result<Hosted> {
     let port = free_port(config.game_number("port", 26000.0).clamp(1.0, 65535.0) as u16);
-    let start = Start::new(map, &|n| config.game_number(n, 0.0), name, port);
+    host_start(config, folders, &Start::new(map, &|n| config.game_number(n, 0.0), name, port))
+}
+
+/// [`host`] for a campaign level `level`.
+pub fn host_campaign(config: &crate::config::Config, folders: &Folders, level: crate::campaign::Start, name: &str) -> anyhow::Result<Hosted> {
+    let port = free_port(config.game_number("port", 26000.0).clamp(1.0, 65535.0) as u16);
+    host_start(config, folders, &Start::campaign(level, name, port))
+}
+
+/// Start the server of `start` with the player's game cvars and the
+/// Create tab's.
+fn host_start(config: &crate::config::Config, folders: &Folders, start: &Start) -> anyhow::Result<Hosted> {
     let mut cvars = config.game.clone();
     for name in tab_cvars() {
         if let Some(v) = config.game_cvar(name) {
             cvars.insert(name.to_string(), v);
         }
     }
-    Hosted::start(folders, &start, &cvars)
+    Hosted::start(folders, start, &cvars)
 }
 
 /// Wait for the server of `log` to run its map, `timeout` at most; an

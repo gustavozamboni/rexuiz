@@ -376,8 +376,28 @@ server from the install the game data comes from and joins it.
   prints what it saw, as `--play`.
 
 Phones have no dedicated server: there the tab says to host on a
-computer. Not ported yet: the Mutators dialogs, the map info dialog
-with its picture, and the campaign.
+computer.
+
+### Campaign
+
+The Singleplayer tab's Campaign is the game's
+(`tab_singleplayer_campaign.qc`, levels from `menu-server/campaign.qc`):
+Classic Campaign (`rexclassic`), Survival Campaign (`rexsurvival`), Arena
+Training (`rexuiz`) and Single Player (Demo) (`spdemo`), chosen with
+`g_campaign_name`. It lists the levels won (✔), the level reached and
+the next one ("???"); only those reached start. Difficulty is
+`menu_campaign_skill` (Easiest -1 to Insane 3, default Medium 1).
+
+A level starts on the dedicated server as the Create tab's games do,
+in single player mode, with `g_campaign 1`, `_campaign_name`,
+`_campaign_index`, `_gametype`, `g_campaign_skill` and
+`g_campaignNAME_index`; the server's campaign code sets its bots, skill,
+limit and settings, goes on to the next level after a win and saves the
+progress to `campaign.cfg` in its data folder (`~/.rexuiz/data`, the
+file Rexuiz itself keeps), which the tab reads. The maps of the
+campaigns other than Arena Training come from the game's DLC packs,
+which the server and the viewer load. Without a window,
+`--campaign NAME:LEVEL` (LEVEL from 1) starts a level as `--host` does.
 
 ## Touch controls
 

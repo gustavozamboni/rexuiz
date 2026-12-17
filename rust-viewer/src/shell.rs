@@ -1351,6 +1351,8 @@ enum Action {
     /// Host the map (its name, without `maps/`) with the Create tab's
     /// settings, and join it ([`crate::server`]).
     Host(String),
+    /// Start a campaign level on Rexuiz's dedicated server and join it.
+    Campaign(crate::campaign::Start),
     /// Play a demo: its file, its name, and whether as a timedemo.
     PlayDemo(std::path::PathBuf, String, bool),
     /// Send the chat line: to the team, the text.
@@ -1451,6 +1453,13 @@ impl Drop for Browse {
     }
 }
 
+/// What [`Shell::host`] starts.
+enum Hosting {
+    /// The Create tab's match on this map.
+    Map(String),
+    Campaign(crate::campaign::Start),
+}
+
 /// The menus' state between frames.
 #[derive(Default)]
 struct Menus {
@@ -1508,6 +1517,10 @@ struct Menus {
     /// no picture loads).
     host_info: Option<String>,
     host_picture: Option<(String, Option<egui::TextureHandle>)>,
+    /// The Campaign: the progress read from the server's `campaign.cfg`
+    /// (read again after a game) and the level selected.
+    campaign_progress: Option<std::collections::BTreeMap<String, String>>,
+    campaign_level: Option<usize>,
 }
 
 pub struct Shell {
@@ -1956,7 +1969,11 @@ impl Shell {
             }
             Action::Host(map) => {
                 self.end_game(None);
-                self.host(map);
+                self.host(Hosting::Map(map));
+            }
+            Action::Campaign(level) => {
+                self.end_game(None);
+                self.host(Hosting::Campaign(level));
             }
             Action::Map(map) => {
                 self.end_game(None);
@@ -1968,13 +1985,20 @@ impl Shell {
 
     /// Start the server of `map` with the Create tab's settings, then
     /// join it once its map runs (`gui_rexuiz_maplist_start`).
-    fn host(&mut self, map: String) {
+    fn host(&mut self, what: Hosting) {
         let c = &self.options.config;
         let Some(folders) = self.menus.host_folders.clone().flatten().or_else(|| server_folders(&self.options)) else {
             self.menus.error = Some("Rexuiz's dedicated server was not found.".into());
             return;
         };
-        let hosted = match crate::server::host(c, &folders, &map, &strip_colours(&c.name)) {
+        let name = strip_colours(&c.name);
+        let (map, started) = match what {
+            Hosting::Map(map) => (map.clone(), crate::server::host(c, &folders, &map, &name)),
+            Hosting::Campaign(level) => (level.level().map.to_string(), crate::server::host_campaign(c, &folders, level, &name)),
+        };
+        // The progress may change as the levels are won.
+        self.menus.campaign_progress = None;
+        let hosted = match started {
             Ok(h) => h,
             Err(e) => {
                 eprintln!("{e:#}");
@@ -2291,6 +2315,10 @@ impl Shell {
                             }
                             // The maps and the server are looked for again
                             // as the tab opens (a download may add some).
+                            if tab == MenuTab::Singleplayer && menus.tab != tab {
+                                menus.campaign_progress = None;
+                                menus.host_folders = None;
+                            }
                             if tab == MenuTab::Create && menus.tab != tab {
                                 menus.host_maps = None;
                                 menus.host_folders = None;
@@ -2332,7 +2360,22 @@ impl Shell {
                             game_data_panel(ui, menus, options);
                             ui.add_space(8.0);
                         }
-                        maps_list(ui, &maps, ui.available_height() - 30.0, actions);
+                        if menus.host_folders.is_none() {
+                            menus.host_folders = Some(server_folders(options));
+                        }
+                        // Without a server (phones), its note above the
+                        // whole width's map list.
+                        if matches!(menus.host_folders, Some(Some(_))) {
+                            let height = ui.available_height() - 30.0;
+                            ui.columns(2, |cols| {
+                                campaign_panel(&mut cols[0], menus, &mut options.config, height, actions);
+                                maps_list(&mut cols[1], &maps, height, actions);
+                            });
+                        } else {
+                            campaign_panel(ui, menus, &mut options.config, 0.0, actions);
+                            ui.add_space(8.0);
+                            maps_list(ui, &maps, ui.available_height() - 30.0, actions);
+                        }
                     }
                     MenuTab::Demos => {
                         if menus.demos.is_none() {
@@ -2893,6 +2936,75 @@ fn old_mutators_section(ui: &mut egui::Ui, c: &mut crate::config::Config) {
             });
         });
     });
+}
+
+/// The Singleplayer tab's Campaign (`tab_singleplayer_campaign.qc`): the
+/// campaigns (`g_campaign_name`), their levels as far as the progress
+/// shows them, the difficulty (`menu_campaign_skill`) and Start, in
+/// `height` points. A level starts on Rexuiz's dedicated server, which
+/// plays the next ones and saves the progress.
+fn campaign_panel(ui: &mut egui::Ui, menus: &mut Menus, c: &mut crate::config::Config, height: f32, actions: &mut Vec<Action>) {
+    use crate::campaign;
+    ui.strong("Campaign");
+    let Some(Some(folders)) = &menus.host_folders else {
+        if cfg!(target_os = "android") {
+            ui.label("The campaigns run on Rexuiz's dedicated server, which does not run on phones.");
+        } else {
+            ui.label("The campaigns run on Rexuiz's dedicated server, which was not found: see the Create tab.");
+        }
+        return;
+    };
+    let data = folders.data();
+    let progress = menus.campaign_progress.get_or_insert_with(|| std::fs::read_to_string(data.join(campaign::PROGRESS_FILE)).map(|t| campaign::read_progress(&t)).unwrap_or_default());
+    let current = campaign::find(&c.game_cvar("g_campaign_name").unwrap_or_default());
+    ui.horizontal_wrapped(|ui| {
+        for camp in &campaign::CAMPAIGNS {
+            if ui.selectable_label(camp.name == current.name, camp.button).on_hover_text(format!("g_campaign_name {}", camp.name)).clicked() && camp.name != current.name {
+                c.set_game("g_campaign_name", camp.name.into());
+                menus.campaign_level = None;
+            }
+        }
+    });
+    let reached = campaign::reached(current, progress);
+    let listed = campaign::listed(current, reached);
+    // The selection never goes past the level reached
+    // (`gui_rexuiz_campaign_select`).
+    let selected = menus.campaign_level.unwrap_or(reached).min(reached).min(current.levels.len().saturating_sub(1));
+    if !current.title.is_empty() {
+        ui.label(egui::RichText::new(current.title).weak());
+    }
+    egui::ScrollArea::vertical().id_salt("campaign levels").max_height((height - 90.0).max(120.0)).auto_shrink([false, true]).show(ui, |ui| {
+        for (i, level) in current.levels.iter().enumerate().take(listed) {
+            let open = i <= reached;
+            let mark = if i < reached { "✔ " } else { "" };
+            let head = format!("{mark}Level {}: {}", i + 1, if open { level.title } else { "???" });
+            let text = if open { egui::RichText::new(head).strong() } else { egui::RichText::new(head).weak() };
+            let row = ui.add_enabled(open, egui::Button::selectable(i == selected, text));
+            if row.clicked() {
+                menus.campaign_level = Some(i);
+            }
+            if row.double_clicked() {
+                let difficulty = c.game_number("menu_campaign_skill", 1.0) as i32;
+                actions.push(Action::Campaign(campaign::Start { campaign: current, level: i, difficulty, reached }));
+            }
+            if open && !level.text.is_empty() {
+                ui.indent(i, |ui| ui.add(egui::Label::new(egui::RichText::new(level.text).weak()).wrap()));
+            }
+        }
+    });
+    ui.horizontal_wrapped(|ui| {
+        ui.label("Difficulty").on_hover_text("menu_campaign_skill");
+        let now = c.game_number("menu_campaign_skill", 1.0) as i32;
+        for (value, title) in campaign::DIFFICULTIES {
+            if ui.radio(now == value, title).clicked() {
+                c.set_game("menu_campaign_skill", value.to_string());
+            }
+        }
+    });
+    if ui.add(egui::Button::new(egui::RichText::new("Start game!").size(18.0)).min_size(egui::vec2(200.0, 34.0))).clicked() {
+        let difficulty = c.game_number("menu_campaign_skill", 1.0) as i32;
+        actions.push(Action::Campaign(campaign::Start { campaign: current, level: selected, difficulty, reached }));
+    }
 }
 
 /// The Demos tab: `cl_autodemo`, the filter, and the demos found, each
@@ -3536,6 +3648,24 @@ mod tests {
         menus.host_maps = Some(Vec::new());
         ctx.run_ui(Default::default(), |ui| map_info_window(ui.ctx(), &mut menus, &[], &mut actions)).textures_delta.clear();
         assert!(menus.host_info.is_none() && actions.is_empty());
+    }
+
+    #[test]
+    fn the_campaign_panel_lists_the_levels_reached() {
+        let dir = std::env::temp_dir().join(format!("viewer-campaign-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("data")).unwrap();
+        std::fs::write(dir.join("data").join(crate::campaign::PROGRESS_FILE), "set g_campaignrexuiz_index 2\n").unwrap();
+        let mut menus = Menus::default();
+        menus.host_folders = Some(Some(crate::server::Folders { program: dir.join("server"), base: dir.clone(), user: None }));
+        let mut c = crate::config::Config::default();
+        c.set_game("g_campaign_name", "rexuiz".into());
+        let ctx = egui::Context::default();
+        ctx.set_fonts(fonts());
+        let mut actions = Vec::new();
+        ctx.run_ui(Default::default(), |ui| campaign_panel(ui, &mut menus, &mut c, 400.0, &mut actions)).textures_delta.clear();
+        assert_eq!(menus.campaign_progress.as_ref().and_then(|p| p.get("g_campaignrexuiz_index")).map(String::as_str), Some("2"));
+        assert!(actions.is_empty());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
