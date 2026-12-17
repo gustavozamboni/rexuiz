@@ -73,6 +73,47 @@ then told the zoom button too (`+button4`). `cl_zoomfactor` (5),
 (0: the aim slows by the zoom; 1: not at all) are the game's cvars; the
 phone's and the Joy-Cons' aim slow like the mouse.
 
+## Game settings
+
+The game's cvars take their defaults from its own configs, read through
+their `exec`s at start (`default.cfg`, `rexuiz.cfg`,
+`rexuiz-extra.cfg`: about 4900), and for the client QuakeC's and the
+engine's own from a built-in table (`cvars.rs`). Only the values the
+player changes are saved, as `seta` lines of `rexuiz-viewer.cfg`; a value
+set back to its default is dropped. The server's `sendcvar` requests are
+answered from them (the weapon priority, `cl_autoswitch`, `cl_gunalign`,
+`cl_gunalpha`, `cl_voice`, `voipvolume` and the others the game sends;
+the voice's direction once `cl_voice` is on), except `_cl_id`, never
+sent; a cvar the game does not define is answered without a value, as
+DarkPlaces does. A change made in the menu during a game is
+sent at once (`sentcvar`), as the game menu's "Apply immediately".
+
+The crosshair is `view.qc`'s: `gfx/crosshair<crosshair>` (0: none; 1 to
+6 are the engine's built-in pictures, 7 to 21 the game's) in
+`crosshair_color_red/green/blue`, `crosshair_color_alpha` and
+`crosshair_size` times its picture's size; with `crosshair_per_weapon`,
+the weapon's own (`crosshair_<weapon>`, else `gfx/crosshair<weapon>`)
+with its alpha and size factors and its colour unless
+`crosshair_color_override`. Not ported yet: the hit flash and the hit
+test's scaling and blur, the dot, and `cl_shownames`.
+
+The Settings have these sections, besides Display, Graphics, Player and
+Controls:
+
+- **Game**: the zoom factor and speed (or instant), the slower aim when
+  zoomed, the Nex secondary's zoom; the crosshair, picked among its
+  pictures in its colour, its size, opacity and colour, per weapon or
+  not.
+- **Weapons** (the game's Weapon settings dialog): the priority list
+  (Up and Down; the weapons it leaves out go last), the switch on
+  pickup, the gun's opacity and alignment, the forced centre, the
+  weapon spawn hints, the simple items (off, on, luma), the bright
+  player skins and each weapon's model. The models, simple items and
+  bright skins are the game's DLCs, loaded at the next join or map:
+  `brightskins` first, then the weapon models, then for the simple
+  items `chainsaw_v2`, `zapper_v2`, `supershotgun`, `powerups` and
+  `simpleitems` or `simpleitems-luma` (`dlc.qc`'s order).
+
 ## Menus
 
 A server's map packages (`curl --pak --forthismap --as NAME --for
@@ -360,8 +401,7 @@ right of the centre (the current one lit, red below 10) or, for the
 rifle and the flak, the current ammunition above the magazine; the weapon
 bar on the right for 2 s after a switch or a weapon pickup; the
 powerups' icons and seconds, blinking over the last 5; the elapsed time
-at the top right; and the red crosshair in the middle (the engine's own
-`gfx/crosshair1`, which Rexuiz's data does not have). Each slot's key shows on its
+at the top right; and the crosshair in the middle. Each slot's key shows on its
 first weapon in the bar, in the engine's default font (`gfx/conchars`, a
 16 by 16 character sheet). Not drawn yet: the RM mode's HUD.
 

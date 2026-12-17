@@ -59,6 +59,7 @@ mod gyro;
 mod joycon;
 mod update;
 mod zoom;
+mod cvars;
 mod client;
 mod config;
 mod csqc;
@@ -736,11 +737,7 @@ impl App {
             };
             pics = self.scoreboard.draw(&self.scores, &view);
         }
-        let crosshair = self
-            .hud_pictures
-            .iter()
-            .find(|(n, _)| n == hud::CROSSHAIR)
-            .map(|(_, i)| glam::Vec2::new(i.width as f32, i.height as f32));
+        let crosshair = crosshair(&self.config, &self.hud_pictures, &self.arsenal.current);
         let inv = &self.inventory;
         let current = self.arsenal.wanted();
         let clip = match self.arsenal.current.as_str() {
@@ -824,11 +821,7 @@ impl App {
         if (seen.0, seen.1, seen.2) != (net.weapons_seen.0, net.weapons_seen.1, net.weapons_seen.2) {
             net.weapons_seen = (seen.0, seen.1, seen.2, time);
         }
-        let crosshair = self
-            .hud_pictures
-            .iter()
-            .find(|(name, _)| name == hud::CROSSHAIR)
-            .map(|(_, i)| glam::Vec2::new(i.width as f32, i.height as f32));
+        let crosshair = crosshair(&self.config, &self.hud_pictures, &n.current);
         let status = hud::Status {
             health: n.health,
             armor: n.armor,
@@ -891,6 +884,16 @@ impl App {
             format!("every texture of the map was found{error}")
         });
         format!("{gpu}\n{textures}")
+    }
+
+    /// Tell the server cvar `name` changed to `value` (`sentcvar`, the
+    /// answer to its `sendcvar`), and answer it so from now on.
+    pub fn send_cvar(&mut self, name: &str, value: &str) {
+        if let Some(net) = &mut self.net {
+            let s = &mut net.connection.joined.session;
+            s.cvars.insert(name.to_string(), value.to_string());
+            s.command(&format!("sentcvar {name} \"{}\"", value.replace('"', "'")));
+        }
     }
 
     /// The GPU the game draws with, once it has one.
@@ -2861,6 +2864,15 @@ fn finish_task() {
     }
 }
 
+/// The crosshair for `weapon` in hand ([`hud::crosshair_style`], the
+/// cvars from `config`), its picture's size (among `pictures`) scaled;
+/// `None` for `crosshair 0` or a missing picture.
+fn crosshair(config: &config::Config, pictures: &[(String, rexuiz_assets::image::Image)], weapon: &str) -> Option<hud::Crosshair> {
+    let (name, color, alpha, scale) = hud::crosshair_style(&|n| config.game_cvar(n), weapon)?;
+    let (_, image) = pictures.iter().find(|(n, _)| *n == name)?;
+    Some(hud::Crosshair { size: glam::Vec2::new(image.width as f32, image.height as f32) * scale, name, color, alpha })
+}
+
 /// The activity, for what winit does not pass on ([`visible_height`]).
 #[cfg(target_os = "android")]
 static ANDROID_APP: std::sync::OnceLock<winit::platform::android::activity::AndroidApp> = std::sync::OnceLock::new();
@@ -3290,6 +3302,11 @@ fn run(arguments: Vec<String>, event_loop: impl FnOnce() -> Result<EventLoop<()>
         weapon_name,
     };
     if no_window {
+        // The game's cvar defaults before a join answers the server's
+        // questions with them (the shell loads them as it starts).
+        if let Ok(vfs) = open_vfs(&options.dirs) {
+            cvars::load(&vfs);
+        }
         let (vfs, connection) = match play {
             Some(server) => {
                 let (c, vfs) = join(server, &options.dirs, &options.config.client_dlcs(), options.config.player_info(), &mut |s| println!("{s}"))?;
@@ -3607,6 +3624,8 @@ fn build_game(o: &Options, mut vfs: Vfs, map_name: Option<String>, connection: O
             }
         }
     }
+    // The game's cvar defaults, from the configs of the data now mounted.
+    println!("{} game cvars", cvars::load(&vfs));
     let shaders = ShaderLibrary::load(&vfs);
     let start = Instant::now();
     let mut map = Map::load(&vfs, &shaders, &map_name)?;

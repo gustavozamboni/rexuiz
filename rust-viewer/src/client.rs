@@ -918,11 +918,14 @@ pub struct PlayerInfo {
     /// `_cl_playermodel`, `_cl_playerskin`: sent only when set.
     pub model: String,
     pub skin: String,
+    /// More cvars to answer the server's `sendcvar` with (the game's
+    /// settings: `cl_autoswitch`, `cl_weaponpriority`...).
+    pub cvars: Vec<(String, String)>,
 }
 
 impl Default for PlayerInfo {
     fn default() -> Self {
-        Self { name: "player".into(), color: 0, rate: 40000, rate_burstsize: 1024, model: String::new(), skin: String::new() }
+        Self { name: "player".into(), color: 0, rate: 40000, rate_burstsize: 1024, model: String::new(), skin: String::new(), cvars: Vec::new() }
     }
 }
 
@@ -1154,6 +1157,9 @@ impl Session {
             ("cl_movespeedkey", "2.0".to_string()),
         ] {
             cvars.insert(name.to_string(), value);
+        }
+        for (name, value) in &player.cvars {
+            cvars.insert(name.clone(), value.clone());
         }
         Self { player, cvars, ..Self::default() }
     }

@@ -72,9 +72,8 @@ pub struct Status<'a> {
     pub fuel: Option<f32>,
     /// What the timer shows.
     pub timer: Timer,
-    /// Size of the crosshair image (`drawgetimagesize`), or `None` when
-    /// it is missing.
-    pub crosshair: Option<Vec2>,
+    /// The crosshair, or `None` without one ([`crosshair_style`]).
+    pub crosshair: Option<Crosshair>,
 }
 
 /// What `sbar_timer` shows: minutes (hidden in the last minute of a
@@ -116,33 +115,75 @@ const TIMER_POSITION: (f32, f32, u32) = (0.0, 2.0, 2);
 /// `sbar_weapons_fadetime` and `_fadespeed`.
 const WEAPONS_FADETIME: f32 = 2.0;
 const WEAPONS_FADESPEED: f32 = 1.0;
-/// `crosshair_color_*`, `crosshair_size` (DarkPlacesRM's defaults) and
-/// `crosshair 1`.
-const CROSSHAIR_COLOR: Vec3 = Vec3::new(1.0, 0.0, 0.0);
-const CROSSHAIR_ALPHA: f32 = 1.0;
-const CROSSHAIR_SIZE: f32 = 1.0;
+/// The crosshair of `crosshair 1`, the game's default.
+#[cfg(test)]
 pub const CROSSHAIR: &str = "gfx/crosshair1";
 
-/// DarkPlacesRM's built-in `gfx/crosshair1` (`embeddedpics` in
-/// `gl_draw.c`), used when no file has that name, as in Rexuiz's data:
-/// `1` to `7` are white with an opacity of n/7, `.` is clear.
-const CROSSHAIR1: [&str; 16] = [
-    "................",
-    "................",
-    "................",
-    "...33......33...",
-    "...355....553...",
-    "....577..775....",
-    ".....77..77.....",
-    "................",
-    "................",
-    ".....77..77.....",
-    "....577..775....",
-    "...355....553...",
-    "...33......33...",
-    "................",
-    "................",
-    "................",
+/// The crosshair to draw: its picture, size on the 800-wide screen,
+/// colour and opacity.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Crosshair {
+    pub name: String,
+    pub size: Vec2,
+    pub color: Vec3,
+    pub alpha: f32,
+}
+
+/// The crosshair `CSQC_UpdateView` picks (`view.qc`), from the cvars
+/// (`cvar`: the player's value or the game's default) and the weapon in
+/// hand: `gfx/crosshair<crosshair>` in `crosshair_color_*`, alpha and
+/// size; with `crosshair_per_weapon`, the weapon's own
+/// (`crosshair_<weapon>`, else its name), alpha and size multiplied by
+/// its `_color_alpha` and `_size`, and its colour unless
+/// `crosshair_color_override`. `None` for `crosshair 0`. Returns the
+/// picture, colour, alpha and size factor.
+pub fn crosshair_style(cvar: &dyn Fn(&str) -> Option<String>, weapon: &str) -> Option<(String, Vec3, f32, f32)> {
+    let number = |name: &str| cvar(name).and_then(|v| v.trim().parse::<f32>().ok()).unwrap_or(0.0);
+    let mut style = cvar("crosshair").unwrap_or_else(|| "1".into());
+    if style.trim() == "0" || style.trim().is_empty() {
+        return None;
+    }
+    let mut alpha = number("crosshair_color_alpha");
+    let mut size = number("crosshair_size");
+    let mut color = Vec3::new(number("crosshair_color_red"), number("crosshair_color_green"), number("crosshair_color_blue"));
+    if number("crosshair_per_weapon") != 0.0 && !weapon.is_empty() {
+        let own = |suffix: &str| format!("crosshair_{weapon}{suffix}");
+        style = cvar(&own("")).filter(|s| !s.is_empty()).unwrap_or_else(|| weapon.to_string());
+        if number("crosshair_color_override") == 0.0 {
+            color = Vec3::new(number(&own("_color_red")), number(&own("_color_green")), number(&own("_color_blue")));
+        }
+        alpha *= number(&own("_color_alpha"));
+        size *= number(&own("_size"));
+    }
+    Some((format!("gfx/crosshair{}", style.trim()), color, alpha, size))
+}
+
+/// Every crosshair picture a setting can name: the numbered ones and each
+/// weapon's.
+pub fn crosshair_pictures() -> Vec<String> {
+    let mut out: Vec<String> = (1..=21).map(|n| format!("gfx/crosshair{n}")).collect();
+    out.extend(WEAPON_NAMES.iter().map(|w| format!("gfx/crosshair{w}")));
+    out
+}
+
+/// The weapons' names, for their icons and crosshairs.
+const WEAPON_NAMES: [&str; 21] = [
+    "laser", "shotgun", "uzi", "grenadelauncher", "electro", "crylink", "nex", "hagar", "rocketlauncher", "porto", "minstanex", "hook", "hlac", "tuba",
+    "campingrifle", "fireball", "supershotgun", "zapper", "chainsaw", "flak", "pryaxe",
+];
+
+/// DarkPlacesRM's built-in crosshairs 1 to 7 (`embeddedpics` in
+/// `gl_draw.c`), used when no file has their name (Rexuiz's data has
+/// `crosshair7` to `21`): `1` to `7` are white with an opacity of n/7,
+/// `.` is clear.
+const EMBEDDED_CROSSHAIRS: [(&str, u32, u32, &[&str]); 7] = [
+    ("gfx/crosshair1", 16, 16, &["................", "................", "................", "...33......33...", "...355....553...", "....577..775....", ".....77..77.....", "................", "................", ".....77..77.....", "....577..775....", "...355....553...", "...33......33...", "................", "................", "................"]),
+    ("gfx/crosshair2", 16, 16, &["................", "................", "................", "...3........3...", "....5......5....", ".....7....7.....", "......7..7......", "................", "................", "......7..7......", ".....7....7.....", "....5......5....", "...3........3...", "................", "................", "................"]),
+    ("gfx/crosshair3", 16, 16, &["................", ".......77.......", ".......77.......", "................", "................", ".......44.......", ".......44.......", ".77..44..44..77.", ".77..44..44..77.", ".......44.......", ".......44.......", "................", "................", ".......77.......", ".......77.......", "................"]),
+    ("gfx/crosshair4", 16, 16, &["................", "................", "................", "................", "................", "................", "................", "................", "........7777777.", "........752.....", "........72......", "........7.......", "........7.......", "........7.......", "........7.......", "................"]),
+    ("gfx/crosshair5", 8, 8, &["........", "........", "....7...", "........", "..7.7.7.", "........", "....7...", "........"]),
+    ("gfx/crosshair6", 2, 2, &["77", "77"]),
+    ("gfx/crosshair7", 16, 16, &["................", ".3............3.", "..5...2332...5..", "...7.3....3.7...", "....7......7....", "...3.7....7.3...", "..2...7..7...2..", "..3..........3..", "..3..........3..", "..2...7..7...2..", "...3.7....7.3...", "....7......7....", "...7.3....3.7...", "..5...2332...5..", ".3............3.", "................"]),
 ];
 
 /// A built-in picture of the engine (`draw_generatepic`), for names no
@@ -151,18 +192,16 @@ pub fn embedded(name: &str) -> Option<rexuiz_assets::image::Image> {
     if name == FILL {
         return Some(rexuiz_assets::image::Image { width: 1, height: 1, rgba: std::sync::Arc::new(vec![255; 4]) });
     }
-    if name != CROSSHAIR {
-        return None;
-    }
-    let mut rgba = Vec::with_capacity(16 * 16 * 4);
-    for row in CROSSHAIR1 {
+    let (_, width, height, rows) = EMBEDDED_CROSSHAIRS.iter().find(|(n, ..)| *n == name)?;
+    let mut rgba = Vec::with_capacity((width * height * 4) as usize);
+    for row in rows.iter() {
         for c in row.bytes() {
             // `(i - '0') * 255 / 7` in integers.
             let alpha = if (b'1'..=b'7').contains(&c) { u32::from(c - b'0') * 255 / 7 } else { 0 };
             rgba.extend([255, 255, 255, alpha as u8]);
         }
     }
-    Some(rexuiz_assets::image::Image { width: 16, height: 16, rgba: std::sync::Arc::new(rgba) })
+    Some(rexuiz_assets::image::Image { width: *width, height: *height, rgba: std::sync::Arc::new(rgba) })
 }
 
 /// The `WEAPON_*` number of a weapon, for its icon (`inv_weapon<n - 1>`)
@@ -228,18 +267,15 @@ pub fn pictures() -> Vec<String> {
         "gfx/hud/num_colon",
         "gfx/hud/num_minus",
         "gfx/hud/num_plus",
-        CROSSHAIR,
     ]
     .iter()
     .map(|s| s.to_string())
     .collect();
     names.extend((0..10).map(|d| format!("gfx/hud/num_{d}")));
-    for name in [
-        "laser", "shotgun", "uzi", "grenadelauncher", "electro", "crylink", "nex", "hagar", "rocketlauncher", "porto", "minstanex", "hook", "hlac", "tuba",
-        "campingrifle", "fireball", "supershotgun", "zapper", "chainsaw", "flak", "pryaxe",
-    ] {
+    for name in WEAPON_NAMES {
         names.extend(weapon_icons(name));
     }
+    names.extend(crosshair_pictures());
     names
 }
 
@@ -371,9 +407,8 @@ pub fn draw(s: &Status, width: f32) -> Vec<Pic> {
         powerups(&mut c, s);
     }
     // The crosshair goes last, at the centre (`weapon_cross_origin`).
-    if let Some(size) = s.crosshair {
-        let size = size * CROSSHAIR_SIZE;
-        c.pic(CROSSHAIR, Vec2::new(width, CONSOLE_HEIGHT) * 0.5 - size * 0.5, size, CROSSHAIR_COLOR, CROSSHAIR_ALPHA);
+    if let Some(cross) = &s.crosshair {
+        c.pic(&cross.name, Vec2::new(width, CONSOLE_HEIGHT) * 0.5 - cross.size * 0.5, cross.size, cross.color, cross.alpha);
     }
     c.pics
 }
@@ -517,7 +552,15 @@ mod tests {
         let missing: Vec<String> = pictures().into_iter().filter(|n| !n.contains("inv_weapon") && !loads(n)).collect();
         // Rexuiz has no speed, invisibility or akimbo icons in its base
         // data: those timers show only their seconds.
-        assert_eq!(missing, [FILL, "gfx/hud/sb_invisibility", "gfx/hud/sb_speed", "gfx/hud/sb_akimbo", CROSSHAIR]);
+        // The engine draws crosshairs 1 to 6 itself; the game has the
+        // others and each weapon's.
+        let crosshairs: Vec<String> = (1..=6).map(|n| format!("gfx/crosshair{n}")).collect();
+        let mut expected: Vec<String> = [FILL, "gfx/hud/sb_invisibility", "gfx/hud/sb_speed", "gfx/hud/sb_akimbo"].map(String::from).to_vec();
+        expected.extend(crosshairs.iter().cloned());
+        // The DLC weapons' crosshairs come with them.
+        let missing: Vec<String> = missing.into_iter().filter(|n| !["supershotgun", "zapper", "chainsaw", "flak", "pryaxe"].iter().any(|w| n.ends_with(w))).collect();
+        assert_eq!(missing, expected);
+        assert!(crosshairs.iter().all(|n| embedded(n).is_some()));
         // The DLC weapons' icons come with their DLCs.
         for name in ["laser", "shotgun", "uzi", "grenadelauncher", "electro", "crylink", "nex", "hagar", "rocketlauncher", "porto", "minstanex", "hook", "hlac", "tuba", "campingrifle", "fireball"] {
             assert!(weapon_icons(name).iter().any(|n| loads(n)), "{name}");
@@ -562,7 +605,7 @@ mod tests {
             ammo_type: Some(0),
             weapons: &weapons,
             current: "shotgun",
-            crosshair: Some(Vec2::splat(32.0)),
+            crosshair: Some(Crosshair { name: CROSSHAIR.into(), size: Vec2::splat(32.0), color: Vec3::X, alpha: 1.0 }),
             timer: Timer::elapsed(75.0),
             ..Default::default()
         };
@@ -634,5 +677,38 @@ mod tests {
         // Dead: only the timer and the crosshair (none here).
         let dead = draw(&Status { health: 0.0, ..s }, 800.0);
         assert!(dead.iter().all(|p| p.name.starts_with("gfx/hud/num_")));
+    }
+
+    #[test]
+    fn the_crosshair_follows_its_cvars() {
+        let cvars: std::collections::HashMap<&str, &str> = [
+            ("crosshair", "7"),
+            ("crosshair_size", "0.5"),
+            ("crosshair_color_alpha", "1"),
+            ("crosshair_color_red", "1"),
+            ("crosshair_color_green", "0"),
+            ("crosshair_color_blue", "0"),
+            ("crosshair_per_weapon", "0"),
+            ("crosshair_color_override", "0"),
+            ("crosshair_nex", ""),
+            ("crosshair_nex_color_red", "0"),
+            ("crosshair_nex_color_green", "0.9"),
+            ("crosshair_nex_color_blue", "1"),
+            ("crosshair_nex_color_alpha", "0.5"),
+            ("crosshair_nex_size", "2"),
+        ]
+        .into();
+        let with = |changes: &[(&'static str, &'static str)]| {
+            let mut c = cvars.clone();
+            c.extend(changes.iter().copied());
+            move |n: &str| c.get(n).map(|v| v.to_string())
+        };
+        assert_eq!(crosshair_style(&with(&[]), "nex"), Some(("gfx/crosshair7".into(), Vec3::X, 1.0, 0.5)));
+        // Per weapon: the weapon's picture, colour, alpha and size.
+        let (name, color, alpha, size) = crosshair_style(&with(&[("crosshair_per_weapon", "1")]), "nex").unwrap();
+        assert_eq!((name.as_str(), color, alpha, size), ("gfx/crosshairnex", Vec3::new(0.0, 0.9, 1.0), 0.5, 1.0));
+        // ... in the common colour with the override.
+        assert_eq!(crosshair_style(&with(&[("crosshair_per_weapon", "1"), ("crosshair_color_override", "1")]), "nex").unwrap().1, Vec3::X);
+        assert_eq!(crosshair_style(&with(&[("crosshair", "0")]), "nex"), None);
     }
 }

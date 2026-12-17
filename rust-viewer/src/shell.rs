@@ -292,6 +292,226 @@ fn player_settings(ui: &mut egui::Ui, c: &mut crate::config::Config) {
     ui.small("The name and colours are sent when you next join a server.");
 }
 
+/// A slider for the game cvar `name` (its value or the game's default,
+/// else `fallback`); a move sets it.
+fn game_slider(ui: &mut egui::Ui, c: &mut crate::config::Config, name: &str, range: std::ops::RangeInclusive<f32>, step: f64, fallback: f32) {
+    let mut v = c.game_number(name, fallback);
+    if ui.add(egui::Slider::new(&mut v, range).step_by(step)).on_hover_text(name).changed() {
+        c.set_game(name, format!("{}", (v * 1000.0).round() / 1000.0));
+    }
+}
+
+/// A checkbox for the game cvar `name`: on when not 0 (`inverted`: on
+/// when 0, as the game menu's inverted checkboxes).
+fn game_check(ui: &mut egui::Ui, c: &mut crate::config::Config, name: &str, label: &str, inverted: bool) {
+    let mut on = (c.game_number(name, 0.0) != 0.0) != inverted;
+    if ui.checkbox(&mut on, label).on_hover_text(name).changed() {
+        c.set_game(name, if on != inverted { "1" } else { "0" }.into());
+    }
+}
+
+/// A choice among `choices` (value, title) for the game cvar `name`.
+fn game_choice(ui: &mut egui::Ui, c: &mut crate::config::Config, name: &str, choices: &[(i32, &str)], fallback: f32) {
+    let now = c.game_number(name, fallback) as i32;
+    let shown = choices.iter().find(|(n, _)| *n == now).map_or("?", |(_, t)| t);
+    egui::ComboBox::from_id_salt(name).selected_text(shown).show_ui(ui, |ui| {
+        for (n, title) in choices {
+            if ui.selectable_label(now == *n, *title).clicked() {
+                c.set_game(name, n.to_string());
+            }
+        }
+    });
+}
+
+/// The weapons by their number (`common/weapon.qh`), as the game's menu
+/// names them, for the priority list.
+const WEAPON_TITLES: [(u32, &str); 19] = [
+    (1, "Laser"),
+    (2, "Shotgun"),
+    (3, "Machine Gun"),
+    (4, "Mortar"),
+    (5, "Electro"),
+    (6, "Crylink"),
+    (7, "Nex"),
+    (8, "Hagar"),
+    (9, "Rocket Launcher"),
+    (10, "Port-O-Launch"),
+    (11, "MinstaNex"),
+    (12, "Grappling Hook"),
+    (13, "Heavy Laser Assault Cannon"),
+    (14, "@!#%'n Tuba"),
+    (15, "Rifle"),
+    (16, "Fireball"),
+    (17, "Super Shotgun"),
+    (18, "Zapper"),
+    (19, "Melee"),
+];
+
+/// Settings > Game (`tab_settings_game`): the zoom and the crosshair.
+/// The crosshairs' pictures are made once into `crosshairs` from the game
+/// data in `dirs` (the engine's own for 1 to 6).
+fn game_settings(ui: &mut egui::Ui, c: &mut crate::config::Config, dirs: &[std::path::PathBuf], crosshairs: &mut Option<Vec<(String, egui::TextureHandle)>>) {
+    egui::Grid::new("game settings").num_columns(2).show(ui, |ui| {
+        ui.label("Zoom factor");
+        ui.add(egui::Slider::new(&mut c.zoom_factor, 2.0..=16.0).step_by(0.5)).on_hover_text("cl_zoomfactor");
+        ui.end_row();
+        ui.label("Zoom speed");
+        ui.horizontal(|ui| {
+            let mut instant = c.zoom_speed < 0.0;
+            if !instant {
+                ui.add(egui::Slider::new(&mut c.zoom_speed, 1.0..=8.0).step_by(0.5)).on_hover_text("cl_zoomspeed");
+            }
+            if ui.checkbox(&mut instant, "Instant").changed() {
+                c.zoom_speed = if instant { -1.0 } else { 3.5 };
+            }
+        });
+        ui.end_row();
+        ui.label("");
+        let mut slower = c.zoom_sensitivity < 1.0;
+        if ui.checkbox(&mut slower, "Decreased sensitivity when zoomed").on_hover_text("cl_zoomsensitivity").changed() {
+            c.zoom_sensitivity = if slower { 0.0 } else { 1.0 };
+        }
+        ui.end_row();
+        ui.label("");
+        let mut nex = !c.nex_zoom_disabled;
+        if ui.checkbox(&mut nex, "Nex secondary fire zooms").on_hover_text("cl_nex_secondary_zoom_disable").changed() {
+            c.nex_zoom_disabled = !nex;
+        }
+        ui.end_row();
+    });
+    ui.separator();
+    ui.label("Crosshair");
+    let pictures = crosshairs.get_or_insert_with(|| {
+        let vfs = crate::open_vfs(dirs).ok();
+        (1..=21)
+            .filter_map(|n| {
+                let name = format!("gfx/crosshair{n}");
+                let image = vfs.as_ref().and_then(|v| rexuiz_assets::image::load(v, &name)).or_else(|| crate::hud::embedded(&name))?;
+                let pixels = egui::ColorImage::from_rgba_unmultiplied([image.width as usize, image.height as usize], &image.rgba);
+                Some((n.to_string(), ui.ctx().load_texture(&name, pixels, egui::TextureOptions::LINEAR)))
+            })
+            .collect()
+    });
+    let style = c.game_cvar("crosshair").unwrap_or_else(|| "1".into());
+    let channel = |c: &crate::config::Config, n: &str, f: f32| (c.game_number(n, f).clamp(0.0, 1.0) * 255.0) as u8;
+    let color = egui::Color32::from_rgb(channel(c, "crosshair_color_red", 1.0), channel(c, "crosshair_color_green", 0.0), channel(c, "crosshair_color_blue", 0.0));
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = egui::vec2(2.0, 2.0);
+        if ui.selectable_label(style.trim() == "0", "None").clicked() {
+            c.set_game("crosshair", "0".into());
+        }
+        for (n, texture) in pictures.iter() {
+            let image = egui::Image::new((texture.id(), egui::vec2(28.0, 28.0))).tint(color);
+            let button = egui::Button::image(image).selected(style.trim() == n).min_size(egui::vec2(34.0, 34.0));
+            if ui.add(button).on_hover_text(format!("crosshair {n}")).clicked() {
+                c.set_game("crosshair", n.clone());
+            }
+        }
+    });
+    egui::Grid::new("crosshair settings").num_columns(2).show(ui, |ui| {
+        ui.label("Size");
+        game_slider(ui, c, "crosshair_size", 0.2..=4.0, 0.05, 1.0);
+        ui.end_row();
+        ui.label("Opacity");
+        game_slider(ui, c, "crosshair_color_alpha", 0.0..=1.0, 0.01, 1.0);
+        ui.end_row();
+        ui.label("Colour");
+        let mut rgb = [c.game_number("crosshair_color_red", 1.0), c.game_number("crosshair_color_green", 0.0), c.game_number("crosshair_color_blue", 0.0)];
+        if ui.color_edit_button_rgb(&mut rgb).changed() {
+            for (name, v) in ["crosshair_color_red", "crosshair_color_green", "crosshair_color_blue"].iter().zip(rgb) {
+                c.set_game(name, format!("{}", (v * 100.0).round() / 100.0));
+            }
+        }
+        ui.end_row();
+        ui.label("");
+        game_check(ui, c, "crosshair_per_weapon", "Per weapon crosshairs", false);
+        ui.end_row();
+        ui.label("");
+        game_check(ui, c, "crosshair_color_override", "... in the colour above", false);
+        ui.end_row();
+    });
+}
+
+/// Settings > Game > Weapon settings (`dialog_weapons`): the priority
+/// list, the switch on pickup, the gun on the server, the models.
+fn weapon_settings(ui: &mut egui::Ui, c: &mut crate::config::Config) {
+    ui.label("Weapon priority, best first").on_hover_text("cl_weaponpriority: the server switches to the best weapon you carry by it");
+    let list = c.game_cvar("cl_weaponpriority").unwrap_or_default();
+    let mut order: Vec<u32> = list.split_whitespace().filter_map(|w| w.parse().ok()).filter(|n| WEAPON_TITLES.iter().any(|(w, _)| w == n)).collect();
+    // The weapons the list leaves out go last (`weapon_fix_order`).
+    for (n, _) in WEAPON_TITLES {
+        if !order.contains(&n) {
+            order.push(n);
+        }
+    }
+    let mut moved = None;
+    egui::Grid::new("weapon priority").num_columns(3).striped(true).show(ui, |ui| {
+        for (i, n) in order.iter().enumerate() {
+            ui.label(WEAPON_TITLES.iter().find(|(w, _)| w == n).map_or("?", |(_, t)| *t));
+            if ui.add_enabled(i > 0, egui::Button::new("Up")).clicked() {
+                moved = Some((i, i - 1));
+            }
+            if ui.add_enabled(i + 1 < order.len(), egui::Button::new("Down")).clicked() {
+                moved = Some((i, i + 1));
+            }
+            ui.end_row();
+        }
+    });
+    if let Some((a, b)) = moved {
+        order.swap(a, b);
+        c.set_game("cl_weaponpriority", order.iter().map(u32::to_string).collect::<Vec<_>>().join(" "));
+    }
+    ui.separator();
+    egui::Grid::new("weapon settings").num_columns(2).show(ui, |ui| {
+        ui.label("");
+        game_check(ui, c, "cl_autoswitch", "Auto switch weapons on pickup", false);
+        ui.end_row();
+        ui.label("Weapon opacity");
+        game_slider(ui, c, "cl_gunalpha", 0.05..=1.0, 0.05, 1.0);
+        ui.end_row();
+        ui.label("Align");
+        game_choice(ui, c, "cl_gunalign", &[(1, "Right"), (2, "Left"), (3, "Center or right"), (4, "Center or left")], 3.0);
+        ui.end_row();
+        ui.label("");
+        game_check(ui, c, "cl_gunalign_force_center", "Force center position", false);
+        ui.end_row();
+        ui.label("");
+        game_check(ui, c, "cl_showweaponspawns", "Weapon location hint", false);
+        ui.end_row();
+        ui.label("Simple items");
+        game_choice(ui, c, "cl_simpleitems", &[(0, "Off"), (1, "On"), (2, "Luma")], 0.0);
+        ui.end_row();
+        ui.label("");
+        game_check(ui, c, "cl_brightskins", "Bright player skins", false);
+        ui.end_row();
+        // `cl_*model`: each weapon's model, from its DLC.
+        let models: [(usize, &str, &[(i32, &str)]); 8] = [
+            (0, "Nex", &[(0, "Default"), (1, "Classic"), (2, "Nexuiz 1.1"), (-1, "Xonotic")]),
+            (1, "Laser", &[(0, "Default"), (1, "Xonotic")]),
+            (2, "Mortar", &[(0, "Default"), (1, "Xonotic"), (-1, "Nexuiz 2.3")]),
+            (3, "Rocket Launcher", &[(0, "Default"), (1, "Xonotic"), (2, "QuanRL"), (-1, "Nexuiz 2.3")]),
+            (4, "Hagar", &[(0, "Default"), (1, "Xonotic"), (-1, "Nexuiz 2.3")]),
+            (5, "Shotgun", &[(0, "Default"), (-1, "Nexuiz 2.3"), (-2, "Nexuiz 1.1")]),
+            (6, "Machine Gun", &[(0, "Default"), (-1, "Nexuiz 2.3"), (-2, "Nexuiz 1.1")]),
+            (7, "Electro", &[(0, "Default"), (-1, "Nexuiz 2.3")]),
+        ];
+        for (i, weapon, choices) in models {
+            ui.label(format!("{weapon} model"));
+            let now = c.weapon_models[i];
+            let shown = choices.iter().find(|(n, _)| *n == now).map_or("?", |(_, t)| t);
+            egui::ComboBox::from_id_salt(crate::config::WEAPON_MODEL_CVARS[i]).selected_text(shown).show_ui(ui, |ui| {
+                for (n, title) in choices {
+                    if ui.selectable_label(now == *n, *title).clicked() {
+                        c.weapon_models[i] = *n;
+                    }
+                }
+            });
+            ui.end_row();
+        }
+    });
+    ui.small("Models, simple items and bright skins come from DLCs, loaded when you next join or start a map.");
+}
+
 /// How far the menus' pointer moves for a Joy-Con turn of `yaw` and
 /// `pitch` (radians, left and up positive) over `dt` seconds on a screen
 /// `width` points wide, at `speed` (`viewer_joycon_pointer`, 1 = a fast
@@ -777,6 +997,8 @@ struct Menus {
     /// The team selection (`menu_showteamselect`, F5) shows in the game
     /// menu.
     team_select: bool,
+    /// The crosshairs' pictures for the Game settings, made once.
+    crosshairs: Option<Vec<(String, egui::TextureHandle)>>,
 }
 
 pub struct Shell {
@@ -846,6 +1068,11 @@ impl Shell {
             load_shown: false,
         };
         shell.menus.saved = saved;
+        // The game's cvar defaults, for the menus and the server's
+        // questions (again at each game, once the data is there).
+        if let Ok(vfs) = crate::open_vfs(&shell.options.dirs) {
+            crate::cvars::load(&vfs);
+        }
         if shell.options.config.update_check {
             shell.menus.update = crate::update::check(shell.options.config.update_url.clone());
         }
@@ -1035,6 +1262,16 @@ impl Shell {
         let c = self.current_config();
         if self.menus.saved.as_ref() == Some(&c) {
             return;
+        }
+        // The settings the server reads, changed: sent now, as the game
+        // menu's "Apply immediately" does (`sendcvar`).
+        if let Some(game) = self.game.as_mut().filter(|g| g.on_server()) {
+            let before = self.menus.saved.as_ref().unwrap_or(&self.options.config);
+            for name in crate::cvars::SENT {
+                if let Some(value) = c.game_cvar(name).filter(|v| before.game_cvar(name).as_ref() != Some(v)) {
+                    game.send_cvar(name, &value);
+                }
+            }
         }
         if let Err(e) = c.save() {
             eprintln!("cannot save the settings: {e}");
@@ -1235,6 +1472,7 @@ impl Shell {
         let display = &mut self.menus.display;
         let binding = &mut self.menus.binding;
         let labels = &self.menus.labels;
+        let crosshairs = &mut self.menus.crosshairs;
         let options = &mut self.options;
         if let Some(busy) = busy {
             card(&ctx, "busy", |ui| {
@@ -1323,6 +1561,8 @@ impl Shell {
                     }
                     egui::CollapsingHeader::new("Graphics").show(ui, |ui| graphics_settings(ui, options, Some(&mut actions)));
                     egui::CollapsingHeader::new("Player").show(ui, |ui| player_settings(ui, &mut options.config));
+                    egui::CollapsingHeader::new("Game").show(ui, |ui| game_settings(ui, &mut options.config, &options.dirs, crosshairs));
+                    egui::CollapsingHeader::new("Weapons").show(ui, |ui| weapon_settings(ui, &mut options.config));
                     egui::CollapsingHeader::new("Controls").show(ui, |ui| controls_settings(ui, &mut options.config, binding, labels));
                     ui.add_space(8.0);
                     if wide_button(ui, "Quit").clicked() {
@@ -1623,12 +1863,19 @@ fn play_column(ui: &mut egui::Ui, menus: &mut Menus, options: &mut crate::Option
         }
     });
     ui.add_space(12.0);
-    if let Some(window) = window {
-        egui::CollapsingHeader::new("Display").default_open(true).show(ui, |ui| display_settings(ui, window, &mut menus.display));
-    }
-    egui::CollapsingHeader::new("Graphics").show(ui, |ui| graphics_settings(ui, options, None));
-    egui::CollapsingHeader::new("Player").show(ui, |ui| player_settings(ui, &mut options.config));
-    egui::CollapsingHeader::new("Controls").show(ui, |ui| controls_settings(ui, &mut options.config, &mut menus.binding, &menus.labels));
+    // The settings scroll in what the column has left above Quit (the
+    // narrow layout scrolls as a whole: no limit there).
+    let left = if ui.available_height().is_finite() { (ui.available_height() - 52.0).max(160.0) } else { f32::INFINITY };
+    egui::ScrollArea::vertical().id_salt("settings").max_height(left).auto_shrink([false, true]).show(ui, |ui| {
+        if let Some(window) = window {
+            egui::CollapsingHeader::new("Display").default_open(true).show(ui, |ui| display_settings(ui, window, &mut menus.display));
+        }
+        egui::CollapsingHeader::new("Graphics").show(ui, |ui| graphics_settings(ui, options, None));
+        egui::CollapsingHeader::new("Player").show(ui, |ui| player_settings(ui, &mut options.config));
+        egui::CollapsingHeader::new("Game").show(ui, |ui| game_settings(ui, &mut options.config, &options.dirs, &mut menus.crosshairs));
+        egui::CollapsingHeader::new("Weapons").show(ui, |ui| weapon_settings(ui, &mut options.config));
+        egui::CollapsingHeader::new("Controls").show(ui, |ui| controls_settings(ui, &mut options.config, &mut menus.binding, &menus.labels));
+    });
     ui.add_space(8.0);
     if wide_button(ui, "Quit").clicked() {
         actions.push(Action::Quit);

@@ -93,6 +93,10 @@ pub struct Config {
     /// release): where the release's files are; for trials against a
     /// local server.
     pub update_url: String,
+    /// The game's other cvars the player set (lower case names), over the
+    /// game's defaults ([`crate::cvars`]): saved as they are, read with
+    /// [`Config::game_cvar`].
+    pub game: BTreeMap<String, String>,
     /// The weapon model choices, by [`WEAPON_MODEL_CVARS`] (all 0, the
     /// game's defaults): which DLC each loads, [`Config::client_dlcs`].
     pub weapon_models: [i32; 8],
@@ -136,6 +140,7 @@ impl Default for Config {
             weapon_models: [0; 8],
             update_check: true,
             update_url: crate::update::LATEST.to_string(),
+            game: BTreeMap::new(),
             binds_version: BINDS_VERSION,
         }
     }
@@ -548,7 +553,35 @@ impl Config {
                 }
             }
             "viewer_binds_version" => self.binds_version = number::<f32>(value).map_or(self.binds_version, |n| n.max(0.0) as u32),
+            // Any other cvar of the viewer's own file or console: the
+            // game's (crosshairs, weapon priorities...), kept as it is.
+            _ if only.is_none() => {
+                self.game.insert(name.to_ascii_lowercase(), value.to_string());
+            }
             _ => {}
+        }
+    }
+
+    /// The game cvar `name`: the player's value, else the game's default
+    /// ([`crate::cvars::default`]); `None` when neither has it.
+    pub fn game_cvar(&self, name: &str) -> Option<String> {
+        self.game.get(&name.to_ascii_lowercase()).cloned().or_else(|| crate::cvars::default(name))
+    }
+
+    /// [`Config::game_cvar`] as a number, `fallback` when missing or not
+    /// one.
+    pub fn game_number(&self, name: &str, fallback: f32) -> f32 {
+        self.game_cvar(name).and_then(|v| number::<f32>(&v)).unwrap_or(fallback)
+    }
+
+    /// Set the game cvar `name`; a value equal to the game's default is
+    /// forgotten, so the file keeps only what the player changed.
+    pub fn set_game(&mut self, name: &str, value: String) {
+        let name = name.to_ascii_lowercase();
+        if crate::cvars::default(&name).as_deref() == Some(value.as_str()) {
+            self.game.remove(&name);
+        } else {
+            self.game.insert(name, value);
         }
     }
 
@@ -627,6 +660,9 @@ impl Config {
         let cvars = self.cvars();
         for (name, value) in cvars {
             out.push_str(&format!("seta {name} {}\n", quote(&value)));
+        }
+        for (name, value) in &self.game {
+            out.push_str(&format!("seta {name} {}\n", quote(value)));
         }
         out.push_str("unbindall\n");
         for (key, command) in &self.binds {
@@ -728,12 +764,21 @@ impl Config {
             -1 => Some("n23electro"),
             _ => None,
         });
+        // Then `dlc.qc`'s bright skins and simple items: the latter needs
+        // the DLCs whose item models it replaces first.
+        if self.game_number("cl_brightskins", 0.0) != 0.0 {
+            out.insert(0, "brightskins");
+        }
+        match self.game_number("cl_simpleitems", 0.0) as i32 {
+            0 => {}
+            n => out.extend(["chainsaw_v2", "zapper_v2", "supershotgun", "powerups", if n == 2 { "simpleitems-luma" } else { "simpleitems" }]),
+        }
         out
     }
 
     /// The value of cvar `name`, if it is one of the saved ones.
     pub fn get(&self, name: &str) -> Option<String> {
-        self.cvars().into_iter().find(|(n, _)| *n == name).map(|(_, v)| v)
+        self.cvars().into_iter().find(|(n, _)| *n == name).map(|(_, v)| v).or_else(|| self.game_cvar(name))
     }
 
     /// Run console command `words` if it is a settings one: `bind KEY
@@ -779,8 +824,11 @@ impl Config {
     }
 
     /// The player settings sent to a server.
+    /// With the cvars the server asks for ([`crate::cvars::SENT`]) that
+    /// have a value.
     pub fn player_info(&self) -> crate::client::PlayerInfo {
-        crate::client::PlayerInfo { name: self.name.clone(), color: self.color, ..Default::default() }
+        let cvars = crate::cvars::SENT.iter().filter_map(|n| Some((n.to_string(), self.game_cvar(n)?))).collect();
+        crate::client::PlayerInfo { name: self.name.clone(), color: self.color, cvars, ..Default::default() }
     }
 }
 
@@ -877,5 +925,32 @@ mod tests {
         assert_eq!(alias("team_auto"), Some(&["selectteam auto", "join"][..]));
         assert_eq!(alias("vyes"), Some(&["vote yes"][..]));
         assert_eq!(alias("screenshot"), None);
+    }
+
+    #[test]
+    fn game_cvars_keep_only_the_players_changes() {
+        crate::cvars::set_defaults_for_tests(&[("cl_autoswitch", "1"), ("cl_gunalign", "3")]);
+        let mut c = Config::default();
+        assert_eq!(c.game_cvar("cl_autoswitch").as_deref(), Some("1"));
+        c.set_game("cl_autoswitch", "0".into());
+        c.set_game("cl_gunalign", "3".into());
+        c.set_game("crosshair_size", "0.5".into());
+        // The default is not written; the changes survive the file.
+        assert!(!c.game.contains_key("cl_gunalign"));
+        let back = Config::parse(&c.to_text());
+        assert_eq!(back.game_cvar("cl_autoswitch").as_deref(), Some("0"));
+        assert_eq!(back.game_number("crosshair_size", 1.0), 0.5);
+        // The server is answered with them.
+        let info = back.player_info();
+        assert!(info.cvars.contains(&("cl_autoswitch".into(), "0".into())));
+        assert!(info.cvars.contains(&("cl_gunalign".into(), "3".into())));
+        assert!(!info.cvars.iter().any(|(n, _)| n == "_cl_id"));
+        assert_eq!(info.cvars.len(), crate::cvars::SENT.iter().filter(|n| back.game_cvar(n).is_some()).count());
+    }
+
+    #[test]
+    fn skins_and_simple_items_load_their_dlcs() {
+        let c = Config::parse("seta cl_brightskins 1\nseta cl_simpleitems 2\n");
+        assert_eq!(c.client_dlcs(), ["brightskins", "newnex", "chainsaw_v2", "zapper_v2", "supershotgun", "powerups", "simpleitems-luma"]);
     }
 }
