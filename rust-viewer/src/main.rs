@@ -545,6 +545,9 @@ struct Options {
     laser_trace: f32,
     player_model_path: String,
     weapon_name: String,
+    /// The multisample counts the GPU offers ([`render::Gpu::multisample`]),
+    /// known once the window opens.
+    multisample: Vec<u32>,
 }
 
 /// What the window opens on.
@@ -2514,6 +2517,7 @@ impl App {
         self.settings.color = c.color_control();
         self.settings.ambient = c.game_number("r_ambient", 0.0);
         self.settings.viewscale = c.game_number("r_viewscale", 1.0);
+        self.settings.fxaa = c.game_number("r_fxaa", 0.0) != 0.0;
         self.apply_effect_limits();
     }
 
@@ -3402,6 +3406,7 @@ fn run(arguments: Vec<String>, event_loop: impl FnOnce() -> Result<EventLoop<()>
         laser_trace,
         player_model_path,
         weapon_name,
+        multisample: Vec::new(),
     };
     if no_window {
         // The game's cvar defaults before a join answers the server's
@@ -3693,6 +3698,7 @@ fn build_game(o: &Options, mut vfs: Vfs, map_name: Option<String>, connection: O
         laser_trace,
         player_model_path,
         weapon_name,
+        multisample: _,
     } = o.clone();
     let mut map_name = map_name;
     let on_server = connection.is_some();
@@ -4348,7 +4354,7 @@ fn build_game(o: &Options, mut vfs: Vfs, map_name: Option<String>, connection: O
         mover_placed: vec![None; movers.movers.len()],
         movers,
         keys: Keys::default(),
-        settings: Settings { overbright: 2.0, lighting_only: false, color: config.color_control(), ambient: config.game_number("r_ambient", 0.0), viewscale: config.game_number("r_viewscale", 1.0) },
+        settings: Settings { overbright: 2.0, lighting_only: false, color: config.color_control(), ambient: config.game_number("r_ambient", 0.0), fxaa: config.game_number("r_fxaa", 0.0) != 0.0, viewscale: config.game_number("r_viewscale", 1.0) },
         config: config.clone(),
         chat: chat::Chat::default(),
         texture_report: texture_report.clone(),

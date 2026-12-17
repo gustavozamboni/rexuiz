@@ -4,6 +4,14 @@
 //! afterwards at the full resolution, so only the 3D view loses detail.
 //! At 1 (the default) nothing of this is used: the world is drawn straight
 //! into the frame and no texture is kept.
+//!
+//! The same pass smooths the edges with FXAA (`r_fxaa`, the menu's
+//! "Antialiasing: FXAA", off by default), at any scale: the world then
+//! goes to a texture even at full size. The filter is the classic short
+//! FXAA (Timothy Lottes' "FXAA 3.11" console form): along the local edge
+//! direction from the four diagonal neighbours' luma, two or four taps
+//! averaged, the wider blend kept unless it leaves the neighbours' luma
+//! range.
 
 /// DarkPlaces' smallest scale (`R_GetScaledViewSize` bounds it to 1/32).
 const MIN_SCALE: f32 = 0.03125;
@@ -46,6 +54,40 @@ fn vs_main(@builtin(vertex_index) i: u32) -> Out {
 fn fs_main(in: Out) -> @location(0) vec4<f32> {
     return textureSample(picture, smooth_sampler, in.uv);
 }
+
+fn tap(uv: vec2<f32>) -> vec3<f32> {
+    return textureSampleLevel(picture, smooth_sampler, uv, 0.0).rgb;
+}
+
+fn luma(c: vec3<f32>) -> f32 {
+    return dot(c, vec3<f32>(0.299, 0.587, 0.114));
+}
+
+@fragment
+fn fs_fxaa(in: Out) -> @location(0) vec4<f32> {
+    let px = 1.0 / vec2<f32>(textureDimensions(picture));
+    let uv = in.uv;
+    let nw = luma(tap(uv + vec2<f32>(-1.0, -1.0) * px));
+    let ne = luma(tap(uv + vec2<f32>(1.0, -1.0) * px));
+    let sw = luma(tap(uv + vec2<f32>(-1.0, 1.0) * px));
+    let se = luma(tap(uv + vec2<f32>(1.0, 1.0) * px));
+    let centre = tap(uv);
+    let m = luma(centre);
+    let low = min(m, min(min(nw, ne), min(sw, se)));
+    let high = max(m, max(max(nw, ne), max(sw, se)));
+    var dir = vec2<f32>(-((nw + ne) - (sw + se)), (nw + sw) - (ne + se));
+    // FXAA_REDUCE_MUL 1/8, FXAA_REDUCE_MIN 1/128, FXAA_SPAN_MAX 8.
+    let reduce = max((nw + ne + sw + se) * (0.25 / 8.0), 1.0 / 128.0);
+    let scale = 1.0 / (min(abs(dir.x), abs(dir.y)) + reduce);
+    dir = clamp(dir * scale, vec2<f32>(-8.0), vec2<f32>(8.0)) * px;
+    let a = 0.5 * (tap(uv + dir * (1.0 / 3.0 - 0.5)) + tap(uv + dir * (2.0 / 3.0 - 0.5)));
+    let b = a * 0.5 + 0.25 * (tap(uv - dir * 0.5) + tap(uv + dir * 0.5));
+    let lb = luma(b);
+    if lb < low || lb > high {
+        return vec4<f32>(a, 1.0);
+    }
+    return vec4<f32>(b, 1.0);
+}
 "#;
 
 /// The scaled world's colour and depth textures, for one size.
@@ -56,20 +98,24 @@ struct Target {
     group: wgpu::BindGroup,
 }
 
-/// The upscale pass and, while the scale is below 1, its textures.
+/// The upscale pass and, while the scale is below 1 or FXAA is on, its
+/// textures.
 pub struct Upscale {
     pipeline: wgpu::RenderPipeline,
+    fxaa: wgpu::RenderPipeline,
     layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     format: wgpu::TextureFormat,
     depth_format: wgpu::TextureFormat,
+    samples: u32,
     target: Option<Target>,
 }
 
 impl Upscale {
     /// The pass for frames in `format`, with a depth buffer in
-    /// `depth_format` for the world.
-    pub fn new(device: &wgpu::Device, format: wgpu::TextureFormat, depth_format: wgpu::TextureFormat) -> Self {
+    /// `depth_format` for the world, of `samples` samples (the world's
+    /// multisampling, resolved into the colour texture).
+    pub fn new(device: &wgpu::Device, format: wgpu::TextureFormat, depth_format: wgpu::TextureFormat, samples: u32) -> Self {
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("upscale"), source: wgpu::ShaderSource::Wgsl(SHADER.into()) });
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("upscale"),
@@ -97,42 +143,45 @@ impl Upscale {
             bind_group_layouts: &[Some(&layout)],
             immediate_size: 0,
         });
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("upscale"),
-            layout: Some(&pipeline_layout),
-            vertex: wgpu::VertexState { module: &module, entry_point: Some("vs_main"), compilation_options: Default::default(), buffers: &[] },
-            primitive: Default::default(),
-            depth_stencil: None,
-            multisample: Default::default(),
-            fragment: Some(wgpu::FragmentState {
-                module: &module,
-                entry_point: Some("fs_main"),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState { format, blend: None, write_mask: wgpu::ColorWrites::ALL })],
-            }),
-            multiview_mask: None,
-            cache: None,
-        });
+        let pipeline = |entry: &str| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(entry),
+                layout: Some(&pipeline_layout),
+                vertex: wgpu::VertexState { module: &module, entry_point: Some("vs_main"), compilation_options: Default::default(), buffers: &[] },
+                primitive: Default::default(),
+                depth_stencil: None,
+                multisample: Default::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &module,
+                    entry_point: Some(entry),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState { format, blend: None, write_mask: wgpu::ColorWrites::ALL })],
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let (fxaa, pipeline) = (pipeline("fs_fxaa"), pipeline("fs_main"));
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("upscale"),
             mag_filter: wgpu::FilterMode::Linear,
             min_filter: wgpu::FilterMode::Linear,
             ..Default::default()
         });
-        Self { pipeline, layout, sampler, format, depth_format, target: None }
+        Self { pipeline, fxaa, layout, sampler, format, depth_format, samples, target: None }
     }
 
     /// The colour and depth views to draw the world into at `size`
     /// (from [`scaled_size`]), made again when the size changes.
     pub fn target(&mut self, device: &wgpu::Device, size: (u32, u32)) -> (wgpu::TextureView, wgpu::TextureView) {
         if self.target.as_ref().is_none_or(|t| t.size != size) {
-            let texture = |label, format, usage| {
+            let texture = |label, format, usage, sample_count| {
                 device
                     .create_texture(&wgpu::TextureDescriptor {
                         label: Some(label),
                         size: wgpu::Extent3d { width: size.0, height: size.1, depth_or_array_layers: 1 },
                         mip_level_count: 1,
-                        sample_count: 1,
+                        sample_count,
                         dimension: wgpu::TextureDimension::D2,
                         format,
                         usage,
@@ -140,8 +189,8 @@ impl Upscale {
                     })
                     .create_view(&Default::default())
             };
-            let color = texture("scaled view", self.format, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING);
-            let depth = texture("scaled depth", self.depth_format, wgpu::TextureUsages::RENDER_ATTACHMENT);
+            let color = texture("scaled view", self.format, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING, 1);
+            let depth = texture("scaled depth", self.depth_format, wgpu::TextureUsages::RENDER_ATTACHMENT, self.samples);
             let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("upscale"),
                 layout: &self.layout,
@@ -161,9 +210,9 @@ impl Upscale {
         self.target = None;
     }
 
-    /// Stretch the scaled world over `view`, the whole frame; nothing when
-    /// no target was made.
-    pub fn draw(&self, encoder: &mut wgpu::CommandEncoder, view: &wgpu::TextureView) {
+    /// Stretch the scaled world over `view`, the whole frame, through
+    /// FXAA with `fxaa`; nothing when no target was made.
+    pub fn draw(&self, encoder: &mut wgpu::CommandEncoder, view: &wgpu::TextureView, fxaa: bool) {
         let Some(target) = &self.target else { return };
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("upscale"),
@@ -175,7 +224,7 @@ impl Upscale {
             })],
             ..Default::default()
         });
-        pass.set_pipeline(&self.pipeline);
+        pass.set_pipeline(if fxaa { &self.fxaa } else { &self.pipeline });
         pass.set_bind_group(0, &target.group, &[]);
         pass.draw(0..3, 0..1);
     }

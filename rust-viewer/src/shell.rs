@@ -865,7 +865,8 @@ fn graphics_settings(ui: &mut egui::Ui, options: &mut crate::Options, actions: O
         egui::ComboBox::from_id_salt("graphics preset").selected_text(current).show_ui(ui, |ui| {
             for (name, quality, particles, decals) in presets() {
                 if ui.selectable_label(current == name, name).clicked() {
-                    options.quality = quality;
+                    // Antialiasing is chosen on its own.
+                    options.quality = crate::render::Quality { samples: options.quality.samples, ..quality };
                     options.particles = particles;
                     options.decals = decals;
                 }
@@ -882,6 +883,28 @@ fn graphics_settings(ui: &mut egui::Ui, options: &mut crate::Options, actions: O
             });
             ui.end_row();
         }
+        // `vid_samples` (applied when a map loads) and `r_fxaa` (at
+        // once), one choice as in the game's menu; only the counts the
+        // GPU offers.
+        ui.label("Antialiasing");
+        let fxaa = options.config.game_number("r_fxaa", 0.0) != 0.0;
+        let shown = match (fxaa, options.quality.samples) {
+            (true, _) => "FXAA".to_string(),
+            (false, 1) => "Off".to_string(),
+            (false, n) => format!("{n}× multisampling"),
+        };
+        egui::ComboBox::from_id_salt("antialiasing").selected_text(shown).show_ui(ui, |ui| {
+            let mut choices = vec![(false, 1, "Off".to_string()), (true, 1, "FXAA".to_string())];
+            choices.extend(options.multisample.iter().map(|&n| (false, n, format!("{n}× multisampling"))));
+            for (f, n, title) in choices {
+                if ui.selectable_label((fxaa, options.quality.samples) == (f, n) || (fxaa && f), title).clicked() {
+                    options.quality.samples = n;
+                    options.config.set_game("r_fxaa", u8::from(f).to_string());
+                }
+            }
+        });
+        ui.end_row();
+        let q = &mut options.quality;
         ui.label("Texture filtering");
         egui::ComboBox::from_id_salt("anisotropy").selected_text(format!("{}×", q.anisotropy)).show_ui(ui, |ui| {
             for n in [1, 2, 4, 8, 16] {
@@ -2300,6 +2323,7 @@ impl ApplicationHandler for Shell {
             }
         };
         println!("GPU: {}", gpu.adapter_name);
+        self.options.multisample = gpu.multisample.clone();
         let ctx = egui::Context::default();
         ctx.set_visuals(egui::Visuals::dark());
         ctx.set_fonts(fonts());

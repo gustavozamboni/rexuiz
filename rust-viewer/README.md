@@ -162,8 +162,17 @@ Graphics also has the game's Video settings that apply at once:
   `r_drawdecals_drawdistance`, which DarkPlaces multiplies by each
   particle's or mark's size (1000 and 300 times it: past the maps' reach).
 
-Not ported yet from the Video tab: antialiasing, motion and damage blur,
-bloom, reflections, realtime lights and shadows.
+- Antialiasing, one choice as in the game's menu (off by default):
+  `r_fxaa 1`, applied at once, smooths the 3D view's edges in the pass
+  that copies it to the frame (the classic short FXAA, see
+  `src/upscale.rs`; the world then goes to a texture even at full
+  size); `vid_samples` 2 or 4 multisamples the world (resolved before
+  the HUD), applied when the next map loads, and offered only when the
+  GPU can multisample the frame's and the depth's formats and resolve
+  them (any other count falls back to 1). The presets keep it.
+
+Not ported yet from the Video tab: motion and damage blur, bloom,
+reflections, realtime lights and shadows.
 
 ## Touch controls
 

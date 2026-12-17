@@ -171,11 +171,14 @@ pub struct Quality {
     /// Anisotropic filtering level, 1 to 16 (`gl_texture_anisotropy`,
     /// whose default is 1).
     pub anisotropy: u16,
+    /// Multisampling of the world, 1 (off, the default), 2 or 4
+    /// (`vid_samples`); a count the GPU cannot do falls back to 1.
+    pub samples: u32,
 }
 
 impl Default for Quality {
     fn default() -> Self {
-        Self { picmip: 0, picmip_world: 0, lightmaps: true, sky: true, anisotropy: 1 }
+        Self { picmip: 0, picmip_world: 0, lightmaps: true, sky: true, anisotropy: 1, samples: 1 }
     }
 }
 
@@ -188,6 +191,8 @@ pub struct Settings {
     /// `r_ambient` (the game's 4), light added to every lit surface, in
     /// 64ths of full light.
     pub ambient: f32,
+    /// `r_fxaa`: smooth the 3D view's edges ([`crate::upscale`]).
+    pub fxaa: bool,
     /// `r_viewscale`: the 3D view's resolution as a fraction of the
     /// window's (1, the default, draws at full size; see
     /// [`crate::upscale`]).
@@ -260,6 +265,9 @@ pub struct Gpu {
     /// Whether indirect draws run on the GPU
     /// (`DownlevelFlags::INDIRECT_EXECUTION`).
     pub indirect_execution: bool,
+    /// The multisample counts above 1 the frame's and the depth's formats
+    /// allow (with a resolve), for [`Quality::samples`].
+    pub multisample: Vec<u32>,
     /// What made the surface, to make it again ([`Gpu::recreate_surface`]).
     instance: wgpu::Instance,
     /// Where to save the next frame shown (`screenshot`), taken by
@@ -312,7 +320,13 @@ impl Gpu {
         }
         surface.configure(&device, &config);
         let indirect_execution = adapter.get_downlevel_capabilities().flags.contains(wgpu::DownlevelFlags::INDIRECT_EXECUTION);
-        Ok(Self { window, surface, device, queue, config, adapter_name, indirect_execution, instance, screenshot: std::cell::Cell::new(None) })
+        let color = adapter.get_texture_format_features(config.format).flags;
+        let depth = adapter.get_texture_format_features(DEPTH_FORMAT).flags;
+        let multisample = [2, 4]
+            .into_iter()
+            .filter(|&n| color.sample_count_supported(n) && depth.sample_count_supported(n) && color.contains(wgpu::TextureFormatFeatureFlags::MULTISAMPLE_RESOLVE))
+            .collect();
+        Ok(Self { window, surface, device, queue, config, adapter_name, indirect_execution, multisample, instance, screenshot: std::cell::Cell::new(None) })
     }
 
     /// Make the surface again on the same window, at its size now: on
@@ -430,6 +444,11 @@ pub struct Renderer {
     device: wgpu::Device,
     queue: wgpu::Queue,
     depth: wgpu::TextureView,
+    /// The world's sample count (1: no multisampling).
+    samples: u32,
+    /// The multisampled colour the world is drawn into before its resolve,
+    /// with its size; made at the first frame.
+    msaa: Option<((u32, u32), wgpu::TextureView)>,
     camera_buffer: wgpu::Buffer,
     camera_group: wgpu::BindGroup,
     /// Each pass's pipeline, two-sided (false) and one-sided (true).
@@ -595,7 +614,8 @@ impl Renderer {
     /// Everything but the GPU, finished once the GPU is moved in.
     fn build(gpu: &Gpu, map: &Map, models: &[PlacedModel], quality: Quality, mover_models: &[usize]) -> anyhow::Result<impl FnOnce(Gpu) -> Self + use<>> {
         let (device, queue, config) = (gpu.device.clone(), gpu.queue.clone(), gpu.config.clone());
-        let depth = Self::create_depth(&device, &config);
+        let samples = if gpu.multisample.contains(&quality.samples) { quality.samples } else { 1 };
+        let depth = Self::create_depth(&device, &config, samples);
 
         let camera_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("camera"),
@@ -908,7 +928,7 @@ impl Renderer {
                     stencil: Default::default(),
                     bias,
                 }),
-                multisample: Default::default(),
+                multisample: wgpu::MultisampleState { count: samples, ..Default::default() },
                 fragment: Some(wgpu::FragmentState {
                     module: &module,
                     entry_point: Some(entry),
@@ -1023,7 +1043,7 @@ impl Renderer {
                 })
             });
         let overlay = crate::overlay::Overlay::new(&device, config.format);
-        let upscale = crate::upscale::Upscale::new(&device, config.format, DEPTH_FORMAT);
+        let upscale = crate::upscale::Upscale::new(&device, config.format, DEPTH_FORMAT, samples);
         Ok(move |gpu: Gpu| {
             let mut renderer = Self {
                 model_materials,
@@ -1038,6 +1058,8 @@ impl Renderer {
                 device,
                 queue,
                 depth,
+                samples,
+                msaa: None,
                 camera_buffer,
                 camera_group,
                 pipelines,
@@ -1111,13 +1133,13 @@ impl Renderer {
         self.batches.iter().map(|b| b.runs.len()).sum()
     }
 
-    fn create_depth(device: &wgpu::Device, config: &wgpu::SurfaceConfiguration) -> wgpu::TextureView {
+    fn create_depth(device: &wgpu::Device, config: &wgpu::SurfaceConfiguration, samples: u32) -> wgpu::TextureView {
         device
             .create_texture(&wgpu::TextureDescriptor {
                 label: Some("depth"),
                 size: wgpu::Extent3d { width: config.width, height: config.height, depth_or_array_layers: 1 },
                 mip_level_count: 1,
-                sample_count: 1,
+                sample_count: samples,
                 dimension: wgpu::TextureDimension::D2,
                 format: DEPTH_FORMAT,
                 usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
@@ -1196,7 +1218,7 @@ impl Renderer {
             return;
         }
         self.gpu.resize(width, height);
-        self.depth = Self::create_depth(&self.device, &self.gpu.config);
+        self.depth = Self::create_depth(&self.device, &self.gpu.config, self.samples);
     }
 
     pub fn aspect(&self) -> f32 {
@@ -1241,7 +1263,7 @@ impl Renderer {
         let Some(frame) = self.gpu.frame() else {
             // A lost surface was reconfigured: the depth buffer follows.
             if (self.gpu.config.width, self.gpu.config.height) != size {
-                self.depth = Self::create_depth(&self.device, &self.gpu.config);
+                self.depth = Self::create_depth(&self.device, &self.gpu.config, self.samples);
             }
             return;
         };
@@ -1268,7 +1290,9 @@ impl Renderer {
         let view = frame.view.clone();
         // `r_viewscale` below 1: the world goes to a smaller texture,
         // stretched over the frame before the HUD.
-        let scaled = crate::upscale::scaled_size(self.gpu.config.width, self.gpu.config.height, settings.viewscale);
+        let full = (self.gpu.config.width, self.gpu.config.height);
+        // FXAA reads the world from a texture, even at full size.
+        let scaled = crate::upscale::scaled_size(full.0, full.1, settings.viewscale).or(settings.fxaa.then_some(full));
         let (world_view, world_depth, (width, height)) = match scaled {
             Some(size) => {
                 let (color, depth) = self.upscale.target(&self.device, size);
@@ -1279,15 +1303,39 @@ impl Renderer {
                 (view.clone(), self.depth.clone(), (self.gpu.config.width, self.gpu.config.height))
             }
         };
+        // Multisampled: drawn into its own texture, resolved into the
+        // world's view.
+        let msaa = (self.samples > 1).then(|| {
+            if self.msaa.as_ref().is_none_or(|(size, _)| *size != (width, height)) {
+                let view = self
+                    .device
+                    .create_texture(&wgpu::TextureDescriptor {
+                        label: Some("multisampled view"),
+                        size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+                        mip_level_count: 1,
+                        sample_count: self.samples,
+                        dimension: wgpu::TextureDimension::D2,
+                        format: self.gpu.config.format,
+                        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                        view_formats: &[],
+                    })
+                    .create_view(&Default::default());
+                self.msaa = Some(((width, height), view));
+            }
+            self.msaa.as_ref().expect("made above").1.clone()
+        });
         let mut encoder = self.device.create_command_encoder(&Default::default());
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("world"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &world_view,
+                    view: msaa.as_ref().unwrap_or(&world_view),
                     depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(SKY_COLOR), store: wgpu::StoreOp::Store },
+                    resolve_target: msaa.is_some().then_some(&world_view),
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(SKY_COLOR),
+                        store: if msaa.is_some() { wgpu::StoreOp::Discard } else { wgpu::StoreOp::Store },
+                    },
                 })],
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                     view: &world_depth,
@@ -1352,7 +1400,7 @@ impl Renderer {
             }
         }
         if scaled.is_some() {
-            self.upscale.draw(&mut encoder, &view);
+            self.upscale.draw(&mut encoder, &view, settings.fxaa);
         }
         self.overlay.draw(&self.device, &mut encoder, &view, pics, console_width, &settings.color);
         overlay(&self.gpu, &mut encoder, &view);

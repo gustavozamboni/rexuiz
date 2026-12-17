@@ -532,6 +532,8 @@ impl Config {
             "gl_picmip_world" => self.quality.picmip_world = number::<f32>(value).map_or(self.quality.picmip_world, |n| n.clamp(0.0, 16.0) as u32),
             "mod_q3bsp_nolightmaps" => self.quality.lightmaps = !flag(value).unwrap_or(!self.quality.lightmaps),
             "r_sky" => self.quality.sky = flag(value).unwrap_or(self.quality.sky),
+            // DarkPlaces takes any count; the viewer 1, 2 or 4.
+            "vid_samples" => self.quality.samples = number::<f32>(value).map_or(self.quality.samples, |n| if n >= 4.0 { 4 } else if n >= 2.0 { 2 } else { 1 }),
             "gl_texture_anisotropy" => self.quality.anisotropy = number::<f32>(value).map_or(self.quality.anisotropy, |n| n.clamp(1.0, 16.0) as u16),
             "cl_particles" => self.particles = flag(value).unwrap_or(self.particles),
             "cl_decals" => self.decals = flag(value).unwrap_or(self.decals),
@@ -736,6 +738,7 @@ impl Config {
             ("mod_q3bsp_nolightmaps", u8::from(!q.lightmaps).to_string()),
             ("r_sky", u8::from(q.sky).to_string()),
             ("gl_texture_anisotropy", q.anisotropy.to_string()),
+            ("vid_samples", q.samples.to_string()),
             ("cl_particles", u8::from(self.particles).to_string()),
             ("cl_decals", u8::from(self.decals).to_string()),
             ("cl_hitsound", u8::from(self.hit_sound).to_string()),
@@ -873,6 +876,15 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn multisampling_is_1_2_or_4_and_saved() {
+        assert_eq!(Config::parse("seta vid_samples 8\n").quality.samples, 4);
+        assert_eq!(Config::parse("seta vid_samples 3\n").quality.samples, 2);
+        assert_eq!(Config::parse("seta vid_samples 0\n").quality.samples, 1);
+        let c = Config::parse("seta vid_samples 2\n");
+        assert_eq!(Config::parse(&c.to_text()).quality.samples, 2);
+    }
 
     #[test]
     fn settings_survive_their_file() {
