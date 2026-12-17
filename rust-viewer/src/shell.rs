@@ -320,6 +320,21 @@ fn joycon_settings(ui: &mut egui::Ui, c: &mut crate::config::Config) {
         });
     });
     ui.end_row();
+    // What the Joy-Cons send, live: to try them without a game.
+    let readout = crate::joycon::readout();
+    if !readout.is_empty() || matches!(crate::joycon::status(), Status::Connected(..)) {
+        ui.label("");
+        ui.vertical(|ui| {
+            if readout.is_empty() {
+                ui.small("No report received yet.");
+            }
+            for line in readout {
+                ui.label(egui::RichText::new(line).monospace().small());
+            }
+        });
+        ui.end_row();
+        ui.ctx().request_repaint();
+    }
     ui.label("Joy-Con sensitivity");
     ui.add(egui::Slider::new(&mut c.joycon_sensitivity, 0.2..=4.0).step_by(0.1));
     ui.end_row();

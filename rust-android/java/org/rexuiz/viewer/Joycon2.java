@@ -49,6 +49,9 @@ public final class Joycon2 {
     /** An input report (about 62 bytes) from the Joy-Con in {@code slot}. */
     static native void onReport(int slot, byte[] report);
 
+    /** A command response (an acknowledgement) from the Joy-Con in {@code slot}. */
+    static native void onResponse(int slot, byte[] response);
+
     /** A change of state, {@code slot} -1 for the search as a whole. */
     static native void onState(int slot, int state, String text);
 
@@ -57,6 +60,7 @@ public final class Joycon2 {
     private static final UUID SERVICE = UUID.fromString("ab7de9be-89fe-49ad-828f-118f09df7fd0");
     private static final UUID INPUT = UUID.fromString("ab7de9be-89fe-49ad-828f-118f09df7fd2");
     private static final UUID COMMAND = UUID.fromString("649d4ac9-8eb7-4e6c-af44-1ea54fe5f005");
+    private static final UUID RESPONSE = UUID.fromString("c765a961-d9d8-4d36-a20a-5315b111836a");
     private static final UUID CCCD = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb");
     /** How long a search lasts, and how long to wait for permissions. */
     private static final long SEARCH_MS = 30000;
@@ -241,8 +245,25 @@ public final class Joycon2 {
     private static final class Link extends BluetoothGattCallback {
         private final int slot;
 
+        /** The subscriptions still to write, one at a time (GATT runs one operation at once). */
+        private final java.util.ArrayDeque<BluetoothGattDescriptor> pending = new java.util.ArrayDeque<>();
+
         Link(int slot) {
             this.slot = slot;
+        }
+
+        @SuppressWarnings("deprecation")
+        private void subscribeNext(BluetoothGatt gatt) {
+            BluetoothGattDescriptor next = pending.poll();
+            if (next == null) {
+                onState(slot, 2, null);
+                return;
+            }
+            gatt.setCharacteristicNotification(next.getCharacteristic(), true);
+            next.setValue(BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE);
+            if (!gatt.writeDescriptor(next)) {
+                onState(slot, 8, "cannot subscribe to the Joy-Con");
+            }
         }
 
         @Override
@@ -284,15 +305,22 @@ public final class Joycon2 {
             synchronized (Joycon2.class) {
                 commands[slot] = command;
             }
-            gatt.setCharacteristicNotification(input, true);
-            cccd.setValue(BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE);
-            gatt.writeDescriptor(cccd);
+            // The command responses first, as joy2-rs does: the Joy-Con
+            // may ignore commands nobody listens to the answers of.
+            BluetoothGattCharacteristic response = service.getCharacteristic(RESPONSE);
+            BluetoothGattDescriptor responseCccd = response == null ? null : response.getDescriptor(CCCD);
+            pending.clear();
+            if (responseCccd != null) {
+                pending.add(responseCccd);
+            }
+            pending.add(cccd);
+            subscribeNext(gatt);
         }
 
         @Override
         public void onDescriptorWrite(BluetoothGatt gatt, BluetoothGattDescriptor descriptor, int status) {
             if (status == BluetoothGatt.GATT_SUCCESS) {
-                onState(slot, 2, null);
+                subscribeNext(gatt);
             } else {
                 onState(slot, 8, "cannot subscribe to the Joy-Con's reports (" + status + ")");
             }
@@ -304,6 +332,8 @@ public final class Joycon2 {
         public void onCharacteristicChanged(BluetoothGatt gatt, BluetoothGattCharacteristic characteristic, byte[] value) {
             if (INPUT.equals(characteristic.getUuid())) {
                 onReport(slot, value);
+            } else if (RESPONSE.equals(characteristic.getUuid())) {
+                onResponse(slot, value);
             }
         }
 
@@ -316,6 +346,8 @@ public final class Joycon2 {
                 if (value != null) {
                     onReport(slot, value);
                 }
+            } else if (RESPONSE.equals(characteristic.getUuid()) && characteristic.getValue() != null) {
+                onResponse(slot, characteristic.getValue());
             }
         }
     }

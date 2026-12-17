@@ -67,9 +67,10 @@ impl Side {
 
 /// The commands written after connecting, each with the milliseconds to
 /// wait before it: player light 1, the motion sensors' feature mask
-/// (0x2F) set, confirmed and started (the half second after the first is
-/// what the notes found the controller needs), then a short buzz to say
-/// it is ready.
+/// (0x2F: buttons, IMU, battery) set, then after half a second
+/// activated, everything-imu's sequence validated on hardware (joy2-rs'
+/// extra step 03 left the motion block empty on a real Joy-Con), then a
+/// short buzz to say it is ready.
 pub fn init_commands() -> Vec<(Vec<u8>, u32)> {
     let mut led = vec![0x09, 0x91, 0x00, 0x07, 0x00, 0x08, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00];
     led[8] = 0x01;
@@ -77,8 +78,7 @@ pub fn init_commands() -> Vec<(Vec<u8>, u32)> {
     vec![
         (led, 50),
         (motion(0x02), 50),
-        (motion(0x03), 500),
-        (motion(0x04), 50),
+        (motion(0x04), 500),
         (vec![0x0A, 0x91, 0x01, 0x02, 0x00, 0x04, 0x00, 0x00, 0x03, 0x00, 0x00, 0x00], 100),
     ]
 }
@@ -193,6 +193,19 @@ const DEAD_RATE: f32 = 0.01;
 #[derive(Debug, Default)]
 struct Pad {
     connected: bool,
+    /// Reports received, the last one's length and its decoding, for
+    /// the menus' readout ([`readout`]).
+    reports: u64,
+    length: usize,
+    last: Option<Report>,
+    /// The last report's bytes, and the command responses: how many and
+    /// the last one, for the readout.
+    raw: Vec<u8>,
+    responses: u64,
+    /// The first command responses (up to 8), and every button bit seen
+    /// set since the connection.
+    response: Vec<Vec<u8>>,
+    seen: [u8; 4],
     buttons: [u8; 3],
     stick_keys: [bool; 4],
     /// Low-passed accelerometer, g.
@@ -204,7 +217,7 @@ struct Pad {
     still_time: f32,
     /// The time between reports, averaged (BLE delivers them in bursts).
     interval: Option<f32>,
-    last: Option<Instant>,
+    previous: Option<Instant>,
 }
 
 /// The connection's state, as the menus show it.
@@ -242,7 +255,15 @@ struct Tracker {
 
 impl Tracker {
     fn report(&mut self, side: Side, data: &[u8], now: Instant) {
+        let pad = &mut self.pads[side as usize];
+        pad.reports += 1;
+        pad.length = data.len();
+        pad.raw = data.to_vec();
+        for (seen, byte) in pad.seen.iter_mut().zip(data.iter().skip(4)) {
+            *seen |= byte;
+        }
         let Some(report) = parse(side, data) else { return };
+        pad.last = Some(report.clone());
         let pointing = self.pointing;
         let pad = &mut self.pads[side as usize];
         pad.connected = true;
@@ -273,8 +294,8 @@ impl Tracker {
             }
         }
         // The time this report stands for.
-        let gap = pad.last.map_or(0.016, |l| now.duration_since(l).as_secs_f32()).clamp(0.002, 0.1);
-        pad.last = Some(now);
+        let gap = pad.previous.map_or(0.016, |l| now.duration_since(l).as_secs_f32()).clamp(0.002, 0.1);
+        pad.previous = Some(now);
         let interval = pad.interval.map_or(gap, |i| i + 0.1 * (gap - i)).clamp(0.004, 0.05);
         pad.interval = Some(interval);
         // Gravity, smoothed over a few reports.
@@ -385,6 +406,75 @@ pub fn status() -> Status {
     with(|t| t.status.clone())
 }
 
+/// Bytes as hex, 16 to a line, each line led by its offset.
+fn hex(bytes: &[u8]) -> String {
+    bytes
+        .chunks(16)
+        .enumerate()
+        .map(|(n, line)| format!("{:02X}: {}", n * 16, line.iter().map(|b| format!("{b:02X}")).collect::<Vec<_>>().join(" ")))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// The lines the menus show per Joy-Con that sent anything: the reports
+/// (how many, their length, the last one's buttons in hex, stick,
+/// accelerometer in g and gyroscope in radians per second after the
+/// measured drift), the command responses, and the raw bytes.
+pub fn readout() -> Vec<String> {
+    with(|t| {
+        let mut lines = Vec::new();
+        for (p, side) in t.pads.iter().zip(["Right", "Left"]) {
+            if p.reports == 0 && p.responses == 0 {
+                continue;
+            }
+            lines.extend(describe(p, side));
+            lines.push(format!("{side}: buttons seen since connecting: {:02X} {:02X} {:02X} {:02X}", p.seen[0], p.seen[1], p.seen[2], p.seen[3]));
+            lines.push(format!("{side}: {} command responses:", p.responses));
+            lines.extend(p.response.iter().map(|r| r.iter().take(16).map(|b| format!("{b:02X}")).collect::<Vec<_>>().join(" ")));
+            if !p.raw.is_empty() {
+                lines.push(hex(&p.raw));
+            }
+        }
+        lines
+    })
+}
+
+/// [`readout`]'s line for one Joy-Con's reports.
+fn describe(p: &Pad, side: &str) -> Option<String> {
+    (p.reports > 0).then(|| match &p.last {
+                Some(r) => format!(
+                    "{side}: {} reports of {} bytes · buttons {:02X} {:02X} {:02X} · stick {:+.2} {:+.2} · accel {:+.2} {:+.2} {:+.2} · gyro {:+.2} {:+.2} {:+.2}",
+                    p.reports,
+                    p.length,
+                    r.buttons[0],
+                    r.buttons[1],
+                    r.buttons[2],
+                    r.stick.0,
+                    r.stick.1,
+                    r.accel[0],
+                    r.accel[1],
+                    r.accel[2],
+                    r.gyro[0] - p.bias[0],
+                    r.gyro[1] - p.bias[1],
+                    r.gyro[2] - p.bias[2],
+                ),
+        None => format!("{side}: {} reports of {} bytes, too short to read (60 expected)", p.reports, p.length),
+    })
+}
+
+/// A command response from the Joy-Con in `slot`: kept for the readout.
+pub fn on_response(slot: i32, data: &[u8]) {
+    if let Some(side) = Side::from_slot(slot) {
+        with(|t| {
+            let pad = &mut t.pads[side as usize];
+            pad.responses += 1;
+            if pad.response.len() < 8 {
+                pad.response.push(data.to_vec());
+            }
+        });
+    }
+}
+
 /// The direction gravity pulls up in, in the body axes of the connected
 /// Joy-Con (the right one first): pointing it at the ceiling makes this
 /// the pointing axis (`joycon_calibrate`).
@@ -435,6 +525,7 @@ pub mod android {
             };
             let methods = [
                 JNINativeMethod { name: c"onReport".as_ptr() as *mut _, signature: c"(I[B)V".as_ptr() as *mut _, fnPtr: on_report as *mut c_void },
+                JNINativeMethod { name: c"onResponse".as_ptr() as *mut _, signature: c"(I[B)V".as_ptr() as *mut _, fnPtr: on_response as *mut c_void },
                 JNINativeMethod { name: c"onState".as_ptr() as *mut _, signature: c"(IILjava/lang/String;)V".as_ptr() as *mut _, fnPtr: on_state as *mut c_void },
             ];
             if ((**env).v1_1.RegisterNatives)(env, class, methods.as_ptr(), methods.len() as jint) != 0 || check(env) {
@@ -540,18 +631,31 @@ pub mod android {
         }
     }
 
+    /// A Java `byte[]`'s contents; `None` after an exception.
+    unsafe fn bytes(env: *mut JNIEnv, array: jbyteArray) -> Option<Vec<u8>> {
+        // SAFETY: `env` is this thread's, `array` a live array.
+        unsafe {
+            let length = ((**env).v1_1.GetArrayLength)(env, array).max(0) as usize;
+            let mut data = vec![0u8; length];
+            ((**env).v1_1.GetByteArrayRegion)(env, array, 0, length as jsize, data.as_mut_ptr() as *mut jbyte);
+            (!check(env)).then_some(data)
+        }
+    }
+
     /// `Joycon2.onReport(int slot, byte[] report)`.
     extern "system" fn on_report(env: *mut JNIEnv, _class: jclass, slot: jint, report: jbyteArray) {
         // SAFETY: called by the VM with this thread's `env` and a live
         // array.
-        unsafe {
-            let length = ((**env).v1_1.GetArrayLength)(env, report).max(0) as usize;
-            let mut data = vec![0u8; length];
-            ((**env).v1_1.GetByteArrayRegion)(env, report, 0, length as jsize, data.as_mut_ptr() as *mut jbyte);
-            if check(env) {
-                return;
-            }
+        if let Some(data) = unsafe { bytes(env, report) } {
             super::on_report(slot, &data);
+        }
+    }
+
+    /// `Joycon2.onResponse(int slot, byte[] response)`.
+    extern "system" fn on_response(env: *mut JNIEnv, _class: jclass, slot: jint, response: jbyteArray) {
+        // SAFETY: as `on_report`.
+        if let Some(data) = unsafe { bytes(env, response) } {
+            super::on_response(slot, &data);
         }
     }
 
@@ -628,7 +732,7 @@ mod tests {
         assert_eq!(parse(Side::Right, &data[..0x30]), None);
         // The commands: the motion mask's three steps in order.
         let steps: Vec<u8> = init_commands().iter().filter(|(c, _)| c[0] == 0x0C).map(|(c, _)| c[3]).collect();
-        assert_eq!(steps, [0x02, 0x03, 0x04]);
+        assert_eq!(steps, [0x02, 0x04]);
     }
 
     #[test]
