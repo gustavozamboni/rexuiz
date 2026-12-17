@@ -47,6 +47,11 @@ pub struct ViewBlend {
 }
 
 impl ViewBlend {
+    /// The damage flash's strength now, 0 to 150 (`r_damageblur`'s).
+    pub fn damage_percent(&self) -> f32 {
+        self.damage.percent
+    }
+
     /// `V_ParseDamage`: the server's `svc_damage` with the `armor` and
     /// `blood` (health) taken. Reddest when only health was lost.
     pub fn damage(&mut self, armor: i32, blood: i32) {

@@ -53,6 +53,7 @@ mod announcer;
 mod audio;
 mod audio_out;
 mod beams;
+mod motionblur;
 mod blend;
 mod chat;
 mod gamedata;
@@ -487,6 +488,8 @@ struct App {
     touch_pics: Vec<hud::Pic>,
     /// The view's tint: damage, liquids, powerups (`gl_polyblend`).
     blend: blend::ViewBlend,
+    /// The motion and damage blur's state, and when it last ran.
+    motion_blur: (motionblur::MotionBlur, Instant),
     /// When the weapon bar was last shown (`sbar_weapons_time`), on the
     /// clock of `started`.
     weapon_list_at: f32,
@@ -2643,6 +2646,14 @@ impl App {
                 }
                 self.death_scored = self.health.is_dead();
                 let mut pics = self.view_tint(console_width).into_iter().collect::<Vec<_>>();
+                // `r_motionblur` and `r_damageblur`: how much of the last
+                // frame shows through.
+                let now = Instant::now();
+                let dt = now.duration_since(self.motion_blur.1).as_secs_f32();
+                self.motion_blur.1 = now;
+                let blur = motionblur::Params { motion: self.config.game_number("r_motionblur", 0.0), damage: self.config.game_number("r_damageblur", 0.0) };
+                let angles = Vec3::new(-self.camera.pitch.to_degrees(), self.camera.yaw.to_degrees(), 0.0);
+                self.settings.blur = self.motion_blur.0.alpha(&blur, dt, self.camera.position, angles, self.blend.damage_percent());
                 pics.extend(self.hud(self.started.elapsed().as_secs_f32(), console_width));
                 // The touch controls over the HUD (`VID_TouchscreenDraw`).
                 pics.extend(self.touch_pics.iter().cloned());
@@ -4354,7 +4365,7 @@ fn build_game(o: &Options, mut vfs: Vfs, map_name: Option<String>, connection: O
         mover_placed: vec![None; movers.movers.len()],
         movers,
         keys: Keys::default(),
-        settings: Settings { overbright: 2.0, lighting_only: false, color: config.color_control(), ambient: config.game_number("r_ambient", 0.0), fxaa: config.game_number("r_fxaa", 0.0) != 0.0, viewscale: config.game_number("r_viewscale", 1.0) },
+        settings: Settings { overbright: 2.0, lighting_only: false, color: config.color_control(), ambient: config.game_number("r_ambient", 0.0), fxaa: config.game_number("r_fxaa", 0.0) != 0.0, blur: None, viewscale: config.game_number("r_viewscale", 1.0) },
         config: config.clone(),
         chat: chat::Chat::default(),
         texture_report: texture_report.clone(),
@@ -4380,6 +4391,7 @@ fn build_game(o: &Options, mut vfs: Vfs, map_name: Option<String>, connection: O
         touch_moves: glam::Vec2::ZERO,
         touch_pics: Vec::new(),
         blend: blend::ViewBlend::default(),
+        motion_blur: (motionblur::MotionBlur::default(), Instant::now()),
         weapon_list_at: 0.0,
         speakers,
         complain_index: 0,

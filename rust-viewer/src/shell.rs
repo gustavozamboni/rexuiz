@@ -949,6 +949,8 @@ fn graphics_settings(ui: &mut egui::Ui, options: &mut crate::Options, actions: O
             ("Ambient light", "r_ambient", 0.0..=20.0, 1.0, 0.0),
             // The screen tint from water, damage and powerups.
             ("Tint effect", "gl_polyblend", 0.0..=1.0, 0.05, 1.0),
+            ("Motion blur", "r_motionblur", 0.0..=1.0, 0.1, 0.0),
+            ("Damage blur", "r_damageblur", 0.0..=1.0, 0.1, 0.0),
         ] {
             ui.label(label);
             game_slider(ui, c, name, range, step, fallback);

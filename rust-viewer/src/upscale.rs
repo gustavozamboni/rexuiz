@@ -12,6 +12,11 @@
 //! direction from the four diagonal neighbours' luma, two or four taps
 //! averaged, the wider blend kept unless it leaves the neighbours' luma
 //! range.
+//!
+//! Motion and damage blur (`r_motionblur`, `r_damageblur`, DarkPlaces'
+//! ghost texture in `R_BlendView`) are drawn here too: the last frame's
+//! world is laid over the new one with an opacity from
+//! [`crate::motionblur`], then the result becomes the next ghost.
 
 /// DarkPlaces' smallest scale (`R_GetScaledViewSize` bounds it to 1/32).
 const MIN_SCALE: f32 = 0.03125;
@@ -93,9 +98,13 @@ fn fs_fxaa(in: Out) -> @location(0) vec4<f32> {
 /// The scaled world's colour and depth textures, for one size.
 struct Target {
     size: (u32, u32),
+    texture: wgpu::Texture,
     color: wgpu::TextureView,
     depth: wgpu::TextureView,
     group: wgpu::BindGroup,
+    /// The last frame's world, while blurring, and its bind group; it
+    /// holds a frame once one was copied (`ghosttexture_valid`).
+    ghost: Option<(wgpu::Texture, wgpu::BindGroup, bool)>,
 }
 
 /// The upscale pass and, while the scale is below 1 or FXAA is on, its
@@ -103,6 +112,8 @@ struct Target {
 pub struct Upscale {
     pipeline: wgpu::RenderPipeline,
     fxaa: wgpu::RenderPipeline,
+    /// The ghost laid over the world at the blend constant's opacity.
+    ghost: wgpu::RenderPipeline,
     layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     format: wgpu::TextureFormat,
@@ -143,7 +154,7 @@ impl Upscale {
             bind_group_layouts: &[Some(&layout)],
             immediate_size: 0,
         });
-        let pipeline = |entry: &str| {
+        let pipeline = |entry: &str, blend: Option<wgpu::BlendState>| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(entry),
                 layout: Some(&pipeline_layout),
@@ -155,54 +166,102 @@ impl Upscale {
                     module: &module,
                     entry_point: Some(entry),
                     compilation_options: Default::default(),
-                    targets: &[Some(wgpu::ColorTargetState { format, blend: None, write_mask: wgpu::ColorWrites::ALL })],
+                    targets: &[Some(wgpu::ColorTargetState { format, blend, write_mask: wgpu::ColorWrites::ALL })],
                 }),
                 multiview_mask: None,
                 cache: None,
             })
         };
-        let (fxaa, pipeline) = (pipeline("fs_fxaa"), pipeline("fs_main"));
+        // `GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA` with the colour's alpha
+        // the blur's: here the blend constant.
+        let constant = wgpu::BlendComponent { src_factor: wgpu::BlendFactor::Constant, dst_factor: wgpu::BlendFactor::OneMinusConstant, operation: wgpu::BlendOperation::Add };
+        let ghost = pipeline("fs_main", Some(wgpu::BlendState { color: constant, alpha: constant }));
+        let (fxaa, pipeline) = (pipeline("fs_fxaa", None), pipeline("fs_main", None));
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("upscale"),
             mag_filter: wgpu::FilterMode::Linear,
             min_filter: wgpu::FilterMode::Linear,
             ..Default::default()
         });
-        Self { pipeline, fxaa, layout, sampler, format, depth_format, samples, target: None }
+        Self { pipeline, fxaa, ghost, layout, sampler, format, depth_format, samples, target: None }
     }
 
     /// The colour and depth views to draw the world into at `size`
     /// (from [`scaled_size`]), made again when the size changes.
     pub fn target(&mut self, device: &wgpu::Device, size: (u32, u32)) -> (wgpu::TextureView, wgpu::TextureView) {
         if self.target.as_ref().is_none_or(|t| t.size != size) {
-            let texture = |label, format, usage, sample_count| {
-                device
-                    .create_texture(&wgpu::TextureDescriptor {
-                        label: Some(label),
-                        size: wgpu::Extent3d { width: size.0, height: size.1, depth_or_array_layers: 1 },
-                        mip_level_count: 1,
-                        sample_count,
-                        dimension: wgpu::TextureDimension::D2,
-                        format,
-                        usage,
-                        view_formats: &[],
-                    })
-                    .create_view(&Default::default())
-            };
-            let color = texture("scaled view", self.format, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING, 1);
-            let depth = texture("scaled depth", self.depth_format, wgpu::TextureUsages::RENDER_ATTACHMENT, self.samples);
-            let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("upscale"),
-                layout: &self.layout,
-                entries: &[
-                    wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&color) },
-                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.sampler) },
-                ],
-            });
-            self.target = Some(Target { size, color, depth, group });
+            let color_usage = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC;
+            let texture = self.texture(device, "scaled view", size, self.format, color_usage, 1);
+            let color = texture.create_view(&Default::default());
+            let depth = self.texture(device, "scaled depth", size, self.depth_format, wgpu::TextureUsages::RENDER_ATTACHMENT, self.samples).create_view(&Default::default());
+            let group = self.group(device, &color);
+            self.target = Some(Target { size, texture, color, depth, group, ghost: None });
         }
         let target = self.target.as_ref().expect("made above");
         (target.color.clone(), target.depth.clone())
+    }
+
+    fn texture(&self, device: &wgpu::Device, label: &str, size: (u32, u32), format: wgpu::TextureFormat, usage: wgpu::TextureUsages, sample_count: u32) -> wgpu::Texture {
+        device.create_texture(&wgpu::TextureDescriptor {
+            label: Some(label),
+            size: wgpu::Extent3d { width: size.0, height: size.1, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage,
+            view_formats: &[],
+        })
+    }
+
+    fn group(&self, device: &wgpu::Device, view: &wgpu::TextureView) -> wgpu::BindGroup {
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("upscale"),
+            layout: &self.layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(view) },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.sampler) },
+            ],
+        })
+    }
+
+    /// The blur, after the world was drawn into the target: `Some`
+    /// opacity (0 to 1) lays the last frame over it, then keeps the result
+    /// as the next ghost; `None` (no blur) frees the ghost.
+    pub fn blur(&mut self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, alpha: Option<f32>) {
+        let Some(size) = self.target.as_ref().map(|t| t.size) else { return };
+        let Some(alpha) = alpha else {
+            if let Some(t) = &mut self.target {
+                t.ghost = None;
+            }
+            return;
+        };
+        if self.target.as_ref().is_some_and(|t| t.ghost.is_none()) {
+            let usage = wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST;
+            let texture = self.texture(device, "ghost", size, self.format, usage, 1);
+            let group = self.group(device, &texture.create_view(&Default::default()));
+            self.target.as_mut().expect("checked").ghost = Some((texture, group, false));
+        }
+        let target = self.target.as_mut().expect("checked");
+        let (ghost, group, valid) = target.ghost.as_mut().expect("made above");
+        if *valid && alpha > 0.0 {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("motion blur"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &target.color,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
+                })],
+                ..Default::default()
+            });
+            pass.set_pipeline(&self.ghost);
+            pass.set_blend_constant(wgpu::Color { r: alpha.into(), g: alpha.into(), b: alpha.into(), a: alpha.into() });
+            pass.set_bind_group(0, &*group, &[]);
+            pass.draw(0..3, 0..1);
+        }
+        encoder.copy_texture_to_texture(target.texture.as_image_copy(), ghost.as_image_copy(), target.texture.size());
+        *valid = true;
     }
 
     /// Free the textures (the scale is back to 1).

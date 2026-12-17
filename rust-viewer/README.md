@@ -171,8 +171,16 @@ Graphics also has the game's Video settings that apply at once:
   GPU can multisample the frame's and the depth's formats and resolve
   them (any other count falls back to 1). The presets keep it.
 
-Not ported yet from the Video tab: motion and damage blur, bloom,
-reflections, realtime lights and shadows.
+- Motion blur `r_motionblur` and damage blur `r_damageblur` (0, off;
+  0.5 recommended), applied at once: DarkPlaces' ghost texture, the last
+  frame laid over the new one at an opacity that grows with the speed
+  (400 to 800 units/s), the turning and the damage flash, at most 0.9
+  (`src/motionblur.rs` has the formula and its constants). The speed is
+  the view's own motion between frames. The world then goes to a
+  texture even at full size; the HUD is not blurred.
+
+Not ported yet from the Video tab: bloom, reflections, realtime lights
+and shadows.
 
 ## Touch controls
 
