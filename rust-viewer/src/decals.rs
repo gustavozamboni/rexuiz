@@ -6,23 +6,25 @@
 //! closest wall. The mark is a square of half-width
 //! `size` lying on that wall, turned like `AnglesFromVectors` of its normal.
 //! It darkens what is behind it by the particle font tile times its colour
-//! (`GL_ZERO, GL_ONE_MINUS_SRC_COLOR`), stays `cl_decals_time` (20 s), then
-//! fades over `cl_decals_fadetime` (1 s).
+//! (`GL_ZERO, GL_ONE_MINUS_SRC_COLOR`), stays `cl_decals_time` (the game's
+//! 2 s, DarkPlaces' 20), then fades over `cl_decals_fadetime` (1 s).
+//! At most `cl_decals_max` (the game's 192) are kept, the oldest going
+//! first.
 //!
 //! Not ported: clipping to the wall's polygons (a mark at an edge hangs in
 //! the air), marks on moving brushes, `surfaceparm nomarks` (marks can land
-//! on the sky), and `cl_decals_max 4096` (the viewer keeps [`CAPACITY`],
-//! the oldest going first).
+//! on the sky), `cl_decals_max` above [`CAPACITY`], and
+//! `r_drawdecals_drawdistance` (300 times a mark's size, farther than
+//! the maps reach).
 
 use glam::Vec3;
 use rexuiz_assets::bsp::Vertex;
 
 use crate::particles::DecalRequest;
 
-/// Marks kept at once.
+/// Marks drawn at most (the vertex buffer's size).
 pub const CAPACITY: usize = 1024;
-/// `cl_decals_time` and `cl_decals_fadetime`, in seconds.
-const STAY: f32 = 20.0;
+/// `cl_decals_fadetime`, in seconds.
 const FADE: f32 = 1.0;
 
 /// A line trace through the world: `(start, end) -> (fraction, end,
@@ -46,11 +48,15 @@ pub struct Decals {
     seed: u32,
     /// The vertices must be rebuilt.
     dirty: bool,
+    /// `cl_decals_time`, seconds a mark stays before fading.
+    pub stay: f32,
+    /// `cl_decals_max`, bounded to [`CAPACITY`].
+    pub max: usize,
 }
 
 impl Decals {
     pub fn new(tiles: [[f32; 4]; 64]) -> Self {
-        Self { list: Vec::new(), tiles, seed: 0x9e37_79b9, dirty: false }
+        Self { list: Vec::new(), tiles, seed: 0x9e37_79b9, dirty: false, stay: 20.0, max: CAPACITY }
     }
 
     pub fn len(&self) -> usize {
@@ -68,7 +74,11 @@ impl Decals {
             }
         }
         let Some((_, at, normal)) = best else { return };
-        if self.list.len() >= CAPACITY {
+        let max = self.max.min(CAPACITY);
+        if max == 0 {
+            return;
+        }
+        while self.list.len() >= max {
             self.list.remove(0);
         }
         self.list.push(Decal { origin: at, normal, size: r.size, color: r.color.min(Vec3::ONE), tile: r.tile, age: 0.0 });
@@ -80,11 +90,12 @@ impl Decals {
         let before = self.list.len();
         for d in &mut self.list {
             d.age += dt;
-            if d.age > STAY {
+            if d.age > self.stay {
                 self.dirty = true;
             }
         }
-        self.list.retain(|d| d.age < STAY + FADE);
+        let stay = self.stay;
+        self.list.retain(|d| d.age < stay + FADE);
         self.dirty |= self.list.len() != before;
     }
 
@@ -96,7 +107,7 @@ impl Decals {
         }
         let mut out = Vec::with_capacity(CAPACITY * 4);
         for d in &self.list {
-            let fade = 1.0 - ((d.age - STAY) / FADE).clamp(0.0, 1.0);
+            let fade = 1.0 - ((d.age - self.stay) / FADE).clamp(0.0, 1.0);
             let c = d.color * fade * 255.0 + Vec3::splat(0.5);
             let (right, up) = wall_axes(d.normal);
             let [s1, t1, s2, t2] = self.tiles[d.tile % 64];
@@ -218,6 +229,23 @@ mod tests {
         d.update(0.6);
         assert_eq!(d.len(), 0);
         assert!(d.take_vertices().unwrap().iter().all(|c| c.position == [0.0; 3]));
+    }
+
+    #[test]
+    fn the_game_keeps_fewer_marks_for_less_time() {
+        let mut d = Decals::new(tiles());
+        (d.stay, d.max) = (2.0, 2);
+        for _ in 0..3 {
+            d.add(laser(Vec3::new(98.0, 0.0, 0.0)), &wall);
+        }
+        assert_eq!(d.len(), 2);
+        d.update(2.9);
+        assert_eq!(d.len(), 2);
+        d.update(0.2);
+        assert_eq!(d.len(), 0);
+        d.max = 0;
+        d.add(laser(Vec3::new(98.0, 0.0, 0.0)), &wall);
+        assert_eq!(d.len(), 0);
     }
 
     #[test]

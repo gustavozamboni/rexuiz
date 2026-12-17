@@ -143,7 +143,7 @@ Graphics also has the game's Video settings that apply at once:
   over the frame with bilinear filtering; the HUD and the menus keep the
   full resolution. At 1 no texture is kept and the world is drawn
   straight into the frame.
-- `gl_polyblend` (1), the tint effect: DarkPlaces' `V_CalcViewBlend`
+- `gl_polyblend` (the game's 0.5, DarkPlaces' 1), the tint effect: DarkPlaces' `V_CalcViewBlend`
   over the 3D view, under the HUD, for the liquid at the eyes (water,
   slime, lava), the damage the server reports (`svc_damage`, a red flash
   fading 150/255 a second) and the powerups held (`STAT_ITEMS`: strength
@@ -151,9 +151,19 @@ Graphics also has the game's Video settings that apply at once:
   0 turns it off. Not ported: the bonus flash `bf` (no Rexuiz server
   sends it) and `v_cshift`.
 
+- The effect limits, at the game's `default.cfg` values:
+  `cl_particles_quality` (0.5) multiplies each effect's `count` and trail
+  density (not its `countabsolute`), as DarkPlaces' `CL_ParticleEffect`;
+  `cl_nogibs` (0; the menu's Lots, Many 0.5, Few 0.75, None 1) cuts each
+  gib splash's amount by its share; `cl_gibs_maxcount` (100);
+  `cl_casings` (1) and `cl_casings_maxcount` (30); `cl_decals_max` (192,
+  at most 1024 drawn) and `cl_decals_time` (2 s, then a 1 s fade).
+  Not read: `r_drawparticles_drawdistance` and
+  `r_drawdecals_drawdistance`, which DarkPlaces multiplies by each
+  particle's or mark's size (1000 and 300 times it: past the maps' reach).
+
 Not ported yet from the Video tab: antialiasing, motion and damage blur,
-bloom, reflections, realtime lights and shadows, and the particle, gib,
-casing and decal limits.
+bloom, reflections, realtime lights and shadows.
 
 ## Touch controls
 
@@ -194,15 +204,18 @@ launcher's `rexuiz_icon.png`), built into the binary; Wayland takes
 icons from desktop files instead. Alt+Enter switches borderless
 fullscreen on and off, in menus and games; `--fullscreen` starts in it.
 (F11 is the game's `disconnect`.)
-The main menu's header shows the logo; its left column lists the public
+The main menu's header shows the logo, then three tabs and Quit:
+**Multiplayer** (the first) joins an address and lists the public
 servers, asked for as the menu opens (Refresh asks again), filtered by
 name or map, in columns that fit (long names are cut short, whole on
 hover; a server answering over IPv4 and IPv6 is listed twice, tagged
-`IPv4` and `IPv6`); its right column joins an address, plays a map,
-sets the display and the graphics, and quits; the game menu (Esc) has
-the same Display and Graphics sections.
+`IPv4` and `IPv6`); **Singleplayer** lists the data's maps, a click
+plays one; **Options** holds the settings sections (Display, Graphics,
+Player, Game, Weapons, Controls). The game menu (Esc) has the same
+Display and Graphics sections.
 
-When no map is found in the game directories, the right column shows a
+When no map is found in the game directories, Multiplayer and
+Singleplayer show a
 Game data section: **Download the game data** fetches the 12 base
 packages (`data/*.pk3`, 430 MB; not `data20091001.pk3`) into
 `~/Rexuiz/data` (`src/gamedata.rs`), as the Rexuiz launcher does: the
@@ -322,9 +335,9 @@ moved from T to H; a settings file written before keeps its own keys
 leaves third person for H only if it still had it).
 
 The server list sorts by the column whose title was clicked (again:
-the other way), by ping at first; names and maps without colour codes
-or case, players by humans then bots, unknown pings last. Below 900 points wide the two columns
-stack. Replies from IPv4 servers on the dual-stack socket
+the other way), by players at first, most first; names and maps without
+colour codes or case, players by humans then bots, unknown pings last;
+rows that tie keep the lowest ping first. Replies from IPv4 servers on the dual-stack socket
 (`[::ffff:a.b.c.d]`) are matched to the IPv4 address queried, so their
 ping is measured.
 
@@ -332,7 +345,7 @@ Without a map or `--play`, the window opens on the main menu (drawn with
 egui; the menus are new, not Rexuiz's): type a server's `host:port` and
 Join, find servers, pick one of the data's maps, or Quit. Find servers
 asks the masters for 8 seconds, as `net_slist` does, and lists the
-servers as they answer, best ping first: name (colour codes removed),
+servers as they answer, the busiest first: name (colour codes removed),
 map, game type, players (humans, `+` bots, / slots) and ping; a click
 joins. A join runs in a thread (the
 sign-on, then the server's DLC packages) while the menu says what it

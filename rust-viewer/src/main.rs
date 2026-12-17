@@ -2514,6 +2514,26 @@ impl App {
         self.settings.color = c.color_control();
         self.settings.ambient = c.game_number("r_ambient", 0.0);
         self.settings.viewscale = c.game_number("r_viewscale", 1.0);
+        self.apply_effect_limits();
+    }
+
+    /// The Video tab's effect settings, from the game cvars (their
+    /// defaults from `default.cfg`): particle quality, scorch marks'
+    /// time and number, gibs and casings.
+    fn apply_effect_limits(&mut self) {
+        let c = &self.config;
+        if let Some((particles, _)) = &mut self.particles {
+            particles.quality = c.game_number("cl_particles_quality", 1.0).clamp(0.0, 1.0);
+        }
+        if let Some((decals, _)) = &mut self.decals {
+            decals.stay = c.game_number("cl_decals_time", 20.0).max(0.0);
+            decals.max = c.game_number("cl_decals_max", 4096.0).max(0.0) as usize;
+        }
+        let p = &mut self.debris.params;
+        p.nogibs = c.game_number("cl_nogibs", 0.0).clamp(0.0, 1.0);
+        p.gib_max = c.game_number("cl_gibs_maxcount", 100.0).max(0.0) as usize;
+        p.casings = c.game_number("cl_casings", 1.0) != 0.0;
+        p.casing_max = c.game_number("cl_casings_maxcount", 30.0).max(0.0) as usize;
     }
 
     fn release_input(&mut self) {
@@ -4375,6 +4395,7 @@ fn build_game(o: &Options, mut vfs: Vfs, map_name: Option<String>, connection: O
     // on a server, the server sends them.
     // A chat line (30 seconds, the notify area's 3 would pass while a
     // server's data loads); the game menu keeps it.
+    app.apply_effect_limits();
     if let Some(report) = texture_report {
         app.chat.print(&format!("\u{3}^1{report}\n"), 0.0);
     }

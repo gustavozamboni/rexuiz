@@ -426,13 +426,16 @@ pub struct Particles {
     /// Texture rectangle `[s1, t1, s2, t2]` of each font tile.
     tiles: [[f32; 4]; 64],
     seed: u32,
+    /// `cl_particles_quality` (the game's 0.5, DarkPlaces' 1): multiplies
+    /// each block's `count` and trail density, not its `countabsolute`.
+    pub quality: f32,
 }
 
 impl Particles {
     /// `tiles` from [`font_tiles`].
     pub fn new(info: EffectInfo, tiles: [[f32; 4]; 64]) -> Self {
         let accumulators = vec![0.0; info.blocks.len()];
-        Self { info, list: Vec::new(), accumulators, tiles, seed: 0x2545_f491 }
+        Self { info, list: Vec::new(), accumulators, tiles, seed: 0x2545_f491, quality: 1.0 }
     }
 
     #[cfg(test)]
@@ -509,9 +512,10 @@ impl Particles {
                 }
                 Kind::Particles(..) => {}
             }
-            let mut count = b.count_absolute + b.count * scale;
+            let quality = self.quality.max(0.0);
+            let mut count = b.count_absolute + b.count * scale * quality;
             if trail && b.trail_spacing > 0.0 {
-                count += trail_len / b.trail_spacing;
+                count += trail_len / b.trail_spacing * quality;
             }
             if count == 0.0 {
                 continue;
@@ -915,6 +919,18 @@ lightcolor 6 3 1
         let mut p = particles();
         p.effect("shotgun_impact", Vec3::ZERO, Vec3::X, true);
         assert!(p.list.iter().all(|s| s.tile >= 8));
+    }
+
+    #[test]
+    fn particle_quality_scales_the_counts() {
+        // The game's 0.5: 12 pellets make the dust of 6.
+        let mut p = particles();
+        p.quality = 0.5;
+        for _ in 0..12 {
+            p.effect("shotgun_impact", Vec3::new(98.0, 0.0, 0.0), -Vec3::X * 1000.0, false);
+        }
+        let dust = p.list.iter().filter(|s| s.blend == Blend::Alpha && s.tile < 8).count();
+        assert_eq!(dust, 6);
     }
 
     #[test]

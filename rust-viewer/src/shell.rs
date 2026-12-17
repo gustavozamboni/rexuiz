@@ -932,6 +932,38 @@ fn graphics_settings(ui: &mut egui::Ui, options: &mut crate::Options, actions: O
             ui.end_row();
         }
     });
+    // The Video tab's advanced effect limits, applied at once (fewer is
+    // faster on a phone).
+    ui.add_space(6.0);
+    egui::Grid::new("effect settings").num_columns(2).show(ui, |ui| {
+        ui.label("Particle quality");
+        game_slider(ui, c, "cl_particles_quality", 0.1..=1.0, 0.05, 1.0);
+        ui.end_row();
+        ui.label("Gibs");
+        let now = c.game_number("cl_nogibs", 0.0);
+        let gibs = [("Lots", "0"), ("Many", "0.5"), ("Few", "0.75"), ("None", "1")];
+        let shown = gibs.iter().find(|(_, v)| (v.parse::<f32>().unwrap() - now).abs() < 0.01).map_or("?", |(t, _)| t);
+        egui::ComboBox::from_id_salt("cl_nogibs").selected_text(shown).show_ui(ui, |ui| {
+            for (title, value) in gibs {
+                if ui.selectable_label(shown == title, title).clicked() {
+                    c.set_game("cl_nogibs", value.into());
+                }
+            }
+        });
+        ui.end_row();
+        ui.label("Gibs count");
+        game_slider(ui, c, "cl_gibs_maxcount", 0.0..=100.0, 10.0, 100.0);
+        ui.end_row();
+        game_check(ui, c, "cl_casings", "Casings", false);
+        game_slider(ui, c, "cl_casings_maxcount", 0.0..=100.0, 10.0, 30.0);
+        ui.end_row();
+        ui.label("Scorch marks");
+        game_slider(ui, c, "cl_decals_max", 64.0..=1024.0, 64.0, 4096.0);
+        ui.end_row();
+        ui.label("Marks time");
+        game_slider(ui, c, "cl_decals_time", 1.0..=20.0, 1.0, 20.0);
+        ui.end_row();
+    });
     match actions {
         Some(actions) => {
             if ui.button("Apply now").on_hover_text("Rebuilds the textures and the map's drawing").clicked() {
@@ -1124,9 +1156,11 @@ struct Menus {
     /// The display settings.
     display: Display,
     /// The server list's order: the column (0 name, 1 map, 2 game type,
-    /// 3 players, 4 ping) and whether it goes down. Default: by ping,
-    /// lowest first.
+    /// 3 players, 4 ping) and whether it goes down. At start: by players,
+    /// most first.
     sort: (usize, bool),
+    /// The main menu's tab.
+    tab: MenuTab,
     /// The command waiting for a key in the Controls section.
     binding: Option<String>,
     /// Keys' labels on this keyboard's layout, by DarkPlaces name, as they
@@ -1217,7 +1251,7 @@ impl Shell {
             next_frame: std::time::Instant::now(),
             typing: None,
             console: Console::default(),
-            menus: Menus { display: Display { mode }, sort: (4, false), ..Menus::default() },
+            menus: Menus { display: Display { mode }, sort: (3, true), ..Menus::default() },
             joining: None,
             load: None,
             load_shown: false,
@@ -1778,19 +1812,42 @@ impl Shell {
                     ui.colored_label(egui::Color32::from_rgb(255, 120, 100), e);
                 }
                 update_banner(ui, &menus.update, &options.config.update_url);
+                ui.add_space(6.0);
+                // The tabs, and Quit on the right.
+                ui.horizontal(|ui| {
+                    for (tab, title) in [(MenuTab::Multiplayer, "Multiplayer"), (MenuTab::Singleplayer, "Singleplayer"), (MenuTab::Options, "Options")] {
+                        let text = egui::RichText::new(title).size(18.0);
+                        if ui.add_sized([140.0, 34.0], egui::Button::selectable(menus.tab == tab, text)).clicked() {
+                            menus.tab = tab;
+                        }
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.add_sized([90.0, 34.0], egui::Button::new("Quit")).clicked() {
+                            actions.push(Action::Quit);
+                        }
+                    });
+                });
                 ui.separator();
-                // Side by side when there is room, else one under the other.
-                if size.x >= 900.0 {
-                    ui.columns(2, |columns| {
-                        servers_column(&mut columns[0], menus, size.y - 170.0, actions);
-                        play_column(&mut columns[1], menus, options, &maps, window.as_deref(), size.y - 420.0, actions);
-                    });
-                } else {
-                    egui::ScrollArea::vertical().id_salt("main menu").show(ui, |ui| {
-                        servers_column(ui, menus, 220.0, actions);
-                        ui.separator();
-                        play_column(ui, menus, options, &maps, window.as_deref(), 200.0, actions);
-                    });
+                // What is left below the tabs.
+                let left = ui.available_height().max(160.0);
+                match menus.tab {
+                    MenuTab::Multiplayer => {
+                        if maps.is_empty() || menus.download.is_some() {
+                            game_data_panel(ui, menus, options);
+                            ui.add_space(8.0);
+                        }
+                        join_address(ui, menus, actions);
+                        ui.add_space(8.0);
+                        servers_column(ui, menus, ui.available_height() - 60.0, actions);
+                    }
+                    MenuTab::Singleplayer => {
+                        if maps.is_empty() || menus.download.is_some() {
+                            game_data_panel(ui, menus, options);
+                            ui.add_space(8.0);
+                        }
+                        maps_list(ui, &maps, ui.available_height() - 30.0, actions);
+                    }
+                    MenuTab::Options => settings_panel(ui, menus, options, window.as_deref(), left),
                 }
             });
         });
@@ -1963,6 +2020,18 @@ impl Shell {
     }
 }
 
+/// The main menu's tabs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum MenuTab {
+    /// The public servers and an address to join.
+    #[default]
+    Multiplayer,
+    /// The local maps.
+    Singleplayer,
+    /// The settings.
+    Options,
+}
+
 /// The main menu's public servers: a refresh button, a filter and the
 /// table, at most `table_height` points high.
 fn servers_column(ui: &mut egui::Ui, menus: &mut Menus, table_height: f32, actions: &mut Vec<Action>) {
@@ -1994,16 +2063,10 @@ fn servers_column(ui: &mut egui::Ui, menus: &mut Menus, table_height: f32, actio
     }
 }
 
-/// The main menu's other column: join an address, the local maps (a list
-/// at most `maps_height` points high), fullscreen and quit.
-#[allow(clippy::too_many_arguments)]
-fn play_column(ui: &mut egui::Ui, menus: &mut Menus, options: &mut crate::Options, maps: &[String], window: Option<&Window>, maps_height: f32, actions: &mut Vec<Action>) {
-    if maps.is_empty() || menus.download.is_some() {
-        game_data_panel(ui, menus, options);
-        ui.add_space(12.0);
-    }
-    ui.strong("Join an address");
+/// The Multiplayer tab's field to join a server by its address.
+fn join_address(ui: &mut egui::Ui, menus: &mut Menus, actions: &mut Vec<Action>) {
     ui.horizontal(|ui| {
+        ui.strong("Join an address");
         let field = ui.add(egui::TextEdit::singleline(&mut menus.address).hint_text("host:port").desired_width(200.0));
         let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
         if ui.button("Join").clicked() || enter {
@@ -2013,9 +2076,13 @@ fn play_column(ui: &mut egui::Ui, menus: &mut Menus, options: &mut crate::Option
             }
         }
     });
-    ui.add_space(12.0);
+}
+
+/// The Singleplayer tab: the local maps, a list at most `height` points
+/// high; a click starts one.
+fn maps_list(ui: &mut egui::Ui, maps: &[String], height: f32, actions: &mut Vec<Action>) {
     ui.strong("Play a map");
-    egui::ScrollArea::vertical().id_salt("maps").max_height(maps_height.max(120.0)).auto_shrink([false, true]).show(ui, |ui| {
+    egui::ScrollArea::vertical().id_salt("maps").max_height(height.max(120.0)).auto_shrink([false, true]).show(ui, |ui| {
         for map in maps {
             // "maps/name.bsp" shows as "name".
             let name = map.trim_start_matches("maps/").trim_end_matches(".bsp");
@@ -2024,11 +2091,11 @@ fn play_column(ui: &mut egui::Ui, menus: &mut Menus, options: &mut crate::Option
             }
         }
     });
-    ui.add_space(12.0);
-    // The settings scroll in what the column has left above Quit (the
-    // narrow layout scrolls as a whole: no limit there).
-    let left = if ui.available_height().is_finite() { (ui.available_height() - 52.0).max(160.0) } else { f32::INFINITY };
-    egui::ScrollArea::vertical().id_salt("settings").max_height(left).auto_shrink([false, true]).show(ui, |ui| {
+}
+
+/// The Options tab: every settings section, scrolling in `height` points.
+fn settings_panel(ui: &mut egui::Ui, menus: &mut Menus, options: &mut crate::Options, window: Option<&Window>, height: f32) {
+    egui::ScrollArea::vertical().id_salt("settings").max_height(height).auto_shrink([false, true]).show(ui, |ui| {
         if let Some(window) = window {
             egui::CollapsingHeader::new("Display").default_open(true).show(ui, |ui| display_settings(ui, window, &mut menus.display));
         }
@@ -2038,10 +2105,6 @@ fn play_column(ui: &mut egui::Ui, menus: &mut Menus, options: &mut crate::Option
         egui::CollapsingHeader::new("Weapons").show(ui, |ui| weapon_settings(ui, &mut options.config));
         egui::CollapsingHeader::new("Controls").show(ui, |ui| controls_settings(ui, &mut options.config, &mut menus.binding, &menus.labels));
     });
-    ui.add_space(8.0);
-    if wide_button(ui, "Quit").clicked() {
-        actions.push(Action::Quit);
-    }
 }
 
 /// The servers that answered, one row each: a click joins. The columns
@@ -2061,9 +2124,12 @@ fn sort_servers(servers: &mut [serverlist::Entry], column: usize, descending: bo
             _ => (String::new(), e.ping.map_or(i64::MAX, i64::from), 0),
         }
     };
+    // Equal rows (as many players) keep the closest server first.
+    let ping = |e: &serverlist::Entry| e.ping.map_or(u32::MAX, |p| p);
     servers.sort_by(|a, b| {
         let order = key(a).cmp(&key(b));
-        if descending { order.reverse() } else { order }
+        let order = if descending { order.reverse() } else { order };
+        order.then_with(|| ping(a).cmp(&ping(b)))
     });
 }
 
@@ -2496,6 +2562,11 @@ mod tests {
         assert_eq!(names(&servers), ["Alpha", "beta", "gamma"]);
         sort_servers(&mut servers, 3, true);
         assert_eq!(names(&servers), ["gamma", "beta", "Alpha"]);
+        // As many players: the closest first.
+        let mut tied = vec![entry("far", "x", 2, Some(90)), entry("near", "x", 2, Some(30))];
+        tied[1].address = "10.0.0.9:26000".parse().unwrap();
+        sort_servers(&mut tied, 3, true);
+        assert_eq!(names(&tied), ["near", "far"]);
         sort_servers(&mut servers, 1, true);
         assert_eq!(names(&servers), ["beta", "gamma", "Alpha"]);
     }

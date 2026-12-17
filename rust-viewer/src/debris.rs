@@ -34,8 +34,10 @@
 //! compressed as the network would (`net_compress_vec`).
 //!
 //! Not ported: other species than humans (robot and alien gibs, their
-//! blood), `cl_gentle` and `cl_particlegibs` (off by default). The
-//! user's `cl_nogibs`, `cl_casings` and their counts are not read.
+//! blood), `cl_gentle` and `cl_particlegibs` (off by default).
+//! `cl_nogibs` (0: all; the menu's 0.5, 0.75, 1: none) scales a splash's
+//! amount down, and `cl_casings 0` (or a `cl_casings_maxcount` of 0)
+//! throws no casings.
 
 use glam::Vec3;
 use rexuiz_assets::collision::{SURF_NOIMPACT, Trace};
@@ -129,11 +131,15 @@ pub struct Params {
     /// `cl_casings_shell_time`, `cl_casings_bronze_time`, seconds.
     pub shell_time: f32,
     pub bronze_time: f32,
+    /// `cl_nogibs`, 0 to 1: the share of each splash left out.
+    pub nogibs: f32,
+    /// `cl_casings`.
+    pub casings: bool,
 }
 
 impl Default for Params {
     fn default() -> Self {
-        Self { gib_lifetime: 14.0, gib_max: 100, casing_max: 30, shell_time: 5.0, bronze_time: 5.0 }
+        Self { gib_lifetime: 14.0, gib_max: 100, casing_max: 30, shell_time: 5.0, bronze_time: 5.0, nogibs: 0.0, casings: true }
     }
 }
 
@@ -272,7 +278,10 @@ impl Debris {
     /// a hit's damage / 16 for blood).
     pub fn splash(&mut self, kind: Splash, org: Vec3, vel: Vec3, amount: f32) {
         // The byte of sixteenths and the coordinates in steps of 4.
-        let amount = (amount * 16.0).clamp(1.0, 255.0).floor() / 16.0;
+        let amount = (amount * 16.0).clamp(1.0, 255.0).floor() / 16.0 * (1.0 - self.params.nogibs);
+        if amount <= 0.0 {
+            return;
+        }
         let org = (org / 4.0).floor() * 4.0 + Vec3::splat(2.0);
         match kind {
             Splash::Body => {
@@ -381,6 +390,9 @@ impl Debris {
 
     /// `casing_read`.
     pub fn casing(&mut self, c: &Casing) {
+        if !self.params.casings || self.params.casing_max == 0 {
+            return;
+        }
         let velocity = c.velocity + 2.0 * self.prandomvec();
         let avelocity = Vec3::new(0.0, 250.0, 0.0) + 100.0 * self.prandomvec();
         // The angles travel as bytes of 360/256 degrees.
@@ -692,5 +704,20 @@ mod tests {
         let casings: Vec<f32> = d.pieces().filter(|(p, _)| p.model == Model::Bronze).map(|(p, _)| p.origin.x).collect();
         assert_eq!(casings, [2.0, 3.0]);
         assert_eq!(d.pieces().count(), 3);
+    }
+
+    #[test]
+    fn nogibs_and_casings_off_leave_less() {
+        // `cl_nogibs 1`: nothing; 0.5: half the blood.
+        let mut d = Debris::new(Params { nogibs: 1.0, ..Params::default() });
+        d.splash(Splash::Body, Vec3::ZERO, Vec3::ZERO, 1.0);
+        assert_eq!(d.pieces().count(), 0);
+        assert!(d.take_sounds().is_empty());
+        let mut d = Debris::new(Params { nogibs: 0.5, ..Params::default() });
+        d.splash(Splash::Blood, Vec3::ZERO, Vec3::X, 30.0 / 16.0);
+        assert_eq!(d.take_effects()[0].count, 15.0);
+        let mut d = Debris::new(Params { casings: false, ..Params::default() });
+        d.casing(&Casing { shell: true, at: Vec3::ZERO, velocity: Vec3::ZERO, angles: Vec3::ZERO });
+        assert_eq!(d.pieces().count(), 0);
     }
 }
