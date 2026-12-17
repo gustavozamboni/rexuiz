@@ -314,7 +314,12 @@ fn player_settings(ui: &mut egui::Ui, c: &mut crate::config::Config) {
 /// else `fallback`); a move sets it.
 fn game_slider(ui: &mut egui::Ui, c: &mut crate::config::Config, name: &str, range: std::ops::RangeInclusive<f32>, step: f64, fallback: f32) {
     let mut v = c.game_number(name, fallback);
-    if ui.add(egui::Slider::new(&mut v, range).step_by(step)).on_hover_text(name).changed() {
+    let mut slider = egui::Slider::new(&mut v, range).step_by(step);
+    // Whole steps (counts, players) show no decimals.
+    if step >= 1.0 {
+        slider = slider.fixed_decimals(0);
+    }
+    if ui.add(slider).on_hover_text(name).changed() {
         c.set_game(name, format!("{}", (v * 1000.0).round() / 1000.0));
     }
 }
@@ -1343,6 +1348,9 @@ enum Action {
     Quit,
     Join(SocketAddr),
     Map(String),
+    /// Host the map (its name, without `maps/`) with the Create tab's
+    /// settings, and join it ([`crate::server`]).
+    Host(String),
     /// Play a demo: its file, its name, and whether as a timedemo.
     PlayDemo(std::path::PathBuf, String, bool),
     /// Send the chat line: to the team, the text.
@@ -1490,6 +1498,11 @@ struct Menus {
     /// Refresh) and the filter.
     demos: Option<Vec<(String, std::path::PathBuf)>>,
     demo_filter: String,
+    /// The Create tab: the maps with their information (read when the
+    /// tab opens), the map selected, and the dedicated server found.
+    host_maps: Option<Vec<(String, crate::server::MapInfo)>>,
+    host_map: Option<String>,
+    host_folders: Option<Option<crate::server::Folders>>,
 }
 
 pub struct Shell {
@@ -1529,6 +1542,8 @@ pub struct Shell {
     console: Console,
     menus: Menus,
     joining: Option<Joining>,
+    /// The server the player hosts, stopped when the game ends.
+    hosted: Option<crate::server::Hosted>,
     /// A game to build after the next frame (which says it is loading):
     /// the map, or the joined connection and its data.
     load: Option<(Start, Option<(crate::client::Connection, rexuiz_assets::Vfs)>)>,
@@ -1561,6 +1576,7 @@ impl Shell {
             console: Console::default(),
             menus: Menus { display: Display { mode }, sort: (3, true), ..Menus::default() },
             joining: None,
+            hosted: None,
             load: None,
             load_shown: false,
         };
@@ -1930,6 +1946,13 @@ impl Shell {
                 });
                 self.joining = Some(Joining { start: Start::Demo(name.clone()), status: rx, said: format!("playing demo {name}"), task });
             }
+            Action::Host(_) if !crate::has_game_data(&self.options.dirs) => {
+                self.end_game(Some("The game data is missing: download it first (Game data, in the Multiplayer tab).".into()));
+            }
+            Action::Host(map) => {
+                self.end_game(None);
+                self.host(map);
+            }
             Action::Map(map) => {
                 self.end_game(None);
                 self.load = Some((Start::Map(map), None));
@@ -1938,11 +1961,52 @@ impl Shell {
         }
     }
 
+    /// Start the server of `map` with the Create tab's settings, then
+    /// join it once its map runs (`gui_rexuiz_maplist_start`).
+    fn host(&mut self, map: String) {
+        let c = &self.options.config;
+        let Some(folders) = self.menus.host_folders.clone().flatten().or_else(|| server_folders(&self.options)) else {
+            self.menus.error = Some("Rexuiz's dedicated server was not found.".into());
+            return;
+        };
+        let hosted = match crate::server::host(c, &folders, &map, &strip_colours(&c.name)) {
+            Ok(h) => h,
+            Err(e) => {
+                eprintln!("{e:#}");
+                self.menus.error = Some(format!("{e:#}"));
+                return;
+            }
+        };
+        let server = hosted.address;
+        println!("started {} (pid {}) on {map}, {server}", folders.program.display(), hosted.id());
+        let log = hosted.log.clone();
+        self.hosted = Some(hosted);
+        let (tx, rx) = mpsc::channel();
+        let dirs = self.options.dirs.clone();
+        let dlcs = self.options.config.client_dlcs();
+        let mut player = self.options.config.player_info();
+        player.record = self.record_next.take();
+        let said = format!("starting a server on {map}");
+        let task = std::thread::spawn(move || {
+            // A first start may write map information for a while.
+            crate::server::wait_ready(&log, std::time::Duration::from_secs(90))?;
+            crate::join(server, &dirs, &dlcs, player, &mut |s| {
+                println!("{s}");
+                let _ = tx.send(s);
+            })
+        });
+        self.joining = Some(Joining { start: Start::Join(server), status: rx, said, task });
+    }
+
     /// End the game, if any, back to the main menu with `error`.
     fn end_game(&mut self, error: Option<String>) {
         if let Some(mut game) = self.game.take() {
             game.leave();
             self.give_back_gpu(game);
+        }
+        // A listen server ends with its player's game.
+        if let Some(hosted) = self.hosted.take() {
+            println!("stopping the server (pid {})", hosted.id());
         }
         self.menu_open = false;
         self.menus.error = error;
@@ -2034,8 +2098,12 @@ impl Shell {
             Ok(Err(e)) => {
                 eprintln!("{e:#}");
                 self.menus.error = Some(format!("{e:#}"));
+                self.hosted = None;
             }
-            Err(_) => self.menus.error = Some("the join thread panicked".into()),
+            Err(_) => {
+                self.menus.error = Some("the join thread panicked".into());
+                self.hosted = None;
+            }
         }
     }
 
@@ -2210,11 +2278,17 @@ impl Shell {
                 ui.add_space(6.0);
                 // The tabs, and Quit on the right.
                 ui.horizontal(|ui| {
-                    for (tab, title) in [(MenuTab::Multiplayer, "Multiplayer"), (MenuTab::Singleplayer, "Singleplayer"), (MenuTab::Demos, "Demos"), (MenuTab::Options, "Options")] {
+                    for (tab, title) in [(MenuTab::Multiplayer, "Multiplayer"), (MenuTab::Create, "Create"), (MenuTab::Singleplayer, "Singleplayer"), (MenuTab::Demos, "Demos"), (MenuTab::Options, "Options")] {
                         let text = egui::RichText::new(title).size(18.0);
                         if ui.add_sized([140.0, 34.0], egui::Button::selectable(menus.tab == tab, text)).clicked() {
                             if tab == MenuTab::Demos && menus.tab != tab {
                                 menus.demos = None;
+                            }
+                            // The maps and the server are looked for again
+                            // as the tab opens (a download may add some).
+                            if tab == MenuTab::Create && menus.tab != tab {
+                                menus.host_maps = None;
+                                menus.host_folders = None;
                             }
                             menus.tab = tab;
                         }
@@ -2237,6 +2311,16 @@ impl Shell {
                         join_address(ui, menus, actions);
                         ui.add_space(8.0);
                         servers_column(ui, menus, ui.available_height() - 60.0, actions);
+                    }
+                    MenuTab::Create => {
+                        if maps.is_empty() || menus.download.is_some() {
+                            game_data_panel(ui, menus, options);
+                            ui.add_space(8.0);
+                        }
+                        if menus.host_folders.is_none() {
+                            menus.host_folders = Some(server_folders(options));
+                        }
+                        create_panel(ui, menus, options, ui.available_height() - 30.0, actions);
                     }
                     MenuTab::Singleplayer => {
                         if maps.is_empty() || menus.download.is_some() {
@@ -2430,12 +2514,198 @@ enum MenuTab {
     /// The public servers and an address to join.
     #[default]
     Multiplayer,
+    /// Host a game (`tab_multiplayer_create.qc`).
+    Create,
     /// The local maps.
     Singleplayer,
     /// The demos to watch (`tab_multiplayer_demolist.qc`).
     Demos,
     /// The settings.
     Options,
+}
+
+/// The dedicated server for `options`' game folders
+/// ([`crate::server::find`]), or `viewer_server_binary` when set.
+pub(crate) fn server_folders(options: &crate::Options) -> Option<crate::server::Folders> {
+    let program = options.config.game_cvar("viewer_server_binary").filter(|p| !p.trim().is_empty()).map(std::path::PathBuf::from);
+    crate::server::find(&options.dirs, program.as_deref())
+}
+
+/// The bot skills of the menu (`skill`).
+const SKILLS: [(i32, &str); 11] = [(0, "Botlike"), (4, "Beginner"), (8, "You will win"), (12, "You can win"), (16, "You might win"), (20, "Advanced"), (24, "Expert"), (28, "Pro"), (32, "Assassin"), (36, "Unhuman"), (40, "Godlike")];
+
+/// A limit's box and slider (`checkbox_slider.qc`, off value 0): off sets
+/// `name` to 0, no limit; on gives it the game's default back, else
+/// `min`.
+fn limit_slider(ui: &mut egui::Ui, c: &mut crate::config::Config, label: &str, name: &str, range: std::ops::RangeInclusive<f32>, step: f64) {
+    let value = c.game_number(name, 0.0);
+    let mut on = value != 0.0;
+    if ui.checkbox(&mut on, label).on_hover_text(name).changed() {
+        let back = crate::cvars::default(name).and_then(|v| v.parse::<f32>().ok()).filter(|v| *v != 0.0).unwrap_or(*range.start());
+        c.set_game(name, if on { format!("{back}") } else { "0".into() });
+    }
+    ui.add_enabled_ui(on, |ui| game_slider(ui, c, name, range, step, 0.0));
+}
+
+/// The Create tab (`tab_multiplayer_create.qc`): the game type; its maps,
+/// each ticked into the rotation (`g_maplist`) and one selected; the
+/// match settings; and Start, which hosts the selected map on Rexuiz's
+/// dedicated server ([`crate::server`]) and joins it. `height`: the
+/// points it may take.
+fn create_panel(ui: &mut egui::Ui, menus: &mut Menus, options: &mut crate::Options, height: f32, actions: &mut Vec<Action>) {
+    use crate::server;
+    let Some(Some(folders)) = &menus.host_folders else {
+        if cfg!(target_os = "android") {
+            ui.label("Hosting a game needs Rexuiz's dedicated server, which does not run on phones: start it on a computer and join it from the Multiplayer tab.");
+        } else {
+            ui.label("Hosting a game needs Rexuiz's dedicated server (linux-bins/<processor>/rexuiz-dedicated, or rexuiz-dedicated.exe), from the Rexuiz install the game data comes from; it was not found there.");
+            ui.label("Set viewer_server_binary to its path in Options › Advanced, then open this tab again.");
+        }
+        return;
+    };
+    ui.small(format!("Server: {}", folders.program.display()));
+    let c = &mut options.config;
+    let dirs = options.dirs.clone();
+    let maps = menus.host_maps.get_or_insert_with(|| crate::open_vfs(&dirs).map(|vfs| server::maps(&vfs, &|n| c.game_number(n, 0.0))).unwrap_or_default());
+    let kind = c.game_cvar("_gametype").and_then(|n| server::game_type(&n)).unwrap_or(&server::GAME_TYPES[0]);
+    let frustrating = c.game_number("g_maplist_allow_frustrating", 0.0);
+    let shown: Vec<&(String, server::MapInfo)> = maps.iter().filter(|(_, m)| server::listed(m, kind.maps, frustrating)).collect();
+    // The selection goes back to the first map when it is not listed
+    // (another game type).
+    if !shown.iter().any(|(n, _)| Some(n) == menus.host_map.as_ref()) {
+        menus.host_map = shown.first().map(|(n, _)| n.clone());
+    }
+    ui.horizontal_wrapped(|ui| {
+        for t in server::GAME_TYPES {
+            if ui.selectable_label(t.name == kind.name, t.title).on_hover_text(format!("_gametype {}", t.name)).clicked() {
+                c.set_game("_gametype", t.name.into());
+            }
+        }
+    });
+    ui.separator();
+    let rotation: Vec<String> = c.game_cvar("g_maplist").unwrap_or_default().split_whitespace().map(str::to_string).collect();
+    ui.columns(2, |cols| {
+        let ui = &mut cols[0];
+        ui.horizontal(|ui| {
+            ui.strong(format!("Maps ({})", shown.len()));
+            if ui.button("All").on_hover_text("Every map in the rotation (g_maplist)").clicked() {
+                let all: Vec<&str> = maps.iter().filter(|(_, m)| server::listed_all(m)).map(|(n, _)| n.as_str()).collect();
+                c.set_game("g_maplist", all.join(" "));
+            }
+            if ui.button("None").on_hover_text("An empty rotation: every map of the type").clicked() {
+                c.set_game("g_maplist", String::new());
+            }
+        });
+        egui::ScrollArea::vertical().id_salt("host maps").max_height((height - 40.0).max(120.0)).auto_shrink([false, true]).show(ui, |ui| {
+            for (name, info) in &shown {
+                ui.horizontal(|ui| {
+                    let mut ticked = rotation.contains(name);
+                    if ui.checkbox(&mut ticked, "").on_hover_text("In the map rotation (g_maplist)").changed() {
+                        let mut list: Vec<String> = rotation.iter().filter(|m| *m != name).cloned().collect();
+                        if ticked {
+                            list.insert(0, name.clone());
+                        }
+                        c.set_game("g_maplist", list.join(" "));
+                    }
+                    let selected = menus.host_map.as_ref() == Some(name);
+                    let mut hover = format!("by {}", info.author);
+                    if info.description != "<DESCRIPTION>" && !info.description.is_empty() {
+                        hover = format!("{}\n{hover}", info.description);
+                    }
+                    let row = ui.selectable_label(selected, info.label(name)).on_hover_text(hover);
+                    if row.clicked() {
+                        menus.host_map = Some(name.clone());
+                    }
+                    if row.double_clicked() {
+                        actions.push(Action::Host(name.clone()));
+                    }
+                });
+            }
+        });
+        let ui = &mut cols[1];
+        ui.strong("Match settings");
+        egui::Grid::new("create").num_columns(2).show(ui, |ui| {
+            ui.label("Server mode").on_hover_text("menu_public");
+            game_choice(ui, c, "menu_public", &[(-1, "Single player"), (0, "Private"), (1, "Public")], 0.0);
+            ui.end_row();
+            ui.label("PIN code").on_hover_text("sv_pin_code: players must give it to join; digits only");
+            let mut pin = c.game_cvar("sv_pin_code").unwrap_or_default();
+            if ui.add(egui::TextEdit::singleline(&mut pin).desired_width(120.0)).changed() {
+                c.set_game("sv_pin_code", pin.chars().filter(char::is_ascii_digit).collect());
+            }
+            ui.end_row();
+            ui.label("Server name").on_hover_text("hostname; empty for \"NAME's Rexuiz server\"");
+            let default_name = c.game_number("menu_use_default_hostname", 1.0) != 0.0;
+            let mut host = if default_name { String::new() } else { c.game_cvar("hostname").unwrap_or_default() };
+            let hint = format!("{}'s Rexuiz server", strip_colours(&c.name));
+            if ui.add(egui::TextEdit::singleline(&mut host).hint_text(hint).desired_width(200.0)).changed() {
+                if host.trim().is_empty() {
+                    c.set_game("menu_use_default_hostname", "1".into());
+                } else {
+                    c.set_game("menu_use_default_hostname", "0".into());
+                    c.set_game("hostname", host);
+                }
+            }
+            ui.end_row();
+            limit_slider(ui, c, "Time limit (min)", "g_timelimit", 1.0..=60.0, 0.5);
+            ui.end_row();
+            match kind.limit {
+                Some(l) => limit_slider(ui, c, l.label, l.cvar, l.min..=l.max, f64::from(l.step)),
+                None => {
+                    ui.add_enabled(false, egui::Checkbox::new(&mut false, "Point limit"));
+                    ui.label("none in this mode");
+                }
+            }
+            ui.end_row();
+            ui.label("Player slots").on_hover_text("menu_maxplayers");
+            game_slider(ui, c, "menu_maxplayers", 1.0..=64.0, 1.0, 8.0);
+            ui.end_row();
+            ui.label("Humans and bots, at least").on_hover_text("menu_minplayers: bots fill the game up to it");
+            game_slider(ui, c, "menu_minplayers", 0.0..=32.0, 1.0, 0.0);
+            ui.end_row();
+            ui.label("Extra bots").on_hover_text("bot_number");
+            game_slider(ui, c, "bot_number", 0.0..=32.0, 1.0, 0.0);
+            ui.end_row();
+            ui.label("Bot skill").on_hover_text("skill");
+            game_choice(ui, c, "skill", &SKILLS, 4.0);
+            ui.end_row();
+            ui.label("Teams");
+            match kind.teams {
+                Some(teams) => {
+                    let before = c.game_number(teams, 0.0);
+                    game_choice(ui, c, teams, &[(0, "Default"), (2, "2 teams"), (3, "3 teams"), (4, "4 teams")], 0.0);
+                    let after = c.game_number(teams, 0.0);
+                    if after != before {
+                        for other in server::TEAMS_ALSO {
+                            c.set_game(other, format!("{after}"));
+                        }
+                    }
+                }
+                None => {
+                    ui.add_enabled(false, egui::Button::new("Default"));
+                }
+            }
+            ui.end_row();
+            ui.label("");
+            game_check(ui, c, "rm", "RocketMinsta", false);
+            ui.end_row();
+            ui.label("UDP port").on_hover_text("port: the next free one is taken when it is busy");
+            let mut port = c.game_number("port", 26000.0) as i64;
+            if ui.add(egui::DragValue::new(&mut port).range(1..=65535)).changed() {
+                c.set_game("port", port.to_string());
+            }
+            ui.end_row();
+        });
+        ui.add_space(8.0);
+        let single = c.game_number("menu_public", 0.0) < 0.0;
+        let title = if single { "Start game!" } else { "Start multiplayer!" };
+        let map = menus.host_map.clone();
+        let button = ui.add_enabled(map.is_some(), egui::Button::new(egui::RichText::new(title).size(18.0)).min_size(egui::vec2(220.0, 36.0)));
+        if let (true, Some(map)) = (button.clicked(), map) {
+            actions.push(Action::Host(map));
+        }
+        ui.small("The server stops when you leave the game.");
+    });
 }
 
 /// The Demos tab: `cl_autodemo`, the filter, and the demos found, each
@@ -2658,7 +2928,7 @@ fn server_table(ui: &mut egui::Ui, servers: &[serverlist::Entry], max_height: f3
 }
 
 /// A name without its colour codes: `^0`..`^9` and `^xRGB`; `^^` is `^`.
-fn strip_colours(text: &str) -> String {
+pub(crate) fn strip_colours(text: &str) -> String {
     let mut out = String::new();
     let mut chars = text.chars().peekable();
     while let Some(c) = chars.next() {
@@ -3050,7 +3320,9 @@ mod tests {
     fn labels_have_the_sort_arrows() {
         let ctx = egui::Context::default();
         ctx.set_fonts(fonts());
-        let _ = ctx.run_ui(Default::default(), |_| {});
+        // The font atlas' upload is not wanted here: dropped as cleared
+        // (epaint's debug builds panic on unapplied deltas).
+        ctx.run_ui(Default::default(), |_| {}).textures_delta.clear();
         ctx.fonts_mut(|f| {
             let font = egui::FontId::proportional(14.0);
             for arrow in ['▲', '▼'] {

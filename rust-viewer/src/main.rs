@@ -58,6 +58,7 @@ mod motionblur;
 mod infobar;
 mod demo;
 mod netgraph;
+mod server;
 mod blend;
 mod chat;
 mod gamedata;
@@ -3215,6 +3216,7 @@ fn run(arguments: Vec<String>, event_loop: impl FnOnce() -> Result<EventLoop<()>
     let mut decals = saved.decals;
     let mut play: Option<std::net::SocketAddr> = None;
     let mut demo_file: Option<(PathBuf, bool)> = None;
+    let mut host_map: Option<String> = None;
     let mut list_servers_masters = true;
     let mut extra_servers = Vec::new();
     let mut args = arguments.into_iter();
@@ -3239,6 +3241,9 @@ fn run(arguments: Vec<String>, event_loop: impl FnOnce() -> Result<EventLoop<()>
                 let path = args.next().with_context(|| format!("{arg} needs a demo file"))?;
                 demo_file = Some((PathBuf::from(path), arg == "--timedemo"));
             }
+            // Host the map with the Create tab's settings and join it
+            // (with `--no-window`, as `--play`).
+            "--host" => host_map = Some(args.next().context("--host needs a map")?),
             "--play" => {
                 let a = args.next().context("--play needs HOST:PORT")?;
                 play = Some(std::net::ToSocketAddrs::to_socket_addrs(&a)?.next().context("--play: no address")?);
@@ -3614,6 +3619,16 @@ fn run(arguments: Vec<String>, event_loop: impl FnOnce() -> Result<EventLoop<()>
                 seen.len()
             );
             return Ok(());
+        }
+        // The hosted server lives until the check ends.
+        let mut _hosted = None;
+        if let Some(map) = &host_map {
+            let folders = shell::server_folders(&options).context("Rexuiz's dedicated server was not found")?;
+            let hosted = server::host(&options.config, &folders, map, &shell::strip_colours(&options.config.name))?;
+            println!("started {} (pid {}) on {map}, {}", folders.program.display(), hosted.id(), hosted.address);
+            server::wait_ready(&hosted.log, std::time::Duration::from_secs(90))?;
+            play = Some(hosted.address);
+            _hosted = Some(hosted);
         }
         let (vfs, connection) = match play {
             Some(server) => {

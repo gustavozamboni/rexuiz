@@ -1,0 +1,805 @@
+//! Hosting a game: the Create tab of the game's Multiplayer menu
+//! (`tab_multiplayer_create.qc`, `maplist.qc`) and the map information it
+//! filters with (`menu-server/map_info.qc`, `game_type.qc`).
+//!
+//! The game hosts with a listen server inside its own engine; the viewer
+//! has no server of its own, so it starts Rexuiz's dedicated server
+//! (`rexuiz-dedicated`, from the Rexuiz install whose data it reads) on a
+//! local UDP port and joins it as it would any server. The server reads
+//! the same game folders (`-basedir`, `-userdir`), so the same maps and
+//! downloaded packs, and the player's game cvars through a generated
+//! [`CFG_NAME`] (as the listen server shares the client's cvars).
+//!
+//! A dedicated server always starts through `startmap_dm` (`engine.in`):
+//! it loads the `_init/_init` map, executes `$serverconfig`, reloads
+//! `_init/_init` with `_sv_init` 1, then goes to the next map
+//! (`init_dedicated_think`), a `+map` being overridden. So [`CFG_NAME`] is
+//! given as `serverconfig` (the player's `server.cfg` is not read), and
+//! it ends by setting `nextmap` to the chosen map, which the first map
+//! change takes (`map_do_next_override`) and the map's start clears. It stops
+//! when the player leaves the game, as a listen server does. Without the
+//! dedicated server (phones, or an install without it) the tab says so.
+
+use std::collections::VecDeque;
+use std::io::{BufRead, Write};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+/// `MAP_INFO_TYPE_*` (`map_info.qc`): a map's supported game types, bits.
+pub const TYPE_CTF: u32 = 1;
+pub const TYPE_SHOOTINGRANGE: u32 = 2;
+pub const TYPE_ONSLAUGHT: u32 = 4;
+pub const TYPE_RACE: u32 = 8;
+pub const TYPE_DEATHMATCH: u32 = 16;
+pub const TYPE_TEAM_DEATHMATCH: u32 = 32;
+pub const TYPE_DOMINATION: u32 = 64;
+pub const TYPE_CONQUEST: u32 = 256;
+pub const TYPE_KEYHUNT: u32 = 1024;
+pub const TYPE_NEXBALL: u32 = 2048;
+pub const TYPE_CTS: u32 = 4096;
+pub const TYPE_CHESS: u32 = 8192;
+pub const TYPE_SURVIVE: u32 = 32768;
+pub const TYPE_SINGLE: u32 = 65536;
+pub const TYPE_JAILBREAK: u32 = 131072;
+/// `MAP_INFO_TYPE_ALL`.
+pub const TYPE_ALL: u32 = 2097151;
+
+/// `MAP_INFO_FLAG_*`: `hidden` (not listed), `forbidden` (never
+/// playable from a list), `frustrating` (near impossible).
+pub const FLAG_HIDDEN: u32 = 1;
+pub const FLAG_FORBIDDEN: u32 = 2;
+pub const FLAG_FRUSTRATING: u32 = 4;
+
+/// The file the server executes before its map, written at each start
+/// in the user's game folder.
+pub const CFG_NAME: &str = "viewer-server.cfg";
+
+/// A score limit's slider (`rexuiz_gui_tab_multiplayer_create_type_change`):
+/// its label, cvar and range.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Limit {
+    pub label: &'static str,
+    pub cvar: &'static str,
+    pub min: f32,
+    pub max: f32,
+    pub step: f32,
+}
+
+/// A game type the menu offers (`GAME_TYPE_*` from deathmatch to jail
+/// break; single player is the campaign's).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GameType {
+    /// `game_type_name`: the `_gametype` value ("dm").
+    pub name: &'static str,
+    /// `game_type_name_long` ("Deathmatch").
+    pub title: &'static str,
+    /// `map_info_type_from_game_type`: the maps that can host it.
+    pub maps: u32,
+    /// The score limit, `None` for the types without one (the menu's
+    /// `g_no_point_limit`, disabled).
+    pub limit: Option<Limit>,
+    /// The cvar of the number of teams, for the team types.
+    pub teams: Option<&'static str>,
+}
+
+const fn limit(label: &'static str, cvar: &'static str, min: f32, max: f32, step: f32) -> Option<Limit> {
+    Some(Limit { label, cvar, min, max, step })
+}
+
+/// The menu's `default:` limit: the generic `g_scorelimit`.
+const POINTS: Option<Limit> = limit("Point limit", "g_scorelimit", 5.0, 100.0, 5.0);
+
+/// The game types in the menu's order (`GAME_TYPE_DEATHMATCH` to
+/// `GAME_TYPE_JAILBREAK`).
+pub const GAME_TYPES: &[GameType] = &[
+    GameType { name: "dm", title: "Deathmatch", maps: TYPE_DEATHMATCH, limit: POINTS, teams: None },
+    GameType { name: "tdm", title: "Team Deathmatch", maps: TYPE_TEAM_DEATHMATCH, limit: limit("Frag limit", "g_tdm_scorelimit", 5.0, 200.0, 5.0), teams: Some("g_tdm_teams") },
+    GameType { name: "dom", title: "Domination", maps: TYPE_DOMINATION, limit: limit("Point limit", "g_dom_scorelimit", 50.0, 500.0, 10.0), teams: Some("g_dom_teams") },
+    GameType { name: "ctf", title: "Capture The Flag", maps: TYPE_CTF, limit: limit("Capture limit", "g_ctf_scorelimit", 1.0, 20.0, 1.0), teams: None },
+    GameType { name: "catf", title: "CTF with CA", maps: TYPE_CTF, limit: limit("Win limit", "g_catf_scorelimit", 1.0, 20.0, 1.0), teams: None },
+    GameType { name: "ctft", title: "CTF with FT", maps: TYPE_CTF, limit: limit("Win limit", "g_ctft_scorelimit", 1.0, 20.0, 1.0), teams: None },
+    GameType { name: "conq", title: "Conquest", maps: TYPE_CONQUEST, limit: None, teams: None },
+    GameType { name: "kh", title: "Key Hunt", maps: TYPE_KEYHUNT, limit: limit("Point limit", "g_kh_scorelimit", 200.0, 1500.0, 50.0), teams: Some("g_kh_teams") },
+    GameType { name: "khca", title: "Key Hunt with CA", maps: TYPE_KEYHUNT, limit: limit("Win limit", "g_khca_scorelimit", 1.0, 30.0, 1.0), teams: Some("g_kh_teams") },
+    GameType { name: "khft", title: "Key Hunt with FT", maps: TYPE_KEYHUNT, limit: limit("Win limit", "g_khft_scorelimit", 1.0, 30.0, 1.0), teams: Some("g_kh_teams") },
+    GameType { name: "ons", title: "Onslaught", maps: TYPE_ONSLAUGHT, limit: None, teams: None },
+    GameType { name: "race", title: "Race", maps: TYPE_RACE, limit: limit("Laps", "g_race_scorelimit", 1.0, 25.0, 1.0), teams: None },
+    GameType { name: "nexball", title: "Nexball", maps: TYPE_NEXBALL, limit: limit("Goals", "g_nexball_scorelimit", 1.0, 50.0, 1.0), teams: None },
+    GameType { name: "cts", title: "CTS", maps: TYPE_CTS, limit: None, teams: None },
+    GameType { name: "ft", title: "Freeze Tag", maps: TYPE_TEAM_DEATHMATCH, limit: limit("Win limit", "g_ft_scorelimit", 1.0, 50.0, 1.0), teams: Some("g_tdm_teams") },
+    GameType { name: "ca", title: "Clan Arena", maps: TYPE_TEAM_DEATHMATCH, limit: limit("Win limit", "g_ca_scorelimit", 1.0, 50.0, 1.0), teams: Some("g_tdm_teams") },
+    GameType { name: "surv", title: "Survival", maps: TYPE_SURVIVE, limit: None, teams: None },
+    GameType { name: "lms", title: "Last Man Standing", maps: TYPE_DEATHMATCH, limit: POINTS, teams: None },
+    GameType { name: "coop", title: "Cooperative", maps: TYPE_SINGLE, limit: None, teams: None },
+    GameType { name: "sr", title: "Shooting Range", maps: TYPE_SHOOTINGRANGE, limit: None, teams: None },
+    GameType { name: "chess", title: "Chess", maps: TYPE_CHESS, limit: None, teams: None },
+    GameType { name: "jb", title: "Jail Break", maps: TYPE_JAILBREAK, limit: POINTS, teams: None },
+];
+
+/// The other cvars the teams slider sets with its own
+/// (`gui_make_multi(e, "g_dom_teams g_kh_teams")`).
+pub const TEAMS_ALSO: [&str; 2] = ["g_dom_teams", "g_kh_teams"];
+
+/// The cvars the Create tab sets: written to the server's config even at
+/// their defaults, since the server also reads the game's own
+/// `config.cfg`, which may hold other values.
+pub fn tab_cvars() -> Vec<&'static str> {
+    let mut names = vec!["_gametype", "g_timelimit", "bot_number", "skill", "g_maplist", "rm", "sv_pin_code", "g_tdm_teams", "g_dom_teams", "g_kh_teams", "g_maplist_allow_frustrating"];
+    for t in GAME_TYPES {
+        if let Some(l) = t.limit {
+            if !names.contains(&l.cvar) {
+                names.push(l.cvar);
+            }
+        }
+    }
+    names
+}
+
+/// `game_type_from_name` with its aliases; `None` for an unknown name
+/// (`game_type_current` then falls back to deathmatch).
+pub fn game_type(name: &str) -> Option<&'static GameType> {
+    let name = match name {
+        "freeze" | "frezetag" => "ft",
+        "clanarena" => "ca",
+        "domination" => "dom",
+        "conquest" => "conq",
+        "keyhunt" => "kh",
+        "onslaught" => "ons",
+        "rc" => "race",
+        "nb" => "nexball",
+        "survive" => "surv",
+        "shootingrange" => "sr",
+        "jailbreak" => "jb",
+        other => other,
+    };
+    GAME_TYPES.iter().find(|t| t.name == name)
+}
+
+/// `map_info_type_from_game_type(game_type_from_name(name))`, also for the
+/// names the menu does not offer ("single"); 0 when unknown.
+fn map_type(name: &str) -> u32 {
+    match name {
+        "single" => TYPE_SINGLE,
+        _ => game_type(name).map_or(0, |t| t.maps),
+    }
+}
+
+/// A map's `.mapinfo` as the menu reads it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct MapInfo {
+    pub title: String,
+    pub author: String,
+    pub description: String,
+    /// `TYPE_*` bits.
+    pub types: u32,
+    /// `FLAG_*` bits.
+    pub flags: u32,
+}
+
+impl MapInfo {
+    /// `map_info_get_by_name`'s reading: `cvar` gives the game cvars the
+    /// `type` lines depend on (`g_tdm_use_dm_maps`...). Unknown lines and
+    /// comments (`#`, `//`, `_`) are skipped.
+    pub fn parse(text: &str, cvar: &dyn Fn(&str) -> f32) -> Self {
+        let mut m = Self { title: "<TITLE>".into(), author: "<AUTHOR>".into(), description: "<DESCRIPTION>".into(), ..Self::default() };
+        for line in text.lines() {
+            let line = line.trim_end_matches('\r');
+            if line.is_empty() || line.starts_with('#') || line.starts_with("//") || line.starts_with('_') {
+                continue;
+            }
+            let (key, rest) = line.split_once(' ').unwrap_or((line, ""));
+            match key {
+                "title" => m.title = rest.to_string(),
+                "description" => m.description = rest.to_string(),
+                "author" => m.author = rest.to_string(),
+                "hidden" => m.flags |= FLAG_HIDDEN,
+                "forbidden" => m.flags |= FLAG_FORBIDDEN,
+                "frustrating" => m.flags |= FLAG_FRUSTRATING,
+                "type" | "gametype" => {
+                    let name = rest.split(' ').next().unwrap_or("");
+                    m.types |= map_type(name);
+                    // In this order, each seeing the ones before.
+                    let rules = [
+                        (TYPE_DEATHMATCH, "g_tdm_use_dm_maps", TYPE_TEAM_DEATHMATCH),
+                        (TYPE_RACE, "g_cts_use_race_maps", TYPE_CTS),
+                        (TYPE_CTF, "g_tdm_use_ctf_maps", TYPE_TEAM_DEATHMATCH),
+                        (TYPE_TEAM_DEATHMATCH, "g_dm_use_tdm_maps", TYPE_DEATHMATCH),
+                        (TYPE_TEAM_DEATHMATCH, "g_kh_use_tdm_maps", TYPE_KEYHUNT),
+                    ];
+                    for (has, name, adds) in rules {
+                        if m.types & has != 0 && cvar(name) != 0.0 {
+                            m.types |= adds;
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        m
+    }
+
+    /// The title shown in the list: "bspname: title" (`maplist.qc`).
+    pub fn label(&self, map: &str) -> String {
+        format!("{map}: {}", self.title)
+    }
+}
+
+/// `map_info_generate`: the `.mapinfo` text the game writes for a map
+/// without one, from its entities (`entities`: the `.ent` file or the
+/// BSP's entity lump); `defrag` when `scripts/<map>.defi` exists. Its
+/// `type` lines are then read as any mapinfo's ([`MapInfo::parse`]).
+pub fn generate(entities: &str, defrag: bool) -> String {
+    let mut types = 0u32;
+    let (mut title, mut author, mut description) = ("<TITLE>".to_string(), "<AUTHOR>".to_string(), "<DESCRIPTION>".to_string());
+    if defrag {
+        types |= TYPE_CTS;
+    } else {
+        let (mut mins, mut maxs) = ([0f32; 3], [0f32; 3]);
+        let (mut spawnpoints, mut places) = (0, false);
+        for (i, e) in rexuiz_assets::entities::parse(entities).iter().enumerate() {
+            if i == 0 && e.classname() == "worldspawn" {
+                if let Some(a) = e.get("author") {
+                    author = a.to_string();
+                }
+                if let Some(d) = e.get("_description") {
+                    description = d.to_string();
+                }
+                if let Some(m) = e.get("message") {
+                    match m.split_once(" by ") {
+                        Some((t, a)) if author == "<AUTHOR>" => {
+                            title = t.to_string();
+                            author = a.to_string();
+                        }
+                        _ => title = m.to_string(),
+                    }
+                }
+                continue;
+            }
+            if let Some(o) = e.vec3("origin") {
+                for k in 0..3 {
+                    mins[k] = mins[k].min(o[k]);
+                    maxs[k] = maxs[k].max(o[k]);
+                }
+            }
+            if e.float("race_place").is_some_and(|p| p > 0.0) {
+                places = true;
+            }
+            let c = e.classname();
+            match c {
+                "dom_controlpoint" => types |= TYPE_DOMINATION,
+                "item_flag_team2" | "team_CTF_blueflag" => types |= TYPE_CTF,
+                "onslaught_generator" => types |= TYPE_ONSLAUGHT,
+                "info_player_team1" | "info_player_team2" | "info_player_start" | "info_player_deathmatch" => spawnpoints += 1,
+                "trigger_race_checkpoint" => types |= TYPE_RACE,
+                "target_startTimer" => types |= TYPE_CTS,
+                "shootingrange_target" => types |= TYPE_SHOOTINGRANGE,
+                _ if c.starts_with("nexball_") || c.starts_with("ball") => types |= TYPE_NEXBALL,
+                _ => {}
+            }
+        }
+        let diameter = (0..3).map(|k| (maxs[k] - mins[k]).powi(2)).sum::<f32>().sqrt();
+        let two_bases = types & (TYPE_CTF | TYPE_RACE | TYPE_NEXBALL);
+        if two_bases != 0 && types == two_bases {
+            // A CTF-only or race-only map: too symmetric for the others.
+        } else if types & TYPE_CTS == 0 {
+            types |= TYPE_DEATHMATCH;
+            if spawnpoints >= 8 && diameter > 4096.0 {
+                types |= TYPE_TEAM_DEATHMATCH;
+            }
+            if spawnpoints >= 12 && diameter > 5120.0 {
+                types |= TYPE_KEYHUNT;
+            }
+        }
+        if types & TYPE_RACE != 0 && !places {
+            types = (types & !TYPE_RACE) | TYPE_CTS;
+        }
+    }
+    let mut text = format!("title {title}\ndescription {description}\nauthor {author}\n");
+    for (bit, line) in [
+        (TYPE_DEATHMATCH, "type dm 30 20"),
+        (TYPE_TEAM_DEATHMATCH, "type tdm 50 20 2"),
+        (TYPE_DOMINATION, "type dom 200 20"),
+        (TYPE_CTF, "type ctf 300 20 10"),
+        (TYPE_KEYHUNT, "type kh 1000 20 3"),
+        (TYPE_RACE, "type rc 20 5 7 15"),
+        (TYPE_ONSLAUGHT, "type ons 20"),
+        (TYPE_NEXBALL, "type nexball 5 20"),
+        (TYPE_CTS, "type cts 20 -1"),
+    ] {
+        if types & bit != 0 {
+            text.push_str(line);
+            text.push('\n');
+        }
+    }
+    text
+}
+
+/// The entity text of a BSP file: lump 0 of a Quake 3 or Quake 2 map
+/// (`IBSP`/`RBSP`/`FBSP`, lumps after the version at byte 8) or of a
+/// Quake 1 map (version 29 or `BSP2`, lumps at byte 4). `None` when the
+/// file is none of these or the lump lies outside it.
+pub fn bsp_entities(bsp: &[u8]) -> Option<String> {
+    let word = |at: usize| bsp.get(at..at + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize);
+    let lumps = match bsp.get(0..4)? {
+        b"IBSP" | b"RBSP" | b"FBSP" => 8,
+        b"BSP2" => 4,
+        _ if word(0)? == 29 => 4,
+        _ => return None,
+    };
+    let (offset, length) = (word(lumps)?, word(lumps + 4)?);
+    let lump = bsp.get(offset..offset.checked_add(length)?)?;
+    let end = lump.iter().position(|&b| b == 0).unwrap_or(lump.len());
+    Some(String::from_utf8_lossy(&lump[..end]).into_owned())
+}
+
+/// The maps of `vfs` with their information, sorted by name
+/// (`map_info_filter_game_type` over every `maps/*.bsp`); a map without a
+/// `.mapinfo` gets the generated one ([`generate`]). Names with a `/` are
+/// skipped, as the game does.
+pub fn maps(vfs: &rexuiz_assets::Vfs, cvar: &dyn Fn(&str) -> f32) -> Vec<(String, MapInfo)> {
+    let mut out: Vec<(String, MapInfo)> = vfs
+        .list("maps/", ".bsp")
+        .into_iter()
+        .filter_map(|path| {
+            let stem = path.strip_prefix("maps/")?.strip_suffix(".bsp")?.to_string();
+            if stem.contains('/') {
+                return None;
+            }
+            let text = match vfs.read(&format!("maps/{stem}.mapinfo")) {
+                Some(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+                None => {
+                    let entities = vfs
+                        .read(&format!("maps/{stem}.ent"))
+                        .map(|b| String::from_utf8_lossy(&b).into_owned())
+                        .or_else(|| vfs.read(&path).and_then(|b| bsp_entities(&b)))?;
+                    generate(&entities, vfs.exists(&format!("scripts/{stem}.defi")))
+                }
+            };
+            Some((stem, MapInfo::parse(&text, cvar)))
+        })
+        .collect();
+    out.sort_by_key(|(name, _)| name.to_ascii_lowercase());
+    out.dedup_by(|a, b| a.0.eq_ignore_ascii_case(&b.0));
+    out
+}
+
+/// `map_info_forbidden_flags` and `map_info_required_flags` of the menu
+/// for `g_maplist_allow_frustrating` (`frustrating`): hidden and
+/// forbidden maps never list; frustrating ones list at 1, only they at 2.
+pub fn listed(info: &MapInfo, types: u32, frustrating: f32) -> bool {
+    let mut forbidden = FLAG_FORBIDDEN | FLAG_HIDDEN;
+    if frustrating == 0.0 {
+        forbidden |= FLAG_FRUSTRATING;
+    }
+    let required = if frustrating > 1.0 { FLAG_FRUSTRATING } else { 0 };
+    info.types & types != 0 && info.flags & forbidden == 0 && info.flags & required == required
+}
+
+/// The maps the All button puts in the rotation (`gui_rexuiz_maplist_all`):
+/// any type, only the forbidden ones left out.
+pub fn listed_all(info: &MapInfo) -> bool {
+    info.types & TYPE_ALL != 0 && info.flags & FLAG_FORBIDDEN == 0
+}
+
+/// `menu_public`: who can find and join the server.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    /// -1: only this computer (`sv_public -1`, and the viewer binds the
+    /// server to the loopback).
+    Single,
+    /// 0: not on the master server; joinable by address.
+    Private,
+    /// 1: listed on the master server.
+    Public,
+}
+
+/// What the Start button sends to the server, from the player's game
+/// cvars (`gui_rexuiz_maplist_start`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Start {
+    /// The map's name, without `maps/` and `.bsp`.
+    pub map: String,
+    pub mode: Mode,
+    /// `maxplayers`: `max(bot_number + 1, minplayers, menu_maxplayers)`,
+    /// at least 2 (DarkPlaces only opens its UDP ports for more than one).
+    pub max_players: u32,
+    /// `minplayers` (`menu_minplayers`; 0 in single player).
+    pub min_players: u32,
+    /// `hostname`, when `menu_use_default_hostname` is on: "NAME's Rexuiz
+    /// server" with the player's name without colours.
+    pub hostname: Option<String>,
+    /// The UDP port (`port`).
+    pub port: u16,
+}
+
+impl Start {
+    /// The start of `map` with the cvars `cvar` reads (numbers) and the
+    /// player's name `name` (colours removed).
+    pub fn new(map: &str, cvar: &dyn Fn(&str) -> f32, name: &str, port: u16) -> Self {
+        let mode = match cvar("menu_public") {
+            p if p < 0.0 => Mode::Single,
+            p if p > 0.0 => Mode::Public,
+            _ => Mode::Private,
+        };
+        let min_players = if mode == Mode::Single { 0 } else { cvar("menu_minplayers").max(0.0) as u32 };
+        let bots = cvar("bot_number").max(0.0) as u32;
+        let max_players = (bots + 1).max(min_players).max(cvar("menu_maxplayers").max(0.0) as u32).max(2);
+        let hostname = (cvar("menu_use_default_hostname") != 0.0).then(|| format!("{name}'s Rexuiz server"));
+        Self { map: map.to_string(), mode, max_players, min_players, hostname, port }
+    }
+
+    /// The text of [`CFG_NAME`]: the player's game cvars `game` (name,
+    /// value), then the start's own settings, which win.
+    pub fn config(&self, game: &std::collections::BTreeMap<String, String>) -> String {
+        let mut text = String::from("// Written by the Rexuiz viewer each time it starts a server: the\n// player's settings, then the Create tab's. Changes are lost.\n");
+        for (name, value) in game {
+            // Names are cvar names; the value is quoted, its quotes and
+            // line ends dropped (the console has no escapes).
+            if name.chars().all(|c| c.is_ascii_alphanumeric() || "_.-+".contains(c)) {
+                let value: String = value.chars().filter(|c| !matches!(c, '"' | '\n' | '\r' | ';')).collect();
+                text.push_str(&format!("set {name} \"{value}\"\n"));
+            }
+        }
+        let public = match self.mode {
+            Mode::Single => -1,
+            Mode::Private => 0,
+            Mode::Public => 1,
+        };
+        text.push_str(&format!("set sv_public {public}\nset minplayers {}\nset g_campaign 0\n", self.min_players));
+        if self.mode == Mode::Single {
+            text.push_str("set net_address 127.0.0.1\nset net_address_ipv6 ::1\n");
+        }
+        if let Some(h) = &self.hostname {
+            let h: String = h.chars().filter(|c| !matches!(c, '"' | '\n' | '\r' | ';')).collect();
+            text.push_str(&format!("set hostname \"{h}\"\n"));
+        }
+        // `menu_loadmap_prepare`'s shuffle of the rotation (the `_init`
+        // map's game code runs it), then the map to go to.
+        text.push_str(&format!("g_maplist_shufflenow\nset nextmap \"{}\"\n", self.map));
+        text
+    }
+
+    /// The server's command line after the program: its folders, then the
+    /// config it executes as it starts, the port and the slots (the map
+    /// comes from the config's `nextmap`).
+    pub fn arguments(&self, folders: &Folders) -> Vec<String> {
+        let mut a = vec!["-basedir".to_string(), folders.base.display().to_string()];
+        if let Some(user) = &folders.user {
+            a.extend(["-userdir".to_string(), user.display().to_string()]);
+        }
+        a.extend(["+set".into(), "serverconfig".into(), CFG_NAME.into()]);
+        for (command, value) in [("port", self.port.to_string()), ("maxplayers", self.max_players.to_string())] {
+            a.push(format!("+{command}"));
+            a.push(value);
+        }
+        a
+    }
+}
+
+/// Where the dedicated server is and the folders it reads.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Folders {
+    /// The program.
+    pub program: PathBuf,
+    /// `-basedir`: the Rexuiz install (holding `data/`).
+    pub base: PathBuf,
+    /// `-userdir`: the folder of the player's own `data/` (`~/.rexuiz`).
+    pub user: Option<PathBuf>,
+}
+
+impl Folders {
+    /// The `data/` folder the config goes to: the user's, else the
+    /// install's.
+    pub fn data(&self) -> PathBuf {
+        self.user.as_ref().unwrap_or(&self.base).join("data")
+    }
+}
+
+/// The names the dedicated server has in a Rexuiz install, for this
+/// system and processor: `linux-bins/<arch>/rexuiz-dedicated` on Linux
+/// (the `server/` scripts around it also update the install, so they are
+/// not used), `rexuiz-dedicated*.exe` on Windows, `rexuiz-dedicated`
+/// elsewhere.
+fn candidates(base: &Path) -> Vec<PathBuf> {
+    let arch = match std::env::consts::ARCH {
+        "x86" => "i686",
+        other => other,
+    };
+    if cfg!(target_os = "linux") {
+        vec![base.join("linux-bins").join(arch).join("rexuiz-dedicated"), base.join("rexuiz-dedicated")]
+    } else if cfg!(windows) {
+        let bits = if cfg!(target_pointer_width = "64") { "x86_64" } else { "i686" };
+        vec![base.join(format!("rexuiz-dedicated-{bits}.exe")), base.join("rexuiz-dedicated.exe")]
+    } else {
+        vec![base.join("rexuiz-dedicated")]
+    }
+}
+
+/// Find the dedicated server for the game folders `dirs` (the install's
+/// `data/` first, then the user's, as [`rexuiz_assets::default_game_dirs`]
+/// gives them): `program` when given (`viewer_server_binary`), else the
+/// install's ([`candidates`]). `None` on Android, where none can run.
+pub fn find(dirs: &[PathBuf], program: Option<&Path>) -> Option<Folders> {
+    if cfg!(target_os = "android") {
+        return None;
+    }
+    let parent = |d: &PathBuf| d.parent().map(Path::to_path_buf);
+    let base = parent(dirs.first()?)?;
+    let user = dirs.get(1).and_then(parent).filter(|u| *u != base);
+    let program = match program {
+        Some(p) => p.is_file().then(|| p.to_path_buf())?,
+        None => candidates(&base).into_iter().find(|p| p.is_file())?,
+    };
+    Some(Folders { program, base, user })
+}
+
+/// A UDP port free on this computer from `first` (the `port` cvar) on:
+/// the first of 16 that binds, else `first`.
+pub fn free_port(first: u16) -> u16 {
+    (0..16).map(|i| first.saturating_add(i)).find(|&p| std::net::UdpSocket::bind(("0.0.0.0", p)).is_ok()).unwrap_or(first)
+}
+
+/// The output lines the server's log keeps.
+const LOG_LINES: usize = 200;
+/// The line the game prints once its map runs (`game_type_init`).
+const READY: &str = "--- Game started ---";
+
+/// What the server printed, shared with the threads reading it.
+#[derive(Debug, Default)]
+pub struct Log {
+    /// The last [`LOG_LINES`] lines.
+    pub lines: VecDeque<String>,
+    /// The map runs.
+    pub ready: bool,
+    /// The output closed: the server ended.
+    pub ended: bool,
+}
+
+impl Log {
+    fn push(&mut self, line: String) {
+        if line.contains(READY) {
+            self.ready = true;
+        }
+        if self.lines.len() == LOG_LINES {
+            self.lines.pop_front();
+        }
+        self.lines.push_back(line);
+    }
+
+    /// The last `n` lines, oldest first, for an error.
+    pub fn tail(&self, n: usize) -> String {
+        let skip = self.lines.len().saturating_sub(n);
+        self.lines.iter().skip(skip).cloned().collect::<Vec<_>>().join("\n")
+    }
+}
+
+/// A running server; dropping it stops it (`quit`, then a kill after two
+/// seconds).
+pub struct Hosted {
+    child: std::process::Child,
+    /// The address to join: the loopback and the server's port.
+    pub address: std::net::SocketAddr,
+    pub log: Arc<Mutex<Log>>,
+}
+
+impl Hosted {
+    /// Start the server of `start` with `folders`, the player's game cvars
+    /// `game` written to its config first.
+    pub fn start(folders: &Folders, start: &Start, game: &std::collections::BTreeMap<String, String>) -> anyhow::Result<Self> {
+        use anyhow::Context;
+        let data = folders.data();
+        std::fs::create_dir_all(&data).with_context(|| format!("creating {}", data.display()))?;
+        let cfg = data.join(CFG_NAME);
+        std::fs::write(&cfg, start.config(game)).with_context(|| format!("writing {}", cfg.display()))?;
+        // The install ships it without its executable bit; the game's own
+        // launch script (`server/rexuiz-linux-dedicated-*`) sets 755 at
+        // each start, and so does the viewer when the bit is missing.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if let Ok(meta) = std::fs::metadata(&folders.program) {
+                if meta.permissions().mode() & 0o111 == 0 {
+                    std::fs::set_permissions(&folders.program, std::fs::Permissions::from_mode(0o755)).with_context(|| format!("making {} executable", folders.program.display()))?;
+                }
+            }
+        }
+        let mut command = std::process::Command::new(&folders.program);
+        command.args(start.arguments(folders)).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
+        // Its libraries (libcurl's fallback) lie beside it.
+        if cfg!(target_os = "linux") {
+            if let Some(dir) = folders.program.parent() {
+                let mut paths: Vec<PathBuf> = std::env::var_os("LD_LIBRARY_PATH").map(|p| std::env::split_paths(&p).collect()).unwrap_or_default();
+                paths.push(dir.to_path_buf());
+                if let Ok(joined) = std::env::join_paths(paths) {
+                    command.env("LD_LIBRARY_PATH", joined);
+                }
+            }
+        }
+        let mut child = command.spawn().with_context(|| format!("starting {}", folders.program.display()))?;
+        let log = Arc::new(Mutex::new(Log::default()));
+        // Both outputs read to their end, so the server never blocks on a
+        // full pipe; the log ends with the first to close.
+        let readers: Vec<Box<dyn std::io::Read + Send>> = [child.stdout.take().map(|o| Box::new(o) as Box<dyn std::io::Read + Send>), child.stderr.take().map(|e| Box::new(e) as Box<dyn std::io::Read + Send>)].into_iter().flatten().collect();
+        for reader in readers {
+            let log = log.clone();
+            std::thread::spawn(move || {
+                for line in std::io::BufReader::new(reader).lines() {
+                    let Ok(line) = line else { break };
+                    log.lock().unwrap_or_else(|e| e.into_inner()).push(line);
+                }
+                log.lock().unwrap_or_else(|e| e.into_inner()).ended = true;
+            });
+        }
+        let address = std::net::SocketAddr::from(([127, 0, 0, 1], start.port));
+        Ok(Self { child, address, log })
+    }
+
+    /// The process id.
+    pub fn id(&self) -> u32 {
+        self.child.id()
+    }
+}
+
+/// Host `map` with `folders`' server and the Create tab's settings of
+/// `config` (the player named `name`, colours removed): the port is
+/// `port`'s, or the next free one.
+pub fn host(config: &crate::config::Config, folders: &Folders, map: &str, name: &str) -> anyhow::Result<Hosted> {
+    let port = free_port(config.game_number("port", 26000.0).clamp(1.0, 65535.0) as u16);
+    let start = Start::new(map, &|n| config.game_number(n, 0.0), name, port);
+    let mut cvars = config.game.clone();
+    for name in tab_cvars() {
+        if let Some(v) = config.game_cvar(name) {
+            cvars.insert(name.to_string(), v);
+        }
+    }
+    Hosted::start(folders, &start, &cvars)
+}
+
+/// Wait for the server of `log` to run its map, `timeout` at most; an
+/// error with its last lines when it ends first or takes too long.
+pub fn wait_ready(log: &Mutex<Log>, timeout: std::time::Duration) -> anyhow::Result<()> {
+    let deadline = std::time::Instant::now() + timeout;
+    loop {
+        {
+            let l = log.lock().unwrap_or_else(|e| e.into_inner());
+            if l.ready {
+                return Ok(());
+            }
+            if l.ended {
+                anyhow::bail!("the server stopped:\n{}", l.tail(6));
+            }
+            if std::time::Instant::now() > deadline {
+                anyhow::bail!("the server did not start in {} s:\n{}", timeout.as_secs(), l.tail(6));
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}
+
+impl Drop for Hosted {
+    fn drop(&mut self) {
+        if let Some(stdin) = &mut self.child.stdin {
+            let _ = stdin.write_all(b"quit\n").and_then(|()| stdin.flush());
+        }
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while std::time::Instant::now() < deadline {
+            if !matches!(self.child.try_wait(), Ok(None)) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cvars(on: &'static [&'static str]) -> impl Fn(&str) -> f32 {
+        move |name| if on.contains(&name) { 1.0 } else { 0.0 }
+    }
+
+    #[test]
+    fn a_mapinfo_gives_its_types_and_flags() {
+        let text = "title Accident\ndescription Symetrical CTF map\nauthor Morphed\n// type dm\n_q3map line\nhas weapons\ntype ctf 300 20 10\nfrustrating\n";
+        let m = MapInfo::parse(text, &cvars(&[]));
+        assert_eq!((m.title.as_str(), m.author.as_str()), ("Accident", "Morphed"));
+        assert_eq!(m.types, TYPE_CTF);
+        assert_eq!(m.flags, FLAG_FRUSTRATING);
+        // `g_tdm_use_ctf_maps` adds team deathmatch, and then
+        // `g_kh_use_tdm_maps` (the game's default, 1) key hunt.
+        let m = MapInfo::parse(text, &cvars(&["g_tdm_use_ctf_maps", "g_kh_use_tdm_maps"]));
+        assert_eq!(m.types, TYPE_CTF | TYPE_TEAM_DEATHMATCH | TYPE_KEYHUNT);
+        assert_eq!(MapInfo::parse("type rc\ntype coop", &cvars(&["g_cts_use_race_maps"])).types, TYPE_RACE | TYPE_CTS | TYPE_SINGLE);
+    }
+
+    #[test]
+    fn the_list_hides_forbidden_hidden_and_frustrating_maps() {
+        let map = |flags| MapInfo { types: TYPE_DEATHMATCH, flags, ..MapInfo::default() };
+        assert!(listed(&map(0), TYPE_DEATHMATCH, 0.0));
+        assert!(!listed(&map(0), TYPE_CTF, 0.0));
+        assert!(!listed(&map(FLAG_HIDDEN), TYPE_DEATHMATCH, 1.0));
+        assert!(!listed(&map(FLAG_FORBIDDEN), TYPE_DEATHMATCH, 1.0));
+        assert!(!listed(&map(FLAG_FRUSTRATING), TYPE_DEATHMATCH, 0.0));
+        assert!(listed(&map(FLAG_FRUSTRATING), TYPE_DEATHMATCH, 1.0));
+        assert!(!listed(&map(0), TYPE_DEATHMATCH, 2.0));
+    }
+
+    #[test]
+    fn a_map_without_mapinfo_is_read_from_its_entities() {
+        // Eight spawns far apart: deathmatch and team deathmatch.
+        let mut ents = String::from("{\n\"classname\" \"worldspawn\"\n\"message\" \"Big Room by Someone\"\n}\n");
+        for i in 0..8 {
+            ents.push_str(&format!("{{\n\"classname\" \"info_player_deathmatch\"\n\"origin\" \"{} 0 0\"\n}}\n", i * 1000));
+        }
+        let m = MapInfo::parse(&generate(&ents, false), &cvars(&[]));
+        assert_eq!((m.title.as_str(), m.author.as_str()), ("Big Room", "Someone"));
+        assert_eq!(m.types, TYPE_DEATHMATCH | TYPE_TEAM_DEATHMATCH);
+        // A flag only: CTF alone.
+        let ctf = "{\n\"classname\" \"worldspawn\"\n}\n{\n\"classname\" \"item_flag_team2\"\n}\n";
+        assert_eq!(MapInfo::parse(&generate(ctf, false), &cvars(&[])).types, TYPE_CTF);
+        // Race checkpoints without places: CTS.
+        let race = "{\n\"classname\" \"worldspawn\"\n}\n{\n\"classname\" \"trigger_race_checkpoint\"\n}\n";
+        assert_eq!(MapInfo::parse(&generate(race, false), &cvars(&[])).types, TYPE_CTS);
+        assert_eq!(MapInfo::parse(&generate("", true), &cvars(&[])).types, TYPE_CTS);
+    }
+
+    #[test]
+    fn the_entity_lump_is_found_in_a_bsp() {
+        let text = b"{\n\"classname\" \"worldspawn\"\n}\n\0";
+        let mut bsp = b"IBSP".to_vec();
+        bsp.extend(46u32.to_le_bytes());
+        bsp.extend(16u32.to_le_bytes());
+        bsp.extend((text.len() as u32).to_le_bytes());
+        bsp.extend(text);
+        assert_eq!(bsp_entities(&bsp).as_deref(), Some("{\n\"classname\" \"worldspawn\"\n}\n"));
+        let mut q1 = 29u32.to_le_bytes().to_vec();
+        q1.extend(12u32.to_le_bytes());
+        q1.extend(3u32.to_le_bytes());
+        q1.extend(b"{x}");
+        assert_eq!(bsp_entities(&q1).as_deref(), Some("{x}"));
+        assert_eq!(bsp_entities(b"IBSP\0\0\0\0\xff\0\0\0\x05\0\0\0"), None);
+        assert_eq!(bsp_entities(b"PK"), None);
+    }
+
+    #[test]
+    fn the_start_follows_the_menu() {
+        let values = |name: &str| match name {
+            "menu_public" => 0.0,
+            "menu_minplayers" => 3.0,
+            "bot_number" => 9.0,
+            "menu_maxplayers" => 8.0,
+            "menu_use_default_hostname" => 1.0,
+            _ => 0.0,
+        };
+        let s = Start::new("accident", &values, "Gus", 26000);
+        assert_eq!((s.mode, s.max_players, s.min_players), (Mode::Private, 10, 3));
+        let mut game = std::collections::BTreeMap::new();
+        game.insert("g_ctf_scorelimit".to_string(), "5".to_string());
+        game.insert("bad name".to_string(), "x".to_string());
+        game.insert("hostname".to_string(), "a\"b;quit".to_string());
+        let cfg = s.config(&game);
+        assert!(cfg.contains("set g_ctf_scorelimit \"5\"\n"));
+        assert!(!cfg.contains("bad name"));
+        assert!(cfg.contains("set hostname \"abquit\"\n"));
+        // The Create tab's settings come last, so they win.
+        assert!(cfg.ends_with("set sv_public 0\nset minplayers 3\nset g_campaign 0\nset hostname \"Gus's Rexuiz server\"\ng_maplist_shufflenow\nset nextmap \"accident\"\n"));
+        let folders = Folders { program: "/r/linux-bins/x86_64/rexuiz-dedicated".into(), base: "/r".into(), user: Some("/home/p/.rexuiz".into()) };
+        assert_eq!(folders.data(), PathBuf::from("/home/p/.rexuiz/data"));
+        assert_eq!(s.arguments(&folders).join(" "), "-basedir /r -userdir /home/p/.rexuiz +set serverconfig viewer-server.cfg +port 26000 +maxplayers 10");
+        // Single player: no extra players, and the loopback only.
+        let single = Start::new("x", &|n| if n == "menu_public" { -1.0 } else { 0.0 }, "p", 26000);
+        assert_eq!((single.mode, single.min_players, single.max_players, single.hostname.clone()), (Mode::Single, 0, 2, None));
+        assert!(single.config(&Default::default()).contains("set net_address 127.0.0.1\n"));
+    }
+
+    #[test]
+    fn game_types_have_their_aliases() {
+        assert_eq!(game_type("freeze").map(|t| t.title), Some("Freeze Tag"));
+        assert_eq!(game_type("rc").map(|t| t.name), Some("race"));
+        assert_eq!(game_type("single"), None);
+        assert_eq!(GAME_TYPES.len(), 22);
+    }
+}

@@ -292,7 +292,7 @@ Default forgets it. Settings the viewer does not use are kept and saved
 but change nothing, and some apply at the next join or launch.
 
 The tab's other choices are left out: the Discord status (no Discord
-integration) and `sv_threaded` (the viewer runs no local server).
+integration) and `sv_threaded` (the viewer runs no server thread of its own).
 
 ## Demos
 
@@ -324,6 +324,47 @@ Not ported: the demo player HUD (`menu_demo_hud`: pause, speed and
 seeking), `cl_autodemo_delete`, and the `csprogs.dat` DarkPlaces adds
 to its demos (the viewer uses none; DarkPlaces plays these with the
 game's own).
+
+## Hosting a game
+
+The main menu's Create tab is the game's Multiplayer › Create
+(`tab_multiplayer_create.qc`). The game hosts with a listen server in
+its own engine; the viewer has none, so Start runs Rexuiz's dedicated
+server from the install the game data comes from and joins it.
+
+- The tab: the game type (`_gametype`, the 22 of the game's menu); its
+  maps, as the menu lists them from their `.mapinfo` (generated from the
+  map's entities when missing, as `map_info_generate` does; hidden,
+  forbidden and, unless `g_maplist_allow_frustrating`, frustrating maps
+  left out), each with a box for the rotation (`g_maplist`, All and
+  None); and the match settings: Server mode (`menu_public`: single
+  player, private or public), PIN code (`sv_pin_code`), server name
+  (`hostname`; empty for "NAME's Rexuiz server",
+  `menu_use_default_hostname`), time limit (`g_timelimit`), the type's
+  score limit (`g_scorelimit`, `g_ctf_scorelimit`...), player slots
+  (`menu_maxplayers`, 8), humans and bots at least (`menu_minplayers`),
+  extra bots (`bot_number`), bot skill (`skill`), teams (`g_tdm_teams`,
+  `g_dom_teams`, `g_kh_teams`), RocketMinsta (`rm`) and the UDP port
+  (`port`, 26000; the next free one when busy). Double-click a map or
+  press Start.
+- The server: `linux-bins/<processor>/rexuiz-dedicated` (its executable
+  bit set when missing, as the game's script does), or
+  `rexuiz-dedicated*.exe` on Windows, in the folder above the game data;
+  `viewer_server_binary` (Advanced) names another. It gets `-basedir` and
+  `-userdir` (the same folders, maps and downloaded packs as the
+  viewer's) and executes `viewer-server.cfg`, written in the user's
+  `data/` at each start: the player's game cvars, then the tab's, then
+  `nextmap` (a dedicated server starts through its `_init` map and takes
+  `nextmap` after it). Single player also binds it to 127.0.0.1.
+- The viewer joins once the server prints "--- Game started ---" (90 s
+  at most), and stops it (`quit`, then a kill) when you leave the game,
+  as a listen server ends with its player.
+- Without a window, `--host MAP` hosts with the saved settings, joins and
+  prints what it saw, as `--play`.
+
+Phones have no dedicated server: there the tab says to host on a
+computer. Not ported yet: the Mutators dialogs, the map info dialog
+with its picture, and the campaign.
 
 ## Touch controls
 
