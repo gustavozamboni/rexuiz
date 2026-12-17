@@ -188,6 +188,10 @@ pub struct Settings {
     /// `r_ambient` (the game's 4), light added to every lit surface, in
     /// 64ths of full light.
     pub ambient: f32,
+    /// `r_viewscale`: the 3D view's resolution as a fraction of the
+    /// window's (1, the default, draws at full size; see
+    /// [`crate::upscale`]).
+    pub viewscale: f32,
 }
 
 /// The shaders' colour curve (`grade`), shared by the world's and the
@@ -449,6 +453,8 @@ pub struct Renderer {
     pub visible_triangles: usize,
     /// The HUD's pictures.
     overlay: crate::overlay::Overlay,
+    /// The world at a lower resolution (`r_viewscale`).
+    upscale: crate::upscale::Upscale,
     /// Each model's parts' materials (in `materials`), in the order given
     /// to [`Renderer::new`]; `None` for a part not drawn.
     model_materials: Vec<Vec<Option<usize>>>,
@@ -1017,6 +1023,7 @@ impl Renderer {
                 })
             });
         let overlay = crate::overlay::Overlay::new(&device, config.format);
+        let upscale = crate::upscale::Upscale::new(&device, config.format, DEPTH_FORMAT);
         Ok(move |gpu: Gpu| {
             let mut renderer = Self {
                 model_materials,
@@ -1026,6 +1033,7 @@ impl Renderer {
                 picmip: quality.picmip,
                 textures,
                 overlay,
+                upscale,
                 gpu,
                 device,
                 queue,
@@ -1258,18 +1266,31 @@ impl Renderer {
         }
 
         let view = frame.view.clone();
+        // `r_viewscale` below 1: the world goes to a smaller texture,
+        // stretched over the frame before the HUD.
+        let scaled = crate::upscale::scaled_size(self.gpu.config.width, self.gpu.config.height, settings.viewscale);
+        let (world_view, world_depth, (width, height)) = match scaled {
+            Some(size) => {
+                let (color, depth) = self.upscale.target(&self.device, size);
+                (color, depth, size)
+            }
+            None => {
+                self.upscale.release();
+                (view.clone(), self.depth.clone(), (self.gpu.config.width, self.gpu.config.height))
+            }
+        };
         let mut encoder = self.device.create_command_encoder(&Default::default());
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("world"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &view,
+                    view: &world_view,
                     depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations { load: wgpu::LoadOp::Clear(SKY_COLOR), store: wgpu::StoreOp::Store },
                 })],
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: &self.depth,
+                    view: &world_depth,
                     depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Discard }),
                     stencil_ops: None,
                 }),
@@ -1299,7 +1320,7 @@ impl Renderer {
             pass.set_vertex_buffer(0, self.vertex_buffer.slice(..));
             pass.set_index_buffer(self.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
             let mut current = None;
-            let (width, height) = (self.gpu.config.width as f32, self.gpu.config.height as f32);
+            let (width, height) = (width as f32, height as f32);
             let mut front = false;
             for batch in self.batches.iter().filter(|b| !b.runs.is_empty()) {
                 if batch.view_model != front {
@@ -1329,6 +1350,9 @@ impl Renderer {
                     }
                 }
             }
+        }
+        if scaled.is_some() {
+            self.upscale.draw(&mut encoder, &view);
         }
         self.overlay.draw(&self.device, &mut encoder, &view, pics, console_width, &settings.color);
         overlay(&self.gpu, &mut encoder, &view);

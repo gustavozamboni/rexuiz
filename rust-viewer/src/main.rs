@@ -53,11 +53,13 @@ mod announcer;
 mod audio;
 mod audio_out;
 mod beams;
+mod blend;
 mod chat;
 mod gamedata;
 mod gyro;
 mod joycon;
 mod update;
+mod upscale;
 mod zoom;
 mod cvars;
 mod touch;
@@ -483,6 +485,8 @@ struct App {
     /// units a second) and icons.
     touch_moves: glam::Vec2,
     touch_pics: Vec<hud::Pic>,
+    /// The view's tint: damage, liquids, powerups (`gl_polyblend`).
+    blend: blend::ViewBlend,
     /// When the weapon bar was last shown (`sbar_weapons_time`), on the
     /// clock of `started`.
     weapon_list_at: f32,
@@ -723,6 +727,32 @@ impl App {
     }
 
     /// The HUD at `time` on the clock of `started`, when playing.
+    /// The view's tint over the whole screen, under the HUD
+    /// (`V_CalcViewBlend`, see [`blend`]); `None` when clear.
+    fn view_tint(&self, console_width: f32) -> Option<hud::Pic> {
+        let contents = self.map.collision.point_contents(self.camera.position.into());
+        let liquid = if contents & CONTENTS_LAVA != 0 {
+            blend::Liquid::Lava
+        } else if contents & CONTENTS_SLIME != 0 {
+            blend::Liquid::Slime
+        } else if contents & CONTENTS_WATER != 0 {
+            blend::Liquid::Water
+        } else {
+            blend::Liquid::None
+        };
+        let items = self.net.as_ref().map_or(0, |n| n.connection.joined.session.stats.0[nethud::ITEMS]);
+        let (color, alpha) = self.blend.color(liquid, items, self.config.game_number("gl_polyblend", 1.0));
+        (alpha > 0.0).then(|| hud::Pic {
+            name: hud::FILL.into(),
+            pos: glam::Vec2::ZERO,
+            size: glam::Vec2::new(console_width, hud::CONSOLE_HEIGHT),
+            color,
+            alpha,
+            additive: false,
+            region: hud::Region::Whole,
+        })
+    }
+
     fn hud(&mut self, time: f32, console_width: f32) -> Vec<hud::Pic> {
         if self.net.is_some() {
             return self.net_hud(console_width);
@@ -1463,6 +1493,7 @@ impl App {
             let in_liquid = |p: Vec3| collision.point_contents(p.into()) & CONTENTS_LIQUID != 0;
             particles.update(dt, &particle_trace, &in_liquid);
         }
+        self.blend.fade(dt);
         self.net_sounds(dt);
     }
 
@@ -1489,6 +1520,7 @@ impl App {
                     }
                 }
                 client::Message::StopSound(v) => self.sounds.stop(entity(v >> 3), (v & 7) as i32),
+                client::Message::Damage(armor, blood, _) => self.blend.damage(armor, blood),
                 // `CL_ParsePointParticles`: the effect `count` times, its
                 // decals and flashes; `CL_ParseTrailParticles`: a trail.
                 client::Message::PointParticles(effect, origin, velocity, count) => {
@@ -2481,6 +2513,7 @@ impl App {
         self.camera.fov_y = c.fov_y();
         self.settings.color = c.color_control();
         self.settings.ambient = c.game_number("r_ambient", 0.0);
+        self.settings.viewscale = c.game_number("r_viewscale", 1.0);
     }
 
     fn release_input(&mut self) {
@@ -2585,7 +2618,8 @@ impl App {
                     say(&mut self.sounds, self.camera.position, line);
                 }
                 self.death_scored = self.health.is_dead();
-                let mut pics = self.hud(self.started.elapsed().as_secs_f32(), console_width);
+                let mut pics = self.view_tint(console_width).into_iter().collect::<Vec<_>>();
+                pics.extend(self.hud(self.started.elapsed().as_secs_f32(), console_width));
                 // The touch controls over the HUD (`VID_TouchscreenDraw`).
                 pics.extend(self.touch_pics.iter().cloned());
                 let view_weapon = self.pose_view_weapon(self.started.elapsed().as_secs_f32());
@@ -4294,7 +4328,7 @@ fn build_game(o: &Options, mut vfs: Vfs, map_name: Option<String>, connection: O
         mover_placed: vec![None; movers.movers.len()],
         movers,
         keys: Keys::default(),
-        settings: Settings { overbright: 2.0, lighting_only: false, color: config.color_control(), ambient: config.game_number("r_ambient", 0.0) },
+        settings: Settings { overbright: 2.0, lighting_only: false, color: config.color_control(), ambient: config.game_number("r_ambient", 0.0), viewscale: config.game_number("r_viewscale", 1.0) },
         config: config.clone(),
         chat: chat::Chat::default(),
         texture_report: texture_report.clone(),
@@ -4319,6 +4353,7 @@ fn build_game(o: &Options, mut vfs: Vfs, map_name: Option<String>, connection: O
         touch: touch::Touch::default(),
         touch_moves: glam::Vec2::ZERO,
         touch_pics: Vec::new(),
+        blend: blend::ViewBlend::default(),
         weapon_list_at: 0.0,
         speakers,
         complain_index: 0,

@@ -137,10 +137,23 @@ Graphics also has the game's Video settings that apply at once:
 - `r_ambient` (the game's 4): light added to every lit surface, in 64ths
   of full light, outside the overbright factor.
 
-Not ported yet from the Video tab: the resolution scale, antialiasing,
-motion and damage blur, bloom, reflections, realtime lights and shadows,
-the tint of water, damage and powerups, and the particle, gib, casing
-and decal limits.
+- `r_viewscale` (1), the resolution scale, 0.1 to 1: below 1 the world
+  is drawn into a smaller texture (each side rounded up, at least 1/32
+  of the window's, as DarkPlaces' `R_GetScaledViewSize`) and stretched
+  over the frame with bilinear filtering; the HUD and the menus keep the
+  full resolution. At 1 no texture is kept and the world is drawn
+  straight into the frame.
+- `gl_polyblend` (1), the tint effect: DarkPlaces' `V_CalcViewBlend`
+  over the 3D view, under the HUD, for the liquid at the eyes (water,
+  slime, lava), the damage the server reports (`svc_damage`, a red flash
+  fading 150/255 a second) and the powerups held (`STAT_ITEMS`: strength
+  blue, speed yellow, invisibility grey, the Quake bits DarkPlaces tests).
+  0 turns it off. Not ported: the bonus flash `bf` (no Rexuiz server
+  sends it) and `v_cshift`.
+
+Not ported yet from the Video tab: antialiasing, motion and damage blur,
+bloom, reflections, realtime lights and shadows, and the particle, gib,
+casing and decal limits.
 
 ## Touch controls
 

@@ -900,6 +900,11 @@ fn graphics_settings(ui: &mut egui::Ui, options: &mut crate::Options, actions: O
     // once.
     let c = &mut options.config;
     egui::Grid::new("video settings").num_columns(2).show(ui, |ui| {
+        // Lower draws the 3D view with fewer pixels, stretched to the
+        // window: faster on weak GPUs and high-density phone screens.
+        ui.label("Resolution scale");
+        game_slider(ui, c, "r_viewscale", 0.1..=1.0, 0.02, 1.0);
+        ui.end_row();
         ui.label("Max FPS");
         ui.horizontal(|ui| {
             let mut fps = c.game_number("cl_maxfps", 0.0);
@@ -919,6 +924,8 @@ fn graphics_settings(ui: &mut egui::Ui, options: &mut crate::Options, actions: O
             ("Contrast boost", "v_contrastboost", 1.0..=5.0, 0.1, 1.0),
             ("Saturation", "r_glsl_saturation", 0.5..=2.0, 0.05, 1.0),
             ("Ambient light", "r_ambient", 0.0..=20.0, 1.0, 0.0),
+            // The screen tint from water, damage and powerups.
+            ("Tint effect", "gl_polyblend", 0.0..=1.0, 0.05, 1.0),
         ] {
             ui.label(label);
             game_slider(ui, c, name, range, step, fallback);
