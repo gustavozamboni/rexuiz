@@ -1246,7 +1246,7 @@ impl Session {
             side *= k;
             up *= k;
         }
-        [forward, side, up]
+        [forward + keys.touch[0], side + keys.touch[1], up]
     }
 
     /// The value of a cvar, if set.
@@ -1567,6 +1567,9 @@ pub struct MoveKeys {
     pub up: bool,
     pub down: bool,
     pub speed: bool,
+    /// The touch controls' forward and side moves, units a second, added
+    /// after `+speed`'s factor (`IN_Move` after `CL_Input`'s keys).
+    pub touch: [f32; 2],
 }
 
 /// The button bits of `clc_move` (`CL_SendMove`), with what Rexuiz's

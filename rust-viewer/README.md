@@ -103,7 +103,14 @@ Controls:
 - **Game**: the zoom factor and speed (or instant), the slower aim when
   zoomed, the Nex secondary's zoom; the crosshair, picked among its
   pictures in its colour, its size, opacity and colour, per weapon or
-  not.
+  not. Per weapon, a weapon list edits each one's: its own picture or a
+  numbered one, its size and opacity factors and, unless the common
+  colour overrides it, its colour.
+- **Player** also has the touch controls (below): shown or not, the aim's
+  sensitivity, their scale, opacity and mirroring. Rexuiz's mouse
+  acceleration slider is left out: its values, 0 to 0.1, do nothing in
+  DarkPlacesRM (`m_accelerate` acts only below 0 or above 1); so is the
+  UI mouse speed, the menus following the system's pointer.
 - **Weapons** (the game's Weapon settings dialog): the priority list
   (Up and Down; the weapons it leaves out go last), the switch on
   pickup, the gun's opacity and alignment, the forced centre, the
@@ -113,6 +120,27 @@ Controls:
   `brightskins` first, then the weapon models, then for the simple
   items `chainsaw_v2`, `zapper_v2`, `supershotgun`, `powerups` and
   `simpleitems` or `simpleitems-luma` (`dlc.qc`'s order).
+
+## Touch controls
+
+On a phone the game shows DarkPlacesRM's touch controls
+(`vid_touchscreen.c`, on in its mobile builds), laid out by the game's
+`dptouchscreen.cfg`, with a player's `dptouchscreen_custom.cfg` over it
+when present: a move pad and an aim pad, fire, secondary fire, jump,
+crouch, next weapon, reload, hook, use and drop buttons on both sides,
+the menu button and the button that turns them off and back on. A
+finger belongs to the area it went down in until it lifts. The move pad
+walks by the finger's distance from where it went down (`cl_forwardspeed`
+400 and `cl_sidespeed` 350 at a thirty-second of the screen, added after
+`+speed`); the aim pad turns by its motion, `cl_pitchspeed` 150 and
+`cl_yawspeed` 140 degrees a thirty-second of the screen times
+`vid_touchscreen_sensitivity` (0.25), slowed by the zoom like the other
+aims. `vid_touchscreen_scale` (1) sizes the game's areas,
+`vid_touchscreen_mirror` (0) swaps their sides,
+`vid_touchscreen_overlayalpha` (0.5) is their icons' opacity, and
+`vid_touchscreen 0` hides them (the default off a phone; read when a map
+starts or a server is joined). Not ported: the layout editor, the
+screen keyboard button and the voice chat button.
 
 ## Menus
 

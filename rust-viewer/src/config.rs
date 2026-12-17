@@ -568,6 +568,31 @@ impl Config {
         self.game.get(&name.to_ascii_lowercase()).cloned().or_else(|| crate::cvars::default(name))
     }
 
+    /// `vid_touchscreen`: the touch controls show in the game; on by
+    /// default on a phone (DarkPlaces' `DP_MOBILETOUCH` builds), off
+    /// elsewhere. `set vid_touchscreen 0` turns them off.
+    pub fn touch_enabled(&self) -> bool {
+        self.game_number("vid_touchscreen", if cfg!(target_os = "android") { 1.0 } else { 0.0 }) != 0.0
+    }
+
+    /// The touch controls' settings ([`crate::touch::Settings`]) from
+    /// `vid_touchscreen_scale`, `_mirror`, `_sensitivity`,
+    /// `_overlayalpha` and the speeds `cl_forwardspeed`, `cl_sidespeed`,
+    /// `cl_pitchspeed`, `cl_yawspeed`.
+    pub fn touch_settings(&self) -> crate::touch::Settings {
+        let d = crate::touch::Settings::default();
+        crate::touch::Settings {
+            scale: self.game_number("vid_touchscreen_scale", d.scale),
+            mirror: self.game_number("vid_touchscreen_mirror", 0.0) != 0.0,
+            sensitivity: self.game_number("vid_touchscreen_sensitivity", d.sensitivity),
+            overlay_alpha: self.game_number("vid_touchscreen_overlayalpha", d.overlay_alpha),
+            forward_speed: self.game_number("cl_forwardspeed", d.forward_speed),
+            side_speed: self.game_number("cl_sidespeed", d.side_speed),
+            pitch_speed: self.game_number("cl_pitchspeed", d.pitch_speed),
+            yaw_speed: self.game_number("cl_yawspeed", d.yaw_speed),
+        }
+    }
+
     /// [`Config::game_cvar`] as a number, `fallback` when missing or not
     /// one.
     pub fn game_number(&self, name: &str, fallback: f32) -> f32 {

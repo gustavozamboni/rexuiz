@@ -60,6 +60,7 @@ mod joycon;
 mod update;
 mod zoom;
 mod cvars;
+mod touch;
 mod client;
 mod config;
 mod csqc;
@@ -473,6 +474,15 @@ struct App {
     sounds: audio::Sounds,
     /// The HUD's pictures, decoded, until the renderer takes them.
     hud_pictures: Vec<(String, rexuiz_assets::image::Image)>,
+    /// The touch controls' layout (`dptouchscreen.cfg`), empty when they
+    /// are off ([`config::Config::touch_enabled`]).
+    touch_areas: Vec<touch::Area>,
+    /// The touch controls' fingers and held areas.
+    touch: touch::Touch,
+    /// The last frame of the touch controls: its moves (forward, side,
+    /// units a second) and icons.
+    touch_moves: glam::Vec2,
+    touch_pics: Vec<hud::Pic>,
     /// When the weapon bar was last shown (`sbar_weapons_time`), on the
     /// clock of `started`.
     weapon_list_at: f32,
@@ -1401,7 +1411,7 @@ impl App {
         }
         net.connection.angles = [-self.camera.pitch.to_degrees(), self.camera.yaw.to_degrees(), 0.0];
         let k = &self.keys;
-        net.connection.keys = client::MoveKeys { forward: k.forward, back: k.back, left: k.left, right: k.right, ..client::MoveKeys::default() };
+        net.connection.keys = client::MoveKeys { forward: k.forward, back: k.back, left: k.left, right: k.right, touch: self.touch_moves.into(), ..client::MoveKeys::default() };
         let zoom = if self.nex_zooming { client::buttons::ZOOM } else { 0 };
         net.connection.buttons = net_buttons(k, self.fire, net.held | zoom);
         // Doors, platforms and other brush models (`*N`), on the server's
@@ -1702,6 +1712,25 @@ impl App {
             self.camera.yaw += turn.yaw * self.config.gyro_sensitivity * aim;
             self.camera.pitch = (self.camera.pitch + sign * turn.pitch * self.config.gyro_sensitivity * aim).clamp(-1.55, 1.55);
         }
+        // The touch controls (`VID_TouchscreenInMove`): their buttons'
+        // commands, their walk, their turn (degrees, Quake's pitch down).
+        if self.captured && !self.touch_areas.is_empty() {
+            let console = glam::Vec2::new(hud::CONSOLE_HEIGHT * self.renderer.as_ref().map_or(4.0 / 3.0, Renderer::aspect), hud::CONSOLE_HEIGHT);
+            let frame = self.touch.frame(&self.touch_areas, &self.config.touch_settings(), console);
+            self.camera.yaw += frame.turn.y.to_radians() * aim;
+            self.camera.pitch = (self.camera.pitch - frame.turn.x.to_radians() * aim).clamp(-1.55, 1.55);
+            for (command, pressed) in &frame.commands {
+                self.command(command, *pressed, false);
+            }
+            if frame.menu {
+                self.console_requests.push("togglemenu".into());
+            }
+            self.touch_moves = frame.moves;
+            self.touch_pics = frame.pics;
+        } else {
+            self.touch_moves = glam::Vec2::ZERO;
+            self.touch_pics.clear();
+        }
         // The Joy-Cons' turn, the same way.
         let (yaw, pitch) = joycon::take_turn(self.config.joycon_axis);
         if self.captured {
@@ -1760,8 +1789,8 @@ impl App {
                     player::Input { yaw: self.camera.yaw, ..Default::default() }
                 } else {
                     player::Input {
-                        forward: if k.forward { FORWARD_SPEED } else { 0.0 } - if k.back { BACK_SPEED } else { 0.0 },
-                        side: SIDE_SPEED * axis(k.right, k.left),
+                        forward: if k.forward { FORWARD_SPEED } else { 0.0 } - if k.back { BACK_SPEED } else { 0.0 } + self.touch_moves.x,
+                        side: SIDE_SPEED * axis(k.right, k.left) + self.touch_moves.y,
                         yaw: self.camera.yaw,
                         pitch: self.camera.pitch,
                         jump: k.up,
@@ -2456,6 +2485,8 @@ impl App {
         self.set_capture(false);
         self.keys = Keys::default();
         self.fire = (false, false);
+        self.touch.release(&self.touch_areas);
+        self.touch_moves = glam::Vec2::ZERO;
         if let Some(net) = &mut self.net {
             net.held = 0;
         }
@@ -2473,6 +2504,19 @@ impl App {
             WindowEvent::KeyboardInput { event, .. } => self.key(&event),
             // A touch takes the input back after Escape (a phone: no mouse).
             WindowEvent::Touch(touch) if touch.phase == winit::event::TouchPhase::Started && !self.captured => self.set_capture(true),
+            // Then the touch controls have the fingers, in fractions of
+            // the window.
+            WindowEvent::Touch(t) => {
+                let size = self.window.as_ref().map(|w| w.inner_size()).unwrap_or_default();
+                if size.width > 0 && size.height > 0 {
+                    let pos = glam::Vec2::new(t.location.x as f32 / size.width as f32, t.location.y as f32 / size.height as f32);
+                    match t.phase {
+                        winit::event::TouchPhase::Started => self.touch.down(t.id, pos),
+                        winit::event::TouchPhase::Moved => self.touch.moved(t.id, pos),
+                        _ => self.touch.up(t.id),
+                    }
+                }
+            }
             // The first click captures the mouse; then the buttons run
             // their binds.
             WindowEvent::MouseInput { state, button, .. } => {
@@ -2539,7 +2583,9 @@ impl App {
                     say(&mut self.sounds, self.camera.position, line);
                 }
                 self.death_scored = self.health.is_dead();
-                let pics = self.hud(self.started.elapsed().as_secs_f32(), console_width);
+                let mut pics = self.hud(self.started.elapsed().as_secs_f32(), console_width);
+                // The touch controls over the HUD (`VID_TouchscreenDraw`).
+                pics.extend(self.touch_pics.iter().cloned());
                 let view_weapon = self.pose_view_weapon(self.started.elapsed().as_secs_f32());
                 if let Some(renderer) = &mut self.renderer {
                     for (i, mover) in self.movers.movers.iter().enumerate() {
@@ -4183,6 +4229,13 @@ fn build_game(o: &Options, mut vfs: Vfs, map_name: Option<String>, connection: O
         ..weapons::Params::default()
     };
     let speakers = speakers::speakers(&map);
+    // The touch controls' layout, the player's edits over the game's.
+    let touch_areas = if config.touch_enabled() {
+        let text = |name: &str| vfs.read(name).map(|b| String::from_utf8_lossy(&b).into_owned());
+        touch::layout(&text("dptouchscreen.cfg").unwrap_or_default(), text("dptouchscreen_custom.cfg").as_deref())
+    } else {
+        Vec::new()
+    };
     let mut app = App {
         map,
         player_model,
@@ -4257,8 +4310,13 @@ fn build_game(o: &Options, mut vfs: Vfs, map_name: Option<String>, connection: O
         hud_pictures: hud::pictures()
             .into_iter()
             .chain(scoreboard::pictures())
+            .chain(touch::Touch::pictures(&touch_areas))
             .filter_map(|n| Some((n.clone(), rexuiz_assets::image::load(&vfs, &n).or_else(|| hud::embedded(&n))?)))
             .collect(),
+        touch_areas,
+        touch: touch::Touch::default(),
+        touch_moves: glam::Vec2::ZERO,
+        touch_pics: Vec::new(),
         weapon_list_at: 0.0,
         speakers,
         complain_index: 0,

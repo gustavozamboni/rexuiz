@@ -288,6 +288,27 @@ fn player_settings(ui: &mut egui::Ui, c: &mut crate::config::Config) {
             ui.end_row();
             joycon_settings(ui, c);
         }
+        // The game's Input tab's touch options (`vid_touchscreen_*`).
+        ui.label("Touch controls");
+        let mut on = c.touch_enabled();
+        if ui.checkbox(&mut on, "Show them in the game").on_hover_text("vid_touchscreen: from the next map or join").changed() {
+            c.set_game("vid_touchscreen", if on { "1" } else { "0" }.into());
+        }
+        ui.end_row();
+        if on {
+            ui.label("Touch aim sensitivity");
+            game_slider(ui, c, "vid_touchscreen_sensitivity", 0.05..=2.0, 0.05, 0.25);
+            ui.end_row();
+            ui.label("Touch controls scale");
+            game_slider(ui, c, "vid_touchscreen_scale", 0.3..=1.3, 0.1, 1.0);
+            ui.end_row();
+            ui.label("Touch controls opacity");
+            game_slider(ui, c, "vid_touchscreen_overlayalpha", 0.1..=1.0, 0.05, 0.5);
+            ui.end_row();
+            ui.label("");
+            game_check(ui, c, "vid_touchscreen_mirror", "Mirror touch controls", false);
+            ui.end_row();
+        }
     });
     ui.small("The name and colours are sent when you next join a server.");
 }
@@ -381,33 +402,25 @@ fn game_settings(ui: &mut egui::Ui, c: &mut crate::config::Config, dirs: &[std::
     });
     ui.separator();
     ui.label("Crosshair");
+    // The numbered pictures, then each weapon's own, by their style.
     let pictures = crosshairs.get_or_insert_with(|| {
         let vfs = crate::open_vfs(dirs).ok();
-        (1..=21)
-            .filter_map(|n| {
-                let name = format!("gfx/crosshair{n}");
+        let styles = (1..=21).map(|n| n.to_string()).chain(CROSSHAIR_WEAPONS.iter().map(|(w, _)| w.to_string()));
+        styles
+            .filter_map(|style| {
+                let name = format!("gfx/crosshair{style}");
                 let image = vfs.as_ref().and_then(|v| rexuiz_assets::image::load(v, &name)).or_else(|| crate::hud::embedded(&name))?;
                 let pixels = egui::ColorImage::from_rgba_unmultiplied([image.width as usize, image.height as usize], &image.rgba);
-                Some((n.to_string(), ui.ctx().load_texture(&name, pixels, egui::TextureOptions::LINEAR)))
+                Some((style, ui.ctx().load_texture(&name, pixels, egui::TextureOptions::LINEAR)))
             })
             .collect()
     });
     let style = c.game_cvar("crosshair").unwrap_or_else(|| "1".into());
-    let channel = |c: &crate::config::Config, n: &str, f: f32| (c.game_number(n, f).clamp(0.0, 1.0) * 255.0) as u8;
-    let color = egui::Color32::from_rgb(channel(c, "crosshair_color_red", 1.0), channel(c, "crosshair_color_green", 0.0), channel(c, "crosshair_color_blue", 0.0));
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing = egui::vec2(2.0, 2.0);
-        if ui.selectable_label(style.trim() == "0", "None").clicked() {
-            c.set_game("crosshair", "0".into());
-        }
-        for (n, texture) in pictures.iter() {
-            let image = egui::Image::new((texture.id(), egui::vec2(28.0, 28.0))).tint(color);
-            let button = egui::Button::image(image).selected(style.trim() == n).min_size(egui::vec2(34.0, 34.0));
-            if ui.add(button).on_hover_text(format!("crosshair {n}")).clicked() {
-                c.set_game("crosshair", n.clone());
-            }
-        }
-    });
+    let color = crosshair_tint(c, "crosshair");
+    let numbered: Vec<&(String, egui::TextureHandle)> = pictures.iter().filter(|(s, _)| s.parse::<u32>().is_ok()).collect();
+    if let Some(chosen) = crosshair_grid(ui, &numbered, style.trim(), color, Some(("0", "None"))) {
+        c.set_game("crosshair", chosen);
+    }
     egui::Grid::new("crosshair settings").num_columns(2).show(ui, |ui| {
         ui.label("Size");
         game_slider(ui, c, "crosshair_size", 0.2..=4.0, 0.05, 1.0);
@@ -430,6 +443,109 @@ fn game_settings(ui: &mut egui::Ui, c: &mut crate::config::Config, dirs: &[std::
         game_check(ui, c, "crosshair_color_override", "... in the colour above", false);
         ui.end_row();
     });
+    if c.game_number("crosshair_per_weapon", 0.0) != 0.0 {
+        weapon_crosshair(ui, c, pictures);
+    }
+}
+
+/// The weapons with a crosshair of their own (`crosshair_<weapon>*` in
+/// the game's config), with the menu's titles.
+const CROSSHAIR_WEAPONS: [(&str, &str); 16] = [
+    ("laser", "Laser"),
+    ("shotgun", "Shotgun"),
+    ("uzi", "Machine Gun"),
+    ("grenadelauncher", "Mortar"),
+    ("electro", "Electro"),
+    ("crylink", "Crylink"),
+    ("nex", "Nex"),
+    ("hagar", "Hagar"),
+    ("rocketlauncher", "Rocket Launcher"),
+    ("porto", "Port-O-Launch"),
+    ("minstanex", "MinstaNex"),
+    ("hook", "Grappling Hook"),
+    ("hlac", "Heavy Laser Assault Cannon"),
+    ("tuba", "@!#%'n Tuba"),
+    ("campingrifle", "Rifle"),
+    ("fireball", "Fireball"),
+];
+
+/// The colour of the crosshair cvars `prefix_color_*` (red when unset).
+fn crosshair_tint(c: &crate::config::Config, prefix: &str) -> egui::Color32 {
+    let channel = |n: &str, f: f32| (c.game_number(&format!("{prefix}_color_{n}"), f).clamp(0.0, 1.0) * 255.0) as u8;
+    egui::Color32::from_rgb(channel("red", 1.0), channel("green", 0.0), channel("blue", 0.0))
+}
+
+/// The crosshairs' pictures to pick from, tinted `color`, `current`
+/// marked, with a text choice first (its value and title); returns the
+/// style clicked.
+fn crosshair_grid(ui: &mut egui::Ui, pictures: &[&(String, egui::TextureHandle)], current: &str, color: egui::Color32, first: Option<(&str, &str)>) -> Option<String> {
+    let mut chosen = None;
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = egui::vec2(2.0, 2.0);
+        if let Some((value, title)) = first
+            && ui.selectable_label(current == value, title).clicked()
+        {
+            chosen = Some(value.to_string());
+        }
+        for (style, texture) in pictures {
+            let image = egui::Image::new((texture.id(), egui::vec2(28.0, 28.0))).tint(color);
+            let button = egui::Button::image(image).selected(current == style).min_size(egui::vec2(34.0, 34.0));
+            if ui.add(button).on_hover_text(format!("crosshair {style}")).clicked() {
+                chosen = Some(style.clone());
+            }
+        }
+    });
+    chosen
+}
+
+/// The crosshair of one weapon, picked in a list (`crosshair_<weapon>`:
+/// empty for its own picture, else a number; its `_size` and
+/// `_color_alpha` factors and its colour, unless the common colour
+/// overrides it).
+fn weapon_crosshair(ui: &mut egui::Ui, c: &mut crate::config::Config, pictures: &[(String, egui::TextureHandle)]) {
+    let id = egui::Id::unique("crosshair weapon");
+    let mut weapon: usize = ui.data(|d| d.get_temp(id)).unwrap_or(6);
+    ui.horizontal(|ui| {
+        ui.label("Weapon");
+        egui::ComboBox::from_id_salt(id).selected_text(CROSSHAIR_WEAPONS[weapon].1).show_ui(ui, |ui| {
+            for (i, (_, title)) in CROSSHAIR_WEAPONS.iter().enumerate() {
+                ui.selectable_value(&mut weapon, i, *title);
+            }
+        });
+    });
+    ui.data_mut(|d| d.insert_temp(id, weapon));
+    let name = CROSSHAIR_WEAPONS[weapon].0;
+    let cvar = format!("crosshair_{name}");
+    let override_color = c.game_number("crosshair_color_override", 0.0) != 0.0;
+    let color = crosshair_tint(c, if override_color { "crosshair" } else { &cvar });
+    // Its own picture first (an empty style), then the numbered ones.
+    let style = c.game_cvar(&cvar).unwrap_or_default();
+    let own = if style.trim().is_empty() { name } else { style.trim() };
+    let mut choices: Vec<&(String, egui::TextureHandle)> = pictures.iter().filter(|(s, _)| s == name).collect();
+    choices.extend(pictures.iter().filter(|(s, _)| s.parse::<u32>().is_ok()));
+    if let Some(chosen) = crosshair_grid(ui, &choices, own, color, None) {
+        c.set_game(&cvar, if chosen == name { String::new() } else { chosen });
+    }
+    egui::Grid::new("weapon crosshair").num_columns(2).show(ui, |ui| {
+        ui.label("Size");
+        game_slider(ui, c, &format!("{cvar}_size"), 0.1..=2.0, 0.05, 1.0);
+        ui.end_row();
+        ui.label("Opacity");
+        game_slider(ui, c, &format!("{cvar}_color_alpha"), 0.0..=1.0, 0.01, 1.0);
+        ui.end_row();
+        if !override_color {
+            ui.label("Colour");
+            let names = ["red", "green", "blue"].map(|n| format!("{cvar}_color_{n}"));
+            let mut rgb = [c.game_number(&names[0], 1.0), c.game_number(&names[1], 0.0), c.game_number(&names[2], 0.0)];
+            if ui.color_edit_button_rgb(&mut rgb).changed() {
+                for (n, v) in names.iter().zip(rgb) {
+                    c.set_game(n, format!("{}", (v * 100.0).round() / 100.0));
+                }
+            }
+            ui.end_row();
+        }
+    });
+    ui.small("Size and opacity multiply the ones above.");
 }
 
 /// Settings > Game > Weapon settings (`dialog_weapons`): the priority
@@ -1115,6 +1231,13 @@ impl Shell {
                 }
                 None => self.console.print(format!("{name}: not on a server")),
             },
+            // The touch controls' menu button (`*menu`, Escape).
+            "togglemenu" if self.game.is_some() => {
+                self.menu_open = true;
+                if let Some(game) = &mut self.game {
+                    game.release_input();
+                }
+            }
             "menu_showteamselect" if self.game.as_ref().is_some_and(App::on_server) => {
                 self.menus.team_select = true;
                 self.menu_open = true;
