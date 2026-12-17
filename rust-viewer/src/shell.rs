@@ -996,6 +996,12 @@ impl Shell {
                 }
                 event_loop.exit();
             }
+            // Without the base game data a server's map draws with
+            // its own few textures only (magenta elsewhere): the
+            // download comes first.
+            Action::Join(_) if !crate::has_game_data(&self.options.dirs) => {
+                self.end_game(Some("The game data is missing: download it first (Game data, at the top of this column).".into()));
+            }
             Action::Join(server) => {
                 self.end_game(None);
                 let (tx, rx) = mpsc::channel();

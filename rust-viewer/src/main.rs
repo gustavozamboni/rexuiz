@@ -3450,6 +3450,12 @@ fn settle(mut c: client::Connection, dirs: &[PathBuf], status: &mut dyn FnMut(St
     Ok((c, vfs))
 }
 
+/// Whether one of `dirs` holds a package (`.pk3`): the base game data,
+/// without which a server's map has little to draw with.
+pub fn has_game_data(dirs: &[PathBuf]) -> bool {
+    dirs.iter().any(|d| std::fs::read_dir(d).is_ok_and(|mut e| e.any(|e| e.is_ok_and(|e| e.path().extension().is_some_and(|x| x.eq_ignore_ascii_case("pk3"))))))
+}
+
 /// The game data of `dirs`, mounted in order.
 fn open_vfs(dirs: &[PathBuf]) -> Result<Vfs> {
     let mut vfs = Vfs::new();
@@ -4515,6 +4521,19 @@ fn animate(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn game_data_needs_a_package() {
+        let dir = std::env::temp_dir().join(format!("rexuiz-data-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // Missing folders and folders without a package hold no data.
+        assert!(!has_game_data(&[dir.join("missing")]));
+        std::fs::write(dir.join("notes.txt"), b"").unwrap();
+        assert!(!has_game_data(&[dir.clone()]));
+        std::fs::write(dir.join("rexuiz-base-maps.PK3"), b"").unwrap();
+        assert!(has_game_data(&[dir.join("missing"), dir.clone()]));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     #[ignore = "needs the Rexuiz game data"]
