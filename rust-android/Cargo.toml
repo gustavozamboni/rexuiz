@@ -27,6 +27,8 @@ glam = "0.34.3"
 pollster = "1.0.3"
 rexuiz-assets = { version = "0.1.0", path = "../rust-assets" }
 ureq = "3"
+# The `showtime` and `showdate` lines: local time.
+chrono = { version = "0.4.46", default-features = false, features = ["clock"] }
 # The base game data's checks (`gamedata`): the index's RSA signature
 # (SHA-256) and each package's MD5, as the Rexuiz launcher does.
 md-5 = "0.10"

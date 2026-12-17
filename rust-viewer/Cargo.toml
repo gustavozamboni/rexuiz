@@ -25,6 +25,7 @@ egui = { version = "0.38", features = ["default_fonts"] }
 egui-wgpu = "0.38"
 egui-winit = { version = "0.38", default-features = false, features = ["clipboard", "links", "wayland", "x11"] }
 winit = "0.30.13"
+chrono = { version = "0.4.46", default-features = false, features = ["clock"] }
 
 [features]
 # The sound output (cpal; on Linux it links ALSA, `libasound2-dev`).

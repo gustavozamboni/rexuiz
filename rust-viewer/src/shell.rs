@@ -472,6 +472,63 @@ const WEAPON_TITLES: [(u32, &str); 19] = [
 /// Settings > Game (`tab_settings_game`): the zoom and the crosshair.
 /// The crosshairs' pictures are made once into `crosshairs` from the game
 /// data in `dirs` (the engine's own for 1 to 6).
+/// The game's Interface tab (`tab_settings_interface.qc`, without its
+/// menu skins, languages and big-print font), DarkPlaces' info lines and
+/// the console's chat and notify lines (`infobar`, `chat`).
+fn interface_settings(ui: &mut egui::Ui, c: &mut crate::config::Config) {
+    egui::Grid::new("interface").num_columns(2).show(ui, |ui| {
+        ui.label("Frame rate");
+        game_choice(ui, c, "showfps", &[(0, "Hidden"), (1, "Frames per second"), (2, "Milliseconds per frame")], 0.0);
+        ui.end_row();
+        ui.label("Clock");
+        ui.horizontal(|ui| {
+            game_check(ui, c, "showtime", "Time", false);
+            game_check(ui, c, "showdate", "Date", false);
+        });
+        ui.end_row();
+        ui.label("Speedometer");
+        ui.horizontal(|ui| {
+            game_check(ui, c, "cl_showspeed", "Show", false);
+            ui.add_enabled_ui(c.game_number("cl_showspeed", 0.0) != 0.0, |ui| {
+                game_choice(ui, c, "cl_showspeed_unit", &[(0, "qu/s (hidden)"), (1, "qu/s"), (2, "m/s"), (3, "km/h"), (4, "mph"), (5, "knots")], 0.0);
+                game_check(ui, c, "cl_showspeed_z", "Vertical too", false);
+            });
+        });
+        ui.end_row();
+        ui.label("Accelerometer");
+        ui.horizontal(|ui| {
+            game_check(ui, c, "cl_showacceleration", "Show", false);
+            ui.add_enabled_ui(c.game_number("cl_showacceleration", 0.0) != 0.0, |ui| {
+                game_slider(ui, c, "cl_showacceleration_scale", 1.0..=10.0, 0.5, 5.0);
+                game_check(ui, c, "cl_showacceleration_z", "Vertical too", false);
+            });
+        });
+        ui.end_row();
+        ui.label("Pressed keys");
+        game_choice(ui, c, "cl_showpressedkeys", &[(0, "Never"), (1, "When spectating"), (2, "Always")], 1.0);
+        ui.end_row();
+        ui.label("Show binds").on_hover_text("How messages name a command's key");
+        game_choice(ui, c, "sbar_showbinds", &[(0, "Actions"), (1, "Bound keys"), (2, "Both")], 1.0);
+        ui.end_row();
+        ui.label("Chat lines");
+        ui.horizontal(|ui| {
+            game_slider(ui, c, "con_chat", 0.0..=20.0, 1.0, crate::chat::CHAT_LINES as f32);
+            ui.label("for");
+            game_slider(ui, c, "con_chattime", 1.0..=120.0, 1.0, crate::chat::CHAT_TIME);
+            ui.label("s");
+        });
+        ui.end_row();
+        ui.label("Notify lines");
+        ui.horizontal(|ui| {
+            game_slider(ui, c, "con_notify", 0.0..=20.0, 1.0, crate::chat::NOTIFY_LINES as f32);
+            ui.label("for");
+            game_slider(ui, c, "con_notifytime", 1.0..=60.0, 1.0, crate::chat::NOTIFY_TIME);
+            ui.label("s");
+        });
+        ui.end_row();
+    });
+}
+
 fn game_settings(ui: &mut egui::Ui, c: &mut crate::config::Config, dirs: &[std::path::PathBuf], crosshairs: &mut Option<Vec<(String, egui::TextureHandle)>>) {
     egui::Grid::new("game settings").num_columns(2).show(ui, |ui| {
         ui.label("Zoom factor");
@@ -1882,6 +1939,8 @@ impl Shell {
                     }
                     egui::CollapsingHeader::new("Graphics").show(ui, |ui| graphics_settings(ui, options, Some(&mut actions)));
                     egui::CollapsingHeader::new("Player").show(ui, |ui| player_settings(ui, &mut options.config));
+                    egui::CollapsingHeader::new("Audio").show(ui, |ui| audio_settings(ui, &mut options.config));
+                    egui::CollapsingHeader::new("Interface").show(ui, |ui| interface_settings(ui, &mut options.config));
                     egui::CollapsingHeader::new("Game").show(ui, |ui| game_settings(ui, &mut options.config, &options.dirs, crosshairs));
                     egui::CollapsingHeader::new("Weapons").show(ui, |ui| weapon_settings(ui, &mut options.config));
                     egui::CollapsingHeader::new("Controls").show(ui, |ui| controls_settings(ui, &mut options.config, binding, labels));
@@ -2227,6 +2286,7 @@ fn settings_panel(ui: &mut egui::Ui, menus: &mut Menus, options: &mut crate::Opt
         egui::CollapsingHeader::new("Graphics").show(ui, |ui| graphics_settings(ui, options, None));
         egui::CollapsingHeader::new("Player").show(ui, |ui| player_settings(ui, &mut options.config));
         egui::CollapsingHeader::new("Audio").show(ui, |ui| audio_settings(ui, &mut options.config));
+        egui::CollapsingHeader::new("Interface").show(ui, |ui| interface_settings(ui, &mut options.config));
         egui::CollapsingHeader::new("Game").show(ui, |ui| game_settings(ui, &mut options.config, &options.dirs, &mut menus.crosshairs));
         egui::CollapsingHeader::new("Weapons").show(ui, |ui| weapon_settings(ui, &mut options.config));
         egui::CollapsingHeader::new("Controls").show(ui, |ui| controls_settings(ui, &mut options.config, &mut menus.binding, &menus.labels));

@@ -223,6 +223,38 @@ rate is used) and channel layouts past stereo. `cl_sound_maptime_warning`
 is in the game's menu but only the server plays the time warnings, and
 Rexuiz's client never reads it.
 
+## Interface settings
+
+Options has the game's Interface tab, also in the in-game menu:
+
+- DarkPlaces' info lines, bottom right, 12 units high on a half-black
+  strip: `showfps` (0; 1 frames per second, measured each second, "spf"
+  in red below 1; 2 milliseconds per frame), `showtime` and `showdate`
+  (0; local time in `showtime_format` "%H:%M:%S" and `showdate_format`
+  "%Y-%m-%d").
+- Rexuiz's speedometer `cl_showspeed` (0): the horizontal speed
+  (`cl_showspeed_z 1` the whole speed) in `cl_showspeed_unit` (0 bare
+  units, 1 qu/s, 2 m/s, 3 km/h, 4 mph, 5 knots; a unit is an inch),
+  `cl_showspeed_size` 30 high at `cl_showspeed_position` 0.7.
+- Its accelerometer `cl_showacceleration` (0): a bar from the centre,
+  green speeding up and red slowing down, `atan(a × 0.0004 ×
+  cl_showacceleration_scale) / π × 400` wide (scale 5; `_size` 40,
+  `_alpha` 0.5, `_position` 0.6, `_z` 0). Hidden while spectating. The
+  acceleration is measured between two speeds the server sends, and
+  dropped after 0.1 s without a change.
+- Its pressed keys `cl_showpressedkeys` (1: while spectating someone, 2:
+  always, 0 never), from the server's `STAT_PRESSED_KEYS`, at
+  `cl_showpressedkeys_position` "0.5 0.8".
+- `sbar_showbinds` (1): how a message's `{command}` reads: 0 the action,
+  1 its first key, 2 both ("action (KEY)", or "(not bound)").
+- Added: DarkPlaces' chat and notify lines, `con_chat` (Rexuiz's 5) for
+  `con_chattime` (30 s) and `con_notify` (4) for `con_notifytime` (3 s);
+  0 lines hides them.
+
+The speedometer, accelerometer and keys hide with the scoreboard. Not
+ported: the menu skins, the language choice, `cl_font_iceland` (big
+prints use the game font) and `cl_showpressedkeys_old`.
+
 ## Touch controls
 
 On a phone the game shows DarkPlacesRM's touch controls

@@ -100,14 +100,16 @@ impl Chat {
         std::mem::take(&mut self.log)
     }
 
-    /// The chat lines to show at `now`, oldest first.
-    pub fn chat_lines(&self, now: f32) -> Vec<&Line> {
-        self.recent(true, CHAT_LINES, CHAT_TIME, now)
+    /// The chat lines to show at `now`, oldest first: the last `count`
+    /// (`con_chat`) younger than `time` seconds (`con_chattime`).
+    pub fn chat_lines(&self, now: f32, (count, time): (usize, f32)) -> Vec<&Line> {
+        self.recent(true, count, time, now)
     }
 
-    /// The notify lines to show at `now`, oldest first.
-    pub fn notify_lines(&self, now: f32) -> Vec<&Line> {
-        self.recent(false, NOTIFY_LINES, NOTIFY_TIME, now)
+    /// The notify lines to show at `now`, oldest first: the last `count`
+    /// (`con_notify`) younger than `time` seconds (`con_notifytime`).
+    pub fn notify_lines(&self, now: f32, (count, time): (usize, f32)) -> Vec<&Line> {
+        self.recent(false, count, time, now)
     }
 
     fn recent(&self, chat: bool, count: usize, time: f32, now: f32) -> Vec<&Line> {
@@ -190,6 +192,21 @@ pub fn prepare(text: &str, args: &[String], key: impl Fn(&str) -> Option<String>
     out
 }
 
+/// `input_command_key`: how `{NAME}` shows in a message for the keys
+/// bound to command NAME, by `sbar_showbinds` (`mode`): 0 the command
+/// name (`None`), 1 the first key (the game's `sbar_showbinds_limit 2`
+/// test stops after one), else the name and the key in brackets, or
+/// "(not bound)". The keys are upper-cased, as the game's HUD shows them.
+pub fn command_key(command: &str, keys: &[String], mode: i32) -> Option<String> {
+    let key = keys.first().map(|k| k.to_uppercase());
+    match (mode, key) {
+        (m, _) if m <= 0 => None,
+        (1, key) => key,
+        (_, Some(key)) => Some(format!("{command} ({key})")),
+        (_, None) => Some(format!("{command} (not bound)")),
+    }
+}
+
 /// DarkPlaces' `string_colors`: `^0` to `^9`, RGB 0 to 255 (`^8` is
 /// white at half alpha in the engine; drawn grey here).
 const COLOURS: [[u8; 3]; 10] = [
@@ -261,17 +278,17 @@ mod tests {
         assert!(c.print("\u{1}^3Gus^7: hel", 0.0).is_empty());
         assert_eq!(c.print("lo\n", 0.5), [Sound::Talk]);
         assert_eq!(c.print("\u{1}\r(team) x\n\u{3}quiet\nGus picked up the Nex\n", 1.0), [Sound::Talk2]);
-        let chat: Vec<&str> = c.chat_lines(2.0).iter().map(|l| l.text.as_str()).collect();
+        let chat: Vec<&str> = c.chat_lines(2.0, (CHAT_LINES, CHAT_TIME)).iter().map(|l| l.text.as_str()).collect();
         assert_eq!(chat, ["^3Gus^7: hello", "(team) x", "quiet"]);
-        assert_eq!(c.notify_lines(2.0).len(), 1);
+        assert_eq!(c.notify_lines(2.0, (NOTIFY_LINES, NOTIFY_TIME)).len(), 1);
         // Notify lines go after 3 s, chat lines after 30 s.
-        assert!(c.notify_lines(4.5).is_empty());
-        assert_eq!(c.chat_lines(30.7).len(), 2);
+        assert!(c.notify_lines(4.5, (NOTIFY_LINES, NOTIFY_TIME)).is_empty());
+        assert_eq!(c.chat_lines(30.7, (CHAT_LINES, CHAT_TIME)).len(), 2);
         // At most 5 chat lines show.
         for n in 0..8 {
             c.print(&format!("\u{1}line {n}\n"), 40.0);
         }
-        let shown: Vec<&str> = c.chat_lines(41.0).iter().map(|l| l.text.as_str()).collect();
+        let shown: Vec<&str> = c.chat_lines(41.0, (CHAT_LINES, CHAT_TIME)).iter().map(|l| l.text.as_str()).collect();
         assert_eq!(shown, ["line 3", "line 4", "line 5", "line 6", "line 7"]);
     }
 
@@ -307,5 +324,15 @@ mod tests {
     fn colour_codes_colour_what_follows() {
         assert_eq!(spans("a^1b^^c^xF80d"), [("a".to_string(), [255, 255, 255]), ("b^c".to_string(), [255, 0, 0]), ("d".to_string(), [255, 136, 0])]);
         assert_eq!(spans("^"), [("^".to_string(), [255, 255, 255])]);
+    }
+
+    #[test]
+    fn binds_show_as_keys_names_or_both() {
+        let keys = vec!["mouse2".to_string(), "e".to_string()];
+        assert_eq!(command_key("+hook", &keys, 0), None);
+        assert_eq!(command_key("+hook", &keys, 1).as_deref(), Some("MOUSE2"));
+        assert_eq!(command_key("+hook", &keys, 2).as_deref(), Some("+hook (MOUSE2)"));
+        assert_eq!(command_key("+hook", &[], 2).as_deref(), Some("+hook (not bound)"));
+        assert_eq!(command_key("+hook", &[], 1), None);
     }
 }

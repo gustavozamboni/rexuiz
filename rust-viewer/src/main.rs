@@ -55,6 +55,7 @@ mod audio_out;
 mod beams;
 mod bloom;
 mod motionblur;
+mod infobar;
 mod blend;
 mod chat;
 mod gamedata;
@@ -491,6 +492,13 @@ struct App {
     blend: blend::ViewBlend,
     /// The motion and damage blur's state, and when it last ran.
     motion_blur: (motionblur::MotionBlur, Instant),
+    /// `showfps`'s counter.
+    fps: infobar::FpsCounter,
+    /// The accelerometer: the last speed seen (`cl_showacceleration_z`
+    /// chooses 3D or horizontal), when, and the acceleration it gave
+    /// (units/s²), kept until the speed changes again as the game's is
+    /// for a physics frame, or 0.1 s at most.
+    acceleration: (f32, f32, f32),
     /// When the weapon bar was last shown (`sbar_weapons_time`), on the
     /// clock of `started`.
     weapon_list_at: f32,
@@ -884,6 +892,86 @@ impl App {
             crosshair: crosshair.filter(|_| !scores_shown),
         };
         pics.extend(hud::draw(&status, console_width));
+        pics
+    }
+
+    /// Your velocity, or the player's you follow: the server's (the
+    /// game's `physics_velocity_frame_end` is the predicted one) or the
+    /// local map's.
+    fn view_velocity(&self) -> Option<Vec3> {
+        match (&self.net, &self.player) {
+            (Some(net), _) => net.connection.joined.session.client_data.map(|d| Vec3::from(d.velocity)),
+            (None, Some(p)) => Some(p.velocity),
+            _ => None,
+        }
+    }
+
+    /// The Interface tab's indicators over the HUD (`infobar`): the
+    /// speedometer, accelerometer and pressed keys while the scoreboard
+    /// is hidden, as `view_draw2d`, then DarkPlaces' fps, time and date
+    /// lines, always.
+    fn indicators(&mut self, console_width: f32) -> Vec<hud::Pic> {
+        let now = self.started.elapsed().as_secs_f32();
+        self.fps.frame(f64::from(now));
+        let c = &self.config;
+        let mut pics = Vec::new();
+        // Whom you view: spectating someone (`view_spectatee_status`), or
+        // an observer, who sees no accelerometer.
+        let (following, observing, keys) = match &self.net {
+            Some(net) => {
+                let s = &net.connection.joined.session;
+                let mode = nethud::view_mode(&s.stats.0, s.own_entity);
+                (matches!(mode, nethud::ViewMode::Following(_)), mode == nethud::ViewMode::Observing, nethud::float(&s.stats.0, infobar::PRESSED_KEYS) as i32)
+            }
+            None => (false, false, 0),
+        };
+        if !self.show_scores {
+            let shown_keys = c.game_number("cl_showpressedkeys", 1.0);
+            if self.net.is_some() && ((shown_keys >= 1.0 && following) || shown_keys >= 2.0) {
+                let pos = c.game_cvar("cl_showpressedkeys_position").unwrap_or_default();
+                let mut xy = pos.split_whitespace().map(|v| v.parse::<f32>().unwrap_or(0.0));
+                let pos = glam::Vec2::new(xy.next().unwrap_or(0.5), xy.next().unwrap_or(0.8));
+                pics.extend(infobar::pressed_keys(keys, pos, console_width));
+            }
+            if let Some(v) = self.view_velocity() {
+                let z = |name| c.game_number(name, 0.0) != 0.0;
+                if c.game_number("cl_showspeed", 0.0) != 0.0 {
+                    let speed = if z("cl_showspeed_z") { v.length() } else { v.truncate().length() };
+                    let text = infobar::speed_text(speed, c.game_number("cl_showspeed_unit", 0.0) as i32);
+                    pics.extend(infobar::speedometer(&text, c.game_number("cl_showspeed_size", 30.0), c.game_number("cl_showspeed_position", 0.7), console_width));
+                }
+                let speed = if z("cl_showacceleration_z") { v.length() } else { v.truncate().length() };
+                if speed != self.acceleration.0 {
+                    let dt = now - self.acceleration.1;
+                    self.acceleration = (speed, now, if dt > 0.0 { (speed - self.acceleration.0) / dt } else { 0.0 });
+                } else if now - self.acceleration.1 > 0.1 {
+                    // A server sends its speeds 10 to 20 times a second:
+                    // unchanged for longer, it is steady.
+                    self.acceleration.2 = 0.0;
+                }
+                if c.game_number("cl_showacceleration", 0.0) != 0.0 && !following && !observing {
+                    pics.extend(infobar::accelerometer(
+                        self.acceleration.2,
+                        c.game_number("cl_showacceleration_scale", 5.0),
+                        c.game_number("cl_showacceleration_size", 40.0),
+                        c.game_number("cl_showacceleration_alpha", 0.5),
+                        c.game_number("cl_showacceleration_position", 0.6),
+                        console_width,
+                    ));
+                }
+            }
+        }
+        let mut lines = Vec::new();
+        let fps = c.game_number("showfps", 0.0) as i32;
+        if fps != 0 {
+            lines.push(self.fps.text(fps));
+        }
+        for (cvar, format, default) in [("showtime", "showtime_format", "%H:%M:%S"), ("showdate", "showdate_format", "%Y-%m-%d")] {
+            if c.game_number(cvar, 0.0) != 0.0 {
+                lines.push((infobar::local_time(&c.game_cvar(format).unwrap_or_else(|| default.to_string())), false));
+            }
+        }
+        pics.extend(infobar::info_lines(&lines, console_width));
         pics
     }
 
@@ -1553,7 +1641,7 @@ impl App {
                 client::Message::CsqcTemp(csqc::TempEvent::Print(kind, text, args)) => {
                     let now = self.started.elapsed().as_secs_f32();
                     let config = &self.config;
-                    let text = chat::prepare(&text, &args, |command| config.keys_for(command).first().map(|k| k.to_uppercase()));
+                    let text = chat::prepare(&text, &args, |command| chat::command_key(command, &config.keys_for(command), config.game_number("sbar_showbinds", 1.0) as i32));
                     let line = match kind {
                         0 => {
                             self.center.show(&text, now);
@@ -2517,7 +2605,13 @@ impl App {
     fn chat_view(&self) -> (Vec<String>, Vec<String>) {
         let now = self.started.elapsed().as_secs_f32();
         let text = |lines: Vec<&chat::Line>| lines.into_iter().map(|l| l.text.clone()).collect();
-        (text(self.chat.chat_lines(now)), text(self.chat.notify_lines(now)))
+        // The player's `con_chat`, `con_chattime`, `con_notify` and
+        // `con_notifytime`, no line at 0.
+        let c = &self.config;
+        let limit = |lines: &str, time: &str, default: (usize, f32)| (c.game_number(lines, default.0 as f32).max(0.0) as usize, c.game_number(time, default.1));
+        let chat = limit("con_chat", "con_chattime", (chat::CHAT_LINES, chat::CHAT_TIME));
+        let notify = limit("con_notify", "con_notifytime", (chat::NOTIFY_LINES, chat::NOTIFY_TIME));
+        (text(self.chat.chat_lines(now, chat)), text(self.chat.notify_lines(now, notify)))
     }
 
     /// New settings from the menus: the binds, the view and the mouse.
@@ -2663,6 +2757,7 @@ impl App {
                 let angles = Vec3::new(-self.camera.pitch.to_degrees(), self.camera.yaw.to_degrees(), 0.0);
                 self.settings.blur = self.motion_blur.0.alpha(&blur, dt, self.camera.position, angles, self.blend.damage_percent());
                 pics.extend(self.hud(self.started.elapsed().as_secs_f32(), console_width));
+                pics.extend(self.indicators(console_width));
                 // The touch controls over the HUD (`VID_TouchscreenDraw`).
                 pics.extend(self.touch_pics.iter().cloned());
                 let view_weapon = self.pose_view_weapon(self.started.elapsed().as_secs_f32());
@@ -4391,6 +4486,7 @@ fn build_game(o: &Options, mut vfs: Vfs, map_name: Option<String>, connection: O
         hud_pictures: hud::pictures()
             .into_iter()
             .chain(scoreboard::pictures())
+            .chain(infobar::pictures())
             .chain(touch::Touch::pictures(&touch_areas))
             .filter_map(|n| Some((n.clone(), rexuiz_assets::image::load(&vfs, &n).or_else(|| hud::embedded(&n))?)))
             .collect(),
@@ -4400,6 +4496,8 @@ fn build_game(o: &Options, mut vfs: Vfs, map_name: Option<String>, connection: O
         touch_pics: Vec::new(),
         blend: blend::ViewBlend::default(),
         motion_blur: (motionblur::MotionBlur::default(), Instant::now()),
+        fps: infobar::FpsCounter::default(),
+        acceleration: (0.0, 0.0, 0.0),
         weapon_list_at: 0.0,
         speakers,
         complain_index: 0,
