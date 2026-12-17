@@ -76,6 +76,7 @@ mod csqc;
 mod entframe;
 mod lerp;
 mod markers;
+mod radar;
 mod fire;
 mod health;
 mod hud;
@@ -521,6 +522,10 @@ struct App {
     /// The waypoint sprites' frame counts by name
     /// ([`markers::frame_counts`]).
     sprite_frames: std::collections::HashMap<String, u32>,
+    /// The `radar` command's big team radar is up ([`radar`]).
+    radar_shown: bool,
+    /// The map's overview picture for the radar, if it has one.
+    minimap: Option<String>,
     /// Tab held (`+showscores`).
     show_scores: bool,
     /// Your death was counted (`score_give_frag` once per death).
@@ -842,6 +847,7 @@ impl App {
         // The waypoint sprites first, under the HUD (`draw2d` before
         // `sbar_draw`).
         let marker_pics = self.marker_pics(console_width);
+        let radar_pics = self.radar_pics(console_width);
         let Some(net) = &mut self.net else { return Vec::new() };
         let s = &net.connection.joined.session;
         let time = s.state.clock.time as f32;
@@ -873,6 +879,11 @@ impl App {
                 time,
             };
             pics = self.scoreboard.draw(&scores, &view);
+        }
+        // The radar: the big one always, the small one with the
+        // crosshair (`view_crosshair`).
+        if self.radar_shown || !(scores_shown || voting || hide_scores || observer) {
+            pics.extend(radar_pics);
         }
         if voting || (!scores_shown && hide_scores) {
             return pics;
@@ -949,6 +960,55 @@ impl App {
         };
         let settings = markers::Settings::from_cvars(&|name, fallback| self.config.game_number(name, fallback));
         markers::draw(&s.markers, &settings, &view)
+    }
+
+    /// The team radar ([`radar`]): the big one while the `radar` command
+    /// has it up, else the small one with `cl_teamradar` 1 in team games
+    /// or 2 always.
+    fn radar_pics(&self, console_width: f32) -> Vec<hud::Pic> {
+        let Some(net) = &self.net else { return Vec::new() };
+        let s = &net.connection.joined.session;
+        let teams = s.teams.map_or(0, |t| t.0);
+        let number = |name: &str, fallback: f32| self.config.game_number(name, fallback);
+        let mode = number("cl_teamradar", 1.0);
+        if !self.radar_shown && (mode == 0.0 || (mode != 2.0 && teams == 0)) {
+            return Vec::new();
+        }
+        let vector = |name: &str| {
+            let text = self.config.game_cvar(name).unwrap_or_default();
+            let mut v = text.split_whitespace().map(|w| w.parse::<f32>().unwrap_or(0.0));
+            Vec3::new(v.next().unwrap_or(0.0), v.next().unwrap_or(0.0), v.next().unwrap_or(0.0))
+        };
+        let settings = if self.radar_shown { radar::Settings::big(&number) } else { radar::Settings::small(&number, &vector) };
+        // `team_rgb(player_color(slot))`.
+        let has_team = s.score_labels.iter().any(|l| l == "team");
+        let team_rgb = |slot: Option<usize>| {
+            let team = slot.and_then(|slot| s.player_scores.values().find(|r| r.slot == Some(slot))).map(|r| r.get(&s.score_labels, "team"));
+            match team {
+                Some(t) if teams > 1 && has_team && t > 0 => radar::team_rgb(t),
+                _ => Vec3::ONE,
+            }
+        };
+        let palette = |c: u8| scoreboard::palette_color(c, false, s.state.clock.time as f32);
+        let (world_min, world_max) = self.map.bsp.models.first().map_or((Vec3::ZERO, Vec3::ZERO), |m| (Vec3::from(m.mins), Vec3::from(m.maxs)));
+        // `view_zoom_fraction_current`.
+        let inverse = 1.0 / zoom::factor(self.config.zoom_factor);
+        let zoom_fraction = if self.zoom.current >= 1.0 { 0.0 } else if self.zoom.current <= inverse { 1.0 } else { (self.zoom.current - 1.0) / (inverse - 1.0) };
+        let view = radar::View {
+            width: console_width,
+            height: hud::CONSOLE_HEIGHT,
+            world_min,
+            world_max,
+            eye: self.camera.position,
+            yaw: self.camera.yaw.to_degrees(),
+            zoom_fraction,
+            minimap: self.minimap.as_deref(),
+            time: s.state.clock.time as f32,
+            team_rgb: &team_rgb,
+            slot: (s.view_entity as usize).checked_sub(1),
+            palette: &palette,
+        };
+        radar::draw(&s.radar, &s.markers, &settings, &view, self.radar_shown)
     }
 
     /// Your velocity, or the player's you follow: the server's (the
@@ -1143,6 +1203,7 @@ impl App {
             "+attack" => self.fire.0 = pressed,
             "+attack2" => self.fire.1 = pressed,
             "+showscores" => self.show_scores = pressed,
+            "radar" if pressed && !repeat => self.radar_shown = !self.radar_shown,
             "+zoom" | "+hook" | "+use" => {
                 if command == "+zoom" {
                     self.zoom_held = pressed;
@@ -3807,6 +3868,13 @@ fn run(arguments: Vec<String>, event_loop: impl FnOnce() -> Result<EventLoop<()>
         }
         let console_width = hud::CONSOLE_HEIGHT * 16.0 / 9.0;
         let drawn: Vec<String> = game.marker_pics(console_width).iter().filter(|p| p.name.starts_with("models/sprites/")).map(|p| format!("{} {:?} at {:.0?}", p.name, p.region, p.pos.to_array())).collect();
+        let radar = game.radar_pics(console_width);
+        let names: std::collections::BTreeMap<&str, usize> = radar.iter().fold(Default::default(), |mut m, p| {
+            *m.entry(p.name.as_str()).or_default() += 1;
+            m
+        });
+        let players = game.net.as_ref().map_or(0, |n| n.connection.joined.session.radar.players.len());
+        println!("team radar: overview {:?}, {players} players sent, pictures {names:?}, box {:?}", game.minimap, radar.first().map(|p| (p.pos.to_array(), p.size.to_array())));
         println!("sprites drawn: {drawn:?}, camera at {:.0?} yaw {:.0} pitch {:.0}", game.camera.position.to_array(), game.camera.yaw.to_degrees(), game.camera.pitch.to_degrees());
         // On a server, stay 20 s more and follow its map changes, as the
         // shell does.
@@ -4643,8 +4711,18 @@ fn build_game(o: &Options, mut vfs: Vfs, map_name: Option<String>, connection: O
         Vec::new()
     };
     // The waypoint sprites' pictures, for a game on a server.
+    // The radar's: the map's overview (`gfx/MAP_radar`, else
+    // `gfx/MAP_mini`), the icons, pings and the big one's frame.
+    let short_name = map_name.rsplit('/').next().unwrap_or(&map_name).trim_end_matches(".bsp").to_string();
+    let minimaps = [format!("gfx/{short_name}_radar"), format!("gfx/{short_name}_mini")];
     let sprite_pictures: Vec<String> = if net.is_some() {
-        vfs.list("models/sprites/", ".tga").iter().map(|n| n.trim_end_matches(".tga").trim_end_matches(".TGA").to_string()).collect()
+        let radar = ["gfx/teamradar_ping", "gfx/ons-frame", "gfx/ons-frame-team"].map(String::from).into_iter().chain((1..10).map(|i| format!("gfx/teamradar_icon_{i}")));
+        vfs.list("models/sprites/", ".tga")
+            .iter()
+            .map(|n| n.trim_end_matches(".tga").trim_end_matches(".TGA").to_string())
+            .chain(radar)
+            .chain(minimaps.iter().cloned())
+            .collect()
     } else {
         Vec::new()
     };
@@ -4742,6 +4820,8 @@ fn build_game(o: &Options, mut vfs: Vfs, map_name: Option<String>, connection: O
         scores: scoreboard::Scores { players: score_players, ..scoreboard::Scores::default() },
         scoreboard: scoreboard::Scoreboard::default(),
         sprite_frames: markers::frame_counts(sprite_pictures.iter().map(String::as_str)),
+        radar_shown: false,
+        minimap: None,
         score_font: vfs
             .read(&format!("{}.width", scoreboard::FONT))
             .map(|d| scoreboard::Font::parse(&String::from_utf8_lossy(&d)))
@@ -4752,6 +4832,7 @@ fn build_game(o: &Options, mut vfs: Vfs, map_name: Option<String>, connection: O
         map_description: map_description(&vfs, &map_name),
         sounds: audio::Sounds::open(vfs, mixer, &[weapons::SOUNDS, pickups::SOUNDS, announcer::SOUNDS, debris::SOUNDS].concat(), weapons::DLC_SOUNDS),
     };
+    app.minimap = minimaps.into_iter().find(|n| app.hud_pictures.iter().any(|(p, _)| p == n));
     // The movers' sounds that play from the start.
     // The speakers nobody targets loop from the start (`ambientsound`);
     // on a server, the server sends them.

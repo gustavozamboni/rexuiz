@@ -290,7 +290,7 @@ fn colored(text: &str, base: Vec3, alpha: f32) -> Vec<(u8, Vec3, f32)> {
 
 /// `colormap_palette_color`: the scoreboard's colour of a shirt or pants
 /// number; 15 cycles through the colours over `time` (seconds).
-fn palette_color(c: u8, pants: bool, time: f32) -> Vec3 {
+pub fn palette_color(c: u8, pants: bool, time: f32) -> Vec3 {
     let table = [
         [0.8, 0.8, 0.8],
         [0.6, 0.4, 0.0],

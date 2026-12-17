@@ -1157,6 +1157,8 @@ pub struct Session {
     pub zappers: crate::netzapper::Zappers,
     /// The waypoint sprites ([`crate::markers`]).
     pub markers: crate::markers::Markers,
+    /// The team radar's players, links and pings ([`crate::radar`]).
+    pub radar: crate::radar::Radar,
     /// The score labels of `score_info_read`, by field (empty: unused).
     pub score_labels: Vec<String>,
     /// The players' scores (`score_player_read`), by client QuakeC entity.
@@ -1332,6 +1334,7 @@ impl Session {
                     self.statics.clear();
                     // The client QuakeC's entities go with the level.
                     self.markers = crate::markers::Markers::default();
+                    self.radar = crate::radar::Radar::default();
                     self.own_entity = 0;
                     self.signon = 0;
                     // The list is a CSQC entity, sent again at each level.
@@ -1399,6 +1402,7 @@ impl Session {
                             self.projectiles.remove(*number);
                             self.zappers.remove(*number);
                             self.markers.remove(*number);
+                            self.radar.remove(*number);
                         }
                         if let crate::csqc::EntityMessage::Update { number, new, entity } = m {
                             self.physics.absorb(entity);
@@ -1431,7 +1435,18 @@ impl Session {
                                 }
                                 "PROJECTILE" => self.projectiles.absorb(*number, *new, entity, self.state.clock.time, &self.stats.0),
                                 "ZAPPER" | "ZAPPER_SHIELD" => self.zappers.absorb(*number, *new, entity, self.state.clock.time, &self.stats.0),
-                                "WAYPOINT" => self.markers.absorb(*number, *new, entity, self.state.clock.mtime[0] as f32),
+                                "WAYPOINT" => {
+                                    let time = self.state.clock.mtime[0] as f32;
+                                    self.markers.absorb(*number, *new, entity, time);
+                                    // Bit 0x80 of the radar icon pings it.
+                                    if let (Some(crate::csqc::Value::Int(f)), Some(m)) = (entity.get("radar_icon"), self.markers.0.get(number)) {
+                                        if f & 0x80 != 0 {
+                                            self.radar.ping(m.origin, time);
+                                        }
+                                    }
+                                }
+                                "ENTCS" => self.radar.absorb_player(*number, *new, entity),
+                                "RADARLINK" => self.radar.absorb_link(*number, *new, entity),
                                 "SCORES" => {
                                     let row = self.player_scores.entry(*number).or_default();
                                     if *new {

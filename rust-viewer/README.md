@@ -257,6 +257,23 @@ Options has the game's Interface tab, also in the in-game menu:
   Settings: `cl_hidewaypoints` (0 all, 1 team waypoints only, 2 none),
   `g_waypointsprite_scale` (1) and `g_waypointsprite_alpha` (1). A
   moving marker stands where it was last sent (no smoothing).
+- The team radar (`client/radar.qc`): the map's overview picture
+  (`gfx/MAP_radar`, else `gfx/MAP_mini`; no radar without one) in a
+  corner, with your arrow in white, the players the server sends (your
+  team mates) in their team's colour, the waypoint sprites' icons, pings
+  and Onslaught's links. `cl_teamradar` (1 in team games, 2 always, 0
+  never), `cl_teamradar_position` ("1 0", top right, kept clear of the
+  HUD unless its third number says 1 or 2), `cl_teamradar_size`
+  ("128 128"), `cl_teamradar_rotation` (0 turns with the view, 1 to 4
+  west, south, east or north up), `cl_teamradar_zoommode` (0 near and
+  the whole map while zooming, 1 the reverse, 2 always near, 3 always the
+  whole map), `cl_teamradar_scale` (4096 units across),
+  `cl_teamradar_background_alpha` (0 takes 0.4, below 0 none) and
+  `_foreground_alpha` (0.8). It hides with the scoreboard. The `radar`
+  command (`m`, a new default bind, and `ons_map`) toggles the big one:
+  the whole map in the middle, north up, in its team-coloured frame. Not
+  ported: `v_flipped`, the LMS spheres and links' colour gradient (half
+  of each colour).
 - `sbar_showbinds` (1): how a message's `{command}` reads: 0 the action,
   1 its first key, 2 both ("action (KEY)", or "(not bound)").
 - Added: DarkPlaces' chat and notify lines, `con_chat` (Rexuiz's 5) for
@@ -265,7 +282,7 @@ Options has the game's Interface tab, also in the in-game menu:
 
 The speedometer, accelerometer and keys hide with the scoreboard. Not
 ported: the HUD & Waypoints dialog's HUD backgrounds (`viewsize`,
-`sbar_alpha_bg`, `sbar_color_bg_*`) and team radar (`cl_teamradar*`), the menu skins, the language choice, `cl_font_iceland` (big
+`sbar_alpha_bg`, `sbar_color_bg_*`), the menu skins, the language choice, `cl_font_iceland` (big
 prints use the game font) and `cl_showpressedkeys_old`.
 
 ## Network settings

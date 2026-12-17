@@ -106,8 +106,9 @@ pub struct Config {
 }
 
 /// The default binds' version: 2 added chat (`t` `messagemode`, `y` and
-/// `z` `messagemode2`) and moved the third person from `t` to `h`.
-pub const BINDS_VERSION: u32 = 4;
+/// `z` `messagemode2`) and moved the third person from `t` to `h`; 5
+/// added the game's `m` `radar` (the big team radar).
+pub const BINDS_VERSION: u32 = 5;
 
 impl Default for Config {
     fn default() -> Self {
@@ -180,6 +181,7 @@ pub fn default_binds() -> BTreeMap<String, String> {
         ("0", "impulse 14"),
         ("n", "noclip"),
         ("t", "messagemode"),
+        ("m", "radar"),
         ("y", "messagemode2"),
         ("z", "messagemode2"),
         ("h", "chase_active toggle"),
@@ -272,7 +274,7 @@ pub fn alias(name: &str) -> Option<&'static [&'static str]> {
 }
 
 /// The commands the menus offer to bind, with what they do.
-pub const BINDABLE: [(&str, &str); 40] = [
+pub const BINDABLE: [(&str, &str); 41] = [
     ("+forward", "Move forward"),
     ("+back", "Move back"),
     ("+moveleft", "Strafe left"),
@@ -300,6 +302,7 @@ pub const BINDABLE: [(&str, &str); 40] = [
     ("impulse 8", "Weapon 8"),
     ("impulse 9", "Weapon 9"),
     ("+showscores", "Scores"),
+    ("radar", "Big radar"),
     ("messagemode", "Chat"),
     ("messagemode2", "Team chat"),
     ("vyes", "Vote yes"),
@@ -661,6 +664,10 @@ impl Config {
             for (key, command) in FUNCTION_KEY_BINDS {
                 self.binds.entry(key.into()).or_insert_with(|| command.into());
             }
+        }
+        // 5: the big radar on `m`, where free.
+        if self.binds_version < 5 {
+            self.binds.entry("m".into()).or_insert_with(|| "radar".into());
         }
         self.binds_version = BINDS_VERSION;
     }
@@ -1034,6 +1041,7 @@ mod tests {
         let old = Config::parse("viewer_binds_version 3\nbind F1 \"say hi\"\n");
         assert_eq!(old.binds["F1"], "say hi");
         assert_eq!(old.binds["F11"], "disconnect");
+        assert_eq!(old.binds["m"], "radar");
         assert_eq!(old.binds_version, BINDS_VERSION);
         assert_eq!(alias("team_auto"), Some(&["selectteam auto", "join"][..]));
         assert_eq!(alias("vyes"), Some(&["vote yes"][..]));

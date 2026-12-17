@@ -46,6 +46,8 @@ pub struct Marker {
     pub max_distance: f32,
     /// 1: a fixed waypoint (`cl_hidewaypoints` hides it), 2: radar only.
     pub hide_flags: i32,
+    /// The team radar's icon (`gfx/teamradar_icon_N`, 0 none).
+    pub radar_icon: i32,
     pub radar_color: Vec3,
     /// `text_color1` to `3`: all black for pictures.
     pub text_colors: [Vec3; 3],
@@ -56,6 +58,14 @@ pub struct Marker {
     pub build: Option<(f32, f32, f32)>,
     /// When the client first had it (its frames' clock).
     pub spawn_time: f32,
+}
+
+impl Marker {
+    /// Its fading at server time `time` over its `lifetime`, to the power
+    /// `exponent` (`g_waypointsprite_timealphaexponent`): 1 when it lasts.
+    pub fn time_alpha(&self, time: f32, exponent: f32) -> f32 {
+        if self.lifetime != 0.0 { ((self.fadetime - time) / self.lifetime).clamp(0.0, 1.0).powf(exponent) } else { 1.0 }
+    }
 }
 
 /// The markers by entity number.
@@ -114,6 +124,7 @@ impl Markers {
         }
         if flags & 32 != 0 {
             // `net_read_color`: a byte per component, `x / 255`.
+            m.radar_icon = int("radar_icon").unwrap_or(0) & 0x7f;
             let color = |name: &str| Vec3::from_array(std::array::from_fn(|i| int(&format!("{name}[{i}]")).unwrap_or(0) as f32 / 255.0));
             m.radar_color = color("radar_color");
             m.text_colors = [color("text_color1"), color("text_color2"), color("text_color3")];
@@ -232,7 +243,7 @@ fn choice<'a>(m: &'a Marker, v: &View) -> (&'a str, Vec3, bool) {
 }
 
 fn draw_one(m: &Marker, s: &Settings, v: &View, pics: &mut Vec<Pic>) {
-    let mut alpha = if m.lifetime != 0.0 { ((m.fadetime - v.time) / m.lifetime).clamp(0.0, 1.0).powf(s.time_alpha_exponent) } else { 1.0 };
+    let mut alpha = m.time_alpha(v.time, s.time_alpha_exponent);
     if m.hide_flags & 2 != 0 || s.hide >= 2.0 || (m.hide_flags & 1 != 0 && s.hide != 0.0) {
         return;
     }

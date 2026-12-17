@@ -360,6 +360,21 @@ fn game_float_choice(ui: &mut egui::Ui, c: &mut crate::config::Config, name: &st
     });
 }
 
+/// A choice among `choices` (title, value) for the game cvar `name`
+/// holding numbers ("1 0"), compared number by number.
+fn game_vector_choice(ui: &mut egui::Ui, c: &mut crate::config::Config, name: &str, choices: &[(&str, &str)]) {
+    let numbers = |t: &str| t.split_whitespace().map(|w| w.parse::<f32>().unwrap_or(0.0)).collect::<Vec<_>>();
+    let now = numbers(&c.game_cvar(name).unwrap_or_default());
+    let shown = choices.iter().find(|(_, v)| numbers(v) == now).map_or("?", |(t, _)| t);
+    egui::ComboBox::from_id_salt(name).selected_text(shown).show_ui(ui, |ui| {
+        for (title, value) in choices {
+            if ui.selectable_label(shown == *title, *title).clicked() {
+                c.set_game(name, value.to_string());
+            }
+        }
+    });
+}
+
 /// A volume as the game's decibel sliders (`slider_decibels.qc`): −20 to
 /// 0 dB in half steps, the cvar being `10^(dB / 10)`, and a box that
 /// mutes it (0) or gives it back. `others` take the same value (the
@@ -643,6 +658,43 @@ fn interface_settings(ui: &mut egui::Ui, c: &mut crate::config::Config) {
         ui.end_row();
         ui.label("Waypoint alpha");
         ui.add_enabled_ui(shown, |ui| game_slider(ui, c, "g_waypointsprite_alpha", 0.1..=1.0, 0.01, 1.0));
+        ui.end_row();
+        // The dialog's team radar ([`crate::radar`]), with its other
+        // cvars; `m` (`radar`) shows the big one.
+        ui.label("Team radar").on_hover_text("cl_teamradar; the radar command (m) shows the whole map");
+        game_choice(ui, c, "cl_teamradar", &[(0, "Never"), (1, "Team games"), (2, "Always")], 1.0);
+        ui.end_row();
+        let radar = c.game_number("cl_teamradar", 1.0) != 0.0;
+        ui.label("Radar position");
+        ui.add_enabled_ui(radar, |ui| {
+            let corners = [
+                ("Left top", "0 0"),
+                ("Left middle", "0 0.5"),
+                ("Left bottom", "0 1"),
+                ("Middle top", "0.5 0"),
+                ("Middle bottom", "0.5 1"),
+                ("Right top", "1 0"),
+                ("Right middle", "1 0.5"),
+                ("Right bottom", "1 1"),
+            ];
+            game_vector_choice(ui, c, "cl_teamradar_position", &corners);
+        });
+        ui.end_row();
+        ui.label("Radar size");
+        ui.add_enabled_ui(radar, |ui| {
+            let sizes = [("Small (96)", "96 96"), ("Normal (128)", "128 128"), ("Large (192)", "192 192"), ("Huge (256)", "256 256")];
+            game_vector_choice(ui, c, "cl_teamradar_size", &sizes);
+        });
+        ui.end_row();
+        ui.label("Radar turns");
+        ui.add_enabled_ui(radar, |ui| {
+            game_choice(ui, c, "cl_teamradar_rotation", &[(0, "With the view"), (1, "West up"), (2, "South up"), (3, "East up"), (4, "North up")], 0.0);
+        });
+        ui.end_row();
+        ui.label("Radar zoom").on_hover_text("cl_teamradar_zoommode: the part of the map it covers");
+        ui.add_enabled_ui(radar, |ui| {
+            game_choice(ui, c, "cl_teamradar_zoommode", &[(0, "Near, whole map when zooming"), (1, "Whole map, near when zooming"), (2, "Always near"), (3, "Always whole map")], 0.0);
+        });
         ui.end_row();
         ui.label("Show binds").on_hover_text("How messages name a command's key");
         game_choice(ui, c, "sbar_showbinds", &[(0, "Actions"), (1, "Bound keys"), (2, "Both")], 1.0);
@@ -1731,6 +1783,13 @@ impl Shell {
                 }
                 None => self.console.print("screenshot: no folder to write to"),
             },
+            // The game's `radar` alias (`cl_cmd radar`, and the legacy
+            // `ons_map`): the big team radar.
+            "radar" | "ons_map" if self.game.is_some() => {
+                if let Some(game) = &mut self.game {
+                    game.radar_shown = !game.radar_shown;
+                }
+            }
             // `quickload`: the single player saves are not ported.
             "quickload" => self.console.print("quickload: saved games are not ported yet"),
             "disconnect" => self.act(Action::Leave, event_loop),

@@ -50,6 +50,11 @@ pub enum Region {
     /// The whole picture turned this many quarter turns clockwise in its
     /// box (`drawrotpic` by right angles).
     Turned(u8),
+    /// Any four corners (top left, top right, bottom right, bottom left
+    /// in the drawing's order; a triangle repeats its last), console
+    /// units, with their texture coordinates; `pos` and `size` only
+    /// bound them (`R_PolygonVertex`).
+    Quad { corners: [Vec2; 4], uv: [Vec2; 4] },
 }
 
 /// What the HUD shows.
