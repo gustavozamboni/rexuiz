@@ -124,7 +124,8 @@ pub const TEAMS_ALSO: [&str; 2] = ["g_dom_teams", "g_kh_teams"];
 /// their defaults, since the server also reads the game's own
 /// `config.cfg`, which may hold other values.
 pub fn tab_cvars() -> Vec<&'static str> {
-    let mut names = vec!["_gametype", "g_timelimit", "bot_number", "skill", "g_maplist", "rm", "sv_pin_code", "g_tdm_teams", "g_dom_teams", "g_kh_teams", "g_maplist_allow_frustrating"];
+    let mut names = vec!["_gametype", "g_timelimit", "bot_number", "skill", "g_maplist", "rm", "sv_pin_code", "g_tdm_teams", "g_dom_teams", "g_kh_teams", "g_maplist_allow_frustrating", "g_profile"];
+    names.extend(OLD_MUTATORS);
     for t in GAME_TYPES {
         if let Some(l) = t.limit {
             if !names.contains(&l.cvar) {
@@ -133,6 +134,94 @@ pub fn tab_cvars() -> Vec<&'static str> {
         }
     }
     names
+}
+
+/// The most profiles `g_profile` takes from the Mutators dialog
+/// (`GUI_REXUIZ_PROFILELIST_MAX`).
+pub const PROFILES_MAX: usize = 4;
+
+/// The profiles the Mutators dialog offers, from the names of the known
+/// cvars: each `NAME_profile` but those starting with `g_`
+/// (`str_array_cvar_list(h, "*_profile", "g_")`), as `NAME`, sorted.
+/// A profile's cvars are `NAME_CVAR`, read over the defaults by the game
+/// code when `g_profile` names it.
+pub fn profiles(cvar_names: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = cvar_names.iter().filter(|n| !n.starts_with("g_")).filter_map(|n| n.strip_suffix("_profile")).filter(|n| !n.is_empty()).map(str::to_string).collect();
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// The profiles `g_profile` enables, in its order: names apart by spaces
+/// or `+` (`cvar_init` reads both).
+pub fn enabled_profiles(g_profile: &str) -> Vec<&str> {
+    g_profile.split([' ', '+']).filter(|p| !p.is_empty()).collect()
+}
+
+/// `g_profile` with `profile` added at its end, unless it is there
+/// already or [`PROFILES_MAX`] are; joined by single spaces.
+pub fn profile_add(g_profile: &str, profile: &str) -> String {
+    let mut list = enabled_profiles(g_profile);
+    if !profile.is_empty() && !list.contains(&profile) && list.len() < PROFILES_MAX {
+        list.push(profile);
+    }
+    list.join(" ")
+}
+
+/// `g_profile` without `profile`, joined by single spaces.
+pub fn profile_remove(g_profile: &str, profile: &str) -> String {
+    enabled_profiles(g_profile).into_iter().filter(|p| *p != profile).collect::<Vec<_>>().join(" ")
+}
+
+/// How the Create tab names `g_profile`
+/// (`gui_rexuiz_dialog_mutators_profile_description`): "Default" when
+/// empty, the list itself when it names several, else the profile's
+/// `NAME_profile` text, else its name.
+pub fn profile_description(g_profile: &str, cvar: &dyn Fn(&str) -> Option<String>) -> String {
+    if g_profile.is_empty() {
+        return "Default".into();
+    }
+    if g_profile.contains(' ') {
+        return g_profile.into();
+    }
+    cvar(&format!("{g_profile}_profile")).filter(|s| !s.is_empty()).unwrap_or_else(|| g_profile.into())
+}
+
+/// The Old mutators dialog's cvars (`dialog_oldmutators.qc`), written to
+/// the server's config with the tab's.
+pub const OLD_MUTATORS: [&str; 34] = [
+    "g_footsteps", "g_gravity", "g_runes", "g_grappling_hook", "g_jetpack", "g_pinata", "g_pinata_drop_all", "g_pickup_items", "g_pickup_weapons", "g_weapon_stay", "g_use_ammunition", "g_minstagib", "g_akimbo_weapons",
+    "g_start_weapon_chainsaw", "g_start_weapon_laser", "g_start_weapon_shotgun", "g_start_weapon_uzi", "g_start_weapon_campingrifle", "g_start_weapon_grenadelauncher", "g_start_weapon_crylink", "g_start_weapon_hlac", "g_start_weapon_electro", "g_start_weapon_nex", "g_start_weapon_hagar", "g_start_weapon_rocketlauncher", "g_start_weapon_fireball", "g_start_weapon_hook", "g_start_weapon_porto", "g_start_weapon_supershotgun", "g_start_weapon_zapper",
+    "g_start_ammo_shells", "g_start_ammo_rockets", "g_start_ammo_nails", "g_start_ammo_cells",
+];
+
+/// The Old mutators dialog's start weapons: label and weapon name of
+/// `g_start_weapon_NAME`, in its order.
+pub const START_WEAPONS: [(&str, &str); 17] = [
+    ("Chainsaw", "chainsaw"), ("Laser", "laser"), ("Shotgun", "shotgun"), ("Uzi", "uzi"), ("Camping Rifle", "campingrifle"), ("Mortar", "grenadelauncher"), ("Crylink", "crylink"), ("HLAC", "hlac"), ("Electro", "electro"), ("Nex", "nex"), ("Hagar", "hagar"), ("Rocket Launcher", "rocketlauncher"),
+    ("FireBall", "fireball"), ("HookGun", "hook"), ("Porto", "porto"), ("Supershotgun", "supershotgun"), ("Zapper", "zapper"),
+];
+
+/// The Old mutators summary the Create tab shows
+/// (`gui_rexuiz_dialog_oldmutators_to_string`), from cvar `cvar`'s
+/// number: "None" when no listed mutator is on.
+pub fn old_mutators_summary(cvar: &dyn Fn(&str) -> f32) -> String {
+    let mut on = Vec::new();
+    for (test, name) in [
+        (cvar("g_minstagib") != 0.0, "MinstaGib"),
+        (cvar("g_start_weapon_laser") == 0.0, "No start weapons"),
+        (cvar("g_gravity") < 800.0, "Low gravity"),
+        (cvar("g_footsteps") != 0.0, "Steps"),
+        (cvar("g_grappling_hook") != 0.0, "Hook"),
+        (cvar("g_pinata") != 0.0, "Pinata"),
+        (cvar("g_weapon_stay") != 0.0, "Weapons stay"),
+        (cvar("g_jetpack") != 0.0, "Jet pack"),
+    ] {
+        if test {
+            on.push(name);
+        }
+    }
+    if on.is_empty() { "None".into() } else { on.join(", ") }
 }
 
 /// `game_type_from_name` with its aliases; `None` for an unknown name
@@ -699,6 +788,39 @@ mod tests {
 
     fn cvars(on: &'static [&'static str]) -> impl Fn(&str) -> f32 {
         move |name| if on.contains(&name) { 1.0 } else { 0.0 }
+    }
+
+    #[test]
+    fn mutator_profiles() {
+        let names: Vec<String> = ["minsta_profile", "g_profile", "duel_profile", "minsta_inherit", "duel_profile", "cl_x"].map(String::from).to_vec();
+        assert_eq!(profiles(&names), ["duel", "minsta"]);
+        assert_eq!(enabled_profiles(" minsta+duel  cra"), ["minsta", "duel", "cra"]);
+        assert_eq!(profile_add("minsta+duel", "cra"), "minsta duel cra");
+        assert_eq!(profile_add("minsta", "minsta"), "minsta");
+        assert_eq!(profile_add("a b c d", "e"), "a b c d");
+        assert_eq!(profile_remove("a b+c", "b"), "a c");
+        let text = |n: &str| (n == "minsta_profile").then(|| "Minsta+Hook".to_string());
+        assert_eq!(profile_description("", &text), "Default");
+        assert_eq!(profile_description("minsta", &text), "Minsta+Hook");
+        assert_eq!(profile_description("duel", &text), "duel");
+        assert_eq!(profile_description("minsta duel", &text), "minsta duel");
+    }
+
+    #[test]
+    fn old_mutators_summary_names_what_is_on() {
+        let defaults = |n: &str| match n {
+            "g_gravity" => 800.0,
+            "g_start_weapon_laser" => 1.0,
+            _ => 0.0,
+        };
+        assert_eq!(old_mutators_summary(&defaults), "None");
+        let some = |n: &str| match n {
+            "g_gravity" => 400.0,
+            "g_minstagib" | "g_jetpack" => 1.0,
+            _ => 0.0,
+        };
+        assert_eq!(old_mutators_summary(&some), "MinstaGib, No start weapons, Low gravity, Jet pack");
+        assert!(tab_cvars().contains(&"g_profile") && tab_cvars().contains(&"g_start_ammo_cells"));
     }
 
     #[test]

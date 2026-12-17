@@ -347,6 +347,15 @@ server from the install the game data comes from and joins it.
   `g_dom_teams`, `g_kh_teams`), RocketMinsta (`rm`) and the UDP port
   (`port`, 26000; the next free one when busy). Double-click a map or
   press Start.
+- Mutators (`dialog_mutators.qc`): the profiles `g_profile` enables, at
+  most 4, among the game's `NAME_profile` cvars (`minsta`, `duel`,
+  `overkill`...; the game reads `NAME_CVAR` over each cvar). Old mutators
+  (`dialog_oldmutators.qc`): footsteps, gravity (in percent of 800),
+  runes, hook, jet pack, pinata, pickups, weapons stay, ammunition,
+  MinstaGib, akimbo, the start weapons (`g_start_weapon_*`) and start ammo
+  (`g_start_ammo_*`). Both are written to the server's config with the
+  tab's other cvars; the viewer keeps them in its settings file, where the
+  game's `set` cvars last until it quits.
 - The server: `linux-bins/<processor>/rexuiz-dedicated` (its executable
   bit set when missing, as the game's script does), or
   `rexuiz-dedicated*.exe` on Windows, in the folder above the game data;

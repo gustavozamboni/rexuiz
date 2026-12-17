@@ -2623,6 +2623,7 @@ fn create_panel(ui: &mut egui::Ui, menus: &mut Menus, options: &mut crate::Optio
             }
         });
         let ui = &mut cols[1];
+        egui::ScrollArea::vertical().id_salt("host settings").max_height((height - 70.0).max(120.0)).auto_shrink([false, true]).show(ui, |ui| {
         ui.strong("Match settings");
         egui::Grid::new("create").num_columns(2).show(ui, |ui| {
             ui.label("Server mode").on_hover_text("menu_public");
@@ -2696,6 +2697,9 @@ fn create_panel(ui: &mut egui::Ui, menus: &mut Menus, options: &mut crate::Optio
             }
             ui.end_row();
         });
+        mutators_section(ui, c);
+        old_mutators_section(ui, c);
+        });
         ui.add_space(8.0);
         let single = c.game_number("menu_public", 0.0) < 0.0;
         let title = if single { "Start game!" } else { "Start multiplayer!" };
@@ -2705,6 +2709,110 @@ fn create_panel(ui: &mut egui::Ui, menus: &mut Menus, options: &mut crate::Optio
             actions.push(Action::Host(map));
         }
         ui.small("The server stops when you leave the game.");
+    });
+}
+
+/// The Create tab's Mutators (`dialog_mutators.qc`): the profiles
+/// `g_profile` enables, at most [`crate::server::PROFILES_MAX`], and those
+/// to add.
+fn mutators_section(ui: &mut egui::Ui, c: &mut crate::config::Config) {
+    use crate::server;
+    let g_profile = c.game_cvar("g_profile").unwrap_or_default();
+    let text = |n: &str| c.game_cvar(n);
+    let title = format!("Mutators: {}", server::profile_description(&g_profile, &text));
+    egui::CollapsingHeader::new(title).id_salt("mutators").default_open(cfg!(test)).show(ui, |ui| {
+        let describe = |name: &str| c.game_cvar(&format!("{name}_profile")).filter(|d| !d.is_empty()).map_or_else(|| name.to_string(), |d| format!("{name} ({d})"));
+        let enabled: Vec<String> = server::enabled_profiles(&g_profile).into_iter().map(str::to_string).collect();
+        let mut change = None;
+        ui.columns(2, |cols| {
+            cols[0].label("Available");
+            let full = enabled.len() >= server::PROFILES_MAX;
+            egui::ScrollArea::vertical().id_salt("available profiles").max_height(160.0).show(&mut cols[0], |ui| {
+                for p in server::profiles(&crate::cvars::names()) {
+                    if !enabled.contains(&p) && ui.add_enabled(!full, egui::Button::new(format!("+ {}", describe(&p))).frame(false)).on_hover_text("Add to g_profile").clicked() {
+                        change = Some(server::profile_add(&g_profile, &p));
+                    }
+                }
+            });
+            cols[1].label(format!("Enabled ({}/{})", enabled.len(), server::PROFILES_MAX));
+            for p in &enabled {
+                if cols[1].add(egui::Button::new(format!("− {}", describe(p))).frame(false)).on_hover_text("Remove from g_profile").clicked() {
+                    change = Some(server::profile_remove(&g_profile, p));
+                }
+            }
+        });
+        if let Some(v) = change {
+            c.set_game("g_profile", v);
+        }
+    });
+}
+
+/// The Create tab's Old mutators (`dialog_oldmutators.qc`): rules,
+/// start weapons and start ammunition.
+fn old_mutators_section(ui: &mut egui::Ui, c: &mut crate::config::Config) {
+    use crate::server;
+    let title = format!("Old mutators: {}", server::old_mutators_summary(&|n| c.game_number(n, 0.0)));
+    egui::CollapsingHeader::new(title).id_salt("old mutators").default_open(cfg!(test)).show(ui, |ui| {
+        ui.strong("Gameplay");
+        game_check(ui, c, "g_footsteps", "Footsteps", false);
+        ui.horizontal(|ui| {
+            // g_gravity in percent of 800, Rexuiz's display.
+            let mut percent = (c.game_number("g_gravity", 800.0) / 8.0).round();
+            ui.label("Gravity").on_hover_text("g_gravity");
+            if ui.add(egui::Slider::new(&mut percent, 10.0..=200.0).step_by(1.0).fixed_decimals(0).suffix(" %")).changed() {
+                c.set_game("g_gravity", format!("{}", percent * 8.0));
+            }
+        });
+        game_check(ui, c, "g_runes", "Runes", false);
+        game_check(ui, c, "g_grappling_hook", "Grappling hook", false);
+        game_check(ui, c, "g_jetpack", "Jet pack", false);
+        game_check(ui, c, "g_pinata", "Pinata", false);
+        let pinata = c.game_number("g_pinata", 0.0) != 0.0;
+        ui.indent("pinata", |ui| ui.add_enabled_ui(pinata, |ui| game_check(ui, c, "g_pinata_drop_all", "Drop all weapons", false)));
+        game_check(ui, c, "g_pickup_items", "Pickup items", false);
+        let items = c.game_number("g_pickup_items", 0.0) != 0.0;
+        ui.indent("items", |ui| {
+            ui.add_enabled_ui(items, |ui| {
+                game_check(ui, c, "g_pickup_weapons", "Pickup weapons", false);
+                // checkbox_make2(2, 0): on is the alternative mode 2.
+                let mut stay = c.game_number("g_weapon_stay", 0.0) != 0.0;
+                if ui.checkbox(&mut stay, "Weapons stay").on_hover_text("g_weapon_stay").changed() {
+                    c.set_game("g_weapon_stay", if stay { "2" } else { "0" }.into());
+                }
+            })
+        });
+        game_check(ui, c, "g_use_ammunition", "Use ammunition", false);
+        game_check(ui, c, "g_minstagib", "MinstaGib", false);
+        ui.horizontal(|ui| {
+            ui.label("Akimbo").on_hover_text("g_akimbo_weapons");
+            let now = c.game_cvar("g_akimbo_weapons").unwrap_or_default();
+            for (value, title) in [("none", "None"), ("laser", "Laser"), ("all", "All")] {
+                if ui.selectable_label(now == value, title).clicked() {
+                    c.set_game("g_akimbo_weapons", value.into());
+                }
+            }
+        });
+        ui.strong("Start weapons");
+        egui::Grid::new("start weapons").num_columns(3).show(ui, |ui| {
+            for (i, (title, weapon)) in server::START_WEAPONS.iter().enumerate() {
+                game_check(ui, c, &format!("g_start_weapon_{weapon}"), title, false);
+                if i % 3 == 2 {
+                    ui.end_row();
+                }
+            }
+        });
+        ui.strong("Start ammo");
+        let ammo = c.game_number("g_use_ammunition", 0.0) != 0.0;
+        ui.add_enabled_ui(ammo, |ui| {
+            egui::Grid::new("start ammo").num_columns(2).show(ui, |ui| {
+                for (title, kind) in [("Shells", "shells"), ("Rockets", "rockets"), ("Bullets", "nails"), ("Cells", "cells")] {
+                    let name = format!("g_start_ammo_{kind}");
+                    ui.label(title).on_hover_text(&name);
+                    game_slider(ui, c, &name, 0.0..=100.0, 5.0, 0.0);
+                    ui.end_row();
+                }
+            });
+        });
     });
 }
 
@@ -3314,6 +3422,22 @@ mod tests {
         let words: Vec<String> = ["say", "hello world", "x;y", ""].iter().map(|w| w.to_string()).collect();
         assert_eq!(command_text(&words), "say \"hello world\" \"x;y\" \"\"");
         assert_eq!(crate::client::commands(&command_text(&words)), [words]);
+    }
+
+    #[test]
+    fn the_mutator_sections_draw_and_read_the_defaults() {
+        crate::cvars::set_defaults_for_tests(&[("minsta_profile", "Minsta+Hook"), ("g_gravity", "800"), ("g_start_weapon_laser", "1")]);
+        let mut c = crate::config::Config::default();
+        c.set_game("g_profile", "minsta".into());
+        let ctx = egui::Context::default();
+        ctx.set_fonts(fonts());
+        ctx.run_ui(Default::default(), |ui| {
+            mutators_section(ui, &mut c);
+            old_mutators_section(ui, &mut c);
+        })
+        .textures_delta
+        .clear();
+        assert_eq!(crate::server::profile_description(&c.game_cvar("g_profile").unwrap(), &|n| c.game_cvar(n)), "Minsta+Hook");
     }
 
     #[test]
