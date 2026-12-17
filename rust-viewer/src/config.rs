@@ -66,6 +66,15 @@ pub struct Config {
     pub gyro: bool,
     pub gyro_sensitivity: f32,
     pub gyro_invert: bool,
+    /// `viewer_joycon_sensitivity` (1: the view turns as much as the
+    /// Joy-Con, [`crate::joycon`]), `viewer_joycon_invert` (0: lifting
+    /// the tip looks up) and `viewer_joycon_axis` ("1 0 0": the body axis
+    /// the Joy-Con points along, x y z; Home sets it to the one pointing
+    /// up). Set the sensitivity to 0.1 and do not connect to aim with the
+    /// sticks only; the Joy-Cons are Android only for now.
+    pub joycon_sensitivity: f32,
+    pub joycon_invert: bool,
+    pub joycon_axis: [f32; 3],
     /// `viewer_binds_version`: the default binds the file was written
     /// with ([`BINDS_VERSION`]); 1 when the file does not say.
     pub binds_version: u32,
@@ -73,7 +82,7 @@ pub struct Config {
 
 /// The default binds' version: 2 added chat (`t` `messagemode`, `y` and
 /// `z` `messagemode2`) and moved the third person from `t` to `h`.
-pub const BINDS_VERSION: u32 = 2;
+pub const BINDS_VERSION: u32 = 3;
 
 impl Default for Config {
     fn default() -> Self {
@@ -95,6 +104,9 @@ impl Default for Config {
             gyro: true,
             gyro_sensitivity: 1.0,
             gyro_invert: false,
+            joycon_sensitivity: 1.0,
+            joycon_invert: false,
+            joycon_axis: [1.0, 0.0, 0.0],
             binds_version: BINDS_VERSION,
         }
     }
@@ -145,12 +157,44 @@ pub fn default_binds() -> BTreeMap<String, String> {
     // so firing gets keys too.
     if cfg!(target_os = "android") {
         b.extend([("ALT", "+attack"), ("c", "+attack2")]);
+        b.extend(JOYCON_BINDS);
     }
     let digits: Vec<(String, String)> = (1..=9).map(|n| (n.to_string(), format!("impulse {n}"))).collect();
     let mut out: BTreeMap<String, String> = b.drain(..).map(|(k, c)| (k.to_string(), c.to_string())).collect();
     out.extend(digits);
     out
 }
+
+/// The Switch 2 Joy-Cons' default binds ([`crate::joycon`], Android):
+/// one right Joy-Con plays alone (ZR fires, its stick moves), a left one
+/// adds a second stick and the d-pad. Plus and Minus open the menu and
+/// Home recentres the aim: they cannot be bound.
+pub const JOYCON_BINDS: [(&str, &str); 24] = [
+    ("JOY_ZR", "+attack"),
+    ("JOY_R", "+attack2"),
+    ("JOY_A", "+jump"),
+    ("JOY_B", "+crouch"),
+    ("JOY_X", "weapnext"),
+    ("JOY_Y", "weapprev"),
+    ("JOY_RSTICK", "reload"),
+    ("JOY_C", "+zoom"),
+    ("JOY_R_UP", "+forward"),
+    ("JOY_R_DOWN", "+back"),
+    ("JOY_R_LEFT", "+moveleft"),
+    ("JOY_R_RIGHT", "+moveright"),
+    ("JOY_ZL", "+attack2"),
+    ("JOY_L", "+zoom"),
+    ("JOY_LSTICK", "+speed"),
+    ("JOY_UP", "weapnext"),
+    ("JOY_DOWN", "weapprev"),
+    ("JOY_LEFT", "weaplast"),
+    ("JOY_RIGHT", "reload"),
+    ("JOY_CAPTURE", "+showscores"),
+    ("JOY_L_UP", "+forward"),
+    ("JOY_L_DOWN", "+back"),
+    ("JOY_L_LEFT", "+moveleft"),
+    ("JOY_L_RIGHT", "+moveright"),
+];
 
 /// The commands the menus offer to bind, with what they do.
 pub const BINDABLE: [(&str, &str); 29] = [
@@ -401,6 +445,16 @@ impl Config {
             "viewer_gyro" => self.gyro = flag(value).unwrap_or(self.gyro),
             "viewer_gyro_sensitivity" => self.gyro_sensitivity = number::<f32>(value).map_or(self.gyro_sensitivity, |n| n.clamp(0.1, 10.0)),
             "viewer_gyro_invert" => self.gyro_invert = flag(value).unwrap_or(self.gyro_invert),
+            "viewer_joycon_sensitivity" => self.joycon_sensitivity = number::<f32>(value).map_or(self.joycon_sensitivity, |n| n.clamp(0.1, 10.0)),
+            "viewer_joycon_invert" => self.joycon_invert = flag(value).unwrap_or(self.joycon_invert),
+            "viewer_joycon_axis" => {
+                let axis: Vec<f32> = value.split_whitespace().filter_map(|w| w.parse().ok()).filter(|n: &f32| n.is_finite()).collect();
+                if let [x, y, z] = axis[..]
+                    && x * x + y * y + z * z > 0.01
+                {
+                    self.joycon_axis = [x, y, z];
+                }
+            }
             "viewer_binds_version" => self.binds_version = number::<f32>(value).map_or(self.binds_version, |n| n.max(0.0) as u32),
             _ => {}
         }
@@ -418,9 +472,9 @@ impl Config {
     }
 
     /// Bring binds written with older defaults to [`BINDS_VERSION`],
-    /// keeping the player's own: version 2's chat keys go where nothing
-    /// else is bound, and `t` leaves the third person only if it still
-    /// had it.
+    /// keeping the player's own: version 2's chat keys and version 3's
+    /// Joy-Con buttons (Android) go where nothing else is bound, and `t`
+    /// leaves the third person only if it still had it.
     fn migrate(&mut self) {
         if self.binds_version < 2 {
             if self.binds.get("t").map(String::as_str) == Some("chase_active toggle") {
@@ -428,6 +482,12 @@ impl Config {
                 self.binds.entry("h".into()).or_insert_with(|| "chase_active toggle".into());
             }
             for (key, command) in [("t", "messagemode"), ("y", "messagemode2"), ("z", "messagemode2")] {
+                self.binds.entry(key.into()).or_insert_with(|| command.into());
+            }
+        }
+        // Version 3: the Joy-Cons' buttons, where they are still free.
+        if self.binds_version < 3 && cfg!(target_os = "android") {
+            for (key, command) in JOYCON_BINDS {
                 self.binds.entry(key.into()).or_insert_with(|| command.into());
             }
         }
@@ -506,6 +566,9 @@ impl Config {
             ("viewer_gyro", u8::from(self.gyro).to_string()),
             ("viewer_gyro_sensitivity", self.gyro_sensitivity.to_string()),
             ("viewer_gyro_invert", u8::from(self.gyro_invert).to_string()),
+            ("viewer_joycon_sensitivity", self.joycon_sensitivity.to_string()),
+            ("viewer_joycon_invert", u8::from(self.joycon_invert).to_string()),
+            ("viewer_joycon_axis", self.joycon_axis.map(|n| n.to_string()).join(" ")),
             ("viewer_binds_version", self.binds_version.to_string()),
         ]
     }
@@ -618,5 +681,16 @@ mod tests {
         assert!(inverted.mouse_turn(0.0, -10.0).1 < 0.0);
         assert_eq!((key_name(KeyCode::KeyW).as_deref(), key_name(KeyCode::ShiftRight).as_deref(), key_name(KeyCode::Escape)), (Some("w"), Some("SHIFT"), None));
         assert_eq!((mouse_name(MouseButton::Forward).as_deref(), wheel_name(-1.0)), (Some("MOUSE5"), Some("MWHEELDOWN")));
+    }
+
+    #[test]
+    fn joycon_settings_round_trip() {
+        let c = Config::parse("seta viewer_joycon_axis \"0 -1 0.5\"\nseta viewer_joycon_sensitivity 50\nseta viewer_joycon_invert 1\n");
+        assert_eq!((c.joycon_axis, c.joycon_sensitivity, c.joycon_invert), ([0.0, -1.0, 0.5], 10.0, true));
+        assert_eq!(Config::parse(&c.to_text()).joycon_axis, [0.0, -1.0, 0.5]);
+        // Not three numbers, or a null axis: the default stays.
+        for bad in ["1 0", "0 0 0", "a b c"] {
+            assert_eq!(Config::parse(&format!("seta viewer_joycon_axis \"{bad}\"")).joycon_axis, [1.0, 0.0, 0.0]);
+        }
     }
 }

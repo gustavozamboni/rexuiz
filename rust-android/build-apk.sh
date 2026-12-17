@@ -5,8 +5,11 @@
 #
 # Needs ANDROID_HOME (default ~/Android/Sdk) with an NDK, platforms;
 # android-35 and build-tools; `cargo install cargo-ndk`; `rustup target
-# add aarch64-linux-android x86_64-linux-android`. The APK and build
-# files go in rust-android/build (not in Git).
+# add aarch64-linux-android x86_64-linux-android`; a JDK's javac (11 or
+# later, e.g. `apt install openjdk-21-jdk-headless`; JAVAC to choose
+# another) for the Joy-Con class in java/, which d8 turns into
+# classes.dex. The APK and build files go in rust-android/build (not in
+# Git).
 set -eu
 cd "$(dirname "$0")"
 : "${ANDROID_HOME:=$HOME/Android/Sdk}"
@@ -17,15 +20,35 @@ TOOLS=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
 PLATFORM="$ANDROID_HOME/platforms/android-35/android.jar"
 OUT=build
 ABIS=${ABIS:-"arm64-v8a x86_64"}
+JAVAC=${JAVAC:-javac}
+# Without javac the APK has no Java code: everything but the Joy-Cons.
+MANIFEST=AndroidManifest.xml
+if ! command -v "$JAVAC" >/dev/null 2>&1; then
+    echo "warning: javac not found (install openjdk-21-jdk-headless or set JAVAC): building without the Joy-Con support" >&2
+    JAVAC=""
+fi
 
 rm -rf "$OUT/apk" && mkdir -p "$OUT/apk/lib"
+if [ -z "$JAVAC" ]; then
+    MANIFEST="$OUT/AndroidManifest.xml"
+    sed 's/android:hasCode="true"/android:hasCode="false"/' AndroidManifest.xml > "$MANIFEST"
+fi
 targets=""
 for abi in $ABIS; do targets="$targets -t $abi"; done
 # shellcheck disable=SC2086
 cargo ndk $targets -P 26 -o "$OUT/apk/lib" build --release
 
-"$TOOLS/aapt2" link -o "$OUT/unsigned.apk" --manifest AndroidManifest.xml -I "$PLATFORM"
+"$TOOLS/aapt2" link -o "$OUT/unsigned.apk" --manifest "$MANIFEST" -I "$PLATFORM"
 (cd "$OUT/apk" && zip -qr ../unsigned.apk lib)
+# The Java class: compiled against the platform, then dexed.
+if [ -n "$JAVAC" ]; then
+    rm -rf "$OUT/classes" "$OUT/dex" && mkdir -p "$OUT/classes" "$OUT/dex"
+    # shellcheck disable=SC2046
+    "$JAVAC" --release 11 -classpath "$PLATFORM" -d "$OUT/classes" $(find java -name '*.java')
+    # shellcheck disable=SC2046
+    "$TOOLS/d8" --min-api 26 --lib "$PLATFORM" --output "$OUT/dex" $(find "$OUT/classes" -name '*.class')
+    (cd "$OUT/dex" && zip -q ../unsigned.apk classes.dex)
+fi
 "$TOOLS/zipalign" -f -p 4 "$OUT/unsigned.apk" "$OUT/aligned.apk"
 
 KEY="$HOME/.android/debug.keystore"

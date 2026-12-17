@@ -56,6 +56,7 @@ mod beams;
 mod chat;
 mod gamedata;
 mod gyro;
+mod joycon;
 mod client;
 mod config;
 mod csqc;
@@ -868,6 +869,11 @@ impl App {
 
     /// The key or button `name` (DarkPlaces' name) went down or up: run
     /// what it is bound to.
+    /// A Joy-Con button or stick direction ([`joycon`]), by its key name.
+    pub fn joycon_key(&mut self, name: &str, pressed: bool) {
+        self.bound(name, pressed, false);
+    }
+
     fn bound(&mut self, name: &str, pressed: bool, repeat: bool) {
         if let Some(command) = self.config.binds.get(name).cloned() {
             self.command(&command, pressed, repeat);
@@ -1613,6 +1619,13 @@ impl App {
             let sign = if self.config.gyro_invert { -1.0 } else { 1.0 };
             self.camera.yaw += turn.yaw * self.config.gyro_sensitivity;
             self.camera.pitch = (self.camera.pitch + sign * turn.pitch * self.config.gyro_sensitivity).clamp(-1.55, 1.55);
+        }
+        // The Joy-Cons' turn, the same way.
+        let (yaw, pitch) = joycon::take_turn(self.config.joycon_axis);
+        if self.captured {
+            let sign = if self.config.joycon_invert { -1.0 } else { 1.0 };
+            self.camera.yaw += yaw * self.config.joycon_sensitivity;
+            self.camera.pitch = (self.camera.pitch + sign * pitch * self.config.joycon_sensitivity).clamp(-1.55, 1.55);
         }
         // `zapper_lightning_arc_draw`: alpha down by 3 a second.
         self.arcs.retain_mut(|a| {
@@ -2725,6 +2738,9 @@ fn android_main(app: winit::platform::android::activity::AndroidApp) {
     if !gyro::start() {
         eprintln!("no gyroscope: aim with a mouse");
     }
+    // The Joy-Cons' Java class ([`joycon`]); it connects when the menus
+    // ask.
+    joycon::android::init(app.vm_as_ptr(), app.activity_as_ptr());
     let result = run(Vec::new(), move || Ok(EventLoop::builder().with_android_app(app).build()?));
     if let Err(e) = result {
         eprintln!("rexuiz-viewer: {e:#}");

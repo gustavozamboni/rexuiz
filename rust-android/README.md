@@ -1,7 +1,8 @@
 # Rexuiz viewer for Android
 
 The viewer (`../rust-viewer`) as an Android app: the same source built
-as `libmain.so`, which a `NativeActivity` loads (no Java code). This
+as `libmain.so`, which a `NativeActivity` loads, plus one Java class
+for the Switch 2 Joy-Cons' Bluetooth LE (`java/`). This
 crate has its own `[workspace]` and `Cargo.lock`, so the desktop
 workspace, its tests and CI do not build it.
 
@@ -16,7 +17,10 @@ workspace, its tests and CI do not build it.
 ## Build
 
 Needs the Android SDK (`ANDROID_HOME`, default `~/Android/Sdk`) with an
-NDK, `platforms;android-35` and build-tools, plus:
+NDK, `platforms;android-35` and build-tools, a JDK's `javac` (11 or
+later, e.g. `sudo apt install openjdk-21-jdk-headless`; `JAVAC` picks
+another; without it the APK is built without the Joy-Con support),
+plus:
 
 ```sh
 cargo install cargo-ndk
@@ -25,8 +29,9 @@ rustup target add aarch64-linux-android x86_64-linux-android
 ABIS=arm64-v8a ./build-apk.sh  # phones only, faster
 ```
 
-The script builds `libmain.so` with cargo-ndk, packages it with
-`aapt2`, aligns it and signs it with the debug key
+The script builds `libmain.so` with cargo-ndk, compiles the Java class
+and turns it into `classes.dex` with `d8`, packages them with `aapt2`,
+aligns the APK and signs it with the debug key
 (`~/.android/debug.keystore`, made if missing). The APK is
 `build/rexuiz-viewer.apk`; `build/` and `target/` are not in Git.
 
@@ -116,9 +121,51 @@ buttons.
   The rates are read at 200 Hz in a thread of their own, summed, and
   applied each frame while the game has the input.
 
+## Switch 2 Joy-Cons
+
+A Switch 2 Joy-Con (Bluetooth LE) aims with its gyroscope and plays
+with its buttons and stick: in Player, press Connect, then the small
+pairing button on the Joy-Con's rail. Android asks for Nearby devices
+(12 and later) or Location (11 and older, where Location must also be
+on) the first time. The search lasts 30 seconds and connects a right and
+a left Joy-Con. Switch 1 Joy-Cons are not supported: their motion
+sensors need commands Android does not let an app send without root.
+
+- Aim: turning the Joy-Con left or right turns the view, lifting its tip
+  looks up, however it is held (gravity tells which way is up). It
+  points along its rail by default; to hold it another way, point the
+  end you aim with at the ceiling and press Home. The gyroscope's drift
+  is measured whenever the Joy-Con lies still for a second.
+- Plus or Minus opens and closes the game menu. Home sets the aim. The
+  other buttons are keys named `JOY_ZR`, `JOY_A`, ..., `JOY_R_UP` (a
+  stick direction), bound in Controls like the keyboard's (click the
+  command, press the button). Defaults (Android; version 3 of the
+  binds adds them to older settings where the button is still free):
+
+  | Joy-Con | buttons |
+  | --- | --- |
+  | right | ZR fire, R secondary fire, A jump, B crouch, X/Y next/previous weapon, stick press reload, C zoom, stick moves |
+  | left | ZL secondary fire, L zoom, d-pad up/down weapons, left last weapon, right reload, stick press walk faster, Capture scores, stick moves |
+
+  | cvar | default | meaning |
+  | --- | --- | --- |
+  | `viewer_joycon_sensitivity` | 1 | view turn per Joy-Con turn (0.1 to 10) |
+  | `viewer_joycon_invert` | 0 | 1: lifting the tip looks down |
+  | `viewer_joycon_axis` | "1 0 0" | the body axis it points along (x y z); Home sets it |
+
+  Not connecting leaves everything as before.
+- How it works: `java/org/rexuiz/viewer/Joycon2.java` scans for
+  Nintendo's advertisement, connects, raises the MTU and subscribes to
+  the input reports; `rust-viewer/src/joycon.rs` registers its native
+  methods (JNI), sends the motion sensors' start commands and decodes
+  the reports (the protocol notes are in its header). It never sends the
+  pairing command (0x15), which can leave a Joy-Con unusable.
+
 ## Not yet
 
 - The system navigation bar stays on screen (no immersive mode).
+- The Joy-Cons have not been tried on a phone yet: the decoding and the
+  aiming are unit-tested from the published protocol notes.
 
 ## Tested
 

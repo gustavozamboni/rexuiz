@@ -39,6 +39,7 @@ egui-winit = { version = "0.38", default-features = false, features = ["links"] 
 winit = { version = "0.30.13", features = ["android-native-activity"] }
 # The gyroscope (`gyro`): the NDK's sensor API, as winit's glue has it.
 ndk-sys = "0.6"
+jni-sys = "0.4"
 # winit's warnings, to catch the activity's destruction (`DestroyWatch`).
 log = "0.4"
 # winit logs with `tracing`: its `log` feature passes the records on to

@@ -286,9 +286,46 @@ fn player_settings(ui: &mut egui::Ui, c: &mut crate::config::Config) {
             ui.label("");
             ui.checkbox(&mut c.gyro_invert, "Invert gyro pitch");
             ui.end_row();
+            joycon_settings(ui, c);
         }
     });
     ui.small("The name and colours are sent when you next join a server.");
+}
+
+/// The Switch 2 Joy-Cons (Android): connect, what they do, and their aim.
+fn joycon_settings(ui: &mut egui::Ui, c: &mut crate::config::Config) {
+    use crate::joycon::Status;
+    ui.label("Joy-Cons (Switch 2)");
+    ui.horizontal_wrapped(|ui| {
+        let status = crate::joycon::status();
+        let busy = matches!(status, Status::Searching | Status::Permission);
+        if ui.add_enabled(!busy, egui::Button::new("Connect")).clicked() {
+            crate::joycon::connect();
+        }
+        ui.label(match status {
+            Status::Off => "Press the small pairing button on the Joy-Con's rail, then Connect.".into(),
+            Status::Permission => "Allow Nearby devices (or Location) when Android asks.".into(),
+            Status::BluetoothOff => "Turn Bluetooth on, then Connect.".into(),
+            Status::LocationOff => "Android 11 and older find Bluetooth devices only with Location on.".into(),
+            Status::Searching => "Searching: press the pairing button on the Joy-Con's rail.".into(),
+            Status::Connected(right, left) => format!(
+                "Connected: {}. Point it at the ceiling and press Home to set the aim; + opens the menu.",
+                match (right, left) {
+                    (true, true) => "right and left",
+                    (true, false) => "right",
+                    _ => "left",
+                }
+            ),
+            Status::Failed(e) => format!("Failed: {e}"),
+        });
+    });
+    ui.end_row();
+    ui.label("Joy-Con sensitivity");
+    ui.add(egui::Slider::new(&mut c.joycon_sensitivity, 0.2..=4.0).step_by(0.1));
+    ui.end_row();
+    ui.label("");
+    ui.checkbox(&mut c.joycon_invert, "Invert Joy-Con pitch");
+    ui.end_row();
 }
 
 /// The binds: each command with its keys; a click on one waits for the
@@ -774,6 +811,53 @@ impl Shell {
                 Some(game) => game.forward(&command_text(words)),
                 None => self.console.print(format!("Unknown command \"{first}\"")),
             },
+        }
+    }
+
+    /// The Joy-Cons' buttons since the last frame ([`crate::joycon`]):
+    /// one waited for in Controls gets the command, Plus and Minus do
+    /// what Esc does, Home makes the direction the Joy-Con points in now
+    /// (at the ceiling) its pointing axis, and the game takes the rest
+    /// while it has the input (and every release, so none stays held).
+    fn joycon_keys(&mut self) {
+        for (name, pressed) in crate::joycon::take_keys() {
+            match name {
+                _ if pressed && self.menus.binding.is_some() && !matches!(name, "JOY_PLUS" | "JOY_MINUS" | "JOY_HOME") => {
+                    if let Some(command) = self.menus.binding.take() {
+                        self.options.config.binds.insert(name.into(), command);
+                    }
+                }
+                "JOY_PLUS" | "JOY_MINUS" if pressed => {
+                    if self.menus.binding.take().is_some() {
+                        continue;
+                    }
+                    if self.typing.is_some() {
+                        self.typing = None;
+                        continue;
+                    }
+                    let Some(game) = &mut self.game else { continue };
+                    self.menu_open = !self.menu_open;
+                    if self.menu_open {
+                        game.release_input();
+                    } else {
+                        game.set_capture(true);
+                    }
+                }
+                "JOY_HOME" if pressed => {
+                    if let Some(up) = crate::joycon::up() {
+                        self.options.config.joycon_axis = up;
+                        self.keep_settings();
+                    }
+                }
+                _ => {
+                    let playing = !self.menu_open && self.typing.is_none() && !self.console.open;
+                    if let Some(game) = &mut self.game
+                        && (playing || !pressed)
+                    {
+                        game.joycon_key(name, pressed);
+                    }
+                }
+            }
         }
     }
 
@@ -1636,6 +1720,7 @@ impl ApplicationHandler for Shell {
 
     fn about_to_wait(&mut self, _: &ActiveEventLoop) {
         self.poll_join();
+        self.joycon_keys();
         // `messagemode`: open the chat line.
         if let Some(team) = self.game.as_mut().and_then(App::take_chat_request)
             && !self.menu_open
