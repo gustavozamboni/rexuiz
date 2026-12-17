@@ -193,6 +193,8 @@ pub struct Settings {
     pub ambient: f32,
     /// `r_fxaa`: smooth the 3D view's edges ([`crate::upscale`]).
     pub fxaa: bool,
+    /// `r_bloom`: bright parts glow ([`crate::bloom`]).
+    pub bloom: bool,
     /// The motion and damage blur's opacity this frame, `None` when off
     /// ([`crate::motionblur`]).
     pub blur: Option<f32>,
@@ -477,6 +479,7 @@ pub struct Renderer {
     overlay: crate::overlay::Overlay,
     /// The world at a lower resolution (`r_viewscale`).
     upscale: crate::upscale::Upscale,
+    bloom: crate::bloom::Bloom,
     /// Each model's parts' materials (in `materials`), in the order given
     /// to [`Renderer::new`]; `None` for a part not drawn.
     model_materials: Vec<Vec<Option<usize>>>,
@@ -1047,6 +1050,7 @@ impl Renderer {
             });
         let overlay = crate::overlay::Overlay::new(&device, config.format);
         let upscale = crate::upscale::Upscale::new(&device, config.format, DEPTH_FORMAT, samples);
+        let bloom = crate::bloom::Bloom::new(&device, config.format);
         Ok(move |gpu: Gpu| {
             let mut renderer = Self {
                 model_materials,
@@ -1057,6 +1061,7 @@ impl Renderer {
                 textures,
                 overlay,
                 upscale,
+                bloom,
                 gpu,
                 device,
                 queue,
@@ -1295,7 +1300,7 @@ impl Renderer {
         // stretched over the frame before the HUD.
         let full = (self.gpu.config.width, self.gpu.config.height);
         // FXAA reads the world from a texture, even at full size.
-        let scaled = crate::upscale::scaled_size(full.0, full.1, settings.viewscale).or((settings.fxaa || settings.blur.is_some()).then_some(full));
+        let scaled = crate::upscale::scaled_size(full.0, full.1, settings.viewscale).or((settings.fxaa || settings.blur.is_some() || settings.bloom).then_some(full));
         let (world_view, world_depth, (width, height)) = match scaled {
             Some(size) => {
                 let (color, depth) = self.upscale.target(&self.device, size);
@@ -1405,6 +1410,11 @@ impl Renderer {
         if scaled.is_some() {
             self.upscale.blur(&self.device, &mut encoder, settings.blur);
             self.upscale.draw(&mut encoder, &view, settings.fxaa);
+        }
+        if settings.bloom {
+            self.bloom.draw(&self.device, &self.queue, &mut encoder, &world_view, (width, height), &view);
+        } else {
+            self.bloom.release();
         }
         self.overlay.draw(&self.device, &mut encoder, &view, pics, console_width, &settings.color);
         overlay(&self.gpu, &mut encoder, &view);

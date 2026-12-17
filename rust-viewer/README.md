@@ -179,8 +179,16 @@ Graphics also has the game's Video settings that apply at once:
   the view's own motion between frames. The world then goes to a
   texture even at full size; the HUD is not blurred.
 
-Not ported yet from the Video tab: bloom, reflections, realtime lights
-and shadows.
+- Bloom `r_bloom` (0; the game's Ultra preset turns it on), applied at
+  once: DarkPlaces' `R_Bloom_MakeTexture` at its defaults, which Rexuiz
+  keeps (`src/bloom.rs`): the 3D view scaled down to 640 pixels wide,
+  blurred along y then x over 4 texels with the "dot" weights, added over
+  the frame less 0.125, under the HUD. As in DarkPlaces the glow adds
+  about twice the image's brightness, so lit walls go nearly white.
+
+Not ported yet from the Video tab: reflections (`r_water`), realtime
+lights and shadows, and the other DarkPlaces renderer switches
+(deluxe/offset/relief mapping, coronas, cel shading).
 
 ## Touch controls
 

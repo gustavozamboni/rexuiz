@@ -957,6 +957,8 @@ fn graphics_settings(ui: &mut egui::Ui, options: &mut crate::Options, actions: O
             ui.end_row();
         }
     });
+    // `r_bloom` (the Video tab's Advanced): bright parts glow.
+    game_check(ui, c, "r_bloom", "Bloom", false);
     // The Video tab's advanced effect limits, applied at once (fewer is
     // faster on a phone).
     ui.add_space(6.0);
