@@ -1328,7 +1328,8 @@ struct Ui {
 
 /// A join running in its thread: what it says it does, and its result.
 struct Joining {
-    server: SocketAddr,
+    /// What is joined: a server, or a demo.
+    start: Start,
     status: mpsc::Receiver<String>,
     said: String,
     task: JoinHandle<anyhow::Result<(crate::client::Connection, rexuiz_assets::Vfs)>>,
@@ -1342,6 +1343,8 @@ enum Action {
     Quit,
     Join(SocketAddr),
     Map(String),
+    /// Play a demo: its file, its name, and whether as a timedemo.
+    PlayDemo(std::path::PathBuf, String, bool),
     /// Send the chat line: to the team, the text.
     Say(bool, String),
     /// Close the chat line without sending.
@@ -1483,10 +1486,16 @@ struct Menus {
     crosshairs: Option<Vec<(String, egui::TextureHandle)>>,
     /// The Advanced settings editor's state.
     cvars: CvarEditor,
+    /// The Demos tab: the demos found (read when the tab opens, or on
+    /// Refresh) and the filter.
+    demos: Option<Vec<(String, std::path::PathBuf)>>,
+    demo_filter: String,
 }
 
 pub struct Shell {
     options: Options,
+    /// `record NAME`: the demo file the next join records to.
+    record_next: Option<std::path::PathBuf>,
     /// What to do once the window is open.
     start: Option<Start>,
     window: Option<Arc<Window>>,
@@ -1533,6 +1542,7 @@ impl Shell {
         let mode = options.config.fullscreen_mode;
         let mut shell = Self {
             options,
+            record_next: None,
             start: Some(start),
             window: None,
             gpu: None,
@@ -1568,6 +1578,18 @@ impl Shell {
 
     /// One console command: the viewer's own, a saved cvar or bind, else
     /// the server's when on one (`Cmd_ForwardToServer`).
+    /// Where demos are looked for: the user directory's game data, then
+    /// the game data folders.
+    fn demo_dirs(&self) -> Vec<std::path::PathBuf> {
+        let mut dirs: Vec<std::path::PathBuf> = crate::demo::user_dir().into_iter().collect();
+        for d in &self.options.dirs {
+            if !dirs.contains(d) {
+                dirs.push(d.clone());
+            }
+        }
+        dirs
+    }
+
     fn run_console(&mut self, words: &[String], event_loop: &ActiveEventLoop) {
         let Some(first) = words.first() else { return };
         let rest = words[1..].join(" ");
@@ -1578,7 +1600,8 @@ impl Shell {
             "help" | "cmdlist" => {
                 for line in [
                     "The viewer's commands: clear, echo, help, quit, disconnect, connect HOST:PORT, map NAME,",
-                    "name NAME, color SHIRT PANTS, bind KEY COMMAND, unbind KEY, unbindall, set NAME VALUE.",
+                    "name NAME, color SHIRT PANTS, bind KEY COMMAND, unbind KEY, unbindall, set NAME VALUE,",
+                    "playdemo NAME, timedemo NAME, record NAME (before joining), stop.",
                     "Saved cvars (type one to see its value): ",
                 ] {
                     self.console.print(line);
@@ -1629,6 +1652,43 @@ impl Shell {
             // `quickload`: the single player saves are not ported.
             "quickload" => self.console.print("quickload: saved games are not ported yet"),
             "disconnect" => self.act(Action::Leave, event_loop),
+            // `playdemo NAME`, `timedemo NAME`: a demo of the data
+            // folders (`demos/` added to a bare name, `.dem` when missing).
+            "playdemo" | "timedemo" if words.len() >= 2 => {
+                let wanted = words[1].trim_end_matches(".dem");
+                let found = crate::demo::list(&self.demo_dirs())
+                    .into_iter()
+                    .find(|(n, _)| n.trim_end_matches(".dem") == wanted || n.trim_end_matches(".dem") == format!("demos/{wanted}"));
+                match found {
+                    Some((name, path)) => {
+                        self.console.open = false;
+                        self.act(Action::PlayDemo(path, name, first == "timedemo"), event_loop);
+                    }
+                    None => self.console.print(format!("ERROR: couldn't open {}.", words[1])),
+                }
+            }
+            // `record NAME`: the next join is recorded ("Client demo
+            // recording must be started before connecting").
+            "record" if words.len() >= 2 => {
+                if self.game.as_ref().is_some_and(App::on_server) {
+                    self.console.print("Can not record - already connected to server");
+                    self.console.print("Client demo recording must be started before connecting");
+                } else {
+                    match crate::demo::user_dir().and_then(|d| crate::demo::record_path(&d, &words[1])) {
+                        Some(path) => {
+                            self.console.print(format!("recording to {} from the next join.", path.display()));
+                            self.record_next = Some(path);
+                        }
+                        None => self.console.print("Relative pathnames are not allowed."),
+                    }
+                }
+            }
+            "stop" => match self.game.as_mut().and_then(App::stop_recording) {
+                Some(Ok(path)) => self.console.print(format!("Completed demo {}", path.display())),
+                Some(Err(e)) => self.console.print(format!("^1demo: {e}")),
+                None if self.record_next.take().is_some() => self.console.print("The next join will not be recorded."),
+                None => self.console.print("Not recording a demo."),
+            },
             "connect" => match std::net::ToSocketAddrs::to_socket_addrs(rest.trim()).ok().and_then(|mut a| a.next()) {
                 Some(server) => {
                     self.console.open = false;
@@ -1841,14 +1901,34 @@ impl Shell {
                 let (tx, rx) = mpsc::channel();
                 let dirs = self.options.dirs.clone();
                 let dlcs = self.options.config.client_dlcs();
-                let player = self.options.config.player_info();
+                let mut player = self.options.config.player_info();
+                // `record NAME` typed before the join.
+                player.record = self.record_next.take();
                 let task = std::thread::spawn(move || {
                     crate::join(server, &dirs, &dlcs, player, &mut |s| {
                         println!("{s}");
                         let _ = tx.send(s);
                     })
                 });
-                self.joining = Some(Joining { server, status: rx, said: format!("joining {server}"), task });
+                self.joining = Some(Joining { start: Start::Join(server), status: rx, said: format!("joining {server}"), task });
+            }
+            Action::PlayDemo(_, _, _) if !crate::has_game_data(&self.options.dirs) => {
+                self.end_game(Some("The game data is missing: download it first (Game data, in the Multiplayer tab).".into()));
+            }
+            Action::PlayDemo(path, name, timedemo) => {
+                self.end_game(None);
+                let (tx, rx) = mpsc::channel();
+                let dirs = self.options.dirs.clone();
+                let dlcs = self.options.config.client_dlcs();
+                let player = self.options.config.player_info();
+                let label = name.clone();
+                let task = std::thread::spawn(move || {
+                    crate::play_demo(&path, &label, timedemo, &dirs, &dlcs, player, &mut |s| {
+                        println!("{s}");
+                        let _ = tx.send(s);
+                    })
+                });
+                self.joining = Some(Joining { start: Start::Demo(name.clone()), status: rx, said: format!("playing demo {name}"), task });
             }
             Action::Map(map) => {
                 self.end_game(None);
@@ -1887,7 +1967,11 @@ impl Shell {
         self.give_back_gpu(game);
         self.menu_open = false;
         let Some(connection) = connection else { return };
-        let server = connection.server;
+        let server = connection.label();
+        let start = match &connection.playback {
+            Some(p) => Start::Demo(p.name.clone()),
+            None => Start::Join(connection.server),
+        };
         println!("{server} changes level");
         let (tx, rx) = mpsc::channel();
         let dirs = self.options.dirs.clone();
@@ -1898,7 +1982,7 @@ impl Shell {
                 let _ = tx.send(s);
             })
         });
-        self.joining = Some(Joining { server, status: rx, said: format!("{server} changes map"), task });
+        self.joining = Some(Joining { start, status: rx, said: format!("{server} changes map"), task });
     }
 
     /// Build the game asked for and give it the GPU.
@@ -1906,7 +1990,7 @@ impl Shell {
         let Some((what, joined)) = self.load.take() else { return };
         let mixer = self.audio.get_or_insert_with(|| crate::audio_out::open(self.options.config.sound_settings())).as_ref().map(|(m, _)| m.clone());
         let built = match (what, joined) {
-            (Start::Join(_), Some((connection, vfs))) => crate::build_game(&self.options, vfs, None, Some(connection), mixer),
+            (Start::Join(_) | Start::Demo(_), Some((connection, vfs))) => crate::build_game(&self.options, vfs, None, Some(connection), mixer),
             (Start::Map(map), _) => crate::open_local(&self.options.dirs, &self.options.config.client_dlcs()).and_then(|vfs| crate::build_game(&self.options, vfs, Some(map), None, mixer)),
             _ => return,
         };
@@ -1944,7 +2028,7 @@ impl Shell {
         let j = self.joining.take().expect("checked above");
         match j.task.join() {
             Ok(Ok(joined)) => {
-                self.load = Some((Start::Join(j.server), Some(joined)));
+                self.load = Some((j.start, Some(joined)));
                 self.load_shown = false;
             }
             Ok(Err(e)) => {
@@ -1964,6 +2048,7 @@ impl Shell {
             self.load.as_ref().map(|(what, _)| match what {
                 Start::Map(map) => format!("loading {map}"),
                 Start::Join(server) => format!("loading the map of {server}"),
+                Start::Demo(name) => format!("loading the map of demo {name}"),
                 Start::Menu => String::new(),
             })
         };
@@ -2086,6 +2171,7 @@ impl Shell {
         let dirs = self.options.dirs.clone();
         let maps = self.menus.maps.get_or_insert_with(|| crate::open_vfs(&dirs).map(|vfs| vfs.list("maps/", ".bsp")).unwrap_or_default()).clone();
         let window = self.window.clone();
+        let demo_dirs = self.demo_dirs();
         let menus = &mut self.menus;
         let options = &mut self.options;
         // The public list, asked for as the menu first opens.
@@ -2124,9 +2210,12 @@ impl Shell {
                 ui.add_space(6.0);
                 // The tabs, and Quit on the right.
                 ui.horizontal(|ui| {
-                    for (tab, title) in [(MenuTab::Multiplayer, "Multiplayer"), (MenuTab::Singleplayer, "Singleplayer"), (MenuTab::Options, "Options")] {
+                    for (tab, title) in [(MenuTab::Multiplayer, "Multiplayer"), (MenuTab::Singleplayer, "Singleplayer"), (MenuTab::Demos, "Demos"), (MenuTab::Options, "Options")] {
                         let text = egui::RichText::new(title).size(18.0);
                         if ui.add_sized([140.0, 34.0], egui::Button::selectable(menus.tab == tab, text)).clicked() {
+                            if tab == MenuTab::Demos && menus.tab != tab {
+                                menus.demos = None;
+                            }
                             menus.tab = tab;
                         }
                     }
@@ -2155,6 +2244,12 @@ impl Shell {
                             ui.add_space(8.0);
                         }
                         maps_list(ui, &maps, ui.available_height() - 30.0, actions);
+                    }
+                    MenuTab::Demos => {
+                        if menus.demos.is_none() {
+                            menus.demos = Some(crate::demo::list(&demo_dirs));
+                        }
+                        demos_panel(ui, menus, &mut options.config, ui.available_height() - 30.0, actions);
                     }
                     MenuTab::Options => settings_panel(ui, menus, options, window.as_deref(), left),
                 }
@@ -2337,8 +2432,50 @@ enum MenuTab {
     Multiplayer,
     /// The local maps.
     Singleplayer,
+    /// The demos to watch (`tab_multiplayer_demolist.qc`).
+    Demos,
     /// The settings.
     Options,
+}
+
+/// The Demos tab: `cl_autodemo`, the filter, and the demos found, each
+/// to play or to run as a timedemo, in `height` points.
+fn demos_panel(ui: &mut egui::Ui, menus: &mut Menus, c: &mut crate::config::Config, height: f32, actions: &mut Vec<Action>) {
+    ui.horizontal(|ui| {
+        game_check(ui, c, "cl_autodemo", "Record demos while playing", false);
+        let format = c.game_cvar("cl_autodemo_nameformat").unwrap_or_else(|| "autodemos/%Y-%m-%d_%H-%M".into());
+        ui.label(egui::RichText::new(format!("(to ~/.rexuiz/data/{format}_MAP.dem)")).weak());
+    });
+    ui.horizontal(|ui| {
+        ui.label("Filter");
+        ui.add(egui::TextEdit::singleline(&mut menus.demo_filter).desired_width(240.0));
+        if ui.button("Clear").clicked() {
+            menus.demo_filter.clear();
+        }
+        if ui.button("Refresh").clicked() {
+            menus.demos = None;
+        }
+    });
+    let filter = menus.demo_filter.to_lowercase();
+    let demos: Vec<&(String, std::path::PathBuf)> = menus.demos.iter().flatten().filter(|(n, _)| n.to_lowercase().contains(&filter)).collect();
+    if demos.is_empty() {
+        ui.label("No demo found in demos/ or autodemos/ of the game data folders.");
+        return;
+    }
+    egui::ScrollArea::vertical().id_salt("demos").max_height(height.max(120.0)).auto_shrink([false, true]).show(ui, |ui| {
+        egui::Grid::new("demo_rows").num_columns(3).striped(true).show(ui, |ui| {
+            for (name, path) in demos {
+                ui.label(name.as_str());
+                if ui.button("Play").clicked() {
+                    actions.push(Action::PlayDemo(path.clone(), name.clone(), false));
+                }
+                if ui.button("Timedemo").on_hover_text("As fast as it draws, then the frame rate").clicked() {
+                    actions.push(Action::PlayDemo(path.clone(), name.clone(), true));
+                }
+                ui.end_row();
+            }
+        });
+    });
 }
 
 /// The main menu's public servers: a refresh button, a filter and the
@@ -2630,7 +2767,7 @@ impl ApplicationHandler for Shell {
         match self.start.take() {
             Some(Start::Map(map)) => self.act(Action::Map(map), event_loop),
             Some(Start::Join(server)) => self.act(Action::Join(server), event_loop),
-            Some(Start::Menu) | None => {}
+            Some(Start::Menu) | Some(Start::Demo(_)) | None => {}
         }
     }
 
@@ -2783,13 +2920,18 @@ impl ApplicationHandler for Shell {
             self.build();
         }
         if self.game.as_ref().is_some_and(App::disconnected) {
-            self.end_game(Some("the server closed the connection".into()));
+            let note = self.game.as_ref().and_then(App::end_note);
+            if let Some(note) = &note {
+                self.console.print(note.clone());
+            }
+            self.end_game(Some(note.unwrap_or_else(|| "the server closed the connection".into())));
         } else if self.game.as_ref().is_some_and(App::level_changed) {
             self.change_level();
         }
         // `cl_maxfps` (the game's 125, 0 for no limit) while playing:
         // wait for the next frame's time.
-        let fps = self.options.config.game_number("cl_maxfps", 0.0);
+        // A timedemo draws as fast as it can.
+        let fps = if self.game.as_ref().is_some_and(App::timedemo) { 0.0 } else { self.options.config.game_number("cl_maxfps", 0.0) };
         let now = std::time::Instant::now();
         if let Some(wait) = frame_wait(fps, self.game.is_some(), now, &mut self.next_frame) {
             event_loop.set_control_flow(winit::event_loop::ControlFlow::WaitUntil(wait));

@@ -294,6 +294,37 @@ but change nothing, and some apply at the next join or launch.
 The tab's other choices are left out: the Discord status (no Discord
 integration) and `sv_threaded` (the viewer runs no local server).
 
+## Demos
+
+DarkPlaces' demos: a game on a server kept as the messages the server
+sent (`.dem`: the CD track line "-1", then each message's length, view
+angles and bytes), to watch again.
+
+- The main menu's Demos tab lists the `.dem` files under `demos/` and
+  `autodemos/` of the user directory (`~/.rexuiz/data`) and the game
+  data folders, with a filter, Play and Timedemo, and the game's "Record
+  demos while playing" (`cl_autodemo`, 0).
+- `cl_autodemo 1` records each level of each server joined to
+  `cl_autodemo_nameformat` (the game's `demos/%Y-%m-%d_%H-%M`, local
+  time) followed by `_MAP.dem`, a new file at each map change, as
+  `CL_ParseServerInfo` does.
+- Console: `record NAME` before joining records the next join (to
+  `demos/NAME.dem`, across its map changes; "Client demo recording must
+  be started before connecting"), `stop` ends it, `playdemo NAME` and
+  `timedemo NAME` play one (`demos/` added to a bare name).
+- Playback reads the messages as the clock passes the last server time
+  (`CL_ReadDemoMessage`), turns the view with the recorded angles, and
+  sends nothing; prediction is off. A timedemo reads one message a
+  frame, without the `cl_maxfps` cap, and ends with DarkPlaces' report
+  ("N frames S seconds F fps").
+- Without a window, `--playdemo FILE` and `--timedemo FILE` play a demo
+  through and print what it showed (a check, not a benchmark).
+
+Not ported: the demo player HUD (`menu_demo_hud`: pause, speed and
+seeking), `cl_autodemo_delete`, and the `csprogs.dat` DarkPlaces adds
+to its demos (the viewer uses none; DarkPlaces plays these with the
+game's own).
+
 ## Touch controls
 
 On a phone the game shows DarkPlacesRM's touch controls

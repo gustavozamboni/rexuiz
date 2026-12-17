@@ -928,6 +928,11 @@ pub struct PlayerInfo {
     pub port: u16,
     /// The HTTP downloads' limits.
     pub downloads: crate::dlc::Limits,
+    /// `record NAME`: the demo file to record this join to, across its
+    /// level changes.
+    pub record: Option<std::path::PathBuf>,
+    /// `cl_autodemo`: `cl_autodemo_nameformat`, a new demo for each level.
+    pub autodemo: Option<String>,
 }
 
 impl Default for PlayerInfo {
@@ -943,6 +948,8 @@ impl Default for PlayerInfo {
             netfps: 72.0,
             port: 0,
             downloads: crate::dlc::Limits::default(),
+            record: None,
+            autodemo: None,
         }
     }
 }
@@ -1672,6 +1679,17 @@ pub struct Connection {
     /// [`Self::elapsed`].
     pub incoming: crate::netgraph::Graph,
     pub outgoing: crate::netgraph::Graph,
+    /// The demo being played instead of a server ([`Self::play_demo`]).
+    pub playback: Option<crate::demo::Playback>,
+    /// The demo being recorded, `record`'s file still to start, and
+    /// `cl_autodemo`'s name format.
+    pub recorder: Option<crate::demo::Recorder>,
+    record: Option<std::path::PathBuf>,
+    autodemo: Option<String>,
+    /// The level the recording follows ([`Session::levels`]).
+    recorded_level: u32,
+    /// Why the connection ended, for the player (the timedemo's report).
+    pub end_note: Option<String>,
 }
 
 /// The packet bytes, with their headers, of a game packet by its flags:
@@ -1712,6 +1730,7 @@ impl Connection {
         };
         let net_fps = f64::from(player.netfps).clamp(1.0, 1000.0);
         let downloads = player.downloads;
+        let (record, autodemo) = (player.record.clone(), player.autodemo.clone());
         socket.set_nonblocking(true)?;
         Ok(Self {
             socket,
@@ -1731,7 +1750,109 @@ impl Connection {
             downloads,
             incoming: crate::netgraph::Graph::default(),
             outgoing: crate::netgraph::Graph::default(),
+            playback: None,
+            recorder: None,
+            record,
+            autodemo,
+            recorded_level: 0,
+            end_note: None,
         })
+    }
+
+    /// Play `demo` (`playdemo`): the session reads its messages instead
+    /// of a server's ([`Self::poll`]), and nothing is sent. The socket,
+    /// bound to the loopback, is never used.
+    pub fn play_demo(demo: crate::demo::Playback, player: PlayerInfo) -> std::io::Result<Self> {
+        let player = PlayerInfo { port: 0, record: None, autodemo: None, ..player };
+        let mut c = Self::open(std::net::SocketAddr::from(([127, 0, 0, 1], 0)), player)?;
+        c.playback = Some(demo);
+        Ok(c)
+    }
+
+    /// The name of what is played: the server's address, or the demo's.
+    pub fn label(&self) -> String {
+        match &self.playback {
+            Some(p) => p.name.clone(),
+            None => self.server.to_string(),
+        }
+    }
+
+    /// `CL_ReadDemoMessage` for a frame: every message until the sign-on
+    /// ends, then the next ones while the clock is past the newest server
+    /// time (`timedemo`: one a frame). The end of the file, or its
+    /// `svc_disconnect`, closes the connection.
+    fn play(&mut self) {
+        let Some(p) = &mut self.playback else { return };
+        let s = &mut self.joined.session;
+        if let Some(td) = &mut p.timedemo
+            && s.signon == SIGNONS
+        {
+            td.frames += 1;
+            td.start.get_or_insert_with(std::time::Instant::now);
+        }
+        let mut read = false;
+        loop {
+            if s.signon == SIGNONS {
+                let waiting = if p.timedemo.is_some() { read } else { s.state.clock.time <= s.state.clock.mtime[0] };
+                if waiting {
+                    return;
+                }
+            }
+            let Some((message, angles)) = p.next() else {
+                self.closed = true;
+                break;
+            };
+            read = true;
+            let last = s.state.clock.mtime[0];
+            let decoded = s.receive(&message);
+            if s.state.clock.mtime[0] != last {
+                p.angles = [angles, p.angles[0]];
+            }
+            // Nothing goes back to a demo's server.
+            s.reliable.0.clear();
+            if decoded.contains(&Message::Disconnect) {
+                self.closed = true;
+                break;
+            }
+        }
+        if let Some(td) = &p.timedemo {
+            let seconds = td.start.map_or(0.0, |t| t.elapsed().as_secs_f64());
+            self.end_note = Some(td.report(seconds));
+        }
+    }
+
+    /// Record `message`, read in `level`, to the demo: a new level first starts
+    /// `cl_autodemo`'s next file (the last one finished) or `record`'s,
+    /// as `CL_ParseServerInfo` does, so the file starts with the level's
+    /// server info.
+    fn record(&mut self, message: &[u8], level: u32) {
+        if level != self.recorded_level {
+            self.recorded_level = level;
+            let map = self.joined.session.info.as_ref().and_then(|i| i.models.first().cloned()).unwrap_or_default();
+            let next = if let Some(format) = &self.autodemo {
+                if let Some(r) = self.recorder.take() {
+                    let _ = r.finish();
+                }
+                crate::demo::user_dir().and_then(|d| crate::demo::auto_path(&d, format, &map))
+            } else {
+                self.record.take()
+            };
+            if let Some(path) = next {
+                match crate::demo::Recorder::start(&path) {
+                    Ok(r) => {
+                        println!("recording to {}", path.display());
+                        self.recorder = Some(r);
+                    }
+                    Err(e) => eprintln!("{e:#}"),
+                }
+            }
+        }
+        if let Some(r) = &mut self.recorder
+            && let Err(e) = r.write(message, self.angles)
+        {
+            eprintln!("demo {}: {e}", r.path.display());
+            self.recorder = None;
+        }
     }
 
     /// Seconds since [`Self::open`].
@@ -1747,6 +1868,12 @@ impl Connection {
     /// three times unreliably "to improve chances of server receiving
     /// it", then close. Nothing is sent before the connection is made.
     pub fn disconnect(&mut self) {
+        if let Some(r) = self.recorder.take() {
+            match r.finish() {
+                Ok(path) => println!("completed demo {}", path.display()),
+                Err(e) => eprintln!("demo: {e}"),
+            }
+        }
         if self.closed {
             return;
         }
@@ -1767,8 +1894,15 @@ impl Connection {
         if self.closed {
             return Ok(());
         }
+        if self.playback.is_some() {
+            self.play();
+            return Ok(());
+        }
         let now = self.elapsed();
         let out = &mut self.joined;
+        // The messages to record, with the level each came in.
+        let recording = self.recorder.is_some() || self.record.is_some() || self.autodemo.is_some();
+        let mut to_record: Vec<(Vec<u8>, u32)> = Vec::new();
         loop {
             let n = match self.socket.recv_from(&mut self.buffer) {
                 Ok((n, from)) if from == self.server => n,
@@ -1806,6 +1940,9 @@ impl Connection {
                 if let Some(message) = r.message {
                     out.messages += 1;
                     let decoded = out.session.receive(&message);
+                    if recording {
+                        to_record.push((message.clone(), out.session.levels));
+                    }
                     let stop = out.session.stop;
                     if std::env::var_os("REXUIZ_NET_DEBUG").is_some() {
                         let head: Vec<String> = message.iter().take(12).map(|b| format!("{b:02x}")).collect();
@@ -1824,11 +1961,18 @@ impl Connection {
                     }
                     if decoded.contains(&Message::Disconnect) {
                         self.closed = true;
-                        return Ok(());
+                        break;
                     }
                 }
             }
         }
+        for (message, level) in to_record {
+            self.record(&message, level);
+        }
+        if self.closed {
+            return Ok(());
+        }
+        let out = &mut self.joined;
         match &mut self.channel {
             None => match self.connect.frame(now) {
                 Some(Handshake::Send(p)) => {

@@ -897,6 +897,7 @@ impl Config {
                 parallel: self.game_number("cl_curl_maxdownloads", 5.0).max(1.0) as usize,
                 max_speed: self.game_number("cl_curl_maxspeed", 10000.0).into(),
             },
+            autodemo: (self.game_number("cl_autodemo", 0.0) != 0.0).then(|| self.game_cvar("cl_autodemo_nameformat").unwrap_or_else(|| "autodemos/%Y-%m-%d_%H-%M".into())),
             ..Default::default()
         }
     }

@@ -56,6 +56,7 @@ mod beams;
 mod bloom;
 mod motionblur;
 mod infobar;
+mod demo;
 mod netgraph;
 mod blend;
 mod chat;
@@ -571,6 +572,8 @@ enum Start {
     Map(String),
     /// A server (`--play`).
     Join(std::net::SocketAddr),
+    /// A demo, by its name.
+    Demo(String),
 }
 
 /// A game on a server: the view follows your entity there and the
@@ -1537,8 +1540,18 @@ impl App {
             eprintln!("connection: {e}");
         }
         let s = &mut net.connection.joined.session;
-        // The server's view angles: pitch down positive, ours up.
-        if let Some(a) = s.set_angles.take() {
+        // The server's view angles: pitch down positive, ours up. A demo
+        // turns the view itself, between its last two messages' angles
+        // (`cl.mviewangles`) as the clock goes from one to the other.
+        if let Some(p) = &net.connection.playback {
+            let clock = &s.state.clock;
+            let span = clock.mtime[0] - clock.mtime[1];
+            let frac = if span > 0.0 { ((clock.time - clock.mtime[1]) / span) as f32 } else { 1.0 };
+            let a = p.view_angles(frac);
+            s.set_angles = None;
+            self.camera.pitch = (-a[0]).to_radians();
+            self.camera.yaw = a[1].to_radians();
+        } else if let Some(a) = s.set_angles.take() {
             self.camera.pitch = (-a[0]).to_radians();
             self.camera.yaw = a[1].to_radians();
         }
@@ -2529,6 +2542,28 @@ impl App {
         }
     }
 
+    /// Whether a demo is played as fast as it draws (`timedemo`).
+    fn timedemo(&self) -> bool {
+        self.net.as_ref().and_then(|n| n.connection.playback.as_ref()).is_some_and(|p| p.timedemo.is_some())
+    }
+
+    /// Why the game ended, to tell the player: a demo's end (with the
+    /// timedemo's report), else `None` (the server closed it).
+    fn end_note(&self) -> Option<String> {
+        let c = &self.net.as_ref()?.connection;
+        let p = c.playback.as_ref()?;
+        Some(match &c.end_note {
+            Some(report) => format!("{}: {report}", p.name),
+            None => format!("the demo {} ended", p.name),
+        })
+    }
+
+    /// `stop`: end the demo being recorded; its file, or `None` if none
+    /// was.
+    fn stop_recording(&mut self) -> Option<std::io::Result<PathBuf>> {
+        Some(self.net.as_mut()?.connection.recorder.take()?.finish())
+    }
+
     /// Whether the server ended the connection.
     fn disconnected(&self) -> bool {
         self.net.as_ref().is_some_and(|n| n.connection.closed)
@@ -3179,6 +3214,7 @@ fn run(arguments: Vec<String>, event_loop: impl FnOnce() -> Result<EventLoop<()>
     let mut particles = saved.particles;
     let mut decals = saved.decals;
     let mut play: Option<std::net::SocketAddr> = None;
+    let mut demo_file: Option<(PathBuf, bool)> = None;
     let mut list_servers_masters = true;
     let mut extra_servers = Vec::new();
     let mut args = arguments.into_iter();
@@ -3197,6 +3233,12 @@ fn run(arguments: Vec<String>, event_loop: impl FnOnce() -> Result<EventLoop<()>
             "--fullscreen" => fullscreen = true,
             "--no-particles" => particles = false,
             "--no-decals" => decals = false,
+            // A demo without a window (`--no-window`): played to its end,
+            // then what it showed (`--timedemo`: as fast as it reads).
+            "--playdemo" | "--timedemo" => {
+                let path = args.next().with_context(|| format!("{arg} needs a demo file"))?;
+                demo_file = Some((PathBuf::from(path), arg == "--timedemo"));
+            }
             "--play" => {
                 let a = args.next().context("--play needs HOST:PORT")?;
                 play = Some(std::net::ToSocketAddrs::to_socket_addrs(&a)?.next().context("--play: no address")?);
@@ -3536,6 +3578,43 @@ fn run(arguments: Vec<String>, event_loop: impl FnOnce() -> Result<EventLoop<()>
         if let Ok(vfs) = open_vfs(&options.dirs) {
             cvars::load(&vfs);
         }
+        if let Some((path, timedemo)) = &demo_file {
+            let name = path.display().to_string();
+            let (c, vfs) = play_demo(path, &name, *timedemo, &options.dirs, &options.config.client_dlcs(), options.config.player_info(), &mut |s| println!("{s}"))?;
+            let mut game = build_game(&options, vfs, None, Some(c), None)?;
+            println!("built the game on {}: {} models", game.map.name, game.models.len());
+            let started = Instant::now();
+            let mut last = started;
+            let mut seen = std::collections::BTreeSet::new();
+            while !game.disconnected() && started.elapsed().as_secs() < 600 {
+                if game.level_changed() {
+                    let c = game.take_connection().context("a demo game")?;
+                    let (c, vfs) = settle(c, &options.dirs, &options.config.client_dlcs(), &mut |s| println!("{s}"))?;
+                    game = build_game(&options, vfs, None, Some(c), None)?;
+                    println!("the demo changes level: {}", game.map.name);
+                }
+                let now = Instant::now();
+                if let Some(net) = &mut game.net {
+                    net.connection.joined.session.state.clock.advance(now.duration_since(last).as_secs_f64());
+                    net.connection.poll()?;
+                    let s = &net.connection.joined.session;
+                    seen.extend(s.state.entities.iter().filter(|(_, e)| e.active).map(|(n, _)| *n));
+                }
+                last = now;
+                if !*timedemo {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+            }
+            let s = game.net.as_ref().map(|n| &n.connection.joined.session);
+            println!(
+                "{}; {:.1} s of server time in {:.1} s, {} entities seen",
+                game.end_note().unwrap_or_else(|| "the demo stopped".into()),
+                s.map_or(0.0, |s| s.state.clock.time),
+                started.elapsed().as_secs_f64(),
+                seen.len()
+            );
+            return Ok(());
+        }
         let (vfs, connection) = match play {
             Some(server) => {
                 let (c, vfs) = join(server, &options.dirs, &options.config.client_dlcs(), options.config.player_info(), &mut |s| println!("{s}"))?;
@@ -3643,11 +3722,21 @@ fn join(server: std::net::SocketAddr, dirs: &[PathBuf], dlcs: &[&str], player: c
     settle(c, dirs, dlcs, status)
 }
 
+/// Play demo file `path`, named `name` (`playdemo`; `timedemo` as fast
+/// as it draws): its sign-on read, then its DLC packages mounted, as a
+/// [`join`].
+fn play_demo(path: &std::path::Path, name: &str, timedemo: bool, dirs: &[PathBuf], dlcs: &[&str], player: client::PlayerInfo, status: &mut dyn FnMut(String)) -> Result<(client::Connection, Vfs)> {
+    let demo = demo::Playback::open(path, name, timedemo)?;
+    let c = client::Connection::play_demo(demo, player)?;
+    status(format!("playing demo {name}"));
+    settle(c, dirs, dlcs, status)
+}
+
 /// Wait on `c` for the end of a sign-on (the join's, or a new level's
 /// after a map change), [`JOIN_TIMEOUT`] seconds at most from now, then
 /// mount the level's DLC packages as [`join`] says.
 fn settle(mut c: client::Connection, dirs: &[PathBuf], dlcs: &[&str], status: &mut dyn FnMut(String)) -> Result<(client::Connection, Vfs)> {
-    let server = c.server;
+    let server = c.label();
     let mut vfs = open_vfs(dirs)?;
     let deadline = c.elapsed() + JOIN_TIMEOUT;
     while !c.closed && c.joined.session.signon < client::SIGNONS && c.elapsed() < deadline {
