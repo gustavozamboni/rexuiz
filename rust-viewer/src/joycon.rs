@@ -635,6 +635,43 @@ pub mod android {
         }
     }
 
+    /// `Updater.install(activity, path)` ([`crate::update`]): hand the
+    /// APK at `path` to the package installer. Called from the update's
+    /// thread, attached for the call and detached after (ART aborts on a
+    /// native thread ending attached). An error says what Java answered.
+    pub fn install_update(path: &std::path::Path) -> anyhow::Result<()> {
+        let java = JAVA.get().ok_or_else(|| anyhow::anyhow!("the app's Java code did not load"))?;
+        let vm = java.vm as *mut JavaVM;
+        // SAFETY: the references are global; this thread is attached
+        // here, each call checked for an exception, and detached after.
+        unsafe {
+            let env = attach(vm).ok_or_else(|| anyhow::anyhow!("cannot attach to the Java VM"))?;
+            let result = (|| {
+                let class = load_class(env, java.activity as jobject, "org.rexuiz.viewer.Updater").ok_or_else(|| anyhow::anyhow!("the updater class is missing"))?;
+                let method = ((**env).v1_1.GetStaticMethodID)(env, class, c"install".as_ptr(), c"(Landroid/app/Activity;Ljava/lang/String;)Ljava/lang/String;".as_ptr());
+                if check(env) || method.is_null() {
+                    anyhow::bail!("the updater has no install method");
+                }
+                let text = std::ffi::CString::new(path.to_string_lossy().into_owned())?;
+                let jpath = ((**env).v1_1.NewStringUTF)(env, text.as_ptr());
+                let args = [jvalue { l: java.activity as jobject }, jvalue { l: jpath }];
+                let answer = ((**env).v1_1.CallStaticObjectMethodA)(env, class, method, args.as_ptr());
+                if check(env) {
+                    anyhow::bail!("the installer threw an exception");
+                }
+                if answer.is_null() {
+                    return Ok(());
+                }
+                let chars = ((**env).v1_1.GetStringUTFChars)(env, answer, std::ptr::null_mut());
+                let message = std::ffi::CStr::from_ptr(chars).to_string_lossy().into_owned();
+                ((**env).v1_1.ReleaseStringUTFChars)(env, answer, chars);
+                Err(anyhow::anyhow!(message))
+            })();
+            ((**vm).v1_1.DetachCurrentThread)(vm);
+            result
+        }
+    }
+
     /// `Joycon2.send(slot, bytes, delayMs)` on the calling thread's `env`.
     unsafe fn send(env: *mut JNIEnv, slot: jint, bytes: &[u8], delay_ms: u32) {
         let Some(java) = JAVA.get() else { return };

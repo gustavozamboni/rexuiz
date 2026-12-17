@@ -21,18 +21,26 @@ PLATFORM="$ANDROID_HOME/platforms/android-35/android.jar"
 OUT=build
 ABIS=${ABIS:-"arm64-v8a x86_64"}
 JAVAC=${JAVAC:-javac}
-# Without javac the APK has no Java code: everything but the Joy-Cons.
-MANIFEST=AndroidManifest.xml
+# The build number (rust-viewer/src/update.rs): the commit count, unless
+# REXUIZ_BUILD is given. It is the APK's versionCode too, which Android
+# needs to grow from one installed APK to the next.
+: "${REXUIZ_BUILD:=$(git rev-list --count HEAD)}"
+export REXUIZ_BUILD
+# Without javac the APK has no Java code: everything but the Joy-Cons and
+# the updates.
+HASCODE=true
 if ! command -v "$JAVAC" >/dev/null 2>&1; then
-    echo "warning: javac not found (install openjdk-21-jdk-headless or set JAVAC): building without the Joy-Con support" >&2
+    echo "warning: javac not found (install openjdk-21-jdk-headless or set JAVAC): building without the Joy-Con support and the updates" >&2
     JAVAC=""
+    HASCODE=false
 fi
 
 rm -rf "$OUT/apk" && mkdir -p "$OUT/apk/lib"
-if [ -z "$JAVAC" ]; then
-    MANIFEST="$OUT/AndroidManifest.xml"
-    sed 's/android:hasCode="true"/android:hasCode="false"/' AndroidManifest.xml > "$MANIFEST"
-fi
+MANIFEST="$OUT/AndroidManifest.xml"
+sed -e "s/android:hasCode=\"true\"/android:hasCode=\"$HASCODE\"/" \
+    -e "s/android:versionCode=\"1\"/android:versionCode=\"$REXUIZ_BUILD\"/" \
+    -e "s/android:versionName=\"0.1.0\"/android:versionName=\"0.1.0-b$REXUIZ_BUILD\"/" \
+    AndroidManifest.xml > "$MANIFEST"
 targets=""
 for abi in $ABIS; do targets="$targets -t $abi"; done
 # shellcheck disable=SC2086
@@ -59,4 +67,4 @@ if [ ! -f "$KEY" ]; then
 fi
 "$TOOLS/apksigner" sign --ks "$KEY" --ks-pass pass:android --key-pass pass:android \
     --out "$OUT/rexuiz-viewer.apk" "$OUT/aligned.apk"
-echo "built $OUT/rexuiz-viewer.apk"
+echo "built $OUT/rexuiz-viewer.apk (build $REXUIZ_BUILD)"

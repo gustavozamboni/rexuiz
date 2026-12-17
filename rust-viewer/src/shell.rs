@@ -417,6 +417,49 @@ fn presets() -> [(&'static str, crate::render::Quality, bool, bool); 4] {
 /// packages from the Rexuiz mirrors ([`crate::gamedata`]), on a click
 /// (430 MB: not without asking, on a phone's data plan), with the
 /// progress; once there, the maps are listed again.
+/// The viewer's update in the main menu: offered when a newer release is
+/// there, then its download; nothing while checking or when up to date (a
+/// failed check only goes to the log, the game works without it).
+fn update_banner(ui: &mut egui::Ui, progress: &crate::update::Progress, base: &str) {
+    use crate::update::State;
+    let state = progress.lock().map(|s| s.clone()).unwrap_or_default();
+    let own = crate::update::BUILD.unwrap_or("?");
+    let notice = egui::Color32::from_rgb(120, 200, 255);
+    match state {
+        // A failed check (offline) only goes to the log.
+        State::Off | State::Checking | State::Latest | State::Failed(_) => {}
+        State::Available(release, error) => {
+            ui.add_space(6.0);
+            if let Some(e) = &error {
+                ui.colored_label(egui::Color32::from_rgb(255, 120, 100), format!("Update: {e}"));
+            }
+            ui.horizontal(|ui| {
+                ui.colored_label(notice, format!("A new version is available: build {} (this is {own}).", release.build));
+                if ui.button("Update").clicked() {
+                    match crate::update::download_dir() {
+                        Some(dir) => crate::update::start(base.to_string(), release, dir, progress.clone()),
+                        None => *progress.lock().unwrap() = State::Available(release, Some("no folder to download to".into())),
+                    }
+                }
+            });
+        }
+        State::Downloading(done, total) => {
+            ui.add_space(6.0);
+            let mb = |n: u64| n as f32 / 1_048_576.0;
+            let text = match total {
+                Some(total) if total > 0 => format!("Downloading the update: {:.1} of {:.1} MB", mb(done), mb(total)),
+                _ => format!("Downloading the update: {:.1} MB", mb(done)),
+            };
+            ui.add(egui::ProgressBar::new(total.map_or(0.0, |t| done as f32 / t.max(1) as f32)).text(text));
+            ui.ctx().request_repaint();
+        }
+        State::Installing => {
+            ui.add_space(6.0);
+            ui.colored_label(notice, "Confirm the update in Android's window (the game closes and the new version replaces it).");
+        }
+    }
+}
+
 fn game_data_panel(ui: &mut egui::Ui, menus: &mut Menus, options: &mut crate::Options) {
     use crate::gamedata::State;
     ui.strong("Game data");
@@ -720,6 +763,8 @@ struct Menus {
     download: Option<crate::gamedata::Progress>,
     /// The last error, shown in the main menu until the next action.
     error: Option<String>,
+    /// The viewer's own update ([`crate::update`]), asked for at launch.
+    update: crate::update::Progress,
 }
 
 pub struct Shell {
@@ -789,6 +834,9 @@ impl Shell {
             load_shown: false,
         };
         shell.menus.saved = saved;
+        if shell.options.config.update_check {
+            shell.menus.update = crate::update::check(shell.options.config.update_url.clone());
+        }
         shell
     }
 
@@ -1245,6 +1293,7 @@ impl Shell {
                     ui.add_space(6.0);
                     ui.colored_label(egui::Color32::from_rgb(255, 120, 100), e);
                 }
+                update_banner(ui, &menus.update, &options.config.update_url);
                 ui.separator();
                 // Side by side when there is room, else one under the other.
                 if size.x >= 900.0 {

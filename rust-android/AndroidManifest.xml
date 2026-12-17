@@ -10,13 +10,17 @@
      (`DestroyWatch`). adjustNothing: the on-screen keyboard neither
      resizes nor pans the window (some phones did, and the menus' own
      layout above the keyboard then lost the text field's focus, the
-     keyboard closing and opening for ever). -->
+     keyboard closing and opening for ever). versionCode and versionName
+     are set by build-apk.sh to the build number. -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="org.rexuiz.viewer"
     android:versionCode="1"
     android:versionName="0.1.0">
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35" />
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- The viewer's own updates (Updater.java), installed once the player
+         allows it. -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />
     <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" android:maxSdkVersion="30" />
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" android:maxSdkVersion="30" />

@@ -78,6 +78,14 @@ pub struct Config {
     /// `viewer_joycon_pointer` (1): the speed of the pointer a Joy-Con
     /// moves in the menus (0.1 to 10).
     pub joycon_pointer: f32,
+    /// `viewer_update_check` (1): ask GitHub for a newer release at
+    /// launch, and offer it in the main menu ([`crate::update`]); 0 never
+    /// asks.
+    pub update_check: bool,
+    /// `viewer_update_url` ([`crate::update::LATEST`], GitHub's newest
+    /// release): where the release's files are; for trials against a
+    /// local server.
+    pub update_url: String,
     /// The weapon model choices, by [`WEAPON_MODEL_CVARS`] (all 0, the
     /// game's defaults): which DLC each loads, [`Config::client_dlcs`].
     pub weapon_models: [i32; 8],
@@ -115,6 +123,8 @@ impl Default for Config {
             joycon_axis: [1.0, 0.0, 0.0],
             joycon_pointer: 1.0,
             weapon_models: [0; 8],
+            update_check: true,
+            update_url: crate::update::LATEST.to_string(),
             binds_version: BINDS_VERSION,
         }
     }
@@ -466,6 +476,8 @@ impl Config {
             "viewer_gyro_sensitivity" => self.gyro_sensitivity = number::<f32>(value).map_or(self.gyro_sensitivity, |n| n.clamp(0.1, 10.0)),
             "viewer_gyro_invert" => self.gyro_invert = flag(value).unwrap_or(self.gyro_invert),
             "viewer_joycon_sensitivity" => self.joycon_sensitivity = number::<f32>(value).map_or(self.joycon_sensitivity, |n| n.clamp(0.1, 10.0)),
+            "viewer_update_check" => self.update_check = flag(value).unwrap_or(self.update_check),
+            "viewer_update_url" => self.update_url = value.to_string(),
             "viewer_joycon_pointer" => self.joycon_pointer = number::<f32>(value).map_or(self.joycon_pointer, |n| n.clamp(0.1, 10.0)),
             "viewer_joycon_invert" => self.joycon_invert = flag(value).unwrap_or(self.joycon_invert),
             "viewer_joycon_axis" => {
@@ -589,6 +601,8 @@ impl Config {
             ("viewer_gyro_invert", u8::from(self.gyro_invert).to_string()),
             ("viewer_joycon_sensitivity", self.joycon_sensitivity.to_string()),
             ("viewer_joycon_pointer", self.joycon_pointer.to_string()),
+            ("viewer_update_check", u8::from(self.update_check).to_string()),
+            ("viewer_update_url", self.update_url.clone()),
             ("viewer_joycon_invert", u8::from(self.joycon_invert).to_string()),
             ("viewer_joycon_axis", self.joycon_axis.map(|n| n.to_string()).join(" ")),
             ("viewer_binds_version", self.binds_version.to_string()),

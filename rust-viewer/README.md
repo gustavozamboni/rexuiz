@@ -2,6 +2,45 @@
 
 `cargo run --release -p rexuiz-viewer -- [MAP | --play HOST:PORT] [--data DIRECTORY]... [--dlc DIRECTORY] [--rm] [--jump-grunt] [--footsteps] [--doublejump] [--walljump] [--dodging] [--no-vsync] [--no-culling] [--camera X Y Z YAW PITCH] [--no-window]`
 
+## Releases and updates
+
+`rust-viewer/release.sh` publishes the viewer as a GitHub release of
+`gustavozamboni/rexuiz`, tagged `viewer-bN`. N is the commit count of the
+release's commit, which must be pushed and have no uncommitted change.
+The release holds:
+
+- `rexuiz-viewer-linux-x86_64`, the Linux binary;
+- `rexuiz-viewer.apk`, signed with this machine's `~/.android` key, the
+  one installed APKs have (Android refuses an update signed otherwise);
+- `rexuiz-viewer-version.txt`: `build N`, then each file's SHA-256.
+
+`DRY_RUN=1 rust-viewer/release.sh` builds the files into
+`target/viewer-release` and publishes nothing. Windows and macOS have no
+release file yet.
+
+A build made with `REXUIZ_BUILD=N` (the release script and
+`rust-android/build-apk.sh` set it; the APK's `versionCode` is N too)
+reads the version file of GitHub's newest release at launch
+(`src/update.rs`). When its number is higher, the main menu offers
+**Update**:
+
+- the file is downloaded and must match its SHA-256;
+- Linux: the new binary is renamed over the running one, which then starts
+  again with the same arguments;
+- Android: the APK goes to the system's package installer, which asks
+  the player. The first time, Android asks to allow "Install unknown
+  apps" for the viewer: the settings page opens, then press Update
+  again.
+
+A failed check, for example offline, is only logged. A failed update is
+shown, and Update is offered again. A development build (no
+`REXUIZ_BUILD`) never checks.
+
+| cvar | default | |
+| --- | --- | --- |
+| `viewer_update_check` | 1 | 0: never ask for a newer release |
+| `viewer_update_url` | `https://github.com/gustavozamboni/rexuiz/releases/latest/download/` | where the release's files are; trials point it at a local server |
+
 ## Menus
 
 A server's map packages (`curl --pak --forthismap --as NAME --for

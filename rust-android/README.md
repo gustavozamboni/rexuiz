@@ -41,6 +41,12 @@ aligns the APK and signs it with the debug key
 adb install -r build/rexuiz-viewer.apk
 ```
 
+Install over the app, without uninstalling it first, or the game data
+goes with it. Each APK's `versionCode` is its build number (the commit
+count, or `REXUIZ_BUILD`), and Android refuses a lower one over a higher
+one. The app then updates itself from the GitHub releases
+(`rust-viewer/README.md`, Releases and updates).
+
 The app's external files folder,
 `/sdcard/Android/data/org.rexuiz.viewer/files`, stands for the home
 directory (`android_main` in `rust-viewer/src/main.rs`), and the app

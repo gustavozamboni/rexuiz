@@ -57,6 +57,7 @@ mod chat;
 mod gamedata;
 mod gyro;
 mod joycon;
+mod update;
 mod client;
 mod config;
 mod csqc;
