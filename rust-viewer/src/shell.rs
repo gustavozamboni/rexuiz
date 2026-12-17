@@ -659,6 +659,27 @@ fn interface_settings(ui: &mut egui::Ui, c: &mut crate::config::Config) {
         ui.label("Waypoint alpha");
         ui.add_enabled_ui(shown, |ui| game_slider(ui, c, "g_waypointsprite_alpha", 0.1..=1.0, 0.01, 1.0));
         ui.end_row();
+        // The dialog's status bar backgrounds ([`crate::hud::Backgrounds`]).
+        ui.label("HUD").on_hover_text("viewsize: 110 drops the panels' backgrounds, 120 the whole status bar");
+        game_choice(ui, c, "viewsize", &[(100, "With backgrounds"), (110, "Without backgrounds"), (120, "Hidden")], 100.0);
+        ui.end_row();
+        let backgrounds = c.game_number("viewsize", 100.0) <= 100.0;
+        ui.label("Background alpha");
+        ui.add_enabled_ui(backgrounds, |ui| game_slider(ui, c, "sbar_alpha_bg", 0.0..=1.0, 0.05, 0.8));
+        ui.end_row();
+        ui.label("Background colour").on_hover_text("Without teams");
+        ui.add_enabled_ui(backgrounds, |ui| {
+            ui.horizontal(|ui| {
+                for (name, label, fallback) in [("sbar_color_bg_r", "R", 0.0), ("sbar_color_bg_g", "G", 0.25), ("sbar_color_bg_b", "B", 0.17)] {
+                    ui.label(label);
+                    game_slider(ui, c, name, 0.0..=1.0, 0.01, fallback);
+                }
+            });
+        });
+        ui.end_row();
+        ui.label("Team colour").on_hover_text("sbar_color_bg_team: how much of your team's colour, in team games");
+        ui.add_enabled_ui(backgrounds, |ui| game_slider(ui, c, "sbar_color_bg_team", 0.1..=1.0, 0.05, 0.5));
+        ui.end_row();
         // The dialog's team radar ([`crate::radar`]), with its other
         // cvars; `m` (`radar`) shows the big one.
         ui.label("Team radar").on_hover_text("cl_teamradar; the radar command (m) shows the whole map");

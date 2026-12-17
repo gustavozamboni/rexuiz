@@ -82,6 +82,51 @@ pub struct Status<'a> {
     pub timer: Timer,
     /// The crosshair, or `None` without one ([`crosshair_style`]).
     pub crosshair: Option<Crosshair>,
+    /// The panels' backgrounds.
+    pub backgrounds: Backgrounds,
+    /// `viewsize` 120 or more: the crosshair alone.
+    pub hidden: bool,
+}
+
+/// The status bar's panel backgrounds (`sbar_position`'s `bg`): a
+/// `gfx/hud/sb_ammobg` behind a panel whose flag is 1 in team games, or
+/// 2 always, an eighth taller than it.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Backgrounds {
+    /// `sbar_alpha_bg` (0.8), 0 with `viewsize` over 100.
+    pub alpha: f32,
+    /// Your team's colour times `sbar_color_bg_team` (0.5) in team
+    /// games, else `sbar_color_bg_r`, `_g`, `_b` (0 0.25 0.17).
+    pub color: Vec3,
+    /// More than one team (`team_teams > 1`).
+    pub teams: bool,
+    /// `sbar_armor_background` (1), `sbar_health_background` (1),
+    /// `sbar_ammo_background` (0) and `sbar_timer_background` (0).
+    pub armor: f32,
+    pub health: f32,
+    pub ammo: f32,
+    pub timer: f32,
+}
+
+impl Backgrounds {
+    /// From the game's cvars (`number`), `team_rgb` being your team's
+    /// colour when there are teams, and `viewsize`.
+    pub fn from_cvars(number: &dyn Fn(&str, f32) -> f32, team_rgb: Option<Vec3>) -> Self {
+        let alpha = if number("viewsize", 100.0) > 100.0 { 0.0 } else { number("sbar_alpha_bg", 0.8) };
+        let color = match team_rgb {
+            Some(rgb) => rgb * number("sbar_color_bg_team", 0.5),
+            None => Vec3::new(number("sbar_color_bg_r", 0.0), number("sbar_color_bg_g", 0.25), number("sbar_color_bg_b", 0.17)),
+        };
+        Self {
+            alpha,
+            color,
+            teams: team_rgb.is_some(),
+            armor: number("sbar_armor_background", 1.0),
+            health: number("sbar_health_background", 1.0),
+            ammo: number("sbar_ammo_background", 0.0),
+            timer: number("sbar_timer_background", 0.0),
+        }
+    }
 }
 
 /// What `sbar_timer` shows: minutes (hidden in the last minute of a
@@ -306,9 +351,22 @@ pub const FILL: &str = "*fill";
 struct Canvas {
     width: f32,
     pics: Vec<Pic>,
+    backgrounds: Backgrounds,
 }
 
 impl Canvas {
+    /// [`Canvas::position`], drawing the panel's background first when
+    /// its flag `bg` asks for one (`sbar_position`).
+    fn panel(&mut self, at: (f32, f32, u32), size: Vec2, bg: f32) -> Vec2 {
+        let pos = self.position(at, size);
+        let b = self.backgrounds;
+        if bg != 0.0 && b.alpha > 0.0 && (b.teams || bg > 1.0) {
+            let back = Vec2::new(size.x, size.y * 1.125);
+            self.pic("gfx/hud/sb_ammobg", pos - Vec2::new(0.0, size.y * 0.0625), back, b.color, b.alpha);
+        }
+        pos
+    }
+
     fn pic(&mut self, name: &str, pos: Vec2, size: Vec2, color: Vec3, alpha: f32) {
         self.pics.push(Pic { name: name.to_string(), pos, size, color, alpha, additive: false, region: Region::Whole });
     }
@@ -395,30 +453,38 @@ pub fn value_color(x: f32) -> Vec3 {
 
 /// The HUD of `s` on a console `width` units wide, back to front.
 pub fn draw(s: &Status, width: f32) -> Vec<Pic> {
-    let mut c = Canvas { width, pics: Vec::new() };
-    let white = Vec3::ONE;
-    if s.health > 0.0 {
-        // Armour, then health.
-        if s.armor > 0.0 {
-            let pos = c.position(ARMOR_POSITION, Vec2::new(110.0, 32.0));
-            c.pic("gfx/hud/sb_armor", pos + Vec2::new(78.0, 0.0), Vec2::splat(32.0), white, ALPHA_FG);
-            c.num(pos + Vec2::new(6.0, 4.0), s.armor, 3, 24.0, value_color(s.armor), ALPHA_FG);
-        }
-        let pos = c.position(HEALTH_POSITION, Vec2::new(110.0, 32.0));
-        c.pic("gfx/hud/sb_health", pos + Vec2::new(78.0, 0.0), Vec2::splat(32.0), white, ALPHA_FG);
-        c.num(pos + Vec2::new(6.0, 4.0), s.health, 3, 24.0, value_color(s.health), ALPHA_FG);
-        weapons(&mut c, s);
-        ammo(&mut c, s);
-    }
-    timer(&mut c, s);
-    if s.health > 0.0 {
-        powerups(&mut c, s);
+    let mut c = Canvas { width, pics: Vec::new(), backgrounds: s.backgrounds };
+    // `viewsize` 120 or more skips `sbar_draw`.
+    if !s.hidden {
+        panels(&mut c, s);
     }
     // The crosshair goes last, at the centre (`weapon_cross_origin`).
     if let Some(cross) = &s.crosshair {
         c.pic(&cross.name, Vec2::new(width, CONSOLE_HEIGHT) * 0.5 - cross.size * 0.5, cross.size, cross.color, cross.alpha);
     }
     c.pics
+}
+
+/// The status bar's panels, back to front.
+fn panels(c: &mut Canvas, s: &Status) {
+    let white = Vec3::ONE;
+    if s.health > 0.0 {
+        // Armour, then health.
+        if s.armor > 0.0 {
+            let pos = c.panel(ARMOR_POSITION, Vec2::new(110.0, 32.0), s.backgrounds.armor);
+            c.pic("gfx/hud/sb_armor", pos + Vec2::new(78.0, 0.0), Vec2::splat(32.0), white, ALPHA_FG);
+            c.num(pos + Vec2::new(6.0, 4.0), s.armor, 3, 24.0, value_color(s.armor), ALPHA_FG);
+        }
+        let pos = c.panel(HEALTH_POSITION, Vec2::new(110.0, 32.0), s.backgrounds.health);
+        c.pic("gfx/hud/sb_health", pos + Vec2::new(78.0, 0.0), Vec2::splat(32.0), white, ALPHA_FG);
+        c.num(pos + Vec2::new(6.0, 4.0), s.health, 3, 24.0, value_color(s.health), ALPHA_FG);
+        weapons(c, s);
+        ammo(c, s);
+    }
+    timer(c, s);
+    if s.health > 0.0 {
+        powerups(c, s);
+    }
 }
 
 /// `sbar_weapons_draw` in a vertical bar on the right (`flags` 10), the
@@ -458,7 +524,7 @@ fn weapons(c: &mut Canvas, s: &Status) {
 
 /// The ammunition box (`sbar_ammo_*`), bottom right of the centre.
 fn ammo(c: &mut Canvas, s: &Status) {
-    let pos = c.position(AMMO_POSITION, Vec2::new(172.0, 48.0));
+    let pos = c.panel(AMMO_POSITION, Vec2::new(172.0, 48.0), s.backgrounds.ammo);
     if let Some(clip) = s.clip {
         // The current ammunition above its magazine.
         let Some(kind) = s.ammo_type else { return };
@@ -494,7 +560,7 @@ fn ammo(c: &mut Canvas, s: &Status) {
 /// minute of a time limit only the seconds.
 fn timer(c: &mut Canvas, s: &Status) {
     let t = s.timer;
-    let pos = c.position(TIMER_POSITION, Vec2::new(103.0, 20.0));
+    let pos = c.panel(TIMER_POSITION, Vec2::new(103.0, 20.0), s.backgrounds.timer);
     if !t.hide_minutes {
         c.num(pos, t.minutes, 3, 18.0, t.color, ALPHA_FG);
         c.pic("gfx/hud/num_colon", pos + Vec2::new(50.0, 0.0), Vec2::splat(18.0), t.color, ALPHA_FG);
@@ -581,7 +647,7 @@ mod tests {
 
     #[test]
     fn numbers_are_right_aligned_digits_cut_to_their_count() {
-        let mut c = Canvas { width: 800.0, pics: Vec::new() };
+        let mut c = Canvas { width: 800.0, pics: Vec::new(), backgrounds: Backgrounds::default() };
         c.num(Vec2::ZERO, 7.0, 3, 10.0, Vec3::ONE, 1.0);
         assert_eq!(names(&c.pics), ["gfx/hud/num_7"]);
         assert_eq!(c.pics[0].pos, Vec2::new(20.0, 0.0));
@@ -601,6 +667,23 @@ mod tests {
         assert!((value_color(150.0) - Vec3::new(0.4, 0.9, 0.0)).length() < 1e-6);
         assert_eq!(value_color(250.0), Vec3::new(0.0, 1.0, 0.0));
         assert!((value_color(47.0) - Vec3::new(1.0, 0.9, 0.18)).length() < 1e-5);
+    }
+
+    #[test]
+    fn panels_get_their_team_coloured_backgrounds() {
+        let red = Backgrounds::from_cvars(&|_, d| d, Some(Vec3::X));
+        assert_eq!((red.alpha, red.color, red.armor, red.ammo), (0.8, Vec3::new(0.5, 0.0, 0.0), 1.0, 0.0));
+        let s = Status { health: 100.0, armor: 50.0, backgrounds: red, ..Default::default() };
+        let pics = draw(&s, 800.0);
+        let backs: Vec<&Pic> = pics.iter().filter(|p| p.name == "gfx/hud/sb_ammobg").collect();
+        // Armour and health, each an eighth taller, before their numbers.
+        assert_eq!(backs.len(), 2);
+        assert_eq!((backs[1].pos, backs[1].size), (Vec2::new(306.0, 568.0 - 2.0), Vec2::new(110.0, 36.0)));
+        // Without teams a flag of 1 draws none; `viewsize` 120 hides all
+        // but the crosshair.
+        let alone = Status { backgrounds: Backgrounds::from_cvars(&|_, d| d, None), ..s.clone() };
+        assert!(!draw(&alone, 800.0).iter().any(|p| p.name == "gfx/hud/sb_ammobg"));
+        assert!(draw(&Status { hidden: true, ..s }, 800.0).is_empty());
     }
 
     #[test]

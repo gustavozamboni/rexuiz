@@ -257,6 +257,14 @@ Options has the game's Interface tab, also in the in-game menu:
   Settings: `cl_hidewaypoints` (0 all, 1 team waypoints only, 2 none),
   `g_waypointsprite_scale` (1) and `g_waypointsprite_alpha` (1). A
   moving marker stands where it was last sent (no smoothing).
+- The status bar's panel backgrounds (`sbar_position`): a
+  `gfx/hud/sb_ammobg` an eighth taller behind the armour and health
+  (`sbar_armor_background`, `sbar_health_background` 1: in team games;
+  `sbar_ammo_background`, `sbar_timer_background` 0: none; 2 always), in
+  your team's colour times `sbar_color_bg_team` (0.5), else in
+  `sbar_color_bg_r`, `_g`, `_b` (0 0.25 0.17, also the scoreboard's), at
+  `sbar_alpha_bg` (0.8). `viewsize` (100) over 100 drops them, 120 or
+  more the whole status bar but the crosshair.
 - The team radar (`client/radar.qc`): the map's overview picture
   (`gfx/MAP_radar`, else `gfx/MAP_mini`; no radar without one) in a
   corner, with your arrow in white, the players the server sends (your
@@ -281,8 +289,7 @@ Options has the game's Interface tab, also in the in-game menu:
   0 lines hides them.
 
 The speedometer, accelerometer and keys hide with the scoreboard. Not
-ported: the HUD & Waypoints dialog's HUD backgrounds (`viewsize`,
-`sbar_alpha_bg`, `sbar_color_bg_*`), the menu skins, the language choice, `cl_font_iceland` (big
+ported: the menu skins, the language choice, `cl_font_iceland` (big
 prints use the game font) and `cl_showpressedkeys_old`.
 
 ## Network settings

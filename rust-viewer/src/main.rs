@@ -794,6 +794,8 @@ impl App {
         // (`cl_deathscoreboard 1`), and then no crosshair.
         let mut pics = Vec::new();
         let scores_shown = self.show_scores || self.health.is_dead();
+        let (backgrounds, hidden) = self.hud_backgrounds();
+        let score_background = self.score_background();
         if scores_shown {
             let pictures = &self.hud_pictures;
             let size = |n: &str| pictures.iter().find(|(p, _)| p == n).map(|(_, i)| glam::Vec2::new(i.width as f32, i.height as f32));
@@ -804,6 +806,8 @@ impl App {
                 description: &self.map_description,
                 width: console_width,
                 time,
+                background: score_background.0,
+                background_team: score_background.1,
             };
             pics = self.scoreboard.draw(&self.scores, &view);
         }
@@ -828,6 +832,8 @@ impl App {
             fuel: inv.jetpack.then(|| inv.ammo(pickups::Ammo::Fuel)),
             timer: hud::Timer::elapsed(time),
             crosshair: crosshair.filter(|_| !scores_shown),
+            backgrounds,
+            hidden,
         };
         pics.extend(hud::draw(&status, console_width));
         pics
@@ -848,6 +854,8 @@ impl App {
         // `sbar_draw`).
         let marker_pics = self.marker_pics(console_width);
         let radar_pics = self.radar_pics(console_width);
+        let (backgrounds, hidden) = self.hud_backgrounds();
+        let score_background = self.score_background();
         let Some(net) = &mut self.net else { return Vec::new() };
         let s = &net.connection.joined.session;
         let time = s.state.clock.time as f32;
@@ -877,6 +885,8 @@ impl App {
                 description: &self.map_description,
                 width: console_width,
                 time,
+                background: score_background.0,
+                background_team: score_background.1,
             };
             pics = self.scoreboard.draw(&scores, &view);
         }
@@ -891,7 +901,7 @@ impl App {
         let s = &net.connection.joined.session;
         if dead || observer {
             // The timer alone (the score and game panels are not ported).
-            let status = hud::Status { health: 0.0, timer: n.timer, ..Default::default() };
+            let status = hud::Status { health: 0.0, timer: n.timer, backgrounds, hidden, ..Default::default() };
             pics.extend(hud::draw(&status, console_width));
             return pics;
         }
@@ -914,6 +924,8 @@ impl App {
             fuel: n.fuel,
             timer: n.timer,
             crosshair: crosshair.filter(|_| !scores_shown),
+            backgrounds,
+            hidden,
         };
         pics.extend(hud::draw(&status, console_width));
         pics
@@ -933,15 +945,7 @@ impl App {
             let (x, y) = if c.w != 0.0 { (c.x / c.w, c.y / c.w) } else { (0.0, 0.0) };
             Vec3::new((x + 1.0) * 0.5 * console_width, (1.0 - y) * 0.5 * hud::CONSOLE_HEIGHT, c.w)
         };
-        // `team_my`: the team of the player viewed (`player_color`).
-        let teams = s.teams.map_or(0, |t| t.0);
-        let slot = (s.view_entity as usize).wrapping_sub(1);
-        let team = match s.player_scores.values().find(|r| r.slot == Some(slot)) {
-            None => markers::SPECTATOR,
-            Some(r) if s.score_labels.iter().any(|l| l == "team") && r.get(&s.score_labels, "team") < 0 => markers::SPECTATOR,
-            Some(_) if teams <= 1 => 0,
-            Some(r) => r.get(&s.score_labels, "team"),
-        };
+        let (team, teams) = view_team(s);
         let world = self.map.bsp.models.first();
         let map_size = world.map_or(1000.0, |m| (Vec3::from(m.maxs) - Vec3::from(m.mins)).length());
         let pixels = self.renderer.as_ref().map_or(600, Renderer::pixel_height) as f32;
@@ -960,6 +964,21 @@ impl App {
         };
         let settings = markers::Settings::from_cvars(&|name, fallback| self.config.game_number(name, fallback));
         markers::draw(&s.markers, &settings, &view)
+    }
+
+    /// The status bar's backgrounds and whether `viewsize` hides it, for
+    /// your team in a team game.
+    fn hud_backgrounds(&self) -> (hud::Backgrounds, bool) {
+        let number = |name: &str, fallback: f32| self.config.game_number(name, fallback);
+        let team = self.net.as_ref().map(|n| view_team(&n.connection.joined.session)).filter(|(_, teams)| *teams > 1);
+        (hud::Backgrounds::from_cvars(&number, team.map(|(t, _)| radar::team_rgb(t))), number("viewsize", 100.0) >= 120.0)
+    }
+
+    /// The scoreboard table's colours: `sbar_color_bg_*` and
+    /// `sbar_color_bg_team`.
+    fn score_background(&self) -> (Vec3, f32) {
+        let number = |name: &str, fallback: f32| self.config.game_number(name, fallback);
+        (hud::Backgrounds::from_cvars(&number, None).color, number("sbar_color_bg_team", 0.5))
     }
 
     /// The team radar ([`radar`]): the big one while the `radar` command
@@ -3261,6 +3280,21 @@ fn finish_task() {
     }
 }
 
+/// `team_my` and `team_teams` on a server: the team of the player viewed
+/// (`player_color`: [`markers::SPECTATOR`] for a spectator, 0 without
+/// teams) and the number of teams.
+fn view_team(s: &client::Session) -> (i32, i32) {
+    let teams = s.teams.map_or(0, |t| t.0);
+    let slot = (s.view_entity as usize).wrapping_sub(1);
+    let team = match s.player_scores.values().find(|r| r.slot == Some(slot)) {
+        None => markers::SPECTATOR,
+        Some(r) if s.score_labels.iter().any(|l| l == "team") && r.get(&s.score_labels, "team") < 0 => markers::SPECTATOR,
+        Some(_) if teams <= 1 => 0,
+        Some(r) => r.get(&s.score_labels, "team"),
+    };
+    (team, teams)
+}
+
 /// The crosshair for `weapon` in hand ([`hud::crosshair_style`], the
 /// cvars from `config`), its picture's size (among `pictures`) scaled;
 /// `None` for `crosshair 0` or a missing picture.
@@ -3868,6 +3902,11 @@ fn run(arguments: Vec<String>, event_loop: impl FnOnce() -> Result<EventLoop<()>
         }
         let console_width = hud::CONSOLE_HEIGHT * 16.0 / 9.0;
         let drawn: Vec<String> = game.marker_pics(console_width).iter().filter(|p| p.name.starts_with("models/sprites/")).map(|p| format!("{} {:?} at {:.0?}", p.name, p.region, p.pos.to_array())).collect();
+        let backs: Vec<String> = game.net_hud(console_width).iter().filter(|p| p.name == "gfx/hud/sb_ammobg").map(|p| format!("{:.0?} {:.2?} alpha {}", p.pos.to_array(), p.color.to_array(), p.alpha)).collect();
+        if let Some(net) = &game.net {
+            let s = &net.connection.joined.session;
+            println!("status bar backgrounds: {backs:?}; team {:?}, specstatus {}, health {}", view_team(s), s.stats.0[nethud::SPECSTATUS], s.stats.0[0]);
+        }
         let radar = game.radar_pics(console_width);
         let names: std::collections::BTreeMap<&str, usize> = radar.iter().fold(Default::default(), |mut m, p| {
             *m.entry(p.name.as_str()).or_default() += 1;

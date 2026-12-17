@@ -30,9 +30,6 @@ const TOP: f32 = 50.0;
 const ALPHA_BG: f32 = 0.6;
 /// `sbar_border_thickness`.
 const BORDER: f32 = 1.0;
-/// `sbar_color_bg_r`, `_g`, `_b`, and `sbar_color_bg_team`.
-const COLOR_BG: Vec3 = Vec3::new(0.0, 0.25, 0.17);
-const COLOR_BG_TEAM: f32 = 0.5;
 pub const TABLE_HEADER: &str = "gfx/hud/sb_scoreboard_tableheader";
 pub const TABLE_BACKGROUND: &str = "gfx/hud/sb_scoreboard_bg";
 pub const ICONS: [&str; 3] = ["gfx/sb_playercolor_base", "gfx/sb_playercolor_shirt", "gfx/sb_playercolor_pants"];
@@ -440,6 +437,10 @@ pub struct View<'a> {
     pub width: f32,
     /// For the cycling colour 15, in seconds.
     pub time: f32,
+    /// The titles' colour, `sbar_color_bg_r`, `_g`, `_b` (0 0.25 0.17),
+    /// and how much of it tints the table, `sbar_color_bg_team` (0.5).
+    pub background: Vec3,
+    pub background_team: f32,
 }
 
 /// Draws into a list of pictures.
@@ -569,7 +570,7 @@ impl Scoreboard {
     #[allow(clippy::too_many_arguments)]
     fn table(&mut self, pen: &mut Pen, mut pos: Vec2, scores: &Scores, v: &View, width: f32, (xmin, xmax): (f32, f32), tile: Vec2) -> Vec2 {
         let fs = FONT_SIZE;
-        let rgb = COLOR_BG;
+        let rgb = v.background;
         let row = 1.25 * fs.y;
         let playing = scores.players.iter().filter(|p| !p.spectator).count();
         let body = row * playing.max(1) as f32;
@@ -581,7 +582,7 @@ impl Scoreboard {
         pos.y += row;
         pen.fill(pos, Vec2::new(dim.x, BORDER), Vec3::ZERO, ALPHA_BG);
         pos.y += BORDER;
-        pen.tiled(pos, TABLE_BACKGROUND, tile, Vec2::new(dim.x, body), rgb * COLOR_BG_TEAM, ALPHA_BG);
+        pen.tiled(pos, TABLE_BACKGROUND, tile, Vec2::new(dim.x, body), rgb * v.background_team, ALPHA_BG);
         pos.y -= row + BORDER;
         pos += Vec2::ONE;
         // The titles, with every other column shaded
@@ -794,7 +795,7 @@ mod tests {
             n if ICONS.contains(&n) => Some(Vec2::new(32.0, 16.0)),
             _ => None,
         };
-        let view = View { font: &font, picture_size: &size, map: "dance", description: "", width: 800.0, time: 0.0 };
+        let view = View { font: &font, picture_size: &size, map: "dance", description: "", width: 800.0, time: 0.0, background: Vec3::new(0.0, 0.25, 0.17), background_team: 0.5 };
         let mut board = Scoreboard::default();
         let first = board.draw(&s, &view);
         // At first 400 units wide, centred.
@@ -839,7 +840,7 @@ mod tests {
         s.players[2].packet_loss = 20;
         let font = Font::default();
         let size = |_: &str| None;
-        let view = View { font: &font, picture_size: &size, map: "dance", description: "", width: 800.0, time: 0.0 };
+        let view = View { font: &font, picture_size: &size, map: "dance", description: "", width: 800.0, time: 0.0, background: Vec3::new(0.0, 0.25, 0.17), background_team: 0.5 };
         // The second frame, its width settled.
         let mut board = Scoreboard::default();
         board.draw(&s, &view);
