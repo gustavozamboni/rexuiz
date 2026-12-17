@@ -49,6 +49,9 @@ pub const TYPE_ALL: u32 = 2097151;
 pub const FLAG_HIDDEN: u32 = 1;
 pub const FLAG_FORBIDDEN: u32 = 2;
 pub const FLAG_FRUSTRATING: u32 = 4;
+/// `MAP_INFO_FEATURE_WEAPONS`: the map has weapon pickups (`has weapons`);
+/// without, the map info dialog says "MinstaGib only".
+pub const FEATURE_WEAPONS: u32 = 1;
 
 /// The file the server executes before its map, written at each start
 /// in the user's game folder.
@@ -263,6 +266,8 @@ pub struct MapInfo {
     pub types: u32,
     /// `FLAG_*` bits.
     pub flags: u32,
+    /// `FEATURE_*` bits.
+    pub features: u32,
 }
 
 impl MapInfo {
@@ -281,6 +286,11 @@ impl MapInfo {
                 "title" => m.title = rest.to_string(),
                 "description" => m.description = rest.to_string(),
                 "author" => m.author = rest.to_string(),
+                "has" => {
+                    if rest.split(' ').next() == Some("weapons") {
+                        m.features |= FEATURE_WEAPONS;
+                    }
+                }
                 "hidden" => m.flags |= FLAG_HIDDEN,
                 "forbidden" => m.flags |= FLAG_FORBIDDEN,
                 "frustrating" => m.flags |= FLAG_FRUSTRATING,
@@ -313,12 +323,26 @@ impl MapInfo {
     }
 }
 
+/// The pictures `map_info_get_by_name` tries for map `map`, in its order
+/// (each with any image extension): its own beside the BSP, a level
+/// shot, a small one, then the game's "no map" picture.
+pub fn picture_names(map: &str) -> [String; 4] {
+    [format!("maps/{map}"), format!("levelshots/{map}"), format!("gfx/{map}_mini"), "gfx/m_nomap".into()]
+}
+
+/// The map info dialog's features line: "Full item placement" with
+/// [`FEATURE_WEAPONS`], else "MinstaGib only".
+pub fn features_text(features: u32) -> &'static str {
+    if features & FEATURE_WEAPONS != 0 { "Full item placement" } else { "MinstaGib only" }
+}
+
 /// `map_info_generate`: the `.mapinfo` text the game writes for a map
 /// without one, from its entities (`entities`: the `.ent` file or the
 /// BSP's entity lump); `defrag` when `scripts/<map>.defi` exists. Its
 /// `type` lines are then read as any mapinfo's ([`MapInfo::parse`]).
 pub fn generate(entities: &str, defrag: bool) -> String {
     let mut types = 0u32;
+    let mut weapons = false;
     let (mut title, mut author, mut description) = ("<TITLE>".to_string(), "<AUTHOR>".to_string(), "<DESCRIPTION>".to_string());
     if defrag {
         types |= TYPE_CTS;
@@ -362,6 +386,7 @@ pub fn generate(entities: &str, defrag: bool) -> String {
                 "trigger_race_checkpoint" => types |= TYPE_RACE,
                 "target_startTimer" => types |= TYPE_CTS,
                 "shootingrange_target" => types |= TYPE_SHOOTINGRANGE,
+                _ if c.starts_with("weapon_") => weapons = true,
                 _ if c.starts_with("nexball_") || c.starts_with("ball") => types |= TYPE_NEXBALL,
                 _ => {}
             }
@@ -384,6 +409,7 @@ pub fn generate(entities: &str, defrag: bool) -> String {
         }
     }
     let mut text = format!("title {title}\ndescription {description}\nauthor {author}\n");
+    text.push_str(if weapons { "has weapons\n" } else { "// uncomment this if you added weapon pickups: has weapons\n" });
     for (bit, line) in [
         (TYPE_DEATHMATCH, "type dm 30 20"),
         (TYPE_TEAM_DEATHMATCH, "type tdm 50 20 2"),
@@ -824,12 +850,27 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "needs the Rexuiz game data"]
+    fn the_game_maps_have_pictures() {
+        let mut vfs = rexuiz_assets::Vfs::new();
+        for dir in rexuiz_assets::default_game_dirs() {
+            vfs.mount_game_dir(&dir).unwrap();
+        }
+        let first = |map: &str| picture_names(map).into_iter().find(|n| rexuiz_assets::image::load(&vfs, n).is_some());
+        // A JPEG beside the map, a small TGA, and the fallback.
+        assert_eq!(first("accident").as_deref(), Some("maps/accident"));
+        assert!(first("aggressor").is_some());
+        assert_eq!(first("no_such_map").as_deref(), Some("gfx/m_nomap"));
+    }
+
+    #[test]
     fn a_mapinfo_gives_its_types_and_flags() {
         let text = "title Accident\ndescription Symetrical CTF map\nauthor Morphed\n// type dm\n_q3map line\nhas weapons\ntype ctf 300 20 10\nfrustrating\n";
         let m = MapInfo::parse(text, &cvars(&[]));
         assert_eq!((m.title.as_str(), m.author.as_str()), ("Accident", "Morphed"));
         assert_eq!(m.types, TYPE_CTF);
         assert_eq!(m.flags, FLAG_FRUSTRATING);
+        assert_eq!(features_text(m.features), "Full item placement");
         // `g_tdm_use_ctf_maps` adds team deathmatch, and then
         // `g_kh_use_tdm_maps` (the game's default, 1) key hunt.
         let m = MapInfo::parse(text, &cvars(&["g_tdm_use_ctf_maps", "g_kh_use_tdm_maps"]));
@@ -859,6 +900,10 @@ mod tests {
         let m = MapInfo::parse(&generate(&ents, false), &cvars(&[]));
         assert_eq!((m.title.as_str(), m.author.as_str()), ("Big Room", "Someone"));
         assert_eq!(m.types, TYPE_DEATHMATCH | TYPE_TEAM_DEATHMATCH);
+        assert_eq!(features_text(m.features), "MinstaGib only");
+        ents.push_str("{\n\"classname\" \"weapon_nex\"\n}\n");
+        assert_eq!(MapInfo::parse(&generate(&ents, false), &cvars(&[])).features, FEATURE_WEAPONS);
+        assert_eq!(picture_names("dance")[1], "levelshots/dance");
         // A flag only: CTF alone.
         let ctf = "{\n\"classname\" \"worldspawn\"\n}\n{\n\"classname\" \"item_flag_team2\"\n}\n";
         assert_eq!(MapInfo::parse(&generate(ctf, false), &cvars(&[])).types, TYPE_CTF);

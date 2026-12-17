@@ -1503,6 +1503,11 @@ struct Menus {
     host_maps: Option<Vec<(String, crate::server::MapInfo)>>,
     host_map: Option<String>,
     host_folders: Option<Option<crate::server::Folders>>,
+    /// The map information dialog: the map it shows (`None` when closed)
+    /// and that map's picture, loaded when it opens (`None` inside when
+    /// no picture loads).
+    host_info: Option<String>,
+    host_picture: Option<(String, Option<egui::TextureHandle>)>,
 }
 
 pub struct Shell {
@@ -2616,8 +2621,10 @@ fn create_panel(ui: &mut egui::Ui, menus: &mut Menus, options: &mut crate::Optio
                     if row.clicked() {
                         menus.host_map = Some(name.clone());
                     }
+                    // As in the game's list, a double click opens the map's
+                    // information, where Play starts it.
                     if row.double_clicked() {
-                        actions.push(Action::Host(name.clone()));
+                        menus.host_info = Some(name.clone());
                     }
                 });
             }
@@ -2708,8 +2715,80 @@ fn create_panel(ui: &mut egui::Ui, menus: &mut Menus, options: &mut crate::Optio
         if let (true, Some(map)) = (button.clicked(), map) {
             actions.push(Action::Host(map));
         }
-        ui.small("The server stops when you leave the game.");
+        ui.small("The server stops when you leave the game. Double-click a map for its information.");
     });
+    map_info_window(ui.ctx(), menus, &dirs, actions);
+}
+
+/// The Create tab's Map Information dialog (`dialog_mapinfo.qc`) for
+/// `menus.host_info`: the map's picture, title, author, features, the
+/// game types it supports among all, its description, Close and Play.
+fn map_info_window(ctx: &egui::Context, menus: &mut Menus, dirs: &[std::path::PathBuf], actions: &mut Vec<Action>) {
+    use crate::server;
+    let Some(map) = menus.host_info.clone() else { return };
+    let Some(info) = menus.host_maps.iter().flatten().find(|(n, _)| *n == map).map(|(_, i)| i.clone()) else {
+        menus.host_info = None;
+        return;
+    };
+    if menus.host_picture.as_ref().is_none_or(|(n, _)| *n != map) {
+        let vfs = crate::open_vfs(dirs).ok();
+        let texture = vfs.as_ref().and_then(|v| server::picture_names(&map).iter().find_map(|n| rexuiz_assets::image::load(v, n))).map(|image| {
+            let pixels = egui::ColorImage::from_rgba_unmultiplied([image.width as usize, image.height as usize], &image.rgba);
+            ctx.load_texture(format!("map picture {map}"), pixels, egui::TextureOptions::LINEAR)
+        });
+        menus.host_picture = Some((map.clone(), texture));
+    }
+    let mut open = true;
+    let mut close = false;
+    egui::Window::new("Map information").open(&mut open).collapsible(false).resizable(false).show(ctx, |ui| {
+        ui.horizontal_top(|ui| {
+            if let Some((_, Some(texture))) = &menus.host_picture {
+                // 4:3, as the dialog's picture.
+                ui.add(egui::Image::new(texture).fit_to_exact_size(egui::vec2(320.0, 240.0)));
+            }
+            ui.vertical(|ui| {
+                egui::Grid::new("map info grid").num_columns(2).show(ui, |ui| {
+                    ui.label("Map:");
+                    ui.monospace(&map);
+                    ui.end_row();
+                    ui.label("Title:");
+                    ui.colored_label(egui::Color32::from_rgb(255, 255, 160), &info.title);
+                    ui.end_row();
+                    ui.label("Author:");
+                    ui.colored_label(egui::Color32::from_rgb(160, 200, 255), &info.author);
+                    ui.end_row();
+                    ui.label("Features:");
+                    ui.label(server::features_text(info.features));
+                    ui.end_row();
+                });
+                ui.label("Game types:");
+                egui::Grid::new("map info types").num_columns(2).show(ui, |ui| {
+                    for (i, t) in server::GAME_TYPES.iter().enumerate() {
+                        let text = egui::RichText::new(t.title);
+                        ui.label(if info.types & t.maps != 0 { text.strong() } else { text.weak().strikethrough() });
+                        if i % 2 == 1 {
+                            ui.end_row();
+                        }
+                    }
+                });
+            });
+        });
+        if !info.description.is_empty() && info.description != "<DESCRIPTION>" {
+            ui.add(egui::Label::new(&info.description).wrap());
+        }
+        ui.horizontal(|ui| {
+            if ui.button("Close").clicked() {
+                close = true;
+            }
+            if ui.button("Play").on_hover_text("Start the server on this map").clicked() {
+                actions.push(Action::Host(map.clone()));
+                close = true;
+            }
+        });
+    });
+    if !open || close {
+        menus.host_info = None;
+    }
 }
 
 /// The Create tab's Mutators (`dialog_mutators.qc`): the profiles
@@ -3438,6 +3517,25 @@ mod tests {
         .textures_delta
         .clear();
         assert_eq!(crate::server::profile_description(&c.game_cvar("g_profile").unwrap(), &|n| c.game_cvar(n)), "Minsta+Hook");
+    }
+
+    #[test]
+    fn the_map_information_draws_and_plays() {
+        let mut menus = Menus::default();
+        let info = crate::server::MapInfo::parse("title Accident\nauthor Morphed\nhas weapons\ntype ctf 300 20 10\n", &|_| 0.0);
+        menus.host_maps = Some(vec![("accident".into(), info)]);
+        menus.host_info = Some("accident".into());
+        let ctx = egui::Context::default();
+        ctx.set_fonts(fonts());
+        let mut actions = Vec::new();
+        ctx.run_ui(Default::default(), |ui| map_info_window(ui.ctx(), &mut menus, &[], &mut actions)).textures_delta.clear();
+        // No game data: no picture, the dialog still opens.
+        assert!(matches!(&menus.host_picture, Some((m, None)) if m == "accident"));
+        assert_eq!(menus.host_info.as_deref(), Some("accident"));
+        // A map no longer listed closes it.
+        menus.host_maps = Some(Vec::new());
+        ctx.run_ui(Default::default(), |ui| map_info_window(ui.ctx(), &mut menus, &[], &mut actions)).textures_delta.clear();
+        assert!(menus.host_info.is_none() && actions.is_empty());
     }
 
     #[test]

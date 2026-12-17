@@ -345,8 +345,12 @@ server from the install the game data comes from and joins it.
   (`menu_maxplayers`, 8), humans and bots at least (`menu_minplayers`),
   extra bots (`bot_number`), bot skill (`skill`), teams (`g_tdm_teams`,
   `g_dom_teams`, `g_kh_teams`), RocketMinsta (`rm`) and the UDP port
-  (`port`, 26000; the next free one when busy). Double-click a map or
-  press Start.
+  (`port`, 26000; the next free one when busy). Press Start, or
+  double-click a map for its Map information (`dialog_mapinfo.qc`): its
+  picture (`maps/NAME`, `levelshots/NAME`, `gfx/NAME_mini`, else
+  `gfx/m_nomap`), title, author, features ("Full item placement" with
+  `has weapons`, else "MinstaGib only"), the game types it supports, its
+  description, and Play.
 - Mutators (`dialog_mutators.qc`): the profiles `g_profile` enables, at
   most 4, among the game's `NAME_profile` cvars (`minsta`, `duel`,
   `overkill`...; the game reads `NAME_CVAR` over each cvar). Old mutators
