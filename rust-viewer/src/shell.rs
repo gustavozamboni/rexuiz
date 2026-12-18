@@ -4260,6 +4260,31 @@ impl ApplicationHandler for Shell {
         // The menus take the input while they show; the game the rest.
         let hud = self.demo_hud();
         let menus_shown = self.game.is_none() || self.menu_open || self.typing.is_some() || self.console.open || hud;
+        // `Key_Event`: F1 to F12 run their binds whatever shows (menus,
+        // console, chat line), as in the game; only Controls waiting for
+        // a key (handled above) takes them.
+        if menus_shown
+            && let WindowEvent::KeyboardInput { event: key, .. } = &event
+            && let PhysicalKey::Code(code) = key.physical_key
+            && FUNCTION_KEYS.contains(&code)
+            && let Some(name) = crate::config::key_name(code)
+        {
+            let pressed = key.state == ElementState::Pressed;
+            match &mut self.game {
+                // Its commands it does not run go to the console.
+                Some(game) => game.bound(&name, pressed, key.repeat),
+                None if pressed && !key.repeat => {
+                    let bind = self.options.config.binds.get(&name).cloned().unwrap_or_default();
+                    if !bind.starts_with('+') {
+                        for words in crate::client::commands(&bind) {
+                            self.run_console(&words, event_loop);
+                        }
+                    }
+                }
+                None => {}
+            }
+            return;
+        }
         if let (Some(window), Some(ui)) = (&self.window, &mut self.ui)
             && menus_shown
         {
@@ -4332,6 +4357,22 @@ impl ApplicationHandler for Shell {
         }
     }
 }
+/// The function keys, whose binds run in menus too.
+const FUNCTION_KEYS: [KeyCode; 12] = [
+    KeyCode::F1,
+    KeyCode::F2,
+    KeyCode::F3,
+    KeyCode::F4,
+    KeyCode::F5,
+    KeyCode::F6,
+    KeyCode::F7,
+    KeyCode::F8,
+    KeyCode::F9,
+    KeyCode::F10,
+    KeyCode::F11,
+    KeyCode::F12,
+];
+
 
 /// `cl_maxfps`: when a game draws at most `fps` frames a second (none
 /// when `fps` is 0 or less, or out of a game), `Some` time to wait for

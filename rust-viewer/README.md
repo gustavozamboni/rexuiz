@@ -109,6 +109,10 @@ a settings file of older binds gets them where its keys are free
 | F11 | `disconnect` | leave the game |
 | F12 | `screenshot` | the next frame to `~/.rexuiz/data/screenshots/rexuizNNNN.jpg` (JPEG at 90, the first number free) |
 
+As in the game (`Key_Event`), the function keys run their binds in the
+menus, the console and the chat line too; only Controls, waiting for a
+key to bind, takes them.
+
 `cmd TEXT` sends TEXT to the server, as in the game. A bound command
 the game does not run itself goes to the console, which forwards it to
 the server.
