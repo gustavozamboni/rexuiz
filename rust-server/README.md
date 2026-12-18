@@ -91,6 +91,20 @@ They read their arguments with `Vm::parm*` and answer with
   DarkPlaces' contents masks and skips (owner, clip group,
   `existsonlyfor`). The geometry code is `rust-assets`' collision, the
   same as the viewer's.
+- **Frames** (`physics.rs`): `SV_Physics`. Each frame runs, in order:
+  - the console buffer;
+  - `StartFrame`;
+  - each entity's think and its move by `movetype`: falling, bouncing
+    and flying objects; pushers (doors, platforms) carrying and pushing
+    what is in their way, with `blocked`; followers and noclip;
+  - the touches of triggers and of what was hit;
+  - `EndFrame`.
+
+  The `sv_gameplayfix_*` cvars keep DarkPlacesRM's defaults. `curl --pak`
+  mounts a pack already in a `dlcache`, so the DLC the game asks for is
+  ready; downloads are not done yet. Not done yet either: the players'
+  own walk (`SV_WalkMove`, step 4), the sounds sent for a landing or a
+  splash, and ODE physics.
 
 Code both the viewer and the server need lives once in `rust-assets`:
 collision, Quake math (`math.rs`), text helpers (`text.rs`: colour codes,
@@ -111,4 +125,7 @@ info strings, CRC-16, patterns) and file searches.
 calls, then runs every function that calls no other one. It then spawns
 the map `accident`: 272 entities in 0.3 s in a release build. The game
 prints what Rexuiz's own dedicated server prints for that map (the
-fallback to Capture The Flag, the player model).
+fallback to Capture The Flag, the player model). It then runs 10 s of frames: after
+them, the doors, platforms and flags are where Rexuiz's own dedicated
+server has them (`prvm_edicts server`), with 705 entities in use against
+704. Once the waypoints are linked, a frame takes about 60 µs.

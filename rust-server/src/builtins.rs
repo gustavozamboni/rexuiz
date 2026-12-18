@@ -383,6 +383,11 @@ impl Engine {
                 let e = self.edict(vm, 0)?;
                 if self.modifiable(vm, e, "setorigin") {
                     vm.set_field_vector(e, f.origin, vm.parm_vector(1));
+                    // A push in progress learns that it was teleported.
+                    let edict = &mut self.edicts[e as usize];
+                    if edict.mark == crate::server::MARK_WAIT_FOR_SETORIGIN {
+                        edict.mark = crate::server::MARK_SETORIGIN_CAUGHT;
+                    }
                     self.link(vm, e);
                 }
             }
@@ -535,22 +540,7 @@ impl Engine {
             43 => vm.set_return_float(vm.parm_float(0).abs()),
             // pointcontents: Quake's CONTENTS_*
             41 => {
-                use rexuiz_assets::collision::supercontents as sc;
-                let c = self.point_contents(vm, vm.parm_vector(0));
-                // `Mod_Q1BSP_NativeContentsFromSuperContents`.
-                let q1 = if c & (sc::SOLID | sc::BODY | sc::CORPSE) != 0 {
-                    -2
-                } else if c & sc::SKY != 0 {
-                    -6
-                } else if c & sc::LAVA != 0 {
-                    -5
-                } else if c & sc::SLIME != 0 {
-                    -4
-                } else if c & sc::WATER != 0 {
-                    -3
-                } else {
-                    -1
-                };
+                let q1 = crate::physics::native_contents(self.point_contents(vm, vm.parm_vector(0)));
                 vm.set_return_float(q1 as f32);
             }
             // aim: straight ahead (sv_aim is 1, no autoaim)
@@ -586,7 +576,7 @@ impl Engine {
             64 => {
                 let e = self.edict(vm, 0)?;
                 let origin = vm.field_vector(e, f.origin);
-                let t = crate::world::TraceResult { trace: rexuiz_assets::collision::Trace::miss(origin), ent: None, start_contents: 0 };
+                let t = crate::world::TraceResult::miss(origin);
                 self.set_trace_globals(vm, &t);
             }
             // etos

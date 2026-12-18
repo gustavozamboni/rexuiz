@@ -172,16 +172,30 @@ impl Vfs {
     /// Mount `dlcache/<file>` (a pack the engine downloaded from a server,
     /// kept under the name it was asked for) from the last game directory
     /// that has it, above everything mounted so far. Returns the archive
-    /// mounted, or `None` when no game directory has it or it cannot be
-    /// read.
+    /// mounted (already mounted: nothing changes), or `None` when no game
+    /// directory has it or it cannot be read.
     pub fn mount_cached_pk3(&mut self, game_dirs: &[PathBuf], file: &str) -> Option<PathBuf> {
         // A bare file name: nothing to climb out of `dlcache` with.
         if file.contains(['/', '\\']) || file.starts_with('.') {
             return None;
         }
         let path = game_dirs.iter().rev().map(|d| d.join("dlcache").join(file)).find(|p| p.is_file())?;
+        if self.has_pk3(&path) {
+            return Some(path);
+        }
         self.mount_pk3(&path).ok()?;
         Some(path)
+    }
+
+    /// The game directories mounted ([`Vfs::mount_game_dir`]), lowest
+    /// priority first.
+    pub fn game_dirs(&self) -> Vec<PathBuf> {
+        self.sources.iter().filter_map(|s| if let Source::Dir(d) = s { Some(d.clone()) } else { None }).collect()
+    }
+
+    /// Whether the archive at `path` is mounted.
+    pub fn has_pk3(&self, path: &Path) -> bool {
+        self.sources.iter().any(|s| matches!(s, Source::Pk3 { path: p, .. } if p == path))
     }
 
     /// Mount a single archive with the highest priority so far.

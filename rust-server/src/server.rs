@@ -43,7 +43,21 @@ pub mod solid {
 /// `MOVETYPE_*`.
 pub mod movetype {
     pub const NONE: f32 = 0.0;
+    pub const WALK: f32 = 3.0;
+    pub const STEP: f32 = 4.0;
+    pub const FLY: f32 = 5.0;
+    pub const TOSS: f32 = 6.0;
     pub const PUSH: f32 = 7.0;
+    pub const NOCLIP: f32 = 8.0;
+    pub const FLYMISSILE: f32 = 9.0;
+    pub const BOUNCE: f32 = 10.0;
+    pub const BOUNCEMISSILE: f32 = 11.0;
+    pub const FOLLOW: f32 = 12.0;
+    pub const FAKEPUSH: f32 = 13.0;
+    pub const FLY_WORLDONLY: f32 = 33.0;
+    /// `MOVETYPE_USER_FIRST` to `_LAST`: the program moves them itself.
+    pub const USER_FIRST: f32 = 128.0;
+    pub const USER_LAST: f32 = 191.0;
     pub const PHYSICS: f32 = 32.0;
 }
 
@@ -98,7 +112,29 @@ pub struct Edict {
     /// Its absolute box when linked.
     pub absmin: Vec3,
     pub absmax: Vec3,
+    /// Has had a frame: a new entity neither thinks nor moves in the
+    /// frame it was made (`priv.server->move`,
+    /// `sv_gameplayfix_delayprojectiles`).
+    pub moved: bool,
+    /// [`MARK_WAIT_FOR_SETORIGIN`] while a push runs touch functions,
+    /// [`MARK_SETORIGIN_CAUGHT`] once one moved it, else 0.
+    pub mark: i8,
+    /// Came to rest on a brush entity (`suspendedinairflag`): it falls
+    /// when that one is removed.
+    pub suspended_in_air: bool,
+    /// Where `MOVETYPE_STEP`'s water was last checked, and whether to
+    /// check again anyway (`waterposition_origin`, `_forceupdate`).
+    pub water_position: Vec3,
+    pub water_force_update: bool,
+    /// Where a pusher found it, to put it back when blocked
+    /// (`moved_from`, `moved_fromangles`).
+    pub moved_from: Vec3,
+    pub moved_from_angles: Vec3,
 }
+
+/// `PRVM_EDICT_MARK_WAIT_FOR_SETORIGIN` and `_SETORIGIN_CAUGHT`.
+pub const MARK_WAIT_FOR_SETORIGIN: i8 = -1;
+pub const MARK_SETORIGIN_CAUGHT: i8 = -2;
 
 /// Commands of a game's configs that only a client has (key bindings,
 /// sound and video): a server skips them quietly.
@@ -142,6 +178,8 @@ pub struct Engine {
     pub files: Vfs,
     /// Server time in seconds (`sv.time`).
     pub time: f64,
+    /// The length of the frame being run (`sv.frametime`), seconds.
+    pub frame_time: f64,
     /// When the map started, for entity reuse (`prog->starttime`).
     pub start_time: f64,
     pub max_clients: u32,
@@ -189,6 +227,8 @@ pub struct Engine {
     pub stats: Vec<(i32, i32, u32)>,
     /// When the server started, for `gettime`.
     pub started: std::time::Instant,
+    /// Touches running inside touches (`recursive_call`).
+    pub(crate) touch_depth: u32,
 }
 
 impl Engine {
@@ -232,6 +272,14 @@ impl Engine {
             return false;
         }
         e.free_time < self.start_time + startup || self.time > e.free_time + 1.0
+    }
+
+    /// Whether entity `n` may be given out again (`PRVM_ED_CanAlloc`
+    /// with the `prvm_reuseedicts_*` cvars).
+    pub fn reusable(&self, n: u32) -> bool {
+        let never = self.console.cvars.number("prvm_reuseedicts_neverinsameframe") != 0.0;
+        let startup = f64::from(self.console.cvars.number("prvm_reuseedicts_startuptime"));
+        self.edicts.get(n as usize).is_some_and(|e| self.can_alloc(e, never, startup))
     }
 
     /// `PRVM_ED_Alloc`: a free entity past the players', else a new one.
@@ -511,6 +559,7 @@ impl Server {
             console: Console::new(cvars),
             files,
             time: 0.0,
+            frame_time: 0.0,
             start_time: 0.0,
             max_clients: max_clients.max(1),
             edicts: Vec::new(),
@@ -536,6 +585,7 @@ impl Server {
             particle_effects: vec![String::new()],
             stats: Vec::new(),
             started: std::time::Instant::now(),
+            touch_depth: 0,
         };
         engine.console.add_text("exec quake.rc");
         let mut server = Self { vm, engine };
@@ -544,17 +594,28 @@ impl Server {
     }
 
     /// Run the console buffer; commands it does not know are printed as
-    /// unknown for now.
+    /// unknown for now. `curl` mounts the packs it asks for that are in
+    /// a `dlcache` already ([`curl_cached_pack`]); downloads are not done.
     pub fn run_console(&mut self) {
         let Self { vm: _, engine } = self;
         let files = &engine.files;
         let read = |name: &str| files.read(name).map(|b| String::from_utf8_lossy(&b).into_owned());
         let mut unknown = Vec::new();
+        let mut packs = Vec::new();
         engine.console.execute(&read, &mut |_, words| {
-            if !CLIENT_COMMANDS.contains(&words[0].as_str()) {
+            if words[0] == "curl" {
+                packs.extend(curl_cached_pack(words));
+            } else if !CLIENT_COMMANDS.contains(&words[0].as_str()) {
                 unknown.push(words.join(" "));
             }
         });
+        if !packs.is_empty() {
+            let dirs = engine.files.game_dirs();
+            for pack in packs {
+                engine.files.mount_cached_pk3(&dirs, &pack);
+            }
+            engine.model_cache.clear();
+        }
         for u in unknown {
             engine.print(format!("Unknown command \"{u}\""));
         }
@@ -743,6 +804,26 @@ impl Server {
     }
 }
 
+/// The pack `curl --pak URL` (or `--pak NAME`) loads from the
+/// `dlcache` (`Curl_Begin`): the URL's last path part, before any `?`.
+/// `None` for other `curl` uses (`--info`, `--cancel`, plain downloads).
+pub fn curl_cached_pack(words: &[String]) -> Option<String> {
+    let mut pak = false;
+    let mut url = None;
+    for w in &words[1..] {
+        match w.as_str() {
+            "--pak" => pak = true,
+            "--cancel" | "--info" | "--finish_autodownload" | "--clear_autodownload" => return None,
+            w if w.starts_with("--") => {}
+            w => url = Some(w),
+        }
+    }
+    let url = url.filter(|_| pak)?;
+    let name = url.rsplit('/').next().unwrap_or(url);
+    let name = name.split('?').next().unwrap_or(name);
+    (!name.is_empty()).then(|| name.to_string())
+}
+
 /// `PRVM_ED_ParseEpair`: set field `def` of entity `n` from its text
 /// (`escapes`: `\n` and `\\` in strings). False for a function or field
 /// name the program does not have.
@@ -829,5 +910,51 @@ mod real {
         let (spawned, dropped) = result.unwrap();
         eprintln!("{spawned} spawned, {dropped} dropped, {} entities, {} models, {} sounds, in {:?}", server.engine.num_edicts, server.engine.models.len(), server.engine.sounds.len(), started.elapsed());
         assert!(spawned > 50);
+    }
+
+    /// Ten seconds of a real map's frames of 1/60 s; counts the entities
+    /// in use after. `REXUIZ_SERVER_DUMP=1` lists the moving ones, to
+    /// compare with `prvm_edicts server` on `rexuiz-dedicated`.
+    #[test]
+    #[ignore = "needs Rexuiz's data in ~/Rexuiz/data"]
+    fn a_real_map_runs() {
+        let mut server = Server::new(game_files(), 8).unwrap();
+        server.spawn("accident").unwrap();
+        server.engine.prints.clear();
+        server.vm.warnings.clear();
+        let started = std::time::Instant::now();
+        let mut result = Ok(());
+        let mut late = std::time::Duration::ZERO;
+        for i in 0..600 {
+            let t = std::time::Instant::now();
+            result = server.frame(1.0 / 60.0);
+            if i >= 300 {
+                late += t.elapsed();
+            }
+            if result.is_err() {
+                break;
+            }
+        }
+        let elapsed = started.elapsed();
+        eprintln!("the last 300 frames: {:?} each", late / 300);
+        for line in server.engine.prints.iter().filter(|l| !l.starts_with("Unknown command")).take(60) {
+            eprintln!("print: {line}");
+        }
+        for w in server.vm.warnings.iter().take(20) {
+            eprintln!("warning: {w}");
+        }
+        result.unwrap();
+        let e = &server.engine;
+        let active = (0..e.num_edicts).filter(|&n| !e.is_free(n)).count();
+        eprintln!("time {:.2}, {} entities, {active} in use, 600 frames in {elapsed:?}", e.time, e.num_edicts);
+        let f = e.fields;
+        for n in 1..e.num_edicts {
+            let mt = server.vm.field_float(n, f.movetype);
+            if !e.is_free(n) && mt != 0.0 && std::env::var_os("REXUIZ_SERVER_DUMP").is_some() {
+                let class = String::from_utf8_lossy(server.vm.string(server.vm.field_int(n, f.classname))).into_owned();
+                eprintln!("edict {n} {class} movetype {mt} origin {:?} flags {}", server.vm.field_vector(n, f.origin), server.vm.field_float(n, f.flags));
+            }
+        }
+        assert!(e.time > 10.9);
     }
 }

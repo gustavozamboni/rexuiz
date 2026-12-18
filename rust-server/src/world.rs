@@ -34,6 +34,18 @@ pub struct TraceResult {
     pub ent: Option<u32>,
     /// What the start point is in (`trace_dpstartcontents`).
     pub start_contents: i32,
+    /// The box started in the world's solid (`worldstartsolid`).
+    pub world_start_solid: bool,
+    /// The box started in the world's or a brush entity's solid
+    /// (`bmodelstartsolid`).
+    pub bmodel_start_solid: bool,
+}
+
+impl TraceResult {
+    /// Nothing hit on the way to `end`.
+    pub fn miss(end: Vec3) -> Self {
+        Self { trace: Trace::miss(end), ent: None, start_contents: 0, world_start_solid: false, bmodel_start_solid: false }
+    }
 }
 
 impl Engine {
@@ -76,7 +88,7 @@ impl Engine {
     }
 
     /// The brushes of entity `n`'s model, if it is a brush model.
-    fn brush_of(&self, vm: &Vm, n: u32) -> Option<&Collision> {
+    pub(crate) fn brush_of(&self, vm: &Vm, n: u32) -> Option<&Collision> {
         let index = vm.field_float(n, self.fields.modelindex).max(0.0) as usize;
         let brush = self.models.get(index)?.brush?;
         let world = self.world.as_ref()?;
@@ -91,10 +103,10 @@ impl Engine {
         let f = self.fields;
         let keep = |native: i32| supercontents::from_map(native) & mask != 0;
         let start_contents = self.point_contents(vm, start);
-        let Some(world) = self.world.as_ref() else { return TraceResult { trace: Trace::miss(end), ent: None, start_contents } };
+        let Some(world) = self.world.as_ref() else { return TraceResult { start_contents, ..TraceResult::miss(end) } };
         let mut trace = world.collision.trace_filtered(start, end, mins, maxs, keep);
         trace.contents = supercontents::from_map(trace.contents);
-        let mut out = TraceResult { trace, ent: trace.hit().then_some(0), start_contents };
+        let mut out = TraceResult { trace, ent: trace.hit().then_some(0), start_contents, world_start_solid: trace.start_solid, bmodel_start_solid: trace.start_solid };
         if kind == kind::WORLDONLY {
             return out;
         }
@@ -135,6 +147,7 @@ impl Engine {
                 Some(c) => {
                     let mut t = c.trace_placed(origin, vm.field_vector(touch, f.angles), start, end, bmins, bmaxs, keep);
                     t.contents = supercontents::from_map(t.contents);
+                    out.bmodel_start_solid |= t.start_solid;
                     t
                 }
                 None => {

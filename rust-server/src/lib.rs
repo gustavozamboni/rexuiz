@@ -18,6 +18,7 @@ pub mod console;
 pub mod engine_cvars;
 pub mod extensions;
 pub mod offsets;
+pub mod physics;
 pub mod progs;
 pub mod server;
 pub mod vm;
