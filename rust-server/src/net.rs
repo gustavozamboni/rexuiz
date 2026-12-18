@@ -212,6 +212,27 @@ pub struct UserCmd {
     pub applied: bool,
 }
 
+/// A file a client downloads from the server (`download_name`,
+/// `download_file` and its position, `download_expectedposition`,
+/// `download_started`).
+#[derive(Debug, Clone, Default)]
+pub struct Download {
+    pub name: String,
+    pub data: Vec<u8>,
+    /// Where the next block is read from.
+    pub position: usize,
+    /// The first byte the client has not acknowledged.
+    pub expected: usize,
+    /// `sv_startdownload` came: blocks go out.
+    pub started: bool,
+}
+
+/// `FS_CheckNastyPath`: a name that could leave the game directory or is
+/// not portable (empty, `\`, `:`, `//`, `..`, absolute, `./`, `/.`).
+pub fn nasty_path(path: &str) -> bool {
+    path.is_empty() || ["\\", ":", "//", "..", "./", "/."].iter().any(|p| path.contains(p)) || path.starts_with('/')
+}
+
 /// `csprogs.dat`, the client game the server offers (`csqc_progname`):
 /// its name, size and CRC go to each client, which checks its own copy.
 #[derive(Debug, Clone)]
@@ -825,8 +846,13 @@ impl Engine {
                 }
             }
             // Downloads from the server (`udp:/`) are not served yet.
-            "download" => self.client_commands(slot, b"\nstopdownload\n"),
-            "sv_startdownload" | "pmodel" | "name" | "color" | "playermodel" | "playerskin" | "rate" | "rate_burstsize" => {}
+            "download" => self.start_download(slot, &words),
+            "sv_startdownload" => {
+                if let Some(d) = self.clients[slot].download.as_mut() {
+                    d.started = true;
+                }
+            }
+            "pmodel" | "name" | "color" | "playermodel" | "playerskin" | "rate" | "rate_burstsize" => {}
             "god" | "notarget" | "fly" | "noclip" | "give" => self.client_print(slot, b"No cheats allowed, use sv_cheats 1 and restart level to enable.\n"),
             "status" => {
                 let text = self.status_text();
@@ -1149,10 +1175,11 @@ impl Engine {
                         moves.push(m);
                     }
                 }
-                // `clc_ackdownloaddata`: no downloads yet.
+                // `clc_ackdownloaddata`: a block arrived; a gap sends again
+                // from the first missing byte.
                 51 => {
-                    r.long();
-                    r.short();
+                    let (start, count) = (r.long(), r.short());
+                    self.download_acknowledged(slot, start, count);
                 }
                 // Ignored until the client has begun: it may come from
                 // the previous map.
@@ -1640,6 +1667,91 @@ impl Engine {
         }
     }
 
+    /// `SV_Download_f`: client `slot` asks for file `words[1]`. The client
+    /// game is always offered (uncompressed: `deflate` is not used); other
+    /// files only when `sv_allowdownloads` allows, and only loose files,
+    /// not configs, the `dlcache` or archives unless the
+    /// `sv_allowdownloads_*` cvars say so. The client is told the size
+    /// (`cl_downloadbegin`), or `stopdownload` with the reason.
+    fn start_download(&mut self, slot: usize, words: &[String]) {
+        let refuse = |e: &mut Self, why: String| {
+            e.client_print(slot, why.as_bytes());
+            e.client_commands(slot, b"\nstopdownload\n");
+        };
+        let Some(name) = words.get(1).cloned() else {
+            self.client_print(slot, b"usage: download <filename> {<extensions>}*\n       supported extensions: deflate\n");
+            return;
+        };
+        if nasty_path(&name) {
+            self.client_print(slot, format!("Download rejected: nasty filename \"{name}\"\n").as_bytes());
+            return;
+        }
+        if self.clients[slot].download.take().is_some() {
+            // A new request aborts the one going on.
+            self.client_commands(slot, b"\nstopdownload\n");
+        }
+        let csqc = self.csqc.as_ref().filter(|c| c.name == name).map(|c| c.data.clone());
+        let data = match csqc {
+            Some(data) => data,
+            None => {
+                let cvars = &self.console.cvars;
+                let allowed = |n: &str| cvars.number(n) != 0.0;
+                if !allowed("sv_allowdownloads") {
+                    self.client_print(slot, b"Downloads are disabled on this server\n");
+                    self.client_commands(slot, b"\nstopdownload\n");
+                    return;
+                }
+                let extension = name.rsplit_once('.').map_or("", |(_, e)| e).to_ascii_lowercase();
+                let pack = self.files.which_pack(&name);
+                let tail = "\nYou must separately download or purchase the data archives for this game/mod to get this file\n";
+                let why = if !self.files.exists(&name) {
+                    Some(format!("Download rejected: server does not have the file \"{name}\"\nYou may need to separately download or purchase the data archives for this game/mod to get this file\n"))
+                } else if let Some(pack) = pack.filter(|_| !allowed("sv_allowdownloads_inarchive")) {
+                    Some(format!("Download rejected: file \"{name}\" is in an archive (\"{pack}\"){tail}"))
+                } else if extension == "cfg" && !allowed("sv_allowdownloads_config") {
+                    Some(format!("Download rejected: file \"{name}\" is a .cfg file which is forbidden for security reasons{tail}"))
+                } else if name.to_ascii_lowercase().starts_with("dlcache/") && !allowed("sv_allowdownloads_dlcache") {
+                    Some(format!("Download rejected: file \"{name}\" is in the dlcache/ directory which is forbidden for security reasons{tail}"))
+                } else if ["pak", "pk3", "cgf"].contains(&extension.as_str()) && !allowed("sv_allowdownloads_archive") {
+                    Some(format!("Download rejected: file \"{name}\" is an archive{tail}"))
+                } else {
+                    None
+                };
+                if let Some(why) = why {
+                    return refuse(self, why);
+                }
+                match self.files.read(&name) {
+                    Some(d) if d.len() <= 1 << 30 => d,
+                    Some(_) => return refuse(self, format!("Download rejected: file \"{name}\" is very large\n")),
+                    None => return refuse(self, format!("Download rejected: server could not open the file \"{name}\"\n")),
+                }
+            }
+        };
+        self.client_commands(slot, format!("\ncl_downloadbegin {} {name}\n", data.len()).as_bytes());
+        let c = &mut self.clients[slot];
+        c.download = Some(Download { name, data, ..Download::default() });
+        // Make sure the message goes out.
+        c.send_signon = 1;
+    }
+
+    /// `clc_ackdownloaddata`: the client got `count` bytes at `start`. The
+    /// block it expected moves the mark on, and the last one finishes the
+    /// download (`cl_downloadfinished` with the size and CRC); any other
+    /// means blocks were lost, so sending resumes at the mark.
+    fn download_acknowledged(&mut self, slot: usize, start: i32, count: i32) {
+        let Some(d) = self.clients[slot].download.as_mut().filter(|d| d.started) else { return };
+        if usize::try_from(start).ok() != Some(d.expected) {
+            d.position = d.expected;
+            return;
+        }
+        d.expected = (i64::from(start) + i64::from(count)).max(0) as usize;
+        if d.expected >= d.data.len() {
+            let text = format!("\ncl_downloadfinished {} {} {}\n", d.data.len(), rexuiz_assets::text::crc16(&d.data, false), d.name);
+            self.clients[slot].download = None;
+            self.client_commands(slot, text.as_bytes());
+        }
+    }
+
     /// `SV_SendClientDatagram`: the frame's packet for the client in
     /// `slot`: once begun, the time, its data and its share of the
     /// unreliable messages; before, a `svc_nop` every 5 seconds. The
@@ -1647,7 +1759,9 @@ impl Engine {
     /// between stages 1 and 2 of the sign-on.
     fn send_client_datagram(&mut self, vm: &mut Vm, slot: usize) -> Result<()> {
         let mut msg = Vec::new();
-        let (max, max2) = (1400, 1400);
+        let max2 = 1400;
+        // While downloading, entities take half the packet at most.
+        let max = if self.clients[slot].download.is_some() { max2 / 2 } else { max2 };
         if self.clients[slot].begun {
             let e = slot as u32 + 1;
             let data_ent = vm.field_int(e, self.fields.clientdataent);
@@ -1666,6 +1780,20 @@ impl Engine {
         } else if self.realtime > self.clients[slot].keepalive_time {
             self.clients[slot].keepalive_time = self.realtime + 5.0;
             msg.push(svc::NOP as u8);
+        }
+        // Download data in the room left. At the end of the file, empty
+        // blocks keep going: their acknowledgements reveal lost ones.
+        let room = (max * 2).min(max2) as i64 - msg.len() as i64 - 7;
+        if let Some(d) = self.clients[slot].download.as_mut().filter(|d| d.started && room > 0) {
+            let start = d.position.min(d.data.len());
+            let block = &d.data[start..(start + room as usize).min(d.data.len())];
+            d.position = start + block.len();
+            put(&mut msg, |w| {
+                w.byte(svc::DOWNLOADDATA);
+                w.long(start as i32);
+                w.short(block.len() as i32);
+                w.bytes(block);
+            });
         }
         let realtime = self.realtime;
         let c = &mut self.clients[slot];
@@ -2092,6 +2220,75 @@ mod tests {
         assert!(c.frames.latest_frame() > 10 && c.latest_frame > 10, "{} {}", c.frames.latest_frame(), c.latest_frame);
         let sent = &server.engine.sending.entities;
         assert!(sent.iter().any(|s| s.csqc) && sent.iter().any(|s| !s.csqc && s.state.model != 0), "{} entities", sent.len());
+        // A download of the client game: blocks acknowledged as they
+        // come, one of them lost on purpose and sent again.
+        // Cut to 60 KB to keep the test short.
+        let csqc = {
+            let c = server.engine.csqc.as_mut().expect("csprogs.dat");
+            c.data.truncate(60_000);
+            c.crc = rexuiz_assets::text::crc16(&c.data, false);
+            c.clone()
+        };
+        // The game drops a client that never answers its cvar requests
+        // (`_cl_id` is the one it waits for): a made-up answer.
+        for command in ["sentcvar _cl_id rust-server-test", "download csprogs.dat deflate", "sv_startdownload"] {
+            put(&mut channel.reliable, |w| {
+                w.byte(clc::STRINGCMD);
+                w.string(command);
+            });
+            run(&mut server, &mut channel, &mut messages, &[], 2, &mut now);
+        }
+        let has = |messages: &[Vec<u8>], text: &str| messages.iter().any(|m| m.windows(text.len()).any(|w| w == text.as_bytes()));
+        assert!(has(&messages, &format!("cl_downloadbegin {} csprogs.dat\n", csqc.data.len())));
+        let mut got = vec![0u8; csqc.data.len()];
+        let mut lost_one = false;
+        let mut acks = Vec::new();
+        for _ in 0..8000 {
+            if server.engine.clients[0].download.is_none() {
+                break;
+            }
+            let seen = messages.len();
+            run(&mut server, &mut channel, &mut messages, &std::mem::take(&mut acks), 1, &mut now);
+            // The block ends the packet: `svc_downloaddata`, start, size.
+            for m in &messages[seen..] {
+                let block = (0..(m.len() + 1).saturating_sub(7)).rev().find_map(|at| {
+                    let size = u16::from_le_bytes([m[at + 5], m[at + 6]]) as usize;
+                    let start = i32::from_le_bytes(m[at + 1..at + 5].try_into().unwrap()) as usize;
+                    let fits = i32::from(m[at]) == svc::DOWNLOADDATA && at + 7 + size == m.len() && start + size <= got.len();
+                    (fits && m[at + 7..] == csqc.data[start..start + size]).then_some((start, size))
+                });
+                let Some((start, size)) = block else { continue };
+                if !lost_one && start > 20_000 {
+                    lost_one = true;
+                    continue;
+                }
+                got[start..start + size].copy_from_slice(&m[m.len() - size..]);
+                put(&mut acks, |w| {
+                    w.byte(51);
+                    w.long(start as i32);
+                    w.short(size as i32);
+                });
+            }
+        }
+        assert!(lost_one && server.engine.clients[0].download.is_none(), "the download ended");
+        assert_eq!(got, csqc.data);
+        assert!(has(&messages, &format!("cl_downloadfinished {} {} csprogs.dat\n", csqc.data.len(), csqc.crc)));
+        // Other files: Rexuiz allows those in its packs
+        // (`sv_allowdownloads_inarchive 1`), not configs, missing or nasty
+        // names; a new request replaces the one going on.
+        for (command, why) in [
+            ("download maps/accident.bsp", "cl_downloadbegin"),
+            ("download ../secret", "nasty filename"),
+            ("download default.cfg", "is a .cfg file"),
+            ("download nothing.txt", "does not have the file"),
+        ] {
+            put(&mut channel.reliable, |w| {
+                w.byte(clc::STRINGCMD);
+                w.string(command);
+            });
+            run(&mut server, &mut channel, &mut messages, &[], 3, &mut now);
+            assert!(has(&messages, why), "{command}");
+        }
         let angles = server.vm.field_vector(1, server.engine.fields.v_angle);
         assert!((angles[0] - 10.0).abs() < 0.01 && (angles[1] - 45.0).abs() < 0.01, "{angles:?}");
         assert!(server.engine.clients[0].ping >= 0.0);

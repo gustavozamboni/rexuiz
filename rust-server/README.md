@@ -25,7 +25,7 @@ build (`cmd clientversion rexuiz-rs-bN`).
    moves, the messages (prints, sounds, effects, `Write*`), entity
    updates (DP7 frames and CSQC entities), stats and map changes are
    done. The viewer and Rexuiz's own client join, play and follow map
-   changes. Next: downloads from the server (`udp:/`).
+   changes, and download the client game from it. *Done.*
 4. **Players:** input and movement (`sv_user.c`). The official client
    joins too.
 5. **Hosting:** the viewer's Create tab starts this server, Rexuiz's own
@@ -147,6 +147,16 @@ default). The channel (`netchan.rs`) and the message reader and writer
   share of the unreliable messages.
 - **Server console:** `sv_cmd` runs the program's `GameCommand`, in
   order with the rest of the buffer (Rexuiz's DLC uses it).
+- **Downloads** (`download`, `sv_startdownload`, `clc_ackdownloaddata`):
+  a client fetches the client game whose CRC differs from its own, or a
+  pack the server offers as `udp:/`, over the game connection. The
+  `csqc_progname` file is always offered (uncompressed: `deflate` is
+  not used); other files follow `sv_allowdownloads*` (Rexuiz allows
+  files inside packs, and refuses configs, archives and the `dlcache`).
+  Each packet carries a block in the room the rest leaves (entities take
+  half of it at most while downloading); a gap in the acknowledgements
+  sends again from the first missing byte, and the last block brings
+  `cl_downloadfinished` with the size and CRC.
 - **Map changes:** `changelevel NAME` (what Rexuiz's map rotation and
   votes queue with `localcmd`) keeps everyone: `SetChangeParms` saves
   each player's parameters and `serverflags`. `map NAME` drops everyone
@@ -196,7 +206,7 @@ Differences from the engine: the packet logs are sorted by number where
 the engine's `qsort` call is mistaken; skeletons (`skeletonindex`) are
 not sent; frame-group ages are not shortened for looping animations.
 
-Not done yet: downloads from the server itself (`udp:/`), the engine's
+Not done yet: the engine's
 player movement for programs without `SV_PlayerPhysics`, and
 `WritePicture`'s picture (only its name is sent).
 
@@ -243,6 +253,9 @@ packet handling and the shared channel: challenge, accept, server info,
 entity; entity frames go out, CSQC and network entities, and are
 acknowledged. With `bot_number 2`, `changelevel aggressor` brings both
 bots to the new map, a missing map is refused and `map accident` starts
-over. Unit tests write DP7 frames and read them back with the
+over. The joined client then downloads the client game (cut to 60 KB),
+with one block lost on purpose and sent again, and gets the right
+bytes and CRC; nasty names, configs and missing files are refused.
+Unit tests write DP7 frames and read them back with the
 viewer's reader: changes, removals, priorities, a full packet, lost
 frames sent again.

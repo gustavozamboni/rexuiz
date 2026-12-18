@@ -217,6 +217,8 @@ pub struct Client {
     pub overflowed: bool,
     /// The view angles a `fixangle` asked to set, to send to the client.
     pub fixangle: Option<rexuiz_assets::math::Vec3>,
+    /// A file being sent over the game connection (`download_file`).
+    pub download: Option<crate::net::Download>,
     /// What it was sent of the entities and stats.
     pub frames: crate::entframes::ClientFrames,
 }
