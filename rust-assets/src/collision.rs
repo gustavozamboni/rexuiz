@@ -352,6 +352,37 @@ impl Collision {
         self.trace_masked(start, end, mins, maxs, |contents| contents & mask != 0)
     }
 
+    /// [`Collision::trace`] through the hulls whose contents `keep`
+    /// accepts, for a mask in other units (DarkPlaces' supercontents).
+    pub fn trace_filtered(&self, start: [f32; 3], end: [f32; 3], mins: [f32; 3], maxs: [f32; 3], keep: impl Fn(i32) -> bool) -> Trace {
+        self.trace_masked(start, end, mins, maxs, keep)
+    }
+
+    /// [`Collision::point_contents`] of this model placed at `origin` and
+    /// turned by `angles`, as in [`Collision::trace_placed`].
+    pub fn point_contents_placed(&self, origin: [f32; 3], angles: [f32; 3], point: [f32; 3]) -> i32 {
+        self.point_contents(to_model(origin, angles, point))
+    }
+
+    /// Trace in world space through this model placed at `origin` and
+    /// turned by `angles` (pitch, yaw, roll in degrees): a moving brush
+    /// entity, as `Collision_ClipToGenericEntity` clips one. Like
+    /// DarkPlacesRM, the move turns into the model's space but the box
+    /// keeps its axes. The normal comes back in world space.
+    #[allow(clippy::too_many_arguments)]
+    pub fn trace_placed(&self, origin: [f32; 3], angles: [f32; 3], start: [f32; 3], end: [f32; 3], mins: [f32; 3], maxs: [f32; 3], keep: impl Fn(i32) -> bool) -> Trace {
+        let turned = angles != [0.0; 3];
+        let axes = rotation(angles);
+        let local = |p| to_model(origin, angles, p);
+        let mut t = self.trace_masked(local(start), local(end), mins, maxs, keep);
+        if turned {
+            t.normal = std::array::from_fn(|i| axes[0][i] * t.normal[0] + axes[1][i] * t.normal[1] + axes[2][i] * t.normal[2]);
+        }
+        t.end = if t.all_solid { start } else { std::array::from_fn(|i| start[i] + (end[i] - start[i]) * t.fraction) };
+        t
+    }
+
+
     fn trace_masked(
         &self,
         start: [f32; 3],
@@ -372,60 +403,169 @@ impl Collision {
             if !keep(hull.contents) || (0..3).any(|i| hull.maxs[i] < lo[i] || hull.mins[i] > hi[i]) {
                 continue;
             }
-            let (mut enter, mut leave) = (-1.0f32, 1.0f32);
-            let mut enter_normal = [0.0; 3];
-            let mut enter_flags = 0;
-            let (mut starts_out, mut ends_out, mut misses) = (false, false, false);
-            for (side, &(normal, plane_dist)) in hull.planes.iter().enumerate() {
-                // Push the plane out by the box corner that reaches it first.
-                let offset: [f32; 3] = std::array::from_fn(|i| if normal[i] < 0.0 { maxs[i] } else { mins[i] });
-                let dist = plane_dist - dot(offset, normal);
-                let d1 = dot(start, normal) - dist;
-                let d2 = dot(end, normal) - dist;
-                starts_out |= d1 > 0.0;
-                ends_out |= d2 > 0.0;
-                if d1 > 0.0 && (d2 >= EPSILON || d2 >= d1) {
-                    misses = true;
-                    break;
-                }
-                if d1 <= 0.0 && d2 <= 0.0 {
-                    continue;
-                }
-                if d1 > d2 {
-                    let f = ((d1 - EPSILON) / (d1 - d2)).max(0.0);
-                    if f > enter {
-                        enter = f;
-                        enter_normal = normal;
-                        enter_flags = hull.flags.get(side).copied().unwrap_or(0);
-                    }
-                } else {
-                    leave = leave.min(((d1 + EPSILON) / (d1 - d2)).min(1.0));
-                }
-            }
-            if misses {
-                continue;
-            }
-            if !starts_out {
-                result.start_solid = true;
-                if !ends_out {
-                    result.all_solid = true;
-                    result.fraction = 0.0;
-                    result.end = start;
-                    return result;
-                }
-                continue;
-            }
-            if enter < leave && enter > -1.0 && enter < result.fraction {
-                result.fraction = enter.max(0.0);
-                result.normal = enter_normal;
-                result.surface_flags = enter_flags;
-                result.contents = hull.contents;
+            if clip_hull(hull, start, end, mins, maxs, &mut result) {
+                return result;
             }
         }
         if result.fraction < 1.0 {
             result.end = std::array::from_fn(|i| start[i] + (end[i] - start[i]) * result.fraction);
         }
         result
+    }
+}
+
+/// Clip the box `mins..maxs` moving from `start` to `end` against `hull`,
+/// keeping the nearest hit in `result`. Returns true when the whole move
+/// stays inside the hull (`result` is then final).
+fn clip_hull(hull: &Hull, start: [f32; 3], end: [f32; 3], mins: [f32; 3], maxs: [f32; 3], result: &mut Trace) -> bool {
+    let (mut enter, mut leave) = (-1.0f32, 1.0f32);
+    let mut enter_normal = [0.0; 3];
+    let mut enter_flags = 0;
+    let (mut starts_out, mut ends_out, mut misses) = (false, false, false);
+    for (side, &(normal, plane_dist)) in hull.planes.iter().enumerate() {
+        // Push the plane out by the box corner that reaches it first.
+        let offset: [f32; 3] = std::array::from_fn(|i| if normal[i] < 0.0 { maxs[i] } else { mins[i] });
+        let dist = plane_dist - dot(offset, normal);
+        let d1 = dot(start, normal) - dist;
+        let d2 = dot(end, normal) - dist;
+        starts_out |= d1 > 0.0;
+        ends_out |= d2 > 0.0;
+        if d1 > 0.0 && (d2 >= EPSILON || d2 >= d1) {
+            misses = true;
+            break;
+        }
+        if d1 <= 0.0 && d2 <= 0.0 {
+            continue;
+        }
+        if d1 > d2 {
+            let f = ((d1 - EPSILON) / (d1 - d2)).max(0.0);
+            if f > enter {
+                enter = f;
+                enter_normal = normal;
+                enter_flags = hull.flags.get(side).copied().unwrap_or(0);
+            }
+        } else {
+            leave = leave.min(((d1 + EPSILON) / (d1 - d2)).min(1.0));
+        }
+    }
+    if misses {
+        return false;
+    }
+    if !starts_out {
+        result.start_solid = true;
+        if !ends_out {
+            result.all_solid = true;
+            result.fraction = 0.0;
+            result.end = start;
+            return true;
+        }
+        return false;
+    }
+    if enter < leave && enter > -1.0 && enter < result.fraction {
+        result.fraction = enter.max(0.0);
+        result.normal = enter_normal;
+        result.surface_flags = enter_flags;
+        result.contents = hull.contents;
+    }
+    false
+}
+
+/// World point `p` in the space of a model placed at `origin` and turned
+/// by `angles`.
+fn to_model(origin: [f32; 3], angles: [f32; 3], p: [f32; 3]) -> [f32; 3] {
+    let d = sub(p, origin);
+    if angles == [0.0; 3] { d } else { rotation(angles).map(|a| dot(a, d)) }
+}
+
+/// The axes of Quake angles (pitch, yaw, roll in degrees): forward, left
+/// and up, as `Matrix4x4_CreateFromQuakeEntity` builds them (yaw, then
+/// pitch, then roll). A point `p` of a model turned so is at
+/// `forward * p.x + left * p.y + up * p.z`.
+pub fn rotation(angles: [f32; 3]) -> [[f32; 3]; 3] {
+    let [forward, right, up] = crate::math::angle_vectors(angles);
+    [forward, right.map(|c| -c), up]
+}
+
+/// Trace the box `mins..maxs` from `start` to `end` against the solid
+/// box `box_mins..box_maxs` (world space) of contents `contents`: an
+/// entity without a brush model, such as a player or an item.
+pub fn trace_box(box_mins: [f32; 3], box_maxs: [f32; 3], contents: i32, start: [f32; 3], end: [f32; 3], mins: [f32; 3], maxs: [f32; 3]) -> Trace {
+    let hull = Hull { planes: box_planes(box_mins, box_maxs), mins: box_mins, maxs: box_maxs, contents, flags: Vec::new() };
+    let mut t = Trace::miss(end);
+    if !clip_hull(&hull, start, end, mins, maxs, &mut t) && t.fraction < 1.0 {
+        t.end = std::array::from_fn(|i| start[i] + (end[i] - start[i]) * t.fraction);
+    }
+    t
+}
+
+impl Trace {
+    /// A move that hit nothing and ended at `end`.
+    pub fn miss(end: [f32; 3]) -> Self {
+        Self { fraction: 1.0, end, normal: [0.0; 3], start_solid: false, all_solid: false, surface_flags: 0, contents: 0 }
+    }
+
+    /// Whether it hit something or started inside something.
+    pub fn hit(&self) -> bool {
+        self.fraction < 1.0 || self.start_solid
+    }
+
+    /// `Collision_CombineTraces`: merge `other`, a trace of the same move
+    /// through something else, into this one. The nearer hit wins; the
+    /// solid starts add up. Returns true when `other` became the hit (to
+    /// note what was hit); a solid start alone counts when nothing was hit
+    /// before.
+    pub fn combine(&mut self, other: &Trace) -> bool {
+        let mut took = false;
+        self.all_solid |= other.all_solid;
+        if other.start_solid {
+            took = self.fraction == 1.0 && !self.start_solid;
+            self.start_solid = true;
+        }
+        if other.fraction < self.fraction {
+            *self = Trace { start_solid: self.start_solid, all_solid: self.all_solid, ..*other };
+            took = true;
+        }
+        took
+    }
+}
+
+/// DarkPlaces' contents bits (`SUPERCONTENTS_*`, QuakeC's `DPCONTENTS_*`),
+/// which the server's traces and masks use instead of the map's own.
+pub mod supercontents {
+    pub const SOLID: i32 = 0x1;
+    pub const WATER: i32 = 0x2;
+    pub const SLIME: i32 = 0x4;
+    pub const LAVA: i32 = 0x8;
+    pub const SKY: i32 = 0x10;
+    pub const BODY: i32 = 0x20;
+    pub const CORPSE: i32 = 0x40;
+    pub const NODROP: i32 = 0x80;
+    pub const PLAYERCLIP: i32 = 0x100;
+    pub const MONSTERCLIP: i32 = 0x200;
+    pub const DONOTENTER: i32 = 0x400;
+    pub const BOTCLIP: i32 = 0x800;
+    pub const OPAQUE: i32 = 0x1000;
+
+    /// The map's (Quake 3's) contents bits as DarkPlaces' ones
+    /// (`Mod_Q3BSP_SuperContentsFromNativeContents`): anything not
+    /// translucent is also opaque.
+    pub fn from_map(n: i32) -> i32 {
+        const PAIRS: [(u32, i32); 11] = [
+            (0x1, SOLID),
+            (0x20, WATER),
+            (0x10, SLIME),
+            (0x8, LAVA),
+            (0x0200_0000, BODY),
+            (0x0400_0000, CORPSE),
+            (0x8000_0000, NODROP),
+            (0x10000, PLAYERCLIP),
+            (0x20000, MONSTERCLIP),
+            (0x0020_0000, DONOTENTER),
+            (0x0040_0000, BOTCLIP),
+        ];
+        let n = n as u32;
+        let s = PAIRS.iter().filter(|(map, _)| n & map != 0).fold(0, |s, (_, dp)| s | dp);
+        if n & 0x2000_0000 == 0 { s | OPAQUE } else { s }
     }
 }
 
@@ -604,5 +744,38 @@ mod tests {
         // A miss has none.
         let t = world.trace([200.0, 0.0, 100.0], [300.0, 0.0, 100.0], [0.0; 3], [0.0; 3], CONTENTS_SOLID);
         assert_eq!((t.surface_flags, t.contents), (0, 0));
+    }
+
+    #[test]
+    fn the_rotation_axes_follow_quake_angles() {
+        let close = |a: [f32; 3], b: [f32; 3]| (0..3).all(|i| (a[i] - b[i]).abs() < 1e-5);
+        // Yaw 90: forward is +y, left is -x.
+        let r = rotation([0.0, 90.0, 0.0]);
+        assert!(close(r[0], [0.0, 1.0, 0.0]) && close(r[1], [-1.0, 0.0, 0.0]) && close(r[2], [0.0, 0.0, 1.0]));
+        // Pitch 90 looks down, as `makevectors`.
+        assert!(close(rotation([90.0, 0.0, 0.0])[0], [0.0, 0.0, -1.0]));
+    }
+
+    #[test]
+    fn a_placed_model_is_traced_where_it_stands() {
+        let mut door = Collision::default();
+        door.add_box([0.0, -32.0, 0.0], [8.0, 32.0, 64.0], CONTENTS_SOLID);
+        // Moved 100 forward, a shot along x stops at its face.
+        let t = door.trace_placed([100.0, 0.0, 0.0], [0.0; 3], [0.0, 0.0, 32.0], [200.0, 0.0, 32.0], [0.0; 3], [0.0; 3], |c| c & CONTENTS_SOLID != 0);
+        assert!((t.end[0] - 100.0).abs() < 0.1 && t.normal == [-1.0, 0.0, 0.0], "{t:?}");
+        // Turned 90 degrees, it spans x and is hit along y.
+        let t = door.trace_placed([0.0; 3], [0.0, 90.0, 0.0], [0.0, -100.0, 32.0], [0.0, 100.0, 32.0], [0.0; 3], [0.0; 3], |_| true);
+        assert!(t.fraction < 1.0 && (t.normal[1] + 1.0).abs() < 1e-5, "{t:?}");
+    }
+
+    #[test]
+    fn boxes_and_combined_traces_keep_the_nearest_hit() {
+        let far = trace_box([100.0, -16.0, -16.0], [132.0, 16.0, 16.0], CONTENTS_BODY, [0.0; 3], [200.0, 0.0, 0.0], [0.0; 3], [0.0; 3]);
+        let near = trace_box([50.0, -16.0, -16.0], [60.0, 16.0, 16.0], CONTENTS_BODY, [0.0; 3], [200.0, 0.0, 0.0], [0.0; 3], [0.0; 3]);
+        assert!((far.end[0] - 100.0).abs() < 0.1 && far.contents == CONTENTS_BODY);
+        let mut t = Trace::miss([200.0, 0.0, 0.0]);
+        assert!(t.combine(&far) && t.combine(&near) && !t.combine(&far));
+        assert!((t.end[0] - 50.0).abs() < 0.1);
+        assert_eq!(supercontents::from_map(CONTENTS_BODY), supercontents::BODY | supercontents::OPAQUE);
     }
 }

@@ -87,9 +87,7 @@ pub struct Triggers {
 
 /// `makevectors(angles)` forward vector; Quake pitch is positive down.
 fn forward(pitch_deg: f32, yaw_deg: f32) -> Vec3 {
-    let (sp, cp) = pitch_deg.to_radians().sin_cos();
-    let (sy, cy) = yaw_deg.to_radians().sin_cos();
-    Vec3::new(cp * cy, cp * sy, -sp)
+    rexuiz_assets::math::angle_vectors([pitch_deg, yaw_deg, 0.0])[0].into()
 }
 
 /// Pitch and yaw of an entity from `angles` ("pitch yaw roll") or `angle`.

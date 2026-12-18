@@ -675,47 +675,14 @@ fn box_normal(at: Vec3, mins: Vec3, maxs: Vec3) -> Vec3 {
 /// `AngleVectors` (`makevectors`): forward, right and up of `angles` in
 /// degrees (pitch down positive, yaw, roll).
 pub fn angle_vectors(angles: Vec3) -> (Vec3, Vec3, Vec3) {
-    let (sy, cy) = angles.y.to_radians().sin_cos();
-    let (sp, cp) = angles.x.to_radians().sin_cos();
-    let (sr, cr) = angles.z.to_radians().sin_cos();
-    let forward = Vec3::new(cp * cy, cp * sy, -sp);
-    let right = Vec3::new(-(sr * sp * cy + cr * -sy), -(sr * sp * sy + cr * cy), -(sr * cp));
-    let up = Vec3::new(cr * sp * cy + -sr * -sy, cr * sp * sy + -sr * cy, cr * cp);
-    (forward, right, up)
+    let [f, r, u] = rexuiz_assets::math::angle_vectors(angles.into());
+    (f.into(), r.into(), u.into())
 }
 
-/// `vectoangles2` (`AnglesFromVectors` with the pitch flipped): the
-/// angles of `forward`, rolled so that `up` is up, in degrees from 0 to
-/// 360 with the pitch up positive.
+/// `vectoangles2`: the angles of `forward`, rolled so that `up` is up, in
+/// degrees from 0 to 360 with the pitch up positive.
 pub fn vectoangles2(forward: Vec3, up: Option<Vec3>) -> Vec3 {
-    use std::f32::consts::FRAC_PI_2;
-    let (mut pitch, yaw, roll);
-    if forward.x == 0.0 && forward.y == 0.0 {
-        if forward.z > 0.0 {
-            pitch = -FRAC_PI_2;
-            yaw = up.map_or(0.0, |u| (-u.y).atan2(-u.x));
-        } else {
-            pitch = FRAC_PI_2;
-            yaw = up.map_or(0.0, |u| u.y.atan2(u.x));
-        }
-        roll = 0.0;
-    } else {
-        yaw = forward.y.atan2(forward.x);
-        pitch = -forward.z.atan2(forward.x.hypot(forward.y));
-        roll = up.map_or(0.0, |u| {
-            let (sp, cp) = pitch.sin_cos();
-            let (sy, cy) = yaw.sin_cos();
-            let left = Vec3::new(-sy, cy, 0.0);
-            let tup = Vec3::new(sp * cy, sp * sy, cp);
-            -u.dot(left).atan2(u.dot(tup))
-        });
-    }
-    pitch = -pitch;
-    let positive = |a: f32| {
-        let d = a.to_degrees();
-        if d < 0.0 { d + 360.0 } else { d }
-    };
-    Vec3::new(positive(pitch), positive(yaw), positive(roll))
+    rexuiz_assets::math::vectors_angles(forward.into(), up.map(Into::into)).into()
 }
 
 /// `anglestransform_apply`: `v` turned by the angles `transform`.

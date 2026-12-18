@@ -10,6 +10,7 @@ pub mod image;
 pub mod iqm;
 pub mod items;
 pub mod map;
+pub mod math;
 pub mod md3;
 pub mod mdl;
 pub mod shader;

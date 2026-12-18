@@ -59,13 +59,29 @@ fn tokens(text: &str) -> Vec<&str> {
     out
 }
 
+/// The entities of a map, keys as [`Entity`] keeps them.
 pub fn parse(text: &str) -> Vec<Entity> {
+    parse_pairs(text)
+        .into_iter()
+        .map(|pairs| {
+            let mut entity = Entity::default();
+            for (key, value) in pairs {
+                entity.fields.entry(key).or_insert(value);
+            }
+            entity
+        })
+        .collect()
+}
+
+/// Each block's keys and values in the map's order, duplicates kept, as
+/// a server's entity loader (`PRVM_ED_ParseEdict`) reads them.
+pub fn parse_pairs(text: &str) -> Vec<Vec<(String, String)>> {
     let tokens = tokens(text);
-    let mut entities = Vec::new();
+    let mut blocks = Vec::new();
     let mut i = 0;
     while tokens.get(i) == Some(&"{") {
         i += 1;
-        let mut entity = Entity::default();
+        let mut pairs = Vec::new();
         loop {
             match (tokens.get(i), tokens.get(i + 1)) {
                 (Some(&"}"), _) => {
@@ -73,15 +89,15 @@ pub fn parse(text: &str) -> Vec<Entity> {
                     break;
                 }
                 (Some(key), Some(value)) if *value != "}" && *value != "{" => {
-                    entity.fields.entry(key.to_string()).or_insert_with(|| value.to_string());
+                    pairs.push((key.to_string(), value.to_string()));
                     i += 2;
                 }
-                _ => return entities,
+                _ => return blocks,
             }
         }
-        entities.push(entity);
+        blocks.push(pairs);
     }
-    entities
+    blocks
 }
 
 #[cfg(test)]

@@ -398,10 +398,7 @@ fn atoi(word: &str) -> i64 {
     word[..end].parse().unwrap_or(0)
 }
 
-/// C's `atof`: the leading number of `word`, else 0.
-fn atof(word: &str) -> f32 {
-    (1..=word.len()).rev().filter(|&n| word.is_char_boundary(n)).find_map(|n| word[..n].parse().ok()).unwrap_or(0.0)
-}
+use crate::math::atof;
 
 /// `VM_FrameBlendFromFrameGroupBlend`: the poses and weights of scenes
 /// blended by weight, `(scene, seconds played, weight)`. Each scene

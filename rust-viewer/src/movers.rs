@@ -184,8 +184,7 @@ pub struct Movers {
 /// models: yaw around Z, pitch around Y (positive tilts +X down), roll
 /// around X.
 pub fn rotation(angles: Vec3) -> Mat3 {
-    let [p, y, r] = angles.to_array().map(f32::to_radians);
-    Mat3::from_rotation_z(y) * Mat3::from_rotation_y(p) * Mat3::from_rotation_x(r)
+    Mat3::from_cols_array_2d(&rexuiz_assets::collision::rotation(angles.into()))
 }
 
 /// `makevectors(angles)` forward vector.
@@ -231,21 +230,10 @@ impl Mover {
     fn trace(&self, start: Vec3, end: Vec3, mins: Vec3, maxs: Vec3, mask: i32) -> Trace {
         let (lo, hi) = self.bounds();
         let (slo, shi) = (start.min(end) + mins, start.max(end) + maxs);
-        let miss = Trace { fraction: 1.0, end: end.into(), normal: [0.0; 3], start_solid: false, all_solid: false, surface_flags: 0, contents: 0 };
         if shi.cmplt(lo).any() || slo.cmpgt(hi).any() {
-            return miss;
+            return Trace::miss(end.into());
         }
-        // Like DarkPlacesRM, rotate the move but not the box.
-        let (origin, rot) = self.transform();
-        let inv = rot.transpose();
-        let local = |p: Vec3| inv * (p - origin);
-        let mut t = self.collision.trace(local(start).into(), local(end).into(), mins.into(), maxs.into(), mask);
-        t.normal = (rot * Vec3::from(t.normal)).into();
-        t.end = (start + (end - start) * t.fraction).into();
-        if t.all_solid {
-            t.end = start.into();
-        }
-        t
+        self.collision.trace_placed(self.origin.into(), self.angles.into(), start.into(), end.into(), mins.into(), maxs.into(), |c| c & mask != 0)
     }
 
     fn overlaps(&self, origin: Vec3, mins: Vec3, maxs: Vec3) -> bool {
@@ -495,11 +483,7 @@ impl Movers {
     pub fn trace_mask(&self, world: &Collision, start: Vec3, end: Vec3, mins: Vec3, maxs: Vec3, mask: i32) -> Trace {
         let mut best = world.trace(start.into(), end.into(), mins.into(), maxs.into(), mask);
         for mover in &self.movers {
-            let t = mover.trace(start, end, mins, maxs, mask);
-            best.start_solid |= t.start_solid;
-            if t.fraction < best.fraction {
-                best = Trace { start_solid: best.start_solid, ..t };
-            }
+            best.combine(&mover.trace(start, end, mins, maxs, mask));
         }
         best
     }
