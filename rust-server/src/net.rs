@@ -2047,9 +2047,22 @@ pub struct Network {
 impl Network {
     /// Listen on `port` of every IPv4 address (`net_address`'s default).
     pub fn listen(port: u16) -> Result<Self> {
-        let socket = UdpSocket::bind(("0.0.0.0", port)).with_context(|| format!("cannot listen on UDP port {port}"))?;
+        Self::listen_on("0.0.0.0", port)
+    }
+
+    /// [`Network::listen`] on the local address `address` only
+    /// (`net_address`, such as `127.0.0.1` for a game only this computer
+    /// joins); empty for all of them.
+    pub fn listen_on(address: &str, port: u16) -> Result<Self> {
+        let address = if address.is_empty() { "0.0.0.0" } else { address };
+        let socket = UdpSocket::bind((address, port)).with_context(|| format!("cannot listen on {address} UDP port {port}"))?;
         socket.set_nonblocking(true)?;
         Ok(Self { socket })
+    }
+
+    /// The UDP port bound, 0 when unknown.
+    pub fn port(&self) -> u16 {
+        self.socket.local_addr().map_or(0, |a| a.port())
     }
 
     /// Give every waiting packet to `server` (`NetConn_ServerFrame`).

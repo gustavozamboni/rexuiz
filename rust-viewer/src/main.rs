@@ -3908,7 +3908,7 @@ fn run(arguments: Vec<String>, event_loop: impl FnOnce() -> Result<EventLoop<()>
         // The hosted server lives until the check ends.
         let mut _hosted = None;
         if host_map.is_some() || campaign_level.is_some() || load_slot.is_some() {
-            let folders = shell::server_folders(&options).context("Rexuiz's dedicated server was not found")?;
+            let folders = shell::server_folders(&options).context("no game data to host with")?;
             let name = shell::strip_colours(&options.config.name);
             let (map, hosted) = match (load_slot, campaign_level.take()) {
                 (Some(slot), _) => {
@@ -3932,7 +3932,7 @@ fn run(arguments: Vec<String>, event_loop: impl FnOnce() -> Result<EventLoop<()>
                 }
                 },
             };
-            println!("started {} (pid {}) on {map}, {}", hosted.program.display(), hosted.id(), hosted.address);
+            println!("started {} (pid {}) on {map}, {}", hosted.program, hosted.id(), hosted.address);
             server::wait_ready(&hosted.log, std::time::Duration::from_secs(90))?;
             play = Some(hosted.address);
             _hosted = Some(hosted);

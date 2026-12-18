@@ -2598,6 +2598,7 @@ dependencies = [
  "md-5",
  "pollster",
  "rexuiz-assets",
+ "rexuiz-server",
  "rsa",
  "sha2",
  "ureq",

@@ -530,23 +530,31 @@ server from the install the game data comes from and joins it.
   (`g_start_ammo_*`). Both are written to the server's config with the
   tab's other cvars; the viewer keeps them in its settings file, where the
   game's `set` cvars last until it quits.
-- The server: `linux-bins/<processor>/rexuiz-dedicated` (its executable
-  bit set when missing, as the game's script does), or
+- The server (`viewer_server`, Advanced): `auto`, the default, hosts on
+  the Rust server ([`rust-server`](../rust-server/README.md)) in a thread
+  of the viewer, except a saved game to load and, when the game's own
+  program is there, a game for this computer alone (it can save); `rust`
+  hosts everything it can on it (loads stay on Rexuiz's program); and
+  `rexuiz` always uses Rexuiz's. The Rust server needs only the game
+  data, so phones and installs without Rexuiz's programs host too. When
+  it does not start, Rexuiz's server takes over if there is one.
+- Rexuiz's server: `linux-bins/<processor>/rexuiz-dedicated` (its
+  executable bit set when missing, as the game's script does), or
   `rexuiz-dedicated*.exe` on Windows, in the folder above the game data;
   `viewer_server_binary` (Advanced) names another. It gets `-basedir` and
   `-userdir` (the same folders, maps and downloaded packs as the
-  viewer's) and executes `viewer-server.cfg`, written in the user's
-  `data/` at each start: the player's game cvars, then the tab's, then
-  `nextmap` (a dedicated server starts through its `_init` map and takes
-  `nextmap` after it). Single player also binds it to 127.0.0.1.
+  viewer's).
+- Either executes `viewer-server.cfg`, written in the user's `data/` at
+  each start: the player's game cvars, then the tab's, then `nextmap` (a
+  dedicated server starts through its `_init` map, `startmap_dm`, and
+  takes `nextmap` after it). Single player also binds it to 127.0.0.1.
 - The viewer joins once the server prints "--- Game started ---" (90 s
   at most), and stops it (`quit`, then a kill) when you leave the game,
   as a listen server ends with its player.
 - Without a window, `--host MAP` hosts with the saved settings, joins and
   prints what it saw, as `--play`.
 
-Phones have no dedicated server: there the tab says to host on a
-computer.
+Phones have no Rexuiz server: the Rust server hosts there.
 
 ### Campaign
 

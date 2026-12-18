@@ -638,8 +638,9 @@ impl Start {
 /// Where the dedicated server is and the folders it reads.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Folders {
-    /// The program.
-    pub program: PathBuf,
+    /// Rexuiz's dedicated server; `None` when the install has none (the
+    /// Rust server hosts then, [`Engine`]).
+    pub program: Option<PathBuf>,
     /// `-basedir`: the Rexuiz install (holding `data/`).
     pub base: PathBuf,
     /// `-userdir`: the folder of the player's own `data/` (`~/.rexuiz`).
@@ -698,17 +699,16 @@ fn game_candidates(base: &Path) -> Vec<PathBuf> {
 /// Find the dedicated server for the game folders `dirs` (the install's
 /// `data/` first, then the user's, as [`rexuiz_assets::default_game_dirs`]
 /// gives them): `program` when given (`viewer_server_binary`), else the
-/// install's ([`candidates`]). `None` on Android, where none can run.
+/// install's ([`candidates`]), `None` when there is none (as on
+/// Android, where none can run): the Rust server hosts alone then.
+/// `None` without game folders.
 pub fn find(dirs: &[PathBuf], program: Option<&Path>) -> Option<Folders> {
-    if cfg!(target_os = "android") {
-        return None;
-    }
     let parent = |d: &PathBuf| d.parent().map(Path::to_path_buf);
     let base = parent(dirs.first()?)?;
     let user = dirs.get(1).and_then(parent).filter(|u| *u != base);
     let program = match program {
-        Some(p) => p.is_file().then(|| p.to_path_buf())?,
-        None => candidates(&base).into_iter().find(|p| p.is_file())?,
+        Some(p) => p.is_file().then(|| p.to_path_buf()),
+        None => candidates(&base).into_iter().find(|p| p.is_file()),
     };
     let game = game_candidates(&base).into_iter().find(|p| p.is_file());
     Some(Folders { program, base, user, game })
@@ -737,7 +737,8 @@ pub struct Log {
 }
 
 impl Log {
-    fn push(&mut self, line: String) {
+    /// Keep `line`, and note the map running.
+    pub fn push(&mut self, line: String) {
         if line.contains(READY) {
             self.ready = true;
         }
@@ -754,10 +755,45 @@ impl Log {
     }
 }
 
+/// Which server hosts (`viewer_server`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Engine {
+    /// The Rust server, in a thread of the viewer ([`rexuiz_server`]).
+    Rust,
+    /// Rexuiz's own program, in a process.
+    Rexuiz,
+}
+
+impl Engine {
+    /// The server for `start` with `folders` and the `viewer_server`
+    /// setting (`auto`, `rust` or `rexuiz`). `auto`, the default: the Rust
+    /// server, except where Rexuiz's program can do more: a saved game to
+    /// load, or a game for this computer alone when the game's own
+    /// program (which saves) is there. `rust` keeps loads on Rexuiz's
+    /// program, as the Rust server cannot load yet; `rexuiz` always
+    /// uses it. Without Rexuiz's programs, the Rust server.
+    pub fn choose(setting: &str, folders: &Folders, start: &Start) -> Self {
+        let rexuiz = match setting.trim() {
+            "rexuiz" => folders.program.is_some() || (start.mode == Mode::Single && folders.game.is_some()),
+            "rust" => start.load.is_some(),
+            _ => start.load.is_some() || (start.mode == Mode::Single && folders.game.is_some()),
+        };
+        if rexuiz { Self::Rexuiz } else { Self::Rust }
+    }
+}
+
+/// The process or thread serving.
+enum Backend {
+    Process(std::process::Child),
+    /// The console's lines go through `control`; the thread ends on
+    /// `quit`.
+    Thread { control: std::sync::mpsc::Sender<String>, thread: std::thread::JoinHandle<()> },
+}
+
 /// A running server; dropping it stops it (`quit`, then a kill after two
-/// seconds).
+/// seconds; a thread is left to end alone).
 pub struct Hosted {
-    child: std::process::Child,
+    backend: Backend,
     /// The player's `config.cfg`, kept from the server's `saveconfig`
     /// ([`crate::saves::ConfigGuard`]), checked twice a second until the
     /// server stops, and the flag that stops the checks.
@@ -766,26 +802,37 @@ pub struct Hosted {
     /// The address to join: the loopback and the server's port.
     pub address: std::net::SocketAddr,
     pub log: Arc<Mutex<Log>>,
-    /// The program started: the dedicated server or the game's own.
-    pub program: PathBuf,
+    /// What runs: the program started (the dedicated server or the
+    /// game's own), or the Rust server.
+    pub program: String,
     /// It is the game's own, which can `save` (a game for this computer).
     pub saves: bool,
 }
 
 impl Hosted {
-    /// Start the server of `start` with `folders`, the player's game cvars
-    /// `game` written to its config first.
-    pub fn start(folders: &Folders, start: &Start, game: &std::collections::BTreeMap<String, String>) -> anyhow::Result<Self> {
+    /// Start the server of `start` with `folders` on `engine`, the
+    /// player's game cvars `game` written to its config first. When the
+    /// Rust server cannot start, Rexuiz's takes over if there is one.
+    pub fn start(folders: &Folders, start: &Start, game: &std::collections::BTreeMap<String, String>, engine: Engine) -> anyhow::Result<Self> {
         use anyhow::Context;
         let data = folders.data();
         std::fs::create_dir_all(&data).with_context(|| format!("creating {}", data.display()))?;
         let cfg = data.join(CFG_NAME);
         std::fs::write(&cfg, start.config(game)).with_context(|| format!("writing {}", cfg.display()))?;
+        if engine == Engine::Rust {
+            match Self::start_rust(folders, start) {
+                Ok(hosted) => return Ok(hosted),
+                Err(e) if folders.program.is_some() => eprintln!("the Rust server did not start ({e:#}): Rexuiz's instead"),
+                Err(e) => return Err(e),
+            }
+        }
         // The game's own program for a game only this computer joins (it
         // can save and load), else the dedicated server.
-        let (program, game_program) = match (&folders.game, start.mode) {
-            (Some(g), Mode::Single) => (g.clone(), true),
-            _ => (folders.program.clone(), false),
+        let (program, game_program) = match (&folders.game, start.mode, &folders.program) {
+            (Some(g), Mode::Single, _) => (g.clone(), true),
+            (_, _, Some(p)) => (p.clone(), false),
+            (Some(g), _, None) => (g.clone(), true),
+            (None, _, None) => anyhow::bail!("Rexuiz's dedicated server was not found"),
         };
         // The install ships the server without its executable bit; the
         // game's own launch script (`server/rexuiz-linux-dedicated-*`)
@@ -832,7 +879,54 @@ impl Hosted {
             });
         }
         let address = std::net::SocketAddr::from(([127, 0, 0, 1], start.port));
-        let guard = Arc::new(Mutex::new(crate::saves::ConfigGuard::new(&data)));
+        let (guard, guarding) = Self::guard_config(&data);
+        Ok(Self { backend: Backend::Process(child), address, log, guard, guarding, program: program.display().to_string(), saves: game_program })
+    }
+
+    /// Start the Rust server in a thread on the game folders, with the
+    /// config [`Hosted::start`] wrote (`serverconfig`, which Rexuiz's
+    /// `startmap_dm` runs), the port and the slots; ready once it
+    /// listens. Errors: the thread could not start, or the server stopped
+    /// before listening (no game data, no map, the port in use).
+    fn start_rust(folders: &Folders, start: &Start) -> anyhow::Result<Self> {
+        let dirs: Vec<PathBuf> = std::iter::once(folders.base.join("data")).chain(folders.user.as_ref().map(|u| u.join("data"))).collect();
+        let options = rexuiz_server::host::Options {
+            dirs,
+            port: start.port,
+            max_players: start.max_players,
+            map: None,
+            commands: vec![format!("set serverconfig {CFG_NAME}")],
+        };
+        let log = Arc::new(Mutex::new(Log::default()));
+        let (control, lines) = std::sync::mpsc::channel::<String>();
+        let (bound_tx, bound) = std::sync::mpsc::channel::<anyhow::Result<u16>>();
+        let thread = {
+            let log = log.clone();
+            std::thread::Builder::new().name("rust-server".into()).spawn(move || {
+                let print_log = log.clone();
+                let mut print = |line: &str| print_log.lock().unwrap_or_else(|e| e.into_inner()).push(line.to_string());
+                let listened = bound_tx.clone();
+                let result = rexuiz_server::host::run(options, &lines, &mut print, &mut |port| {
+                    let _ = listened.send(Ok(port));
+                });
+                let mut l = log.lock().unwrap_or_else(|e| e.into_inner());
+                if let Err(e) = result {
+                    l.push(format!("error: {e:#}"));
+                    let _ = bound_tx.send(Err(e));
+                }
+                l.ended = true;
+            })?
+        };
+        let port = bound.recv().map_err(|_| anyhow::anyhow!("the Rust server stopped"))??;
+        let address = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+        let (guard, guarding) = Self::guard_config(&folders.data());
+        Ok(Self { backend: Backend::Thread { control, thread }, address, log, guard, guarding, program: "the Rust server".into(), saves: false })
+    }
+
+    /// Keep the player's `config.cfg` in `data` from the server's
+    /// `saveconfig`, checked twice a second until the flag is cleared.
+    fn guard_config(data: &Path) -> (Arc<Mutex<crate::saves::ConfigGuard>>, Arc<std::sync::atomic::AtomicBool>) {
+        let guard = Arc::new(Mutex::new(crate::saves::ConfigGuard::new(data)));
         let guarding = Arc::new(std::sync::atomic::AtomicBool::new(true));
         {
             let (guard, guarding) = (guard.clone(), guarding.clone());
@@ -843,14 +937,21 @@ impl Hosted {
                 }
             });
         }
-        Ok(Self { child, address, log, guard, guarding, program, saves: game_program })
+        (guard, guarding)
     }
 
     /// Run `command` on the server's console.
     pub fn command(&mut self, command: &str) {
-        if let Some(stdin) = &mut self.child.stdin {
-            let line: String = command.chars().filter(|c| *c != '\n').collect();
-            let _ = stdin.write_all(format!("{line}\n").as_bytes()).and_then(|()| stdin.flush());
+        let line: String = command.chars().filter(|c| *c != '\n').collect();
+        match &mut self.backend {
+            Backend::Process(child) => {
+                if let Some(stdin) = &mut child.stdin {
+                    let _ = stdin.write_all(format!("{line}\n").as_bytes()).and_then(|()| stdin.flush());
+                }
+            }
+            Backend::Thread { control, .. } => {
+                let _ = control.send(line);
+            }
         }
     }
 
@@ -861,9 +962,12 @@ impl Hosted {
         self.command(&format!("save slot{slot}"));
     }
 
-    /// The process id.
+    /// The process id; the viewer's own for the Rust server.
     pub fn id(&self) -> u32 {
-        self.child.id()
+        match &self.backend {
+            Backend::Process(child) => child.id(),
+            Backend::Thread { .. } => std::process::id(),
+        }
     }
 }
 
@@ -908,7 +1012,8 @@ fn host_start(config: &crate::config::Config, folders: &Folders, start: &Start) 
             cvars.insert(name.to_string(), v);
         }
     }
-    Hosted::start(folders, start, &cvars)
+    let engine = Engine::choose(&config.game_cvar("viewer_server").unwrap_or_default(), folders, start);
+    Hosted::start(folders, start, &cvars, engine)
 }
 
 /// Wait for the server of `log` to run its map, `timeout` at most; an
@@ -934,16 +1039,23 @@ pub fn wait_ready(log: &Mutex<Log>, timeout: std::time::Duration) -> anyhow::Res
 
 impl Drop for Hosted {
     fn drop(&mut self) {
-        if let Some(stdin) = &mut self.child.stdin {
-            let _ = stdin.write_all(b"quit\n").and_then(|()| stdin.flush());
-        }
+        self.command("quit");
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
-        while std::time::Instant::now() < deadline && matches!(self.child.try_wait(), Ok(None)) {
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        }
-        if matches!(self.child.try_wait(), Ok(None)) {
-            let _ = self.child.kill();
-            let _ = self.child.wait();
+        match &mut self.backend {
+            Backend::Process(child) => {
+                while std::time::Instant::now() < deadline && matches!(child.try_wait(), Ok(None)) {
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+                if matches!(child.try_wait(), Ok(None)) {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                }
+            }
+            Backend::Thread { thread, .. } => {
+                while std::time::Instant::now() < deadline && !thread.is_finished() {
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+            }
         }
         // A last look once it is gone.
         self.guarding.store(false, std::sync::atomic::Ordering::Relaxed);
@@ -1096,7 +1208,7 @@ mod tests {
         assert!(cfg.contains("set hostname \"abquit\"\n"));
         // The Create tab's settings come last, so they win.
         assert!(cfg.ends_with("set sv_public 0\nset minplayers 3\nset g_campaign 0\nset hostname \"Gus's Rexuiz server\"\ng_maplist_shufflenow\nset nextmap \"accident\"\n"));
-        let folders = Folders { program: "/r/linux-bins/x86_64/rexuiz-dedicated".into(), base: "/r".into(), user: Some("/home/p/.rexuiz".into()), game: None };
+        let folders = Folders { program: Some("/r/linux-bins/x86_64/rexuiz-dedicated".into()), base: "/r".into(), user: Some("/home/p/.rexuiz".into()), game: None };
         assert_eq!(folders.data(), PathBuf::from("/home/p/.rexuiz/data"));
         assert_eq!(s.arguments(&folders).join(" "), "-basedir /r -userdir /home/p/.rexuiz +set serverconfig viewer-server.cfg +port 26000 +maxplayers 10");
         // Single player: no extra players, and the loopback only.

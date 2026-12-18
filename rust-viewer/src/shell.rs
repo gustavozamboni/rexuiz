@@ -2309,7 +2309,7 @@ impl Shell {
             }
         };
         let server = hosted.address;
-        println!("started {} (pid {}) on {map}, {server}", hosted.program.display(), hosted.id());
+        println!("started {} (pid {}) on {map}, {server}", hosted.program, hosted.id());
         let log = hosted.log.clone();
         self.hosted = Some(hosted);
         let (tx, rx) = mpsc::channel();
@@ -3140,21 +3140,23 @@ fn limit_slider(ui: &mut egui::Ui, c: &mut crate::config::Config, label: &str, n
 
 /// The Create tab (`tab_multiplayer_create.qc`): the game type; its maps,
 /// each ticked into the rotation (`g_maplist`) and one selected; the
-/// match settings; and Start, which hosts the selected map on Rexuiz's
-/// dedicated server ([`crate::server`]) and joins it. `height`: the
+/// match settings; and Start, which hosts the selected map on the Rust
+/// server or Rexuiz's ([`crate::server::Engine`]) and joins it. `height`: the
 /// points it may take.
 fn create_panel(ui: &mut egui::Ui, menus: &mut Menus, options: &mut crate::Options, height: f32, actions: &mut Vec<Action>) {
     use crate::server;
+    // No folders: no game data to host with.
     let Some(Some(folders)) = &menus.host_folders else {
-        if cfg!(target_os = "android") {
-            ui.label(crate::i18n::tr("Hosting a game needs Rexuiz's dedicated server, which does not run on phones: start it on a computer and join it from the Multiplayer tab."));
-        } else {
-            ui.label(crate::i18n::tr("Hosting a game needs Rexuiz's dedicated server (linux-bins/<processor>/rexuiz-dedicated, or rexuiz-dedicated.exe), from the Rexuiz install the game data comes from; it was not found there."));
-            ui.label(crate::i18n::tr("Set viewer_server_binary to its path in Options › Advanced, then open this tab again."));
-        }
+        ui.label(crate::i18n::tr("The game data is missing: download it first (Game data, in the Multiplayer tab)."));
         return;
     };
-    ui.small(crate::i18n::trf("Server: {}", &[&folders.program.display()]));
+    // The Rust server hosts unless `viewer_server` says Rexuiz's.
+    let rexuiz = options.config.game_cvar("viewer_server").is_some_and(|v| v.trim() == "rexuiz");
+    let server_name = match (&folders.program, rexuiz) {
+        (Some(program), true) => program.display().to_string(),
+        _ => crate::i18n::tr("the Rust server, in the viewer").to_string(),
+    };
+    ui.small(crate::i18n::trf("Server: {}", &[&server_name]));
     let c = &mut options.config;
     let dirs = options.dirs.clone();
     let maps = menus.host_maps.get_or_insert_with(|| crate::open_vfs(&dirs).map(|vfs| server::maps(&vfs, &|n| c.game_number(n, 0.0))).unwrap_or_default());
@@ -3484,17 +3486,14 @@ fn old_mutators_section(ui: &mut egui::Ui, c: &mut crate::config::Config) {
 /// The Singleplayer tab's Campaign (`tab_singleplayer_campaign.qc`): the
 /// campaigns (`g_campaign_name`), their levels as far as the progress
 /// shows them, the difficulty (`menu_campaign_skill`) and Start, in
-/// `height` points. A level starts on Rexuiz's dedicated server, which
-/// plays the next ones and saves the progress.
+/// `height` points. A level starts on a server of this computer
+/// ([`crate::server::Engine`]), which plays the next ones and saves the
+/// progress.
 fn campaign_panel(ui: &mut egui::Ui, menus: &mut Menus, c: &mut crate::config::Config, height: f32, actions: &mut Vec<Action>) {
     use crate::campaign;
     ui.strong(crate::i18n::tr("Campaign"));
     let Some(Some(folders)) = &menus.host_folders else {
-        if cfg!(target_os = "android") {
-            ui.label(crate::i18n::tr("The campaigns run on Rexuiz's dedicated server, which does not run on phones."));
-        } else {
-            ui.label(crate::i18n::tr("The campaigns run on Rexuiz's dedicated server, which was not found: see the Create tab."));
-        }
+        ui.label(crate::i18n::tr("The game data is missing: download it first (Game data, in the Multiplayer tab)."));
         return;
     };
     let data = folders.data();
@@ -4424,7 +4423,7 @@ mod tests {
         std::fs::create_dir_all(dir.join("data")).unwrap();
         std::fs::write(dir.join("data").join(crate::campaign::PROGRESS_FILE), "set g_campaignrexuiz_index 2\n").unwrap();
         let mut menus = Menus::default();
-        menus.host_folders = Some(Some(crate::server::Folders { program: dir.join("server"), base: dir.clone(), user: None, game: None }));
+        menus.host_folders = Some(Some(crate::server::Folders { program: Some(dir.join("server")), base: dir.clone(), user: None, game: None }));
         let mut c = crate::config::Config::default();
         c.set_game("g_campaign_name", "rexuiz".into());
         let ctx = egui::Context::default();
