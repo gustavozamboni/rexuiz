@@ -71,7 +71,7 @@ impl Engine {
 
     /// `SV_GetEntityMatrix`: entity `n` placed and turned, or for `view`
     /// at its eyes, turned by its view angles.
-    fn placement(&self, vm: &Vm, n: u32, view: bool) -> Matrix {
+    pub(crate) fn placement(&self, vm: &Vm, n: u32, view: bool) -> Matrix {
         let f = self.fields;
         let scale = match vm.field_float(n, f.scale) {
             0.0 => 1.0,

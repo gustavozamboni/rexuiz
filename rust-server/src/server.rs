@@ -269,6 +269,8 @@ pub struct Engine {
     /// A saved game was loaded and waits for its players
     /// (`sv.loadgame`); the game is paused until they are back.
     pub loadgame: bool,
+    /// The last surface the program asked about ([`crate::surfaces`]).
+    pub surface_cache: Option<crate::surfaces::Surface>,
     /// Web requests and downloads running ([`crate::web`]).
     pub web: crate::web::Web,
     /// How many times the program was loaded afresh: a `uri_get` answer
@@ -832,6 +834,7 @@ impl Server {
             loadgame: false,
             web: Default::default(),
             program: 0,
+            surface_cache: None,
             last_check: 0,
             last_check_time: 0.0,
             check_pvs: Vec::new(),
@@ -1559,6 +1562,45 @@ mod real {
         assert_eq!(std::fs::read(dir.join("data/test/notes.txt")).unwrap(), b"three\n");
         assert_eq!((e.fopen(b"../escape.txt", 2), e.fopen(b"/abs.txt", 1)), (-1, -1));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Warp zones read their brush's surfaces: their texture, triangles
+    /// and points. Each warp zone of `q1dm4_rex_v2` (map pack DLC) has a
+    /// `textures/common/warpzone` surface, and its triangles make one
+    /// plane, as `warpzone_init_update_transform` sums them.
+    #[test]
+    #[ignore = "needs the Rexuiz data and its map pack DLC"]
+    fn warp_zones_read_their_surfaces() {
+        let mut server = Server::new(game_files(), 4).unwrap();
+        server.engine.console.add_text("curl --pak zzz-rexdlc_map_pack.pk3");
+        server.run_console();
+        server.spawn("q1dm4_rex_v2").unwrap();
+        for _ in 0..30 {
+            server.frame(1.0 / 60.0).unwrap();
+        }
+        let f = server.engine.fields;
+        let zones: Vec<u32> = (1..server.engine.num_edicts)
+            .filter(|&n| !server.engine.is_free(n) && server.vm.string(server.vm.field_int(n, f.classname)) == b"trigger_warpzone")
+            .collect();
+        assert!(!zones.is_empty());
+        for n in zones {
+            let (mut sum, mut area, mut warp) = ([0.0f32; 3], 0.0f32, false);
+            let mut s = 0;
+            while let Some(surface) = server.engine.surface(&server.vm, n, s as f32) {
+                s += 1;
+                warp |= surface.texture == "textures/common/warpzone";
+                for t in surface.triangles.chunks(3) {
+                    let [a, b, c] = [0, 1, 2].map(|k| surface.points[t[k] as usize]);
+                    let (p, q) = ([b[0] - a[0], b[1] - a[1], b[2] - a[2]], [c[0] - a[0], c[1] - a[1], c[2] - a[2]]);
+                    let cross = [q[1] * p[2] - q[2] * p[1], q[2] * p[0] - q[0] * p[2], q[0] * p[1] - q[1] * p[0]];
+                    area += cross.iter().map(|x| x * x).sum::<f32>().sqrt();
+                    (0..3).for_each(|k| sum[k] += cross[k]);
+                }
+            }
+            assert!(warp && s > 0, "entity {n}: {s} surfaces");
+            let flat = sum.iter().map(|x| x * x).sum::<f32>().sqrt() / area;
+            assert!(area > 0.0 && flat > 0.99, "entity {n}: {flat}");
+        }
     }
 
     #[test]

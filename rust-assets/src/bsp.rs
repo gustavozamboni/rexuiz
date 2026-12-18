@@ -626,6 +626,27 @@ fn bezier(p: [&Vertex; 3], t: f32) -> Vertex {
     v
 }
 
+impl Bsp {
+    /// Face `face`'s own mesh, as the engine's surface of it
+    /// (`msurface_t`): its vertices, and its triangles as indices into
+    /// them, three a triangle. Polygons and meshes as the map stores them;
+    /// a patch tessellated as the renderer does ([`PATCH_TESSELLATION`];
+    /// DarkPlacesRM subdivides by its own tolerance, so a patch's counts
+    /// can differ); a flare has none. `None` for a face out of range or
+    /// pointing outside its lumps.
+    pub fn face_mesh(&self, face: usize) -> Option<(Vec<Vertex>, Vec<u32>)> {
+        let f = self.faces.get(face)?;
+        let mut world = World::default();
+        let mut indices = Vec::new();
+        let ok = match f.kind {
+            FaceKind::Polygon | FaceKind::Mesh => world.add_mesh(self, f, &mut indices),
+            FaceKind::Patch => world.add_patch(self, f, &mut indices),
+            FaceKind::Billboard | FaceKind::Unknown(_) => true,
+        };
+        ok.then_some((world.vertices, indices))
+    }
+}
+
 impl World {
     /// Build triangles for the faces of every model in the map. Billboards
     /// (flares) are not geometry and are left out.

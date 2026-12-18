@@ -169,7 +169,7 @@ fn type_number(kind: Type) -> u16 {
 impl Engine {
     /// Argument `n` as an entity number (`PRVM_G_EDICT`); one past the
     /// entities is an error, as in DarkPlacesRM.
-    fn edict(&self, vm: &Vm, n: usize) -> Result<u32> {
+    pub(crate) fn edict(&self, vm: &Vm, n: usize) -> Result<u32> {
         let e = vm.parm(n);
         if e < 0 || e as u32 >= vm.max_edicts {
             bail!("{}: bad entity number {e}", vm.function_name());
@@ -1201,10 +1201,10 @@ impl Engine {
                 vm.set_vector(g.v_right as usize, right);
                 vm.set_vector(g.v_up as usize, up);
             }
-            // getsurfacepoint, getsurfacetexture, getsurfacenumtriangles,
-            // getsurfacetriangle: no model surfaces on the server yet
-            435 | 628 | 629 => vm.set_return_vector([0.0; 3]),
-            437 => vm.set_return(0),
+            // getsurfacenumpoints(e, s), getsurfacepoint(e, s, n),
+            // getsurfacetexture(e, s), getsurfacenumtriangles(e, s),
+            // getsurfacetriangle(e, s, n): [`crate::surfaces`]
+            434 | 435 | 437 | 628 | 629 => self.surface_builtin(vm, number)?,
             // clientcommand: a client's command run as if it typed it
             440 => {
                 match self.client_slot(vm.parm(0)) {

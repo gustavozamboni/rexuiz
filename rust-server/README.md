@@ -83,8 +83,14 @@ They read their arguments with `Vm::parm*` and answer with
   the client-only commands of the configs (key bindings) are skipped.
 - **Built-ins** (`builtins.rs`): the 180 Rexuiz calls, with DarkPlacesRM's
   results, rounding and warnings. `checkpvs` (the bots' sight) and
-  `checkclient` use the map's PVS. Not done yet, with a stand-in
-  answer: model surfaces.
+  `checkclient` use the map's PVS. Model surfaces
+  ([`surfaces.rs`](src/surfaces.rs): `getsurfacenumpoints`,
+  `getsurfacepoint`, `getsurfacetexture`, `getsurfacenumtriangles`,
+  `getsurfacetriangle`) are a brush entity's BSP faces, its points
+  placed by the entity's origin, angles and scale: Rexuiz's warp zones
+  find their DLC and their plane with them. A patch is tessellated as
+  the viewer draws it, which can count differently from the engine;
+  other models have no surfaces (the server code asks none).
   Files the program writes (`fopen` to append or write) go to `data/NAME`
   in the user game folder (the last `--data`), as `FS_OpenRealFile`:
   bots' waypoint caches, for example, last from one start to the next.

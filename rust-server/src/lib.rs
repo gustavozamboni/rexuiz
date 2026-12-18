@@ -25,6 +25,7 @@ pub mod physics;
 pub mod progs;
 pub mod savegame;
 pub mod server;
+pub mod surfaces;
 pub mod tags;
 pub mod vm;
 pub mod web;
