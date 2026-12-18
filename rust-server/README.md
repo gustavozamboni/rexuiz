@@ -76,7 +76,7 @@ They read their arguments with `Vm::parm*` and answer with
 - **Built-ins** (`builtins.rs`): the 180 Rexuiz calls, with DarkPlacesRM's
   results, rounding and warnings. What reaches clients (prints, sounds,
   effects, network messages) does nothing until step 3. Not done yet,
-  with a stand-in answer: `tracetoss` (needs the physics), visibility
+  with a stand-in answer: visibility
   (`checkpvs` sees everything, `checkclient` nobody), model surfaces, web requests (`uri_get` does not start), and files written
   by the program (kept in memory, not on disk).
 - **Entities** (`server.rs`): allocation and reuse as `PRVM_ED_Alloc`,

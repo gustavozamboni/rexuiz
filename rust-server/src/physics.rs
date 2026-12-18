@@ -985,6 +985,43 @@ impl Engine {
         Ok(())
     }
 
+    /// `SV_Trace_Toss`: where entity `n`, thrown with its velocity,
+    /// lands: up to 200 steps of 0.05 s (10 s), with half the gravity
+    /// before and half after each step's trace, as DarkPlacesRM does. The
+    /// entity is left as it was.
+    pub fn trace_toss(&mut self, vm: &mut Vm, n: u32) -> TraceResult {
+        let f = self.fields;
+        let saved = [f.origin, f.velocity, f.angles, f.avelocity].map(|o| vm.field_vector(n, o));
+        let gravity = match vm.field_float(n, f.gravity) {
+            0.0 => 1.0,
+            g => g,
+        } * self.console.cvars.number("sv_gravity")
+            * 0.025;
+        let mask = self.hit_mask(vm, n);
+        let mut t = TraceResult::miss(saved[0]);
+        for _ in 0..200 {
+            self.check_velocity(vm, n);
+            let mut v = vm.field_vector(n, f.velocity);
+            v[2] -= gravity;
+            vm.set_field_vector(n, f.velocity, v);
+            let a = math::add(vm.field_vector(n, f.angles), math::scale(vm.field_vector(n, f.avelocity), 0.05));
+            vm.set_field_vector(n, f.angles, a);
+            let origin = vm.field_vector(n, f.origin);
+            let end = math::add(origin, math::scale(v, 0.05));
+            t = self.trace(vm, origin, vm.field_vector(n, f.mins), vm.field_vector(n, f.maxs), end, kind::NORMAL, n, mask);
+            vm.set_field_vector(n, f.origin, t.trace.end);
+            v[2] -= gravity;
+            vm.set_field_vector(n, f.velocity, v);
+            if t.trace.fraction < 1.0 {
+                break;
+            }
+        }
+        for (o, v) in [f.origin, f.velocity, f.angles, f.avelocity].into_iter().zip(saved) {
+            vm.set_field_vector(n, o, v);
+        }
+        t
+    }
+
     /// `SV_CheckStuck`: a player in solid is moved out
     /// ([`Engine::unstick`]), else back to `oldorigin`; out of solid,
     /// `oldorigin` follows it.

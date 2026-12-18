@@ -572,12 +572,15 @@ impl Engine {
             60 => vm.set_return_float(vm.parm_float(0).sin()),
             61 => vm.set_return_float(vm.parm_float(0).cos()),
             62 => vm.set_return_float(vm.parm_float(0).sqrt()),
-            // tracetoss: needs the physics; nothing is hit for now
+            // tracetoss: where an entity thrown now lands
             64 => {
                 let e = self.edict(vm, 0)?;
-                let origin = vm.field_vector(e, f.origin);
-                let t = crate::world::TraceResult::miss(origin);
-                self.set_trace_globals(vm, &t);
+                if e == 0 {
+                    vm.warn("tracetoss: can not use world entity".into());
+                } else {
+                    let t = self.trace_toss(vm, e);
+                    self.set_trace_globals(vm, &t);
+                }
             }
             // etos
             65 => vm.set_return_string(format!("entity {}", vm.parm(0)).as_bytes()),
