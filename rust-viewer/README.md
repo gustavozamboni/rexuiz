@@ -690,8 +690,8 @@ name or map, in columns that fit (long names are cut short, whole on
 hover; a server answering over IPv4 and IPv6 is listed twice, tagged
 `IPv4` and `IPv6`); **Singleplayer** lists the data's maps, a click
 plays one; **Options** holds the settings sections (Display, Graphics,
-Player, Game, Weapons, Controls). The game menu (Esc) has the same
-Display and Graphics sections.
+Player, Game, Weapons, Controls). The game menu (Esc) is this menu
+too.
 
 When no map is found in the game directories, Multiplayer and
 Singleplayer show a
@@ -831,8 +831,13 @@ sign-on, then the server's DLC packages) while the menu says what it
 does; the map then loads, after one frame saying so. An error (no
 answer, a map that fails to load) shows in the main menu.
 
-In a game, Escape opens the game menu: Resume (or Escape again), Leave
-the game, Quit. The game keeps running under it (a server's connection
+In a game, Escape opens the main menu on its own first tab, **Game**:
+Resume (or Escape again), Leave the game, the server's items, the demo
+controls, a hosted game's saves and the GPU report. The other tabs are
+the main menu's: joining a server or playing a map from them leaves the
+game first, and Options has the same sections, in two columns when
+there is room, with Graphics' Apply now. Resume sits beside Credits
+and Quit. The game keeps running under it (a server's connection
 keeps polling) but gets no keys or mouse. Leaving a server sends
 `clc_disconnect` three times, as `CL_DisconnectEx` does, then closes the
 connection; when the server closes it, the main menu comes back and says

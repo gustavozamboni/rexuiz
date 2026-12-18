@@ -1929,6 +1929,7 @@ impl Shell {
             // The touch controls' menu button (`*menu`, Escape).
             "togglemenu" if self.game.is_some() => {
                 self.menu_open = true;
+                self.menus.tab = MenuTab::Game;
                 if let Some(game) = &mut self.game {
                     game.release_input();
                 }
@@ -2608,17 +2609,7 @@ impl Shell {
             );
         }
         let hud_pics = &self.menus.demo_hud_pics;
-        let window = self.window.clone();
-        let display = &mut self.menus.display;
-        let binding = &mut self.menus.binding;
-        let labels = &self.menus.labels;
-        let crosshairs = &mut self.menus.crosshairs;
-        let saves = &mut self.menus.saves;
-        let save_slot = &mut self.menus.save_slot;
-        let radio_open = &mut self.menus.radio;
-        let server_menu = self.game.as_ref().map(App::game_menu).unwrap_or_default();
-        let cvar_editor = &mut self.menus.cvars;
-        let options = &mut self.options;
+        let mut full_menu = false;
         if let Some(busy) = busy {
             card(&ctx, "busy", |ui| {
                 ui.horizontal(|ui| {
@@ -2685,67 +2676,19 @@ impl Shell {
                     actions.push(Action::Resume);
                 }
             } else if self.menu_open {
-                // The GPU and the textures not found: what a phone with no
-                // log to read can tell about a map drawn wrong.
-                let texture_report = self.game.as_ref().map(App::texture_report);
-                card(&ctx, "game menu", |ui| {
-                    ui.heading(crate::i18n::tr("Rexuiz"));
-                    if let Some(report) = &texture_report {
-                        ui.label(egui::RichText::new(report).small().color(egui::Color32::from_rgb(255, 160, 120)));
-                    }
-                    ui.add_space(8.0);
-                    if wide_button(ui, "Resume").clicked() {
-                        actions.push(Action::Resume);
-                    }
-                    if wide_button(ui, "Leave the game").clicked() {
-                        actions.push(Action::Leave);
-                    }
-                    // The server's own items (`game_menu_read`): the radio,
-                    // an ability class, a nadget, the walkie-talkie...
-                    if !server_menu.is_empty() {
-                        ui.add_space(8.0);
-                        ui.horizontal_wrapped(|ui| {
-                            for (title, command) in &server_menu {
-                                if ui.button(strip_colours(title)).on_hover_text(command).clicked() {
-                                    actions.push(Action::Console(command.clone()));
-                                    if !command.contains("showradio") {
-                                        actions.push(Action::Resume);
-                                    }
-                                }
-                            }
-                        });
-                    }
-                    if let Some(demo) = &demo {
-                        ui.add_space(8.0);
-                        demo_controls(ui, demo, &mut actions);
-                    }
-                    ui.add_space(8.0);
-                    if let Some(data) = &save_data {
-                        egui::CollapsingHeader::new(crate::i18n::tr("Save or load game")).show(ui, |ui| saved_games(ui, saves, save_slot, data, true, &mut actions));
-                    }
-                    if let Some(window) = &window {
-                        egui::CollapsingHeader::new(crate::i18n::tr("Display")).show(ui, |ui| display_settings(ui, window, display));
-                    }
-                    egui::CollapsingHeader::new(crate::i18n::tr("Graphics")).show(ui, |ui| graphics_settings(ui, options, Some(&mut actions)));
-                    egui::CollapsingHeader::new(crate::i18n::tr("Player")).show(ui, |ui| player_settings(ui, &mut options.config));
-                    egui::CollapsingHeader::new(crate::i18n::tr("Audio")).show(ui, |ui| audio_settings(ui, &mut options.config));
-                    egui::CollapsingHeader::new(crate::i18n::tr("Interface")).show(ui, |ui| interface_settings(ui, &mut options.config));
-                    egui::CollapsingHeader::new(crate::i18n::tr("Network")).show(ui, |ui| network_settings(ui, &mut options.config));
-                    egui::CollapsingHeader::new(crate::i18n::tr("Game")).show(ui, |ui| game_settings(ui, &mut options.config, &options.dirs, crosshairs));
-                    egui::CollapsingHeader::new(crate::i18n::tr("Weapons")).show(ui, |ui| weapon_settings(ui, &mut options.config));
-                    egui::CollapsingHeader::new(crate::i18n::tr("Controls")).show(ui, |ui| controls_settings(ui, &mut options.config, binding, labels));
-                    egui::CollapsingHeader::new(crate::i18n::tr("Advanced")).show(ui, |ui| advanced_settings(ui, &mut options.config, cvar_editor));
-                    ui.add_space(8.0);
-                    if wide_button(ui, "Quit").clicked() {
-                        actions.push(Action::Quit);
-                    }
-                });
-                radio_window(&ctx, radio_open, &mut options.config, &mut actions);
+                // The main menu, with its Game tab.
+                full_menu = true;
             } else if let (true, Some(demo)) = (hud, &demo) {
                 demo_player(&ctx, demo, hud_pics.as_deref().unwrap_or_default(), &mut actions);
             }
         } else {
-            self.main_menu(&ctx, &mut actions);
+            full_menu = true;
+        }
+        if full_menu {
+            self.main_menu(&ctx, &mut actions, demo.as_ref(), save_data.as_deref());
+            if self.game.is_some() {
+                radio_window(&ctx, &mut self.menus.radio, &mut self.options.config, &mut actions);
+            }
         }
         let dirs = self.options.dirs.clone();
         winner_window(&ctx, &mut self.menus, &dirs);
@@ -2855,9 +2798,19 @@ impl Shell {
         }
     }
 
-    /// The main menu: join an address, play a local map, quit.
-    fn main_menu(&mut self, ctx: &egui::Context, actions: &mut Vec<Action>) {
+    /// The main menu: join an address, play a local map, quit. In a game
+    /// (Esc), the same with a Game tab first and Resume: `demo` the demo
+    /// played, `save_data` where a hosted game's saves go.
+    fn main_menu(&mut self, ctx: &egui::Context, actions: &mut Vec<Action>, demo: Option<&(String, f64, bool, f32)>, save_data: Option<&std::path::Path>) {
         let dirs = self.options.dirs.clone();
+        let in_game = self.game.is_some();
+        // The GPU and the textures not found: what a phone with no log
+        // to read can tell about a map drawn wrong.
+        let texture_report = self.game.as_ref().map(App::texture_report);
+        let server_menu = self.game.as_ref().map(App::game_menu).unwrap_or_default();
+        if !in_game && self.menus.tab == MenuTab::Game {
+            self.menus.tab = MenuTab::Multiplayer;
+        }
         let maps = self.menus.maps.get_or_insert_with(|| crate::open_vfs(&dirs).map(|vfs| vfs.list("maps/", ".bsp")).unwrap_or_default()).clone();
         let window = self.window.clone();
         let demo_dirs = self.demo_dirs();
@@ -2900,9 +2853,16 @@ impl Shell {
                 ui.add_space(6.0);
                 // The tabs, and Quit on the right.
                 ui.horizontal(|ui| {
-                    for (tab, title) in [(MenuTab::Multiplayer, "Multiplayer"), (MenuTab::Create, "Create"), (MenuTab::Singleplayer, "Singleplayer"), (MenuTab::Demos, "Demos"), (MenuTab::Options, "Options")] {
+                    let game_tab = in_game.then_some((MenuTab::Game, "Game"));
+                    let tabs = [(MenuTab::Multiplayer, "Multiplayer"), (MenuTab::Create, "Create"), (MenuTab::Singleplayer, "Singleplayer"), (MenuTab::Demos, "Demos"), (MenuTab::Options, "Options")];
+                    // 140 points each, narrower to leave the buttons on the
+                    // right their room.
+                    let count = tabs.len() + usize::from(in_game);
+                    let buttons = if in_game { 3.0 } else { 2.0 } * (90.0 + ui.spacing().item_spacing.x);
+                    let width = ((ui.available_width() - buttons) / count as f32 - ui.spacing().item_spacing.x).clamp(60.0, 140.0);
+                    for (tab, title) in game_tab.into_iter().chain(tabs) {
                         let text = egui::RichText::new(crate::i18n::tr(title)).size(18.0);
-                        if ui.add_sized([140.0, 34.0], egui::Button::selectable(menus.tab == tab, text)).clicked() {
+                        if ui.add_sized([width, 34.0], egui::Button::selectable(menus.tab == tab, text)).clicked() {
                             if tab == MenuTab::Demos && menus.tab != tab {
                                 menus.demos = None;
                             }
@@ -2925,6 +2885,9 @@ impl Shell {
                         }
                         if ui.add_sized([90.0, 34.0], egui::Button::new(crate::i18n::tr("Credits"))).clicked() {
                             open_credits(menus, &options.dirs);
+                        }
+                        if in_game && ui.add_sized([90.0, 34.0], egui::Button::new(crate::i18n::tr("Resume"))).clicked() {
+                            actions.push(Action::Resume);
                         }
                     });
                 });
@@ -2979,7 +2942,8 @@ impl Shell {
                         }
                         demos_panel(ui, menus, &mut options.config, ui.available_height() - 30.0, actions);
                     }
-                    MenuTab::Options => settings_panel(ui, menus, options, window.as_deref(), left),
+                    MenuTab::Options => settings_panel(ui, menus, options, window.as_deref(), left, in_game.then_some(&mut *actions)),
+                    MenuTab::Game => game_panel(ui, menus, texture_report.as_deref(), &server_menu, demo, save_data, left, actions),
                 }
             });
         });
@@ -3166,6 +3130,9 @@ enum MenuTab {
     Demos,
     /// The settings.
     Options,
+    /// In a game only, first: resume, leave, the server's items, the
+    /// demo controls and the saved games.
+    Game,
 }
 
 /// The dedicated server for `options`' game folders
@@ -3938,14 +3905,68 @@ fn maps_list(ui: &mut egui::Ui, maps: &[String], height: f32, actions: &mut Vec<
         }
     });
 }
+/// The main menu's Game tab, in a game: resume or leave, the server's
+/// own items (`game_menu_read`: the radio, an ability class, a nadget,
+/// the walkie-talkie...), the demo controls, the saved games of a hosted
+/// game (`save_data`) and the GPU report.
+#[allow(clippy::too_many_arguments)]
+fn game_panel(
+    ui: &mut egui::Ui,
+    menus: &mut Menus,
+    texture_report: Option<&str>,
+    server_menu: &[(String, String)],
+    demo: Option<&(String, f64, bool, f32)>,
+    save_data: Option<&std::path::Path>,
+    height: f32,
+    actions: &mut Vec<Action>,
+) {
+    egui::ScrollArea::vertical().id_salt("game tab").max_height(height).auto_shrink([false, true]).show(ui, |ui| {
+        ui.horizontal(|ui| {
+            let size = [200.0, 34.0];
+            if ui.add_sized(size, egui::Button::new(egui::RichText::new(crate::i18n::tr("Resume")).size(16.0))).clicked() {
+                actions.push(Action::Resume);
+            }
+            if ui.add_sized(size, egui::Button::new(egui::RichText::new(crate::i18n::tr("Leave the game")).size(16.0))).clicked() {
+                actions.push(Action::Leave);
+            }
+        });
+        if !server_menu.is_empty() {
+            ui.add_space(8.0);
+            ui.horizontal_wrapped(|ui| {
+                for (title, command) in server_menu {
+                    if ui.button(strip_colours(title)).on_hover_text(command).clicked() {
+                        actions.push(Action::Console(command.clone()));
+                        if !command.contains("showradio") {
+                            actions.push(Action::Resume);
+                        }
+                    }
+                }
+            });
+        }
+        if let Some(demo) = demo {
+            ui.add_space(8.0);
+            demo_controls(ui, demo, actions);
+        }
+        if let Some(data) = save_data {
+            ui.add_space(8.0);
+            egui::CollapsingHeader::new(crate::i18n::tr("Save or load game")).default_open(true).show(ui, |ui| saved_games(ui, &mut menus.saves, &mut menus.save_slot, data, true, actions));
+        }
+        if let Some(report) = texture_report {
+            ui.add_space(8.0);
+            ui.label(egui::RichText::new(report).small().color(egui::Color32::from_rgb(255, 160, 120)));
+        }
+    });
+}
+
 
 /// The Options tab: every settings section, scrolling in `height` points.
-fn settings_panel(ui: &mut egui::Ui, menus: &mut Menus, options: &mut crate::Options, window: Option<&Window>, height: f32) {
+/// `actions`, in a game: graphics get Apply now.
+fn settings_panel(ui: &mut egui::Ui, menus: &mut Menus, options: &mut crate::Options, window: Option<&Window>, height: f32, actions: Option<&mut Vec<Action>>) {
     egui::ScrollArea::vertical().id_salt("settings").max_height(height).auto_shrink([false, true]).show(ui, |ui| {
         if let Some(window) = window {
             egui::CollapsingHeader::new(crate::i18n::tr("Display")).default_open(true).show(ui, |ui| display_settings(ui, window, &mut menus.display));
         }
-        egui::CollapsingHeader::new(crate::i18n::tr("Graphics")).show(ui, |ui| graphics_settings(ui, options, None));
+        egui::CollapsingHeader::new(crate::i18n::tr("Graphics")).show(ui, |ui| graphics_settings(ui, options, actions));
         egui::CollapsingHeader::new(crate::i18n::tr("Player")).show(ui, |ui| player_settings(ui, &mut options.config));
         egui::CollapsingHeader::new(crate::i18n::tr("Audio")).show(ui, |ui| audio_settings(ui, &mut options.config));
         egui::CollapsingHeader::new(crate::i18n::tr("Interface")).show(ui, |ui| interface_settings(ui, &mut options.config));
@@ -4245,6 +4266,10 @@ impl ApplicationHandler for Shell {
                     return;
                 }
                 self.menu_open = !self.menu_open;
+                // Opened on its Game tab: Resume first.
+                if self.menu_open {
+                    self.menus.tab = MenuTab::Game;
+                }
                 if let Some(game) = &mut self.game {
                     if self.menu_open {
                         game.release_input();
