@@ -409,9 +409,11 @@ struct App {
     /// Each weapon's first-person models and their copies: the hand's
     /// and the gun's.
     view_weapons: Vec<(viewmodel::WeaponModel, usize, Option<usize>)>,
-    /// The left hand's copies of [`App::view_weapons`], in its order, on
-    /// a server: the second weapon of a pair (akimbo).
-    left_weapons: Vec<(usize, Option<usize>)>,
+    /// More copies of [`App::view_weapons`], in its order, on a server:
+    /// [`EXTRA_HANDS`] each, for akimbo's second weapon (left) and the
+    /// third the strength powerup adds (`g_powerup_strength_akimbo`,
+    /// centred).
+    left_weapons: Vec<Vec<(usize, Option<usize>)>>,
     /// One copy of each flash model in each of its frames: the kind, the
     /// frame, the copy and its parts.
     flash_copies: Vec<(weapons::FlashModel, usize, usize, Vec<ModelPart>)>,
@@ -635,13 +637,13 @@ fn net_buttons(keys: &Keys, fire: (bool, bool), held: u32) -> u32 {
 /// their vertices.
 fn show_view_weapon(
     copies: &[(viewmodel::WeaponModel, usize, Option<usize>)],
-    left: &[(usize, Option<usize>)],
+    left: &[Vec<(usize, Option<usize>)>],
     flashes: &[(weapons::FlashModel, usize, usize, Vec<ModelPart>)],
     posed: &[(usize, Vec<Vec<rexuiz_assets::bsp::Vertex>>)],
     renderer: &mut Renderer,
     visible: &mut [bool],
 ) {
-    for (hand, gun) in copies.iter().map(|(_, h, g)| (h, g)).chain(left.iter().map(|(h, g)| (h, g))) {
+    for (hand, gun) in copies.iter().map(|(_, h, g)| (h, g)).chain(left.iter().flatten().map(|(h, g)| (h, g))) {
         for i in std::iter::once(*hand).chain(*gun) {
             visible[i] = false;
         }
@@ -654,6 +656,10 @@ fn show_view_weapon(
         visible[*instance] = true;
     }
 }
+
+/// The weapons in view besides the first, at most: akimbo's second and
+/// the strength powerup's third (`akimbo_active` 2 and 3).
+const EXTRA_HANDS: usize = 2;
 
 /// The `description` line of the map's `.mapinfo`, if any.
 fn map_description(vfs: &Vfs, map_name: &str) -> String {
@@ -698,9 +704,10 @@ impl App {
                     .filter(|(_, e)| e.active && e.model != 0 && e.tag_entity == 0 && e.flags & netview::RENDER_VIEWMODEL != 0)
                     .map(|(n, e)| (*n, Vec3::from(e.origin), e.angles))
                     .collect();
-                // Right (negative left) first.
+                // Right (negative left) first, then the centre and the
+                // left: akimbo's pair, and the strength's third.
                 origins.sort_by(|a, b| a.1.y.total_cmp(&b.1.y).then(a.0.cmp(&b.0)));
-                hands = origins.iter().take(2).map(|(_, o, a)| (*o, *a)).collect();
+                hands = origins.iter().take(1 + EXTRA_HANDS).map(|(_, o, a)| (*o, *a)).collect();
                 let n = nethud::status(&s.stats.0, &s.weapon_list, s.state.clock.time as f32);
                 let shown = matches!(nethud::view_mode(&s.stats.0, s.own_entity), nethud::ViewMode::Playing | nethud::ViewMode::Following(_));
                 if !shown || n.health <= 0.0 || n.current.is_empty() || self.third_person {
@@ -739,9 +746,10 @@ impl App {
         if let Some(gun) = gun {
             posed.push((*gun, viewmodel::place(&self.map, &gun_parts, right_at, right_axes, eye)));
         }
-        if let (Some(&(o, a)), Some((left_hand, left_gun))) = (hands.get(1), self.left_weapons.get(index)) {
-            posed.push((*left_hand, viewmodel::place(&self.map, &hand_parts, at(o), turned(a), eye)));
-            if let Some(g) = left_gun {
+        let extra = self.left_weapons.get(index).map_or(&[][..], Vec::as_slice);
+        for (&(o, a), (extra_hand, extra_gun)) in hands.iter().skip(1).zip(extra) {
+            posed.push((*extra_hand, viewmodel::place(&self.map, &hand_parts, at(o), turned(a), eye)));
+            if let Some(g) = extra_gun {
                 posed.push((*g, viewmodel::place(&self.map, &gun_parts, at(o), turned(a), eye)));
             }
         }
@@ -2754,7 +2762,7 @@ impl App {
                     .view_weapons
                     .iter()
                     .flat_map(|(_, hand, gun)| std::iter::once(*hand).chain(*gun))
-                    .chain(self.left_weapons.iter().flat_map(|(hand, gun)| std::iter::once(*hand).chain(*gun)))
+                    .chain(self.left_weapons.iter().flatten().flat_map(|(hand, gun)| std::iter::once(*hand).chain(*gun)))
                     .chain(self.flash_copies.iter().map(|c| c.2))
                     .collect();
                 renderer.mark_view_model(&view_copies);
@@ -4883,10 +4891,15 @@ fn build_game(o: &Options, mut vfs: Vfs, map_name: Option<String>, connection: O
             let hand_parts =
                 model.hand.parts.iter().zip(&hand).map(|(p, v)| ModelPart { material: p.material.clone(), vertices: v.clone(), indices: p.indices.clone() }).collect();
             if on_server {
-                let hand_parts: Vec<ModelPart> = model.hand.parts.iter().zip(&hand).map(|(p, v)| ModelPart { material: p.material.clone(), vertices: v.clone(), indices: p.indices.clone() }).collect();
-                let left_hand = copy(hand_parts, hand.clone());
-                let left_gun = model.gun.as_ref().map(|(parts, _)| copy(parts.clone(), gun.clone()));
-                left_weapons.push((left_hand, left_gun));
+                let extra = (0..EXTRA_HANDS)
+                    .map(|_| {
+                        let hand_parts: Vec<ModelPart> = model.hand.parts.iter().zip(&hand).map(|(p, v)| ModelPart { material: p.material.clone(), vertices: v.clone(), indices: p.indices.clone() }).collect();
+                        let extra_hand = copy(hand_parts, hand.clone());
+                        let extra_gun = model.gun.as_ref().map(|(parts, _)| copy(parts.clone(), gun.clone()));
+                        (extra_hand, extra_gun)
+                    })
+                    .collect();
+                left_weapons.push(extra);
             }
             let hand_copy = copy(hand_parts, hand);
             let gun_copy = model.gun.as_ref().map(|(parts, _)| copy(parts.clone(), gun));
