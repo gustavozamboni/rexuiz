@@ -159,7 +159,48 @@ fn fonts() -> egui::FontDefinitions {
     if let Some(family) = fonts.families.get_mut(&egui::FontFamily::Proportional) {
         family.push("Hack".to_owned());
     }
+    // Chinese, Japanese and Korean menus draw with a system font, last in
+    // both families (egui's own fonts lack the characters); without one,
+    // their texts show as boxes ([`crate::i18n::cjk_font`]).
+    let language = crate::i18n::current();
+    if crate::i18n::needs_cjk(language) {
+        if let Some((bytes, index)) = crate::i18n::cjk_font(language) {
+            let mut data = egui::FontData::from_owned(bytes);
+            data.index = index;
+            fonts.font_data.insert("cjk".to_owned(), std::sync::Arc::new(data));
+            for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
+                fonts.families.entry(family).or_default().push("cjk".to_owned());
+            }
+        } else {
+            eprintln!("no font with the characters of {language} was found");
+        }
+    }
     fonts
+}
+
+/// The language choice (`dialog_language.qc`'s `prvm_language`): the
+/// menus change at once, the fonts too when the script needs it.
+fn language_choice(ui: &mut egui::Ui, c: &mut crate::config::Config) {
+    let now = crate::i18n::current();
+    // A name in a script the fonts lack (CJK without the system font
+    // loaded) shows in English.
+    let cjk = crate::i18n::needs_cjk(now);
+    let name = |code: &str, name: &'static str| match code {
+        "zh" if !cjk => "Chinese (simplified)",
+        "ja" if !cjk => "Japanese",
+        "ko" if !cjk => "Korean",
+        _ => name,
+    };
+    let shown = crate::i18n::LANGUAGES.iter().find(|(code, _, _)| *code == now).map_or("English", |(code, n, _)| name(code, n));
+    egui::ComboBox::from_id_salt("prvm_language").selected_text(shown).show_ui(ui, |ui| {
+        for (code, native, _) in crate::i18n::LANGUAGES {
+            if ui.selectable_label(code == now, name(code, native)).clicked() && code != now {
+                c.set_game("prvm_language", code.to_string());
+                crate::i18n::set(code);
+                ui.ctx().set_fonts(fonts());
+            }
+        }
+    });
 }
 
 /// `text` with its colour codes as an egui text, `size` points high.
@@ -241,11 +282,11 @@ const PLAYER_COLOURS: [(u8, u8, u8); 16] = [
 /// the next join.
 fn player_settings(ui: &mut egui::Ui, c: &mut crate::config::Config) {
     egui::Grid::new("player settings").num_columns(2).show(ui, |ui| {
-        ui.label("Name");
+        ui.label(crate::i18n::tr("Name"));
         ui.add(egui::TextEdit::singleline(&mut c.name).desired_width(180.0).char_limit(64));
         ui.end_row();
         for (label, shift) in [("Shirt", 4), ("Pants", 0)] {
-            ui.label(label);
+            ui.label(crate::i18n::tr(label));
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
                 for (n, (r, g, b)) in PLAYER_COLOURS.iter().enumerate() {
@@ -260,46 +301,46 @@ fn player_settings(ui: &mut egui::Ui, c: &mut crate::config::Config) {
             });
             ui.end_row();
         }
-        ui.label("Field of view");
+        ui.label(crate::i18n::tr("Field of view"));
         ui.add(egui::Slider::new(&mut c.fov, 60.0..=130.0).step_by(1.0).suffix("°"));
         ui.end_row();
-        ui.label("Mouse sensitivity");
+        ui.label(crate::i18n::tr("Mouse sensitivity"));
         ui.add(egui::Slider::new(&mut c.sensitivity, 0.5..=20.0).step_by(0.1));
         ui.end_row();
         ui.label("");
         let mut inverted = c.m_pitch < 0.0;
-        if ui.checkbox(&mut inverted, "Invert mouse").changed() {
+        if ui.checkbox(&mut inverted, crate::i18n::tr("Invert mouse")).changed() {
             c.m_pitch = if inverted { -c.m_pitch.abs() } else { c.m_pitch.abs() };
         }
         ui.end_row();
         // Aiming by turning the phone, where there is a gyroscope.
         if cfg!(target_os = "android") {
-            ui.label("Gyroscope");
-            ui.checkbox(&mut c.gyro, "Aim by turning the phone");
+            ui.label(crate::i18n::tr("Gyroscope"));
+            ui.checkbox(&mut c.gyro, crate::i18n::tr("Aim by turning the phone"));
             ui.end_row();
-            ui.label("Gyro sensitivity");
+            ui.label(crate::i18n::tr("Gyro sensitivity"));
             ui.add(egui::Slider::new(&mut c.gyro_sensitivity, 0.2..=4.0).step_by(0.1));
             ui.end_row();
             ui.label("");
-            ui.checkbox(&mut c.gyro_invert, "Invert gyro pitch");
+            ui.checkbox(&mut c.gyro_invert, crate::i18n::tr("Invert gyro pitch"));
             ui.end_row();
             joycon_settings(ui, c);
         }
         // The game's Input tab's touch options (`vid_touchscreen_*`).
-        ui.label("Touch controls");
+        ui.label(crate::i18n::tr("Touch controls"));
         let mut on = c.touch_enabled();
-        if ui.checkbox(&mut on, "Show them in the game").on_hover_text("vid_touchscreen: from the next map or join").changed() {
+        if ui.checkbox(&mut on, crate::i18n::tr("Show them in the game")).on_hover_text(crate::i18n::tr("vid_touchscreen: from the next map or join")).changed() {
             c.set_game("vid_touchscreen", if on { "1" } else { "0" }.into());
         }
         ui.end_row();
         if on {
-            ui.label("Touch aim sensitivity");
+            ui.label(crate::i18n::tr("Touch aim sensitivity"));
             game_slider(ui, c, "vid_touchscreen_sensitivity", 0.05..=2.0, 0.05, 0.25);
             ui.end_row();
-            ui.label("Touch controls scale");
+            ui.label(crate::i18n::tr("Touch controls scale"));
             game_slider(ui, c, "vid_touchscreen_scale", 0.3..=1.3, 0.1, 1.0);
             ui.end_row();
-            ui.label("Touch controls opacity");
+            ui.label(crate::i18n::tr("Touch controls opacity"));
             game_slider(ui, c, "vid_touchscreen_overlayalpha", 0.1..=1.0, 0.05, 0.5);
             ui.end_row();
             ui.label("");
@@ -307,7 +348,7 @@ fn player_settings(ui: &mut egui::Ui, c: &mut crate::config::Config) {
             ui.end_row();
         }
     });
-    ui.small("The name and colours are sent when you next join a server.");
+    ui.small(crate::i18n::tr("The name and colours are sent when you next join a server."));
 }
 
 /// A slider for the game cvar `name` (its value or the game's default,
@@ -328,7 +369,7 @@ fn game_slider(ui: &mut egui::Ui, c: &mut crate::config::Config, name: &str, ran
 /// when 0, as the game menu's inverted checkboxes).
 fn game_check(ui: &mut egui::Ui, c: &mut crate::config::Config, name: &str, label: &str, inverted: bool) {
     let mut on = (c.game_number(name, 0.0) != 0.0) != inverted;
-    if ui.checkbox(&mut on, label).on_hover_text(name).changed() {
+    if ui.checkbox(&mut on, crate::i18n::tr_owned(label)).on_hover_text(name).changed() {
         c.set_game(name, if on != inverted { "1" } else { "0" }.into());
     }
 }
@@ -337,9 +378,9 @@ fn game_check(ui: &mut egui::Ui, c: &mut crate::config::Config, name: &str, labe
 fn game_choice(ui: &mut egui::Ui, c: &mut crate::config::Config, name: &str, choices: &[(i32, &str)], fallback: f32) {
     let now = c.game_number(name, fallback) as i32;
     let shown = choices.iter().find(|(n, _)| *n == now).map_or("?", |(_, t)| t);
-    egui::ComboBox::from_id_salt(name).selected_text(shown).show_ui(ui, |ui| {
+    egui::ComboBox::from_id_salt(name).selected_text(crate::i18n::tr_owned(shown)).show_ui(ui, |ui| {
         for (n, title) in choices {
-            if ui.selectable_label(now == *n, *title).clicked() {
+            if ui.selectable_label(now == *n, crate::i18n::tr_owned(title)).clicked() {
                 c.set_game(name, n.to_string());
             }
         }
@@ -351,9 +392,9 @@ fn game_choice(ui: &mut egui::Ui, c: &mut crate::config::Config, name: &str, cho
 fn game_float_choice(ui: &mut egui::Ui, c: &mut crate::config::Config, name: &str, choices: &[(&str, &str)], fallback: f32) {
     let now = c.game_number(name, fallback);
     let shown = choices.iter().find(|(_, v)| v.parse::<f32>().is_ok_and(|v| (v - now).abs() < 0.001)).map_or("?", |(t, _)| t);
-    egui::ComboBox::from_id_salt(name).selected_text(shown).show_ui(ui, |ui| {
+    egui::ComboBox::from_id_salt(name).selected_text(crate::i18n::tr_owned(shown)).show_ui(ui, |ui| {
         for (title, value) in choices {
-            if ui.selectable_label(shown == *title, *title).clicked() {
+            if ui.selectable_label(shown == *title, crate::i18n::tr_owned(title)).clicked() {
                 c.set_game(name, value.to_string());
             }
         }
@@ -366,9 +407,9 @@ fn game_vector_choice(ui: &mut egui::Ui, c: &mut crate::config::Config, name: &s
     let numbers = |t: &str| t.split_whitespace().map(|w| w.parse::<f32>().unwrap_or(0.0)).collect::<Vec<_>>();
     let now = numbers(&c.game_cvar(name).unwrap_or_default());
     let shown = choices.iter().find(|(_, v)| numbers(v) == now).map_or("?", |(t, _)| t);
-    egui::ComboBox::from_id_salt(name).selected_text(shown).show_ui(ui, |ui| {
+    egui::ComboBox::from_id_salt(name).selected_text(crate::i18n::tr_owned(shown)).show_ui(ui, |ui| {
         for (title, value) in choices {
-            if ui.selectable_label(shown == *title, *title).clicked() {
+            if ui.selectable_label(shown == *title, crate::i18n::tr_owned(title)).clicked() {
                 c.set_game(name, value.to_string());
             }
         }
@@ -388,7 +429,7 @@ fn volume_slider(ui: &mut egui::Ui, c: &mut crate::config::Config, label: &str, 
         }
     };
     let mut on = value > 0.0;
-    if ui.checkbox(&mut on, label).on_hover_text(name).changed() {
+    if ui.checkbox(&mut on, crate::i18n::tr_owned(label)).on_hover_text(name).changed() {
         set(c, if on { 1.0 } else { 0.0 });
     }
     let mut db = if value > 0.0 { (10.0 * value.log10()).clamp(-20.0, 0.0) } else { -20.0 };
@@ -424,7 +465,7 @@ fn audio_settings(ui: &mut egui::Ui, c: &mut crate::config::Config) {
                 ui.end_row();
             }
         }
-        ui.label("Channels");
+        ui.label(crate::i18n::tr("Channels"));
         game_choice(ui, c, "snd_channels", &[(1, "Mono"), (2, "Stereo")], 2.0);
         ui.end_row();
         game_check(ui, c, "snd_swapstereo", "Swap stereo", false);
@@ -432,11 +473,11 @@ fn audio_settings(ui: &mut egui::Ui, c: &mut crate::config::Config) {
         game_check(ui, c, "snd_spatialization_control", "Headphone friendly mode", false);
         ui.end_row();
         // Sent to the server, which plays the voices and taunts.
-        ui.label("Spatial voices");
+        ui.label(crate::i18n::tr("Spatial voices"));
         game_choice(ui, c, "cl_voice_directional", &[(0, "None"), (2, "Taunts"), (1, "All")], 1.0);
         ui.end_row();
         if c.game_number("cl_voice_directional", 1.0) != 0.0 {
-            ui.label("Taunt range");
+            ui.label(crate::i18n::tr("Taunt range"));
             game_float_choice(
                 ui,
                 c,
@@ -450,7 +491,7 @@ fn audio_settings(ui: &mut egui::Ui, c: &mut crate::config::Config) {
         // turned on).
         let mut taunt = c.game_number("cl_autotaunt", 0.0);
         let mut on = taunt > 0.0;
-        if ui.checkbox(&mut on, "Automatic taunts").on_hover_text("cl_autotaunt").changed() {
+        if ui.checkbox(&mut on, crate::i18n::tr("Automatic taunts")).on_hover_text("cl_autotaunt").changed() {
             c.set_game("cl_autotaunt", if on { "0.65" } else { "0" }.into());
         }
         if ui.add_enabled(on, egui::Slider::new(&mut taunt, 0.15..=1.0).step_by(0.05).text("frequency")).changed() {
@@ -458,7 +499,7 @@ fn audio_settings(ui: &mut egui::Ui, c: &mut crate::config::Config) {
         }
         ui.end_row();
         ui.label("");
-        ui.checkbox(&mut c.hit_sound, "Hit indicator").on_hover_text("cl_hitsound");
+        ui.checkbox(&mut c.hit_sound, crate::i18n::tr("Hit indicator")).on_hover_text("cl_hitsound");
         ui.end_row();
         game_check(ui, c, "con_chatsound", "Chat beep", false);
         ui.end_row();
@@ -520,21 +561,21 @@ fn filter_cvars(names: &[String], filter: &str, description: impl Fn(&str) -> Op
 /// when the field is left. Some take effect at the next join or launch.
 fn advanced_settings(ui: &mut egui::Ui, c: &mut crate::config::Config, editor: &mut CvarEditor) {
     ui.horizontal(|ui| {
-        ui.label("Filter");
+        ui.label(crate::i18n::tr("Filter"));
         ui.add(egui::TextEdit::singleline(&mut editor.filter).hint_text("name or description").desired_width(240.0));
-        if ui.button("Clear").clicked() {
+        if ui.button(crate::i18n::tr("Clear")).clicked() {
             editor.filter.clear();
         }
         let changed = c.game.len();
-        ui.label(format!("{changed} changed"));
+        ui.label(crate::i18n::trf("{} changed", &[&changed]));
     });
     let names = crate::cvars::names();
     let shown = filter_cvars(&names, &editor.filter, crate::cvars::description);
     if names.is_empty() {
-        ui.label("The game data's settings are not loaded yet.");
+        ui.label(crate::i18n::tr("The game data's settings are not loaded yet."));
         return;
     }
-    ui.label(format!("{} of {} settings", shown.len(), names.len()));
+    ui.label(crate::i18n::trf("{} of {} settings", &[&shown.len(), &names.len()]));
     let row = ui.text_style_height(&egui::TextStyle::Body) + 6.0;
     egui::ScrollArea::vertical().id_salt("cvars").max_height(320.0).show_rows(ui, row, shown.len(), |ui, range| {
         egui::Grid::new("cvar_rows").num_columns(3).striped(true).min_col_width(60.0).show(ui, |ui| {
@@ -565,7 +606,7 @@ fn advanced_settings(ui: &mut egui::Ui, c: &mut crate::config::Config, editor: &
                         c.set_game(name, text);
                     }
                 }
-                if ui.add_enabled(changed, egui::Button::new("Default")).on_hover_text(crate::cvars::default(name).or_else(|| crate::cvars::engine_default(name).map(str::to_string)).unwrap_or_default()).clicked() {
+                if ui.add_enabled(changed, egui::Button::new(crate::i18n::tr("Default"))).on_hover_text(crate::cvars::default(name).or_else(|| crate::cvars::engine_default(name).map(str::to_string)).unwrap_or_default()).clicked() {
                     c.game.remove(name);
                     editor.editing = None;
                 }
@@ -579,10 +620,10 @@ fn advanced_settings(ui: &mut egui::Ui, c: &mut crate::config::Config, editor: &
 /// join.
 fn network_settings(ui: &mut egui::Ui, c: &mut crate::config::Config) {
     egui::Grid::new("network").num_columns(2).show(ui, |ui| {
-        ui.label("Net graph");
+        ui.label(crate::i18n::tr("Net graph"));
         game_check(ui, c, "shownetgraph", "Show", false);
         ui.end_row();
-        ui.label("Network speed").on_hover_text("_cl_rate");
+        ui.label(crate::i18n::tr("Network speed")).on_hover_text("_cl_rate");
         let rate = c.rate();
         let speeds = [(8000, "Low"), (24000, "Medium"), (64000, "High"), (128000, "Unlimited")];
         let shown = speeds.iter().find(|(r, _)| *r == rate).map_or_else(|| format!("{rate} B/s"), |(_, t)| t.to_string());
@@ -594,16 +635,16 @@ fn network_settings(ui: &mut egui::Ui, c: &mut crate::config::Config) {
             }
         });
         ui.end_row();
-        ui.label("Input packets/s");
+        ui.label(crate::i18n::tr("Input packets/s"));
         game_slider(ui, c, "cl_netfps", 20.0..=125.0, 1.0, 72.0);
         ui.end_row();
-        ui.label("HTTP downloads");
+        ui.label(crate::i18n::tr("HTTP downloads"));
         game_slider(ui, c, "cl_curl_maxdownloads", 1.0..=5.0, 1.0, 5.0);
         ui.end_row();
-        ui.label("Download speed (KiB/s)");
+        ui.label(crate::i18n::tr("Download speed (KiB/s)"));
         game_slider(ui, c, "cl_curl_maxspeed", 100.0..=10000.0, 100.0, 10000.0);
         ui.end_row();
-        ui.label("Client UDP port").on_hover_text("cl_port: keep 0 (any port) unless a firewall needs a fixed one");
+        ui.label(crate::i18n::tr("Client UDP port")).on_hover_text(crate::i18n::tr("cl_port: keep 0 (any port) unless a firewall needs a fixed one"));
         let mut port = c.game_number("cl_port", 0.0) as i64;
         if ui.add(egui::DragValue::new(&mut port).range(0..=65535)).changed() {
             c.set_game("cl_port", port.to_string());
@@ -617,16 +658,19 @@ fn network_settings(ui: &mut egui::Ui, c: &mut crate::config::Config) {
 /// the console's chat and notify lines (`infobar`, `chat`).
 fn interface_settings(ui: &mut egui::Ui, c: &mut crate::config::Config) {
     egui::Grid::new("interface").num_columns(2).show(ui, |ui| {
-        ui.label("Frame rate");
+        ui.label(crate::i18n::tr("Language")).on_hover_text("prvm_language");
+        language_choice(ui, c);
+        ui.end_row();
+        ui.label(crate::i18n::tr("Frame rate"));
         game_choice(ui, c, "showfps", &[(0, "Hidden"), (1, "Frames per second"), (2, "Milliseconds per frame")], 0.0);
         ui.end_row();
-        ui.label("Clock");
+        ui.label(crate::i18n::tr("Clock"));
         ui.horizontal(|ui| {
             game_check(ui, c, "showtime", "Time", false);
             game_check(ui, c, "showdate", "Date", false);
         });
         ui.end_row();
-        ui.label("Speedometer");
+        ui.label(crate::i18n::tr("Speedometer"));
         ui.horizontal(|ui| {
             game_check(ui, c, "cl_showspeed", "Show", false);
             ui.add_enabled_ui(c.game_number("cl_showspeed", 0.0) != 0.0, |ui| {
@@ -635,7 +679,7 @@ fn interface_settings(ui: &mut egui::Ui, c: &mut crate::config::Config) {
             });
         });
         ui.end_row();
-        ui.label("Accelerometer");
+        ui.label(crate::i18n::tr("Accelerometer"));
         ui.horizontal(|ui| {
             game_check(ui, c, "cl_showacceleration", "Show", false);
             ui.add_enabled_ui(c.game_number("cl_showacceleration", 0.0) != 0.0, |ui| {
@@ -644,30 +688,30 @@ fn interface_settings(ui: &mut egui::Ui, c: &mut crate::config::Config) {
             });
         });
         ui.end_row();
-        ui.label("Pressed keys");
+        ui.label(crate::i18n::tr("Pressed keys"));
         game_choice(ui, c, "cl_showpressedkeys", &[(0, "Never"), (1, "When spectating"), (2, "Always")], 1.0);
         ui.end_row();
         // The game's HUD & Waypoints dialog (`dialog_hud.qc`): the
         // waypoint sprites ([`crate::markers`]).
-        ui.label("Waypoints").on_hover_text("cl_hidewaypoints: 1 hides the fixed ones (bases, control points), 2 all");
+        ui.label(crate::i18n::tr("Waypoints")).on_hover_text(crate::i18n::tr("cl_hidewaypoints: 1 hides the fixed ones (bases, control points), 2 all"));
         game_choice(ui, c, "cl_hidewaypoints", &[(0, "All"), (1, "Team waypoints only"), (2, "None")], 0.0);
         ui.end_row();
         let shown = c.game_number("cl_hidewaypoints", 0.0) == 0.0;
-        ui.label("Waypoint scale");
+        ui.label(crate::i18n::tr("Waypoint scale"));
         ui.add_enabled_ui(shown, |ui| game_slider(ui, c, "g_waypointsprite_scale", 0.5..=1.5, 0.01, 1.0));
         ui.end_row();
-        ui.label("Waypoint alpha");
+        ui.label(crate::i18n::tr("Waypoint alpha"));
         ui.add_enabled_ui(shown, |ui| game_slider(ui, c, "g_waypointsprite_alpha", 0.1..=1.0, 0.01, 1.0));
         ui.end_row();
         // The dialog's status bar backgrounds ([`crate::hud::Backgrounds`]).
-        ui.label("HUD").on_hover_text("viewsize: 110 drops the panels' backgrounds, 120 the whole status bar");
+        ui.label(crate::i18n::tr("HUD")).on_hover_text(crate::i18n::tr("viewsize: 110 drops the panels' backgrounds, 120 the whole status bar"));
         game_choice(ui, c, "viewsize", &[(100, "With backgrounds"), (110, "Without backgrounds"), (120, "Hidden")], 100.0);
         ui.end_row();
         let backgrounds = c.game_number("viewsize", 100.0) <= 100.0;
-        ui.label("Background alpha");
+        ui.label(crate::i18n::tr("Background alpha"));
         ui.add_enabled_ui(backgrounds, |ui| game_slider(ui, c, "sbar_alpha_bg", 0.0..=1.0, 0.05, 0.8));
         ui.end_row();
-        ui.label("Background colour").on_hover_text("Without teams");
+        ui.label(crate::i18n::tr("Background colour")).on_hover_text(crate::i18n::tr("Without teams"));
         ui.add_enabled_ui(backgrounds, |ui| {
             ui.horizontal(|ui| {
                 for (name, label, fallback) in [("sbar_color_bg_r", "R", 0.0), ("sbar_color_bg_g", "G", 0.25), ("sbar_color_bg_b", "B", 0.17)] {
@@ -677,16 +721,16 @@ fn interface_settings(ui: &mut egui::Ui, c: &mut crate::config::Config) {
             });
         });
         ui.end_row();
-        ui.label("Team colour").on_hover_text("sbar_color_bg_team: how much of your team's colour, in team games");
+        ui.label(crate::i18n::tr("Team colour")).on_hover_text(crate::i18n::tr("sbar_color_bg_team: how much of your team's colour, in team games"));
         ui.add_enabled_ui(backgrounds, |ui| game_slider(ui, c, "sbar_color_bg_team", 0.1..=1.0, 0.05, 0.5));
         ui.end_row();
         // The dialog's team radar ([`crate::radar`]), with its other
         // cvars; `m` (`radar`) shows the big one.
-        ui.label("Team radar").on_hover_text("cl_teamradar; the radar command (m) shows the whole map");
+        ui.label(crate::i18n::tr("Team radar")).on_hover_text(crate::i18n::tr("cl_teamradar; the radar command (m) shows the whole map"));
         game_choice(ui, c, "cl_teamradar", &[(0, "Never"), (1, "Team games"), (2, "Always")], 1.0);
         ui.end_row();
         let radar = c.game_number("cl_teamradar", 1.0) != 0.0;
-        ui.label("Radar position");
+        ui.label(crate::i18n::tr("Radar position"));
         ui.add_enabled_ui(radar, |ui| {
             let corners = [
                 ("Left top", "0 0"),
@@ -701,26 +745,26 @@ fn interface_settings(ui: &mut egui::Ui, c: &mut crate::config::Config) {
             game_vector_choice(ui, c, "cl_teamradar_position", &corners);
         });
         ui.end_row();
-        ui.label("Radar size");
+        ui.label(crate::i18n::tr("Radar size"));
         ui.add_enabled_ui(radar, |ui| {
             let sizes = [("Small (96)", "96 96"), ("Normal (128)", "128 128"), ("Large (192)", "192 192"), ("Huge (256)", "256 256")];
             game_vector_choice(ui, c, "cl_teamradar_size", &sizes);
         });
         ui.end_row();
-        ui.label("Radar turns");
+        ui.label(crate::i18n::tr("Radar turns"));
         ui.add_enabled_ui(radar, |ui| {
             game_choice(ui, c, "cl_teamradar_rotation", &[(0, "With the view"), (1, "West up"), (2, "South up"), (3, "East up"), (4, "North up")], 0.0);
         });
         ui.end_row();
-        ui.label("Radar zoom").on_hover_text("cl_teamradar_zoommode: the part of the map it covers");
+        ui.label(crate::i18n::tr("Radar zoom")).on_hover_text(crate::i18n::tr("cl_teamradar_zoommode: the part of the map it covers"));
         ui.add_enabled_ui(radar, |ui| {
             game_choice(ui, c, "cl_teamradar_zoommode", &[(0, "Near, whole map when zooming"), (1, "Whole map, near when zooming"), (2, "Always near"), (3, "Always whole map")], 0.0);
         });
         ui.end_row();
-        ui.label("Show binds").on_hover_text("How messages name a command's key");
+        ui.label(crate::i18n::tr("Show binds")).on_hover_text(crate::i18n::tr("How messages name a command's key"));
         game_choice(ui, c, "sbar_showbinds", &[(0, "Actions"), (1, "Bound keys"), (2, "Both")], 1.0);
         ui.end_row();
-        ui.label("Chat lines");
+        ui.label(crate::i18n::tr("Chat lines"));
         ui.horizontal(|ui| {
             game_slider(ui, c, "con_chat", 0.0..=20.0, 1.0, crate::chat::CHAT_LINES as f32);
             ui.label("for");
@@ -728,7 +772,7 @@ fn interface_settings(ui: &mut egui::Ui, c: &mut crate::config::Config) {
             ui.label("s");
         });
         ui.end_row();
-        ui.label("Notify lines");
+        ui.label(crate::i18n::tr("Notify lines"));
         ui.horizontal(|ui| {
             game_slider(ui, c, "con_notify", 0.0..=20.0, 1.0, crate::chat::NOTIFY_LINES as f32);
             ui.label("for");
@@ -741,35 +785,35 @@ fn interface_settings(ui: &mut egui::Ui, c: &mut crate::config::Config) {
 
 fn game_settings(ui: &mut egui::Ui, c: &mut crate::config::Config, dirs: &[std::path::PathBuf], crosshairs: &mut Option<Vec<(String, egui::TextureHandle)>>) {
     egui::Grid::new("game settings").num_columns(2).show(ui, |ui| {
-        ui.label("Zoom factor");
+        ui.label(crate::i18n::tr("Zoom factor"));
         ui.add(egui::Slider::new(&mut c.zoom_factor, 2.0..=16.0).step_by(0.5)).on_hover_text("cl_zoomfactor");
         ui.end_row();
-        ui.label("Zoom speed");
+        ui.label(crate::i18n::tr("Zoom speed"));
         ui.horizontal(|ui| {
             let mut instant = c.zoom_speed < 0.0;
             if !instant {
                 ui.add(egui::Slider::new(&mut c.zoom_speed, 1.0..=8.0).step_by(0.5)).on_hover_text("cl_zoomspeed");
             }
-            if ui.checkbox(&mut instant, "Instant").changed() {
+            if ui.checkbox(&mut instant, crate::i18n::tr("Instant")).changed() {
                 c.zoom_speed = if instant { -1.0 } else { 3.5 };
             }
         });
         ui.end_row();
         ui.label("");
         let mut slower = c.zoom_sensitivity < 1.0;
-        if ui.checkbox(&mut slower, "Decreased sensitivity when zoomed").on_hover_text("cl_zoomsensitivity").changed() {
+        if ui.checkbox(&mut slower, crate::i18n::tr("Decreased sensitivity when zoomed")).on_hover_text("cl_zoomsensitivity").changed() {
             c.zoom_sensitivity = if slower { 0.0 } else { 1.0 };
         }
         ui.end_row();
         ui.label("");
         let mut nex = !c.nex_zoom_disabled;
-        if ui.checkbox(&mut nex, "Nex secondary fire zooms").on_hover_text("cl_nex_secondary_zoom_disable").changed() {
+        if ui.checkbox(&mut nex, crate::i18n::tr("Nex secondary fire zooms")).on_hover_text("cl_nex_secondary_zoom_disable").changed() {
             c.nex_zoom_disabled = !nex;
         }
         ui.end_row();
     });
     ui.separator();
-    ui.label("Crosshair");
+    ui.label(crate::i18n::tr("Crosshair"));
     // The numbered pictures, then each weapon's own, by their style.
     let pictures = crosshairs.get_or_insert_with(|| {
         let vfs = crate::open_vfs(dirs).ok();
@@ -790,13 +834,13 @@ fn game_settings(ui: &mut egui::Ui, c: &mut crate::config::Config, dirs: &[std::
         c.set_game("crosshair", chosen);
     }
     egui::Grid::new("crosshair settings").num_columns(2).show(ui, |ui| {
-        ui.label("Size");
+        ui.label(crate::i18n::tr("Size"));
         game_slider(ui, c, "crosshair_size", 0.2..=4.0, 0.05, 1.0);
         ui.end_row();
-        ui.label("Opacity");
+        ui.label(crate::i18n::tr("Opacity"));
         game_slider(ui, c, "crosshair_color_alpha", 0.0..=1.0, 0.01, 1.0);
         ui.end_row();
-        ui.label("Colour");
+        ui.label(crate::i18n::tr("Colour"));
         let mut rgb = [c.game_number("crosshair_color_red", 1.0), c.game_number("crosshair_color_green", 0.0), c.game_number("crosshair_color_blue", 0.0)];
         if ui.color_edit_button_rgb(&mut rgb).changed() {
             for (name, v) in ["crosshair_color_red", "crosshair_color_green", "crosshair_color_blue"].iter().zip(rgb) {
@@ -874,7 +918,7 @@ fn weapon_crosshair(ui: &mut egui::Ui, c: &mut crate::config::Config, pictures: 
     let id = egui::Id::unique("crosshair weapon");
     let mut weapon: usize = ui.data(|d| d.get_temp(id)).unwrap_or(6);
     ui.horizontal(|ui| {
-        ui.label("Weapon");
+        ui.label(crate::i18n::tr("Weapon"));
         egui::ComboBox::from_id_salt(id).selected_text(CROSSHAIR_WEAPONS[weapon].1).show_ui(ui, |ui| {
             for (i, (_, title)) in CROSSHAIR_WEAPONS.iter().enumerate() {
                 ui.selectable_value(&mut weapon, i, *title);
@@ -895,14 +939,14 @@ fn weapon_crosshair(ui: &mut egui::Ui, c: &mut crate::config::Config, pictures: 
         c.set_game(&cvar, if chosen == name { String::new() } else { chosen });
     }
     egui::Grid::new("weapon crosshair").num_columns(2).show(ui, |ui| {
-        ui.label("Size");
+        ui.label(crate::i18n::tr("Size"));
         game_slider(ui, c, &format!("{cvar}_size"), 0.1..=2.0, 0.05, 1.0);
         ui.end_row();
-        ui.label("Opacity");
+        ui.label(crate::i18n::tr("Opacity"));
         game_slider(ui, c, &format!("{cvar}_color_alpha"), 0.0..=1.0, 0.01, 1.0);
         ui.end_row();
         if !override_color {
-            ui.label("Colour");
+            ui.label(crate::i18n::tr("Colour"));
             let names = ["red", "green", "blue"].map(|n| format!("{cvar}_color_{n}"));
             let mut rgb = [c.game_number(&names[0], 1.0), c.game_number(&names[1], 0.0), c.game_number(&names[2], 0.0)];
             if ui.color_edit_button_rgb(&mut rgb).changed() {
@@ -913,13 +957,13 @@ fn weapon_crosshair(ui: &mut egui::Ui, c: &mut crate::config::Config, pictures: 
             ui.end_row();
         }
     });
-    ui.small("Size and opacity multiply the ones above.");
+    ui.small(crate::i18n::tr("Size and opacity multiply the ones above."));
 }
 
 /// Settings > Game > Weapon settings (`dialog_weapons`): the priority
 /// list, the switch on pickup, the gun on the server, the models.
 fn weapon_settings(ui: &mut egui::Ui, c: &mut crate::config::Config) {
-    ui.label("Weapon priority, best first").on_hover_text("cl_weaponpriority: the server switches to the best weapon you carry by it");
+    ui.label(crate::i18n::tr("Weapon priority, best first")).on_hover_text(crate::i18n::tr("cl_weaponpriority: the server switches to the best weapon you carry by it"));
     let list = c.game_cvar("cl_weaponpriority").unwrap_or_default();
     let mut order: Vec<u32> = list.split_whitespace().filter_map(|w| w.parse().ok()).filter(|n| WEAPON_TITLES.iter().any(|(w, _)| w == n)).collect();
     // The weapons the list leaves out go last (`weapon_fix_order`).
@@ -932,10 +976,10 @@ fn weapon_settings(ui: &mut egui::Ui, c: &mut crate::config::Config) {
     egui::Grid::new("weapon priority").num_columns(3).striped(true).show(ui, |ui| {
         for (i, n) in order.iter().enumerate() {
             ui.label(WEAPON_TITLES.iter().find(|(w, _)| w == n).map_or("?", |(_, t)| *t));
-            if ui.add_enabled(i > 0, egui::Button::new("Up")).clicked() {
+            if ui.add_enabled(i > 0, egui::Button::new(crate::i18n::tr("Up"))).clicked() {
                 moved = Some((i, i - 1));
             }
-            if ui.add_enabled(i + 1 < order.len(), egui::Button::new("Down")).clicked() {
+            if ui.add_enabled(i + 1 < order.len(), egui::Button::new(crate::i18n::tr("Down"))).clicked() {
                 moved = Some((i, i + 1));
             }
             ui.end_row();
@@ -950,10 +994,10 @@ fn weapon_settings(ui: &mut egui::Ui, c: &mut crate::config::Config) {
         ui.label("");
         game_check(ui, c, "cl_autoswitch", "Auto switch weapons on pickup", false);
         ui.end_row();
-        ui.label("Weapon opacity");
+        ui.label(crate::i18n::tr("Weapon opacity"));
         game_slider(ui, c, "cl_gunalpha", 0.05..=1.0, 0.05, 1.0);
         ui.end_row();
-        ui.label("Align");
+        ui.label(crate::i18n::tr("Align"));
         game_choice(ui, c, "cl_gunalign", &[(1, "Right"), (2, "Left"), (3, "Center or right"), (4, "Center or left")], 3.0);
         ui.end_row();
         ui.label("");
@@ -962,7 +1006,7 @@ fn weapon_settings(ui: &mut egui::Ui, c: &mut crate::config::Config) {
         ui.label("");
         game_check(ui, c, "cl_showweaponspawns", "Weapon location hint", false);
         ui.end_row();
-        ui.label("Simple items");
+        ui.label(crate::i18n::tr("Simple items"));
         game_choice(ui, c, "cl_simpleitems", &[(0, "Off"), (1, "On"), (2, "Luma")], 0.0);
         ui.end_row();
         ui.label("");
@@ -980,7 +1024,7 @@ fn weapon_settings(ui: &mut egui::Ui, c: &mut crate::config::Config) {
             (7, "Electro", &[(0, "Default"), (-1, "Nexuiz 2.3")]),
         ];
         for (i, weapon, choices) in models {
-            ui.label(format!("{weapon} model"));
+            ui.label(crate::i18n::trf("{} model", &[&weapon]));
             let now = c.weapon_models[i];
             let shown = choices.iter().find(|(n, _)| *n == now).map_or("?", |(_, t)| t);
             egui::ComboBox::from_id_salt(crate::config::WEAPON_MODEL_CVARS[i]).selected_text(shown).show_ui(ui, |ui| {
@@ -993,7 +1037,7 @@ fn weapon_settings(ui: &mut egui::Ui, c: &mut crate::config::Config) {
             ui.end_row();
         }
     });
-    ui.small("Models, simple items and bright skins come from DLCs, loaded when you next join or start a map.");
+    ui.small(crate::i18n::tr("Models, simple items and bright skins come from DLCs, loaded when you next join or start a map."));
 }
 
 /// How far the menus' pointer moves for a Joy-Con turn of `yaw` and
@@ -1014,11 +1058,11 @@ fn pointer_step(yaw: f32, pitch: f32, dt: f32, width: f32, speed: f32) -> egui::
 /// The Switch 2 Joy-Cons (Android): connect, what they do, and their aim.
 fn joycon_settings(ui: &mut egui::Ui, c: &mut crate::config::Config) {
     use crate::joycon::Status;
-    ui.label("Joy-Cons (Switch 2)");
+    ui.label(crate::i18n::tr("Joy-Cons (Switch 2)"));
     ui.horizontal_wrapped(|ui| {
         let status = crate::joycon::status();
         let busy = matches!(status, Status::Searching | Status::Permission);
-        if ui.add_enabled(!busy, egui::Button::new("Connect")).clicked() {
+        if ui.add_enabled(!busy, egui::Button::new(crate::i18n::tr("Connect"))).clicked() {
             crate::joycon::connect();
         }
         ui.label(match status {
@@ -1035,7 +1079,7 @@ fn joycon_settings(ui: &mut egui::Ui, c: &mut crate::config::Config) {
                     _ => "left",
                 }
             ),
-            Status::Failed(e) => format!("Failed: {e}"),
+            Status::Failed(e) => crate::i18n::trf("Failed: {}", &[&e]),
         });
     });
     ui.end_row();
@@ -1045,7 +1089,7 @@ fn joycon_settings(ui: &mut egui::Ui, c: &mut crate::config::Config) {
         ui.label("");
         ui.vertical(|ui| {
             if readout.is_empty() {
-                ui.small("No report received yet.");
+                ui.small(crate::i18n::tr("No report received yet."));
             }
             for line in readout {
                 ui.label(egui::RichText::new(line).monospace().small());
@@ -1054,14 +1098,14 @@ fn joycon_settings(ui: &mut egui::Ui, c: &mut crate::config::Config) {
         ui.end_row();
         ui.ctx().request_repaint();
     }
-    ui.label("Joy-Con menu pointer");
+    ui.label(crate::i18n::tr("Joy-Con menu pointer"));
     ui.add(egui::Slider::new(&mut c.joycon_pointer, 0.2..=3.0).step_by(0.1));
     ui.end_row();
-    ui.label("Joy-Con sensitivity");
+    ui.label(crate::i18n::tr("Joy-Con sensitivity"));
     ui.add(egui::Slider::new(&mut c.joycon_sensitivity, 0.2..=4.0).step_by(0.1));
     ui.end_row();
     ui.label("");
-    ui.checkbox(&mut c.joycon_invert, "Invert Joy-Con pitch");
+    ui.checkbox(&mut c.joycon_invert, crate::i18n::tr("Invert Joy-Con pitch"));
     ui.end_row();
 }
 
@@ -1075,17 +1119,17 @@ fn controls_settings(ui: &mut egui::Ui, c: &mut crate::config::Config, binding: 
     egui::ScrollArea::vertical().id_salt("controls").max_height(320.0).show(ui, |ui| {
         egui::Grid::new("controls").num_columns(2).striped(true).show(ui, |ui| {
             for (command, what) in crate::config::BINDABLE.iter().chain(crate::config::VIEWER_BINDABLE.iter()) {
-                ui.label(*what);
+                ui.label(crate::i18n::tr(what));
                 ui.horizontal(|ui| {
                     for key in c.keys_for(command) {
                         ui.label(egui::RichText::new(shown(&key)).monospace());
-                        if ui.small_button("×").on_hover_text("Unbind").clicked() {
+                        if ui.small_button("×").on_hover_text(crate::i18n::tr("Unbind")).clicked() {
                             c.binds.remove(&key);
                         }
                     }
                     let waiting = binding.as_deref() == Some(*command);
-                    let text = if waiting { "Press a key…" } else { "+" };
-                    if ui.add(egui::Button::new(text).selected(waiting)).on_hover_text("Bind a key or a mouse button").clicked() {
+                    let text = if waiting { crate::i18n::tr("Press a key…") } else { "+" };
+                    if ui.add(egui::Button::new(text).selected(waiting)).on_hover_text(crate::i18n::tr("Bind a key or a mouse button")).clicked() {
                         *binding = if waiting { None } else { Some(command.to_string()) };
                     }
                 });
@@ -1094,10 +1138,10 @@ fn controls_settings(ui: &mut egui::Ui, c: &mut crate::config::Config, binding: 
         });
     });
     ui.horizontal(|ui| {
-        if ui.button("Default keys").clicked() {
+        if ui.button(crate::i18n::tr("Default keys")).clicked() {
             c.binds = crate::config::default_binds();
         }
-        ui.small("Keys go by their place on the keyboard.");
+        ui.small(crate::i18n::tr("Keys go by their place on the keyboard."));
     });
 }
 
@@ -1144,14 +1188,14 @@ fn update_banner(ui: &mut egui::Ui, progress: &crate::update::Progress, base: &s
         State::Available(release, error) => {
             ui.add_space(6.0);
             if let Some(e) = &error {
-                ui.colored_label(egui::Color32::from_rgb(255, 120, 100), format!("Update: {e}"));
+                ui.colored_label(egui::Color32::from_rgb(255, 120, 100), crate::i18n::trf("Update: {}", &[e]));
             }
             ui.horizontal(|ui| {
-                ui.colored_label(notice, format!("A new version is available: build {} (this is {own}).", release.build));
-                if ui.button("Update").clicked() {
+                ui.colored_label(notice, crate::i18n::trf("A new version is available: build {} (this is {}).", &[&release.build, &own]));
+                if ui.button(crate::i18n::tr("Update")).clicked() {
                     match crate::update::download_dir() {
                         Some(dir) => crate::update::start(base.to_string(), release, dir, progress.clone()),
-                        None => *progress.lock().unwrap() = State::Available(release, Some("no folder to download to".into())),
+                        None => *progress.lock().unwrap() = State::Available(release, Some(crate::i18n::tr("no folder to download to").into())),
                     }
                 }
             });
@@ -1160,36 +1204,36 @@ fn update_banner(ui: &mut egui::Ui, progress: &crate::update::Progress, base: &s
             ui.add_space(6.0);
             let mb = |n: u64| n as f32 / 1_048_576.0;
             let text = match total {
-                Some(total) if total > 0 => format!("Downloading the update: {:.1} of {:.1} MB", mb(done), mb(total)),
-                _ => format!("Downloading the update: {:.1} MB", mb(done)),
+                Some(total) if total > 0 => crate::i18n::trf("Downloading the update: {} of {} MB", &[&format!("{:.1}", mb(done)), &format!("{:.1}", mb(total))]),
+                _ => crate::i18n::trf("Downloading the update: {} MB", &[&format!("{:.1}", mb(done))]),
             };
             ui.add(egui::ProgressBar::new(total.map_or(0.0, |t| done as f32 / t.max(1) as f32)).text(text));
             ui.ctx().request_repaint();
         }
         State::Installing => {
             ui.add_space(6.0);
-            ui.colored_label(notice, "Confirm the update in Android's window (the game closes and the new version replaces it).");
+            ui.colored_label(notice, crate::i18n::tr("Confirm the update in Android's window (the game closes and the new version replaces it)."));
         }
     }
 }
 
 fn game_data_panel(ui: &mut egui::Ui, menus: &mut Menus, options: &mut crate::Options) {
     use crate::gamedata::State;
-    ui.strong("Game data");
+    ui.strong(crate::i18n::tr("Game data"));
     let state = menus.download.as_ref().and_then(|p| p.lock().ok().map(|s| s.clone())).unwrap_or_default();
     let dir = crate::gamedata::install_dir();
     match (&state, &dir) {
         (_, None) => {
-            ui.label("No game data, and no home directory to put it in.");
+            ui.label(crate::i18n::tr("No game data, and no home directory to put it in."));
         }
         (State::Idle, Some(dir)) => {
-            ui.label(format!("The Rexuiz game data was not found. It can be downloaded (about 430 MB) to {}.", dir.display()));
-            if ui.button("Download the game data").clicked() {
+            ui.label(crate::i18n::trf("The Rexuiz game data was not found. It can be downloaded (about 430 MB) to {}.", &[&dir.display()]));
+            if ui.button(crate::i18n::tr("Download the game data")).clicked() {
                 menus.download = Some(crate::gamedata::start(dir.clone()));
             }
         }
         (State::Index, _) => {
-            ui.label("Looking for a mirror...");
+            ui.label(crate::i18n::tr("Looking for a mirror..."));
             ui.ctx().request_repaint();
         }
         (State::Files { done, total, current }, _) => {
@@ -1199,7 +1243,7 @@ fn game_data_panel(ui: &mut egui::Ui, menus: &mut Menus, options: &mut crate::Op
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
         }
         (State::Done, Some(dir)) => {
-            ui.label("The game data is there.");
+            ui.label(crate::i18n::tr("The game data is there."));
             if !options.dirs.contains(dir) {
                 options.dirs.insert(0, dir.clone());
             }
@@ -1207,8 +1251,8 @@ fn game_data_panel(ui: &mut egui::Ui, menus: &mut Menus, options: &mut crate::Op
             menus.download = None;
         }
         (State::Failed(e), Some(dir)) => {
-            ui.colored_label(egui::Color32::from_rgb(255, 120, 100), format!("The download failed: {e}"));
-            if ui.button("Try again").clicked() {
+            ui.colored_label(egui::Color32::from_rgb(255, 120, 100), crate::i18n::trf("The download failed: {}", &[e]));
+            if ui.button(crate::i18n::tr("Try again")).clicked() {
                 menus.download = Some(crate::gamedata::start(dir.clone()));
             }
         }
@@ -1229,7 +1273,7 @@ fn graphics_settings(ui: &mut egui::Ui, options: &mut crate::Options, actions: O
         n => format!("1/{}", 1u32 << n.min(16)),
     };
     egui::Grid::new("graphics settings").num_columns(2).show(ui, |ui| {
-        ui.label("Preset");
+        ui.label(crate::i18n::tr("Preset"));
         egui::ComboBox::from_id_salt("graphics preset").selected_text(current).show_ui(ui, |ui| {
             for (name, quality, particles, decals) in presets() {
                 if ui.selectable_label(current == name, name).clicked() {
@@ -1243,7 +1287,7 @@ fn graphics_settings(ui: &mut egui::Ui, options: &mut crate::Options, actions: O
         ui.end_row();
         let q = &mut options.quality;
         for (label, value, levels) in [("Model textures", &mut q.picmip, [0, 1, 2, 3, 4]), ("Map textures", &mut q.picmip_world, [0, 1, 2, 3, 16])] {
-            ui.label(label);
+            ui.label(crate::i18n::tr(label));
             egui::ComboBox::from_id_salt(label).selected_text(detail(*value)).show_ui(ui, |ui| {
                 for n in levels {
                     ui.selectable_value(value, n, detail(n));
@@ -1254,7 +1298,7 @@ fn graphics_settings(ui: &mut egui::Ui, options: &mut crate::Options, actions: O
         // `vid_samples` (applied when a map loads) and `r_fxaa` (at
         // once), one choice as in the game's menu; only the counts the
         // GPU offers.
-        ui.label("Antialiasing");
+        ui.label(crate::i18n::tr("Antialiasing"));
         let fxaa = options.config.game_number("r_fxaa", 0.0) != 0.0;
         let shown = match (fxaa, options.quality.samples) {
             (true, _) => "FXAA".to_string(),
@@ -1273,7 +1317,7 @@ fn graphics_settings(ui: &mut egui::Ui, options: &mut crate::Options, actions: O
         });
         ui.end_row();
         let q = &mut options.quality;
-        ui.label("Texture filtering");
+        ui.label(crate::i18n::tr("Texture filtering"));
         egui::ComboBox::from_id_salt("anisotropy").selected_text(format!("{}×", q.anisotropy)).show_ui(ui, |ui| {
             for n in [1, 2, 4, 8, 16] {
                 ui.selectable_value(&mut q.anisotropy, n, format!("{n}×"));
@@ -1282,10 +1326,10 @@ fn graphics_settings(ui: &mut egui::Ui, options: &mut crate::Options, actions: O
         ui.end_row();
     });
     ui.horizontal_wrapped(|ui| {
-        ui.checkbox(&mut options.quality.lightmaps, "Lightmaps");
-        ui.checkbox(&mut options.quality.sky, "Sky");
-        ui.checkbox(&mut options.particles, "Particles");
-        ui.checkbox(&mut options.decals, "Scorch marks");
+        ui.checkbox(&mut options.quality.lightmaps, crate::i18n::tr("Lightmaps"));
+        ui.checkbox(&mut options.quality.sky, crate::i18n::tr("Sky"));
+        ui.checkbox(&mut options.particles, crate::i18n::tr("Particles"));
+        ui.checkbox(&mut options.decals, crate::i18n::tr("Scorch marks"));
     });
     // The game's Video tab's colour and frame rate settings, applied at
     // once.
@@ -1293,17 +1337,17 @@ fn graphics_settings(ui: &mut egui::Ui, options: &mut crate::Options, actions: O
     egui::Grid::new("video settings").num_columns(2).show(ui, |ui| {
         // Lower draws the 3D view with fewer pixels, stretched to the
         // window: faster on weak GPUs and high-density phone screens.
-        ui.label("Resolution scale");
+        ui.label(crate::i18n::tr("Resolution scale"));
         game_slider(ui, c, "r_viewscale", 0.1..=1.0, 0.02, 1.0);
         ui.end_row();
-        ui.label("Max FPS");
+        ui.label(crate::i18n::tr("Max FPS"));
         ui.horizontal(|ui| {
             let mut fps = c.game_number("cl_maxfps", 0.0);
             let mut unlimited = fps <= 0.0;
             if !unlimited && ui.add(egui::Slider::new(&mut fps, 20.0..=500.0).step_by(5.0)).on_hover_text("cl_maxfps").changed() {
                 c.set_game("cl_maxfps", format!("{fps}"));
             }
-            if ui.checkbox(&mut unlimited, "No limit").changed() {
+            if ui.checkbox(&mut unlimited, crate::i18n::tr("No limit")).changed() {
                 c.set_game("cl_maxfps", if unlimited { "0" } else { "125" }.into());
             }
         });
@@ -1320,7 +1364,7 @@ fn graphics_settings(ui: &mut egui::Ui, options: &mut crate::Options, actions: O
             ("Motion blur", "r_motionblur", 0.0..=1.0, 0.1, 0.0),
             ("Damage blur", "r_damageblur", 0.0..=1.0, 0.1, 0.0),
         ] {
-            ui.label(label);
+            ui.label(crate::i18n::tr(label));
             game_slider(ui, c, name, range, step, fallback);
             ui.end_row();
         }
@@ -1331,34 +1375,34 @@ fn graphics_settings(ui: &mut egui::Ui, options: &mut crate::Options, actions: O
     // faster on a phone).
     ui.add_space(6.0);
     egui::Grid::new("effect settings").num_columns(2).show(ui, |ui| {
-        ui.label("Particle quality");
+        ui.label(crate::i18n::tr("Particle quality"));
         game_slider(ui, c, "cl_particles_quality", 0.1..=1.0, 0.05, 1.0);
         ui.end_row();
-        ui.label("Gibs");
+        ui.label(crate::i18n::tr("Gibs"));
         game_float_choice(ui, c, "cl_nogibs", &[("Lots", "0"), ("Many", "0.5"), ("Few", "0.75"), ("None", "1")], 0.0);
         ui.end_row();
-        ui.label("Gibs count");
+        ui.label(crate::i18n::tr("Gibs count"));
         game_slider(ui, c, "cl_gibs_maxcount", 0.0..=100.0, 10.0, 100.0);
         ui.end_row();
         game_check(ui, c, "cl_casings", "Casings", false);
         game_slider(ui, c, "cl_casings_maxcount", 0.0..=100.0, 10.0, 30.0);
         ui.end_row();
-        ui.label("Scorch marks");
+        ui.label(crate::i18n::tr("Scorch marks"));
         game_slider(ui, c, "cl_decals_max", 64.0..=1024.0, 64.0, 4096.0);
         ui.end_row();
-        ui.label("Marks time");
+        ui.label(crate::i18n::tr("Marks time"));
         game_slider(ui, c, "cl_decals_time", 1.0..=20.0, 1.0, 20.0);
         ui.end_row();
     });
     match actions {
         Some(actions) => {
-            if ui.button("Apply now").on_hover_text("Rebuilds the textures and the map's drawing").clicked() {
+            if ui.button(crate::i18n::tr("Apply now")).on_hover_text(crate::i18n::tr("Rebuilds the textures and the map's drawing")).clicked() {
                 actions.push(Action::ApplyGraphics);
             }
-            ui.small("Particles and scorch marks change when the next map loads.");
+            ui.small(crate::i18n::tr("Particles and scorch marks change when the next map loads."));
         }
         None => {
-            ui.small("Applied when a map loads.");
+            ui.small(crate::i18n::tr("Applied when a map loads."));
         }
     }
 }
@@ -1366,15 +1410,15 @@ fn graphics_settings(ui: &mut egui::Ui, options: &mut crate::Options, actions: O
 /// The display settings: fullscreen, its resolution and the window's size.
 fn display_settings(ui: &mut egui::Ui, window: &Window, display: &mut Display) {
     let mut full = window.fullscreen().is_some();
-    if ui.checkbox(&mut full, "Fullscreen (Alt+Enter)").changed() {
+    if ui.checkbox(&mut full, crate::i18n::tr("Fullscreen (Alt+Enter)")).changed() {
         toggle_fullscreen(window, display);
     }
     let label = |m: Option<(u32, u32, u32)>| match m {
         Some((w, h, mhz)) => format!("{w} × {h}, {} Hz", (mhz + 500) / 1000),
-        None => "Desktop".to_string(),
+        None => crate::i18n::tr("Desktop").to_string(),
     };
     egui::Grid::new("display settings").num_columns(2).show(ui, |ui| {
-        ui.label("Fullscreen resolution");
+        ui.label(crate::i18n::tr("Fullscreen resolution"));
         let before = display.mode;
         egui::ComboBox::from_id_salt("fullscreen resolution").selected_text(label(display.mode)).show_ui(ui, |ui| {
             ui.selectable_value(&mut display.mode, None, label(None));
@@ -1387,7 +1431,7 @@ fn display_settings(ui: &mut egui::Ui, window: &Window, display: &mut Display) {
             window.set_fullscreen(Some(fullscreen(window, display)));
         }
         ui.end_row();
-        ui.label("Window size");
+        ui.label(crate::i18n::tr("Window size"));
         let size = window.inner_size();
         let screen = window.current_monitor().map_or((size.width, size.height), |m| (m.size().width, m.size().height));
         let current = format!("{} × {}", size.width, size.height);
@@ -2102,7 +2146,7 @@ impl Shell {
             // its own few textures only (magenta elsewhere): the
             // download comes first.
             Action::Join(_) if !crate::has_game_data(&self.options.dirs) => {
-                self.end_game(Some("The game data is missing: download it first (Game data, at the top of this column).".into()));
+                self.end_game(Some(crate::i18n::tr("The game data is missing: download it first (Game data, at the top of this column).").into()));
             }
             Action::Join(server) => {
                 self.end_game(None);
@@ -2121,7 +2165,7 @@ impl Shell {
                 self.joining = Some(Joining { start: Start::Join(server), status: rx, said: format!("joining {server}"), task });
             }
             Action::PlayDemo(_, _, _) if !crate::has_game_data(&self.options.dirs) => {
-                self.end_game(Some("The game data is missing: download it first (Game data, in the Multiplayer tab).".into()));
+                self.end_game(Some(crate::i18n::tr("The game data is missing: download it first (Game data, in the Multiplayer tab).").into()));
             }
             Action::PlayDemo(path, name, timedemo) => {
                 let resume = crate::demo::Resume { speed: self.demo_speed, ..Default::default() };
@@ -2129,7 +2173,7 @@ impl Shell {
             }
             Action::Demo(control) => self.demo_control(control),
             Action::Host(_) if !crate::has_game_data(&self.options.dirs) => {
-                self.end_game(Some("The game data is missing: download it first (Game data, in the Multiplayer tab).".into()));
+                self.end_game(Some(crate::i18n::tr("The game data is missing: download it first (Game data, in the Multiplayer tab).").into()));
             }
             Action::Host(map) => {
                 self.end_game(None);
@@ -2143,11 +2187,11 @@ impl Shell {
                 self.menus.saves = None;
                 let folders = self.menus.host_folders.clone().flatten().or_else(|| server_folders(&self.options));
                 let Some(folders) = folders else {
-                    self.menus.error = Some("Rexuiz's dedicated server was not found.".into());
+                    self.menus.error = Some(crate::i18n::tr("Rexuiz's dedicated server was not found.").into());
                     return;
                 };
                 if folders.game.is_none() {
-                    self.menus.error = Some("Loading a game needs Rexuiz's game program (rexuiz-sdl), which was not found.".into());
+                    self.menus.error = Some(crate::i18n::tr("Loading a game needs Rexuiz's game program (rexuiz-sdl), which was not found.").into());
                     return;
                 }
                 let data = folders.data();
@@ -2184,7 +2228,7 @@ impl Shell {
     fn host(&mut self, what: Hosting) {
         let c = &self.options.config;
         let Some(folders) = self.menus.host_folders.clone().flatten().or_else(|| server_folders(&self.options)) else {
-            self.menus.error = Some("Rexuiz's dedicated server was not found.".into());
+            self.menus.error = Some(crate::i18n::tr("Rexuiz's dedicated server was not found.").into());
             return;
         };
         let name = strip_colours(&c.name);
@@ -2412,7 +2456,7 @@ impl Shell {
                 self.hosted = None;
             }
             Err(_) => {
-                self.menus.error = Some("the join thread panicked".into());
+                self.menus.error = Some(crate::i18n::tr("the join thread panicked").into());
                 self.hosted = None;
             }
         }
@@ -2498,7 +2542,7 @@ impl Shell {
                 let available = self.game.as_ref().and_then(App::teams).map_or(0, |(_, a)| a);
                 let mut chosen = None;
                 card(&ctx, "team selection", |ui| {
-                    ui.heading("Team Selection");
+                    ui.heading(crate::i18n::tr("Team Selection"));
                     ui.add_space(8.0);
                     if wide_button(ui, "Join the best team (auto-select)").clicked() {
                         chosen = Some("cmd selectteam auto; cmd join");
@@ -2509,7 +2553,7 @@ impl Shell {
                         (4, "Yellow Team", egui::Color32::from_rgb(255, 255, 128), "cmd selectteam yellow; cmd join"),
                         (8, "Pink Team", egui::Color32::from_rgb(255, 128, 255), "cmd selectteam pink; cmd join"),
                     ] {
-                        let button = egui::Button::new(egui::RichText::new(name).color(color)).min_size(egui::vec2(ui.available_width(), 32.0));
+                        let button = egui::Button::new(egui::RichText::new(crate::i18n::tr(name)).color(color)).min_size(egui::vec2(ui.available_width(), 32.0));
                         if ui.add_enabled(available & bit != 0, button).clicked() {
                             chosen = Some(command);
                         }
@@ -2534,7 +2578,7 @@ impl Shell {
                 // log to read can tell about a map drawn wrong.
                 let texture_report = self.game.as_ref().map(App::texture_report);
                 card(&ctx, "game menu", |ui| {
-                    ui.heading("Rexuiz");
+                    ui.heading(crate::i18n::tr("Rexuiz"));
                     if let Some(report) = &texture_report {
                         ui.label(egui::RichText::new(report).small().color(egui::Color32::from_rgb(255, 160, 120)));
                     }
@@ -2551,20 +2595,20 @@ impl Shell {
                     }
                     ui.add_space(8.0);
                     if let Some(data) = &save_data {
-                        egui::CollapsingHeader::new("Save or load game").show(ui, |ui| saved_games(ui, saves, save_slot, data, true, &mut actions));
+                        egui::CollapsingHeader::new(crate::i18n::tr("Save or load game")).show(ui, |ui| saved_games(ui, saves, save_slot, data, true, &mut actions));
                     }
                     if let Some(window) = &window {
-                        egui::CollapsingHeader::new("Display").show(ui, |ui| display_settings(ui, window, display));
+                        egui::CollapsingHeader::new(crate::i18n::tr("Display")).show(ui, |ui| display_settings(ui, window, display));
                     }
-                    egui::CollapsingHeader::new("Graphics").show(ui, |ui| graphics_settings(ui, options, Some(&mut actions)));
-                    egui::CollapsingHeader::new("Player").show(ui, |ui| player_settings(ui, &mut options.config));
-                    egui::CollapsingHeader::new("Audio").show(ui, |ui| audio_settings(ui, &mut options.config));
-                    egui::CollapsingHeader::new("Interface").show(ui, |ui| interface_settings(ui, &mut options.config));
-                    egui::CollapsingHeader::new("Network").show(ui, |ui| network_settings(ui, &mut options.config));
-                    egui::CollapsingHeader::new("Game").show(ui, |ui| game_settings(ui, &mut options.config, &options.dirs, crosshairs));
-                    egui::CollapsingHeader::new("Weapons").show(ui, |ui| weapon_settings(ui, &mut options.config));
-                    egui::CollapsingHeader::new("Controls").show(ui, |ui| controls_settings(ui, &mut options.config, binding, labels));
-                    egui::CollapsingHeader::new("Advanced").show(ui, |ui| advanced_settings(ui, &mut options.config, cvar_editor));
+                    egui::CollapsingHeader::new(crate::i18n::tr("Graphics")).show(ui, |ui| graphics_settings(ui, options, Some(&mut actions)));
+                    egui::CollapsingHeader::new(crate::i18n::tr("Player")).show(ui, |ui| player_settings(ui, &mut options.config));
+                    egui::CollapsingHeader::new(crate::i18n::tr("Audio")).show(ui, |ui| audio_settings(ui, &mut options.config));
+                    egui::CollapsingHeader::new(crate::i18n::tr("Interface")).show(ui, |ui| interface_settings(ui, &mut options.config));
+                    egui::CollapsingHeader::new(crate::i18n::tr("Network")).show(ui, |ui| network_settings(ui, &mut options.config));
+                    egui::CollapsingHeader::new(crate::i18n::tr("Game")).show(ui, |ui| game_settings(ui, &mut options.config, &options.dirs, crosshairs));
+                    egui::CollapsingHeader::new(crate::i18n::tr("Weapons")).show(ui, |ui| weapon_settings(ui, &mut options.config));
+                    egui::CollapsingHeader::new(crate::i18n::tr("Controls")).show(ui, |ui| controls_settings(ui, &mut options.config, binding, labels));
+                    egui::CollapsingHeader::new(crate::i18n::tr("Advanced")).show(ui, |ui| advanced_settings(ui, &mut options.config, cvar_editor));
                     ui.add_space(8.0);
                     if wide_button(ui, "Quit").clicked() {
                         actions.push(Action::Quit);
@@ -2643,8 +2687,8 @@ impl Shell {
                     ui.add(egui::Image::new((logo.id(), egui::vec2(56.0, 56.0))));
                     ui.vertical(|ui| {
                         ui.add_space(6.0);
-                        ui.heading(egui::RichText::new("Rexuiz").size(30.0).strong());
-                        ui.label("Rust client");
+                        ui.heading(egui::RichText::new(crate::i18n::tr("Rexuiz")).size(30.0).strong());
+                        ui.label(crate::i18n::tr("Rust client"));
                     });
                 });
                 if let Some(e) = &menus.error {
@@ -2656,7 +2700,7 @@ impl Shell {
                 // The tabs, and Quit on the right.
                 ui.horizontal(|ui| {
                     for (tab, title) in [(MenuTab::Multiplayer, "Multiplayer"), (MenuTab::Create, "Create"), (MenuTab::Singleplayer, "Singleplayer"), (MenuTab::Demos, "Demos"), (MenuTab::Options, "Options")] {
-                        let text = egui::RichText::new(title).size(18.0);
+                        let text = egui::RichText::new(crate::i18n::tr(title)).size(18.0);
                         if ui.add_sized([140.0, 34.0], egui::Button::selectable(menus.tab == tab, text)).clicked() {
                             if tab == MenuTab::Demos && menus.tab != tab {
                                 menus.demos = None;
@@ -2675,10 +2719,10 @@ impl Shell {
                         }
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.add_sized([90.0, 34.0], egui::Button::new("Quit")).clicked() {
+                        if ui.add_sized([90.0, 34.0], egui::Button::new(crate::i18n::tr("Quit"))).clicked() {
                             actions.push(Action::Quit);
                         }
-                        if ui.add_sized([90.0, 34.0], egui::Button::new("Credits")).clicked() {
+                        if ui.add_sized([90.0, 34.0], egui::Button::new(crate::i18n::tr("Credits"))).clicked() {
                             open_credits(menus, &options.dirs);
                         }
                     });
@@ -2939,7 +2983,7 @@ const SKILLS: [(i32, &str); 11] = [(0, "Botlike"), (4, "Beginner"), (8, "You wil
 fn limit_slider(ui: &mut egui::Ui, c: &mut crate::config::Config, label: &str, name: &str, range: std::ops::RangeInclusive<f32>, step: f64) {
     let value = c.game_number(name, 0.0);
     let mut on = value != 0.0;
-    if ui.checkbox(&mut on, label).on_hover_text(name).changed() {
+    if ui.checkbox(&mut on, crate::i18n::tr_owned(label)).on_hover_text(name).changed() {
         let back = crate::cvars::default(name).and_then(|v| v.parse::<f32>().ok()).filter(|v| *v != 0.0).unwrap_or(*range.start());
         c.set_game(name, if on { format!("{back}") } else { "0".into() });
     }
@@ -2955,14 +2999,14 @@ fn create_panel(ui: &mut egui::Ui, menus: &mut Menus, options: &mut crate::Optio
     use crate::server;
     let Some(Some(folders)) = &menus.host_folders else {
         if cfg!(target_os = "android") {
-            ui.label("Hosting a game needs Rexuiz's dedicated server, which does not run on phones: start it on a computer and join it from the Multiplayer tab.");
+            ui.label(crate::i18n::tr("Hosting a game needs Rexuiz's dedicated server, which does not run on phones: start it on a computer and join it from the Multiplayer tab."));
         } else {
-            ui.label("Hosting a game needs Rexuiz's dedicated server (linux-bins/<processor>/rexuiz-dedicated, or rexuiz-dedicated.exe), from the Rexuiz install the game data comes from; it was not found there.");
-            ui.label("Set viewer_server_binary to its path in Options › Advanced, then open this tab again.");
+            ui.label(crate::i18n::tr("Hosting a game needs Rexuiz's dedicated server (linux-bins/<processor>/rexuiz-dedicated, or rexuiz-dedicated.exe), from the Rexuiz install the game data comes from; it was not found there."));
+            ui.label(crate::i18n::tr("Set viewer_server_binary to its path in Options › Advanced, then open this tab again."));
         }
         return;
     };
-    ui.small(format!("Server: {}", folders.program.display()));
+    ui.small(crate::i18n::trf("Server: {}", &[&folders.program.display()]));
     let c = &mut options.config;
     let dirs = options.dirs.clone();
     let maps = menus.host_maps.get_or_insert_with(|| crate::open_vfs(&dirs).map(|vfs| server::maps(&vfs, &|n| c.game_number(n, 0.0))).unwrap_or_default());
@@ -2986,12 +3030,12 @@ fn create_panel(ui: &mut egui::Ui, menus: &mut Menus, options: &mut crate::Optio
     ui.columns(2, |cols| {
         let ui = &mut cols[0];
         ui.horizontal(|ui| {
-            ui.strong(format!("Maps ({})", shown.len()));
-            if ui.button("All").on_hover_text("Every map in the rotation (g_maplist)").clicked() {
+            ui.strong(crate::i18n::trf("Maps ({})", &[&shown.len()]));
+            if ui.button(crate::i18n::tr("All")).on_hover_text(crate::i18n::tr("Every map in the rotation (g_maplist)")).clicked() {
                 let all: Vec<&str> = maps.iter().filter(|(_, m)| server::listed_all(m)).map(|(n, _)| n.as_str()).collect();
                 c.set_game("g_maplist", all.join(" "));
             }
-            if ui.button("None").on_hover_text("An empty rotation: every map of the type").clicked() {
+            if ui.button(crate::i18n::tr("None")).on_hover_text(crate::i18n::tr("An empty rotation: every map of the type")).clicked() {
                 c.set_game("g_maplist", String::new());
             }
         });
@@ -2999,7 +3043,7 @@ fn create_panel(ui: &mut egui::Ui, menus: &mut Menus, options: &mut crate::Optio
             for (name, info) in &shown {
                 ui.horizontal(|ui| {
                     let mut ticked = rotation.contains(name);
-                    if ui.checkbox(&mut ticked, "").on_hover_text("In the map rotation (g_maplist)").changed() {
+                    if ui.checkbox(&mut ticked, "").on_hover_text(crate::i18n::tr("In the map rotation (g_maplist)")).changed() {
                         let mut list: Vec<String> = rotation.iter().filter(|m| *m != name).cloned().collect();
                         if ticked {
                             list.insert(0, name.clone());
@@ -3025,18 +3069,18 @@ fn create_panel(ui: &mut egui::Ui, menus: &mut Menus, options: &mut crate::Optio
         });
         let ui = &mut cols[1];
         egui::ScrollArea::vertical().id_salt("host settings").max_height((height - 70.0).max(120.0)).auto_shrink([false, true]).show(ui, |ui| {
-        ui.strong("Match settings");
+        ui.strong(crate::i18n::tr("Match settings"));
         egui::Grid::new("create").num_columns(2).show(ui, |ui| {
-            ui.label("Server mode").on_hover_text("menu_public");
+            ui.label(crate::i18n::tr("Server mode")).on_hover_text("menu_public");
             game_choice(ui, c, "menu_public", &[(-1, "Single player"), (0, "Private"), (1, "Public")], 0.0);
             ui.end_row();
-            ui.label("PIN code").on_hover_text("sv_pin_code: players must give it to join; digits only");
+            ui.label(crate::i18n::tr("PIN code")).on_hover_text(crate::i18n::tr("sv_pin_code: players must give it to join; digits only"));
             let mut pin = c.game_cvar("sv_pin_code").unwrap_or_default();
             if ui.add(egui::TextEdit::singleline(&mut pin).desired_width(120.0)).changed() {
                 c.set_game("sv_pin_code", pin.chars().filter(char::is_ascii_digit).collect());
             }
             ui.end_row();
-            ui.label("Server name").on_hover_text("hostname; empty for \"NAME's Rexuiz server\"");
+            ui.label(crate::i18n::tr("Server name")).on_hover_text(crate::i18n::tr("hostname; empty for \"NAME's Rexuiz server\""));
             let default_name = c.game_number("menu_use_default_hostname", 1.0) != 0.0;
             let mut host = if default_name { String::new() } else { c.game_cvar("hostname").unwrap_or_default() };
             let hint = format!("{}'s Rexuiz server", strip_colours(&c.name));
@@ -3055,23 +3099,23 @@ fn create_panel(ui: &mut egui::Ui, menus: &mut Menus, options: &mut crate::Optio
                 Some(l) => limit_slider(ui, c, l.label, l.cvar, l.min..=l.max, f64::from(l.step)),
                 None => {
                     ui.add_enabled(false, egui::Checkbox::new(&mut false, "Point limit"));
-                    ui.label("none in this mode");
+                    ui.label(crate::i18n::tr("none in this mode"));
                 }
             }
             ui.end_row();
-            ui.label("Player slots").on_hover_text("menu_maxplayers");
+            ui.label(crate::i18n::tr("Player slots")).on_hover_text("menu_maxplayers");
             game_slider(ui, c, "menu_maxplayers", 1.0..=64.0, 1.0, 8.0);
             ui.end_row();
-            ui.label("Humans and bots, at least").on_hover_text("menu_minplayers: bots fill the game up to it");
+            ui.label(crate::i18n::tr("Humans and bots, at least")).on_hover_text(crate::i18n::tr("menu_minplayers: bots fill the game up to it"));
             game_slider(ui, c, "menu_minplayers", 0.0..=32.0, 1.0, 0.0);
             ui.end_row();
-            ui.label("Extra bots").on_hover_text("bot_number");
+            ui.label(crate::i18n::tr("Extra bots")).on_hover_text("bot_number");
             game_slider(ui, c, "bot_number", 0.0..=32.0, 1.0, 0.0);
             ui.end_row();
-            ui.label("Bot skill").on_hover_text("skill");
+            ui.label(crate::i18n::tr("Bot skill")).on_hover_text("skill");
             game_choice(ui, c, "skill", &SKILLS, 4.0);
             ui.end_row();
-            ui.label("Teams");
+            ui.label(crate::i18n::tr("Teams"));
             match kind.teams {
                 Some(teams) => {
                     let before = c.game_number(teams, 0.0);
@@ -3084,14 +3128,14 @@ fn create_panel(ui: &mut egui::Ui, menus: &mut Menus, options: &mut crate::Optio
                     }
                 }
                 None => {
-                    ui.add_enabled(false, egui::Button::new("Default"));
+                    ui.add_enabled(false, egui::Button::new(crate::i18n::tr("Default")));
                 }
             }
             ui.end_row();
             ui.label("");
             game_check(ui, c, "rm", "RocketMinsta", false);
             ui.end_row();
-            ui.label("UDP port").on_hover_text("port: the next free one is taken when it is busy");
+            ui.label(crate::i18n::tr("UDP port")).on_hover_text(crate::i18n::tr("port: the next free one is taken when it is busy"));
             let mut port = c.game_number("port", 26000.0) as i64;
             if ui.add(egui::DragValue::new(&mut port).range(1..=65535)).changed() {
                 c.set_game("port", port.to_string());
@@ -3103,13 +3147,13 @@ fn create_panel(ui: &mut egui::Ui, menus: &mut Menus, options: &mut crate::Optio
         });
         ui.add_space(8.0);
         let single = c.game_number("menu_public", 0.0) < 0.0;
-        let title = if single { "Start game!" } else { "Start multiplayer!" };
+        let title = crate::i18n::tr(if single { "Start game!" } else { "Start multiplayer!" });
         let map = menus.host_map.clone();
         let button = ui.add_enabled(map.is_some(), egui::Button::new(egui::RichText::new(title).size(18.0)).min_size(egui::vec2(220.0, 36.0)));
         if let (true, Some(map)) = (button.clicked(), map) {
             actions.push(Action::Host(map));
         }
-        ui.small("The server stops when you leave the game. Double-click a map for its information.");
+        ui.small(crate::i18n::tr("The server stops when you leave the game. Double-click a map for its information."));
     });
     map_info_window(ui.ctx(), menus, &dirs, actions);
 }
@@ -3134,7 +3178,7 @@ fn map_info_window(ctx: &egui::Context, menus: &mut Menus, dirs: &[std::path::Pa
     }
     let mut open = true;
     let mut close = false;
-    egui::Window::new("Map information").open(&mut open).collapsible(false).resizable(false).show(ctx, |ui| {
+    egui::Window::new(crate::i18n::tr("Map information")).open(&mut open).collapsible(false).resizable(false).show(ctx, |ui| {
         ui.horizontal_top(|ui| {
             if let Some((_, Some(texture))) = &menus.host_picture {
                 // 4:3, as the dialog's picture.
@@ -3142,20 +3186,20 @@ fn map_info_window(ctx: &egui::Context, menus: &mut Menus, dirs: &[std::path::Pa
             }
             ui.vertical(|ui| {
                 egui::Grid::new("map info grid").num_columns(2).show(ui, |ui| {
-                    ui.label("Map:");
+                    ui.label(crate::i18n::tr("Map:"));
                     ui.monospace(&map);
                     ui.end_row();
-                    ui.label("Title:");
+                    ui.label(crate::i18n::tr("Title:"));
                     ui.colored_label(egui::Color32::from_rgb(255, 255, 160), &info.title);
                     ui.end_row();
-                    ui.label("Author:");
+                    ui.label(crate::i18n::tr("Author:"));
                     ui.colored_label(egui::Color32::from_rgb(160, 200, 255), &info.author);
                     ui.end_row();
-                    ui.label("Features:");
+                    ui.label(crate::i18n::tr("Features:"));
                     ui.label(server::features_text(info.features));
                     ui.end_row();
                 });
-                ui.label("Game types:");
+                ui.label(crate::i18n::tr("Game types:"));
                 egui::Grid::new("map info types").num_columns(2).show(ui, |ui| {
                     for (i, t) in server::GAME_TYPES.iter().enumerate() {
                         let text = egui::RichText::new(t.title);
@@ -3171,10 +3215,10 @@ fn map_info_window(ctx: &egui::Context, menus: &mut Menus, dirs: &[std::path::Pa
             ui.add(egui::Label::new(&info.description).wrap());
         }
         ui.horizontal(|ui| {
-            if ui.button("Close").clicked() {
+            if ui.button(crate::i18n::tr("Close")).clicked() {
                 close = true;
             }
-            if ui.button("Play").on_hover_text("Start the server on this map").clicked() {
+            if ui.button(crate::i18n::tr("Play")).on_hover_text(crate::i18n::tr("Start the server on this map")).clicked() {
                 actions.push(Action::Host(map.clone()));
                 close = true;
             }
@@ -3192,24 +3236,24 @@ fn mutators_section(ui: &mut egui::Ui, c: &mut crate::config::Config) {
     use crate::server;
     let g_profile = c.game_cvar("g_profile").unwrap_or_default();
     let text = |n: &str| c.game_cvar(n);
-    let title = format!("Mutators: {}", server::profile_description(&g_profile, &text));
+    let title = format!("{} {}", crate::i18n::tr("Mutators:"), server::profile_description(&g_profile, &text));
     egui::CollapsingHeader::new(title).id_salt("mutators").default_open(cfg!(test)).show(ui, |ui| {
         let describe = |name: &str| c.game_cvar(&format!("{name}_profile")).filter(|d| !d.is_empty()).map_or_else(|| name.to_string(), |d| format!("{name} ({d})"));
         let enabled: Vec<String> = server::enabled_profiles(&g_profile).into_iter().map(str::to_string).collect();
         let mut change = None;
         ui.columns(2, |cols| {
-            cols[0].label("Available");
+            cols[0].label(crate::i18n::tr("Available"));
             let full = enabled.len() >= server::PROFILES_MAX;
             egui::ScrollArea::vertical().id_salt("available profiles").max_height(160.0).show(&mut cols[0], |ui| {
                 for p in server::profiles(&crate::cvars::names()) {
-                    if !enabled.contains(&p) && ui.add_enabled(!full, egui::Button::new(format!("+ {}", describe(&p))).frame(false)).on_hover_text("Add to g_profile").clicked() {
+                    if !enabled.contains(&p) && ui.add_enabled(!full, egui::Button::new(format!("+ {}", describe(&p))).frame(false)).on_hover_text(crate::i18n::tr("Add to g_profile")).clicked() {
                         change = Some(server::profile_add(&g_profile, &p));
                     }
                 }
             });
-            cols[1].label(format!("Enabled ({}/{})", enabled.len(), server::PROFILES_MAX));
+            cols[1].label(crate::i18n::trf("Enabled ({}/{})", &[&enabled.len(), &server::PROFILES_MAX]));
             for p in &enabled {
-                if cols[1].add(egui::Button::new(format!("− {}", describe(p))).frame(false)).on_hover_text("Remove from g_profile").clicked() {
+                if cols[1].add(egui::Button::new(format!("− {}", describe(p))).frame(false)).on_hover_text(crate::i18n::tr("Remove from g_profile")).clicked() {
                     change = Some(server::profile_remove(&g_profile, p));
                 }
             }
@@ -3224,14 +3268,14 @@ fn mutators_section(ui: &mut egui::Ui, c: &mut crate::config::Config) {
 /// start weapons and start ammunition.
 fn old_mutators_section(ui: &mut egui::Ui, c: &mut crate::config::Config) {
     use crate::server;
-    let title = format!("Old mutators: {}", server::old_mutators_summary(&|n| c.game_number(n, 0.0)));
+    let title = format!("{} {}", crate::i18n::tr("Old mutators:"), server::old_mutators_summary(&|n| c.game_number(n, 0.0)));
     egui::CollapsingHeader::new(title).id_salt("old mutators").default_open(cfg!(test)).show(ui, |ui| {
-        ui.strong("Gameplay");
+        ui.strong(crate::i18n::tr("Gameplay"));
         game_check(ui, c, "g_footsteps", "Footsteps", false);
         ui.horizontal(|ui| {
             // g_gravity in percent of 800, Rexuiz's display.
             let mut percent = (c.game_number("g_gravity", 800.0) / 8.0).round();
-            ui.label("Gravity").on_hover_text("g_gravity");
+            ui.label(crate::i18n::tr("Gravity")).on_hover_text("g_gravity");
             if ui.add(egui::Slider::new(&mut percent, 10.0..=200.0).step_by(1.0).fixed_decimals(0).suffix(" %")).changed() {
                 c.set_game("g_gravity", format!("{}", percent * 8.0));
             }
@@ -3249,7 +3293,7 @@ fn old_mutators_section(ui: &mut egui::Ui, c: &mut crate::config::Config) {
                 game_check(ui, c, "g_pickup_weapons", "Pickup weapons", false);
                 // checkbox_make2(2, 0): on is the alternative mode 2.
                 let mut stay = c.game_number("g_weapon_stay", 0.0) != 0.0;
-                if ui.checkbox(&mut stay, "Weapons stay").on_hover_text("g_weapon_stay").changed() {
+                if ui.checkbox(&mut stay, crate::i18n::tr("Weapons stay")).on_hover_text("g_weapon_stay").changed() {
                     c.set_game("g_weapon_stay", if stay { "2" } else { "0" }.into());
                 }
             })
@@ -3257,7 +3301,7 @@ fn old_mutators_section(ui: &mut egui::Ui, c: &mut crate::config::Config) {
         game_check(ui, c, "g_use_ammunition", "Use ammunition", false);
         game_check(ui, c, "g_minstagib", "MinstaGib", false);
         ui.horizontal(|ui| {
-            ui.label("Akimbo").on_hover_text("g_akimbo_weapons");
+            ui.label(crate::i18n::tr("Akimbo")).on_hover_text("g_akimbo_weapons");
             let now = c.game_cvar("g_akimbo_weapons").unwrap_or_default();
             for (value, title) in [("none", "None"), ("laser", "Laser"), ("all", "All")] {
                 if ui.selectable_label(now == value, title).clicked() {
@@ -3265,7 +3309,7 @@ fn old_mutators_section(ui: &mut egui::Ui, c: &mut crate::config::Config) {
                 }
             }
         });
-        ui.strong("Start weapons");
+        ui.strong(crate::i18n::tr("Start weapons"));
         egui::Grid::new("start weapons").num_columns(3).show(ui, |ui| {
             for (i, (title, weapon)) in server::START_WEAPONS.iter().enumerate() {
                 game_check(ui, c, &format!("g_start_weapon_{weapon}"), title, false);
@@ -3274,13 +3318,13 @@ fn old_mutators_section(ui: &mut egui::Ui, c: &mut crate::config::Config) {
                 }
             }
         });
-        ui.strong("Start ammo");
+        ui.strong(crate::i18n::tr("Start ammo"));
         let ammo = c.game_number("g_use_ammunition", 0.0) != 0.0;
         ui.add_enabled_ui(ammo, |ui| {
             egui::Grid::new("start ammo").num_columns(2).show(ui, |ui| {
                 for (title, kind) in [("Shells", "shells"), ("Rockets", "rockets"), ("Bullets", "nails"), ("Cells", "cells")] {
                     let name = format!("g_start_ammo_{kind}");
-                    ui.label(title).on_hover_text(&name);
+                    ui.label(crate::i18n::tr(title)).on_hover_text(&name);
                     game_slider(ui, c, &name, 0.0..=100.0, 5.0, 0.0);
                     ui.end_row();
                 }
@@ -3296,19 +3340,19 @@ fn old_mutators_section(ui: &mut egui::Ui, c: &mut crate::config::Config) {
 /// plays the next ones and saves the progress.
 fn campaign_panel(ui: &mut egui::Ui, menus: &mut Menus, c: &mut crate::config::Config, height: f32, actions: &mut Vec<Action>) {
     use crate::campaign;
-    ui.strong("Campaign");
+    ui.strong(crate::i18n::tr("Campaign"));
     let Some(Some(folders)) = &menus.host_folders else {
         if cfg!(target_os = "android") {
-            ui.label("The campaigns run on Rexuiz's dedicated server, which does not run on phones.");
+            ui.label(crate::i18n::tr("The campaigns run on Rexuiz's dedicated server, which does not run on phones."));
         } else {
-            ui.label("The campaigns run on Rexuiz's dedicated server, which was not found: see the Create tab.");
+            ui.label(crate::i18n::tr("The campaigns run on Rexuiz's dedicated server, which was not found: see the Create tab."));
         }
         return;
     };
     let data = folders.data();
     // Rexuiz's Load Game dialog, folded.
     let saved = menus.saves.get_or_insert_with(|| crate::saves::list(&data, &std::fs::read_to_string(data.join("config.cfg")).unwrap_or_default())).len();
-    egui::CollapsingHeader::new(format!("Load game ({saved} saved)")).id_salt("load game").show(ui, |ui| saved_games(ui, &mut menus.saves, &mut menus.save_slot, &data, false, actions));
+    egui::CollapsingHeader::new(crate::i18n::trf("Load game ({} saved)", &[&saved])).id_salt("load game").show(ui, |ui| saved_games(ui, &mut menus.saves, &mut menus.save_slot, &data, false, actions));
     let progress = menus.campaign_progress.get_or_insert_with(|| std::fs::read_to_string(data.join(campaign::PROGRESS_FILE)).map(|t| campaign::read_progress(&t)).unwrap_or_default());
     let current = campaign::find(&c.game_cvar("g_campaign_name").unwrap_or_default());
     ui.horizontal_wrapped(|ui| {
@@ -3347,7 +3391,7 @@ fn campaign_panel(ui: &mut egui::Ui, menus: &mut Menus, c: &mut crate::config::C
         }
     });
     ui.horizontal_wrapped(|ui| {
-        ui.label("Difficulty").on_hover_text("menu_campaign_skill");
+        ui.label(crate::i18n::tr("Difficulty")).on_hover_text("menu_campaign_skill");
         let now = c.game_number("menu_campaign_skill", 1.0) as i32;
         for (value, title) in campaign::DIFFICULTIES {
             if ui.radio(now == value, title).clicked() {
@@ -3355,7 +3399,7 @@ fn campaign_panel(ui: &mut egui::Ui, menus: &mut Menus, c: &mut crate::config::C
             }
         }
     });
-    if ui.add(egui::Button::new(egui::RichText::new("Start game!").size(18.0)).min_size(egui::vec2(200.0, 34.0))).clicked() {
+    if ui.add(egui::Button::new(egui::RichText::new(crate::i18n::tr("Start game!")).size(18.0)).min_size(egui::vec2(200.0, 34.0))).clicked() {
         let difficulty = c.game_number("menu_campaign_skill", 1.0) as i32;
         actions.push(Action::Campaign(campaign::Start { campaign: current, level: selected, difficulty, reached }));
     }
@@ -3376,7 +3420,7 @@ fn credits_window(ctx: &egui::Context, menus: &mut Menus) {
     let Some((lines, opened, scrolling)) = &mut menus.credits else { return };
     let mut open = true;
     let mut close = false;
-    egui::Window::new("Credits").open(&mut open).collapsible(false).resizable(false).default_width(420.0).anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO).show(ctx, |ui| {
+    egui::Window::new(crate::i18n::tr("Credits")).open(&mut open).collapsible(false).resizable(false).default_width(420.0).anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO).show(ctx, |ui| {
         let row = 22.0;
         let mut area = egui::ScrollArea::vertical().max_height(360.0).auto_shrink([false, false]);
         if *scrolling {
@@ -3386,7 +3430,7 @@ fn credits_window(ctx: &egui::Context, menus: &mut Menus) {
         let out = area.show(ui, |ui| {
             ui.vertical_centered(|ui| {
                 if lines.is_empty() {
-                    ui.label("rexuiz-credits.txt was not found in the game data.");
+                    ui.label(crate::i18n::tr("rexuiz-credits.txt was not found in the game data."));
                 }
                 for line in lines.iter() {
                     let text = if let Some(t) = line.strip_prefix("**") {
@@ -3403,7 +3447,7 @@ fn credits_window(ctx: &egui::Context, menus: &mut Menus) {
         if out.inner_rect.contains(ctx.input(|i| i.pointer.hover_pos()).unwrap_or_default()) && ctx.input(|i| i.smooth_scroll_delta != egui::Vec2::ZERO || i.pointer.any_down()) {
             *scrolling = false;
         }
-        if ui.add_sized([ui.available_width(), 30.0], egui::Button::new("OK")).clicked() {
+        if ui.add_sized([ui.available_width(), 30.0], egui::Button::new(crate::i18n::tr("OK"))).clicked() {
             close = true;
         }
     });
@@ -3422,13 +3466,13 @@ fn winner_window(ctx: &egui::Context, menus: &mut Menus, dirs: &[std::path::Path
         Some(ctx.load_texture("winner", pixels, egui::TextureOptions::LINEAR))
     });
     let mut ok = false;
-    egui::Window::new("Congratulations!").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO).show(ctx, |ui| {
+    egui::Window::new(crate::i18n::tr("Congratulations!")).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO).show(ctx, |ui| {
         ui.vertical_centered(|ui| {
             if let Some(t) = texture {
                 ui.add(egui::Image::new(&*t).max_size(egui::vec2(320.0, 320.0)));
             }
             ui.add(egui::Label::new("You have successfully completed the Single Player Campaign!").wrap());
-            if ui.add_sized([200.0, 30.0], egui::Button::new("OK")).clicked() {
+            if ui.add_sized([200.0, 30.0], egui::Button::new(crate::i18n::tr("OK"))).clicked() {
                 ok = true;
             }
         });
@@ -3450,8 +3494,8 @@ fn saved_games(ui: &mut egui::Ui, saves: &mut Option<Vec<crate::saves::Slot>>, s
     egui::Grid::new("save slots").num_columns(2).show(ui, |ui| {
         for row in 0..saves::SLOTS / 2 {
             if row == 5 {
-                ui.label(egui::RichText::new("Autosave:").weak());
-                ui.label(egui::RichText::new("Quicksave:").weak());
+                ui.label(egui::RichText::new(crate::i18n::tr("Autosave:")).weak());
+                ui.label(egui::RichText::new(crate::i18n::tr("Quicksave:")).weak());
                 ui.end_row();
             }
             for n in [row * 2 + 1, row * 2 + 2] {
@@ -3471,13 +3515,13 @@ fn saved_games(ui: &mut egui::Ui, saves: &mut Option<Vec<crate::saves::Slot>>, s
     });
     ui.horizontal(|ui| {
         let chosen = *selected;
-        if saving && ui.add_enabled(chosen.is_some_and(|n| n <= saves::PLAYER_SLOTS), egui::Button::new("Save")).on_hover_text("save slotN").clicked() {
+        if saving && ui.add_enabled(chosen.is_some_and(|n| n <= saves::PLAYER_SLOTS), egui::Button::new(crate::i18n::tr("Save"))).on_hover_text(crate::i18n::tr("save slotN")).clicked() {
             if let Some(n) = chosen {
                 actions.push(Action::SaveGame(n));
                 actions.push(Action::Resume);
             }
         }
-        if ui.add_enabled(chosen.is_some_and(|n| full(n).is_some()), egui::Button::new("Load")).on_hover_text("load slotN; quickload, the last quick save").clicked() {
+        if ui.add_enabled(chosen.is_some_and(|n| full(n).is_some()), egui::Button::new(crate::i18n::tr("Load"))).on_hover_text(crate::i18n::tr("load slotN; quickload, the last quick save")).clicked() {
             if let Some(n) = chosen {
                 actions.push(Action::LoadGame(n));
             }
@@ -3504,10 +3548,10 @@ fn demo_player(ctx: &egui::Context, demo: &(String, f64, bool, f32), pics: &[Opt
                     let pic = if i == 2 && *paused { pics.get(DEMO_HUD_BUTTONS.len()) } else { pics.get(i) };
                     let button = match pic.and_then(Option::as_ref) {
                         Some(texture) => egui::Button::image(egui::Image::new(texture).fit_to_exact_size(egui::vec2(40.0, 40.0))),
-                        None => egui::Button::new(*tip),
+                        None => egui::Button::new(crate::i18n::tr(tip)),
                     };
                     let enabled = control.is_some() || i == 5;
-                    if ui.add_enabled(enabled, button).on_hover_text(*tip).on_disabled_hover_text(*tip).clicked() {
+                    if ui.add_enabled(enabled, button).on_hover_text(crate::i18n::tr(tip)).on_disabled_hover_text(crate::i18n::tr(tip)).clicked() {
                         actions.push(match control {
                             Some(c) => Action::Demo(*c),
                             None => Action::Leave,
@@ -3525,7 +3569,7 @@ fn demo_player(ctx: &egui::Context, demo: &(String, f64, bool, f32), pics: &[Opt
 fn demo_controls(ui: &mut egui::Ui, demo: &(String, f64, bool, f32), actions: &mut Vec<Action>) {
     let (name, time, paused, speed) = demo;
     let t = time.max(0.0) as u64;
-    ui.strong(format!("Demo {name}: {}:{:02}", t / 60, t % 60));
+    ui.strong(format!("{} {name}: {}:{:02}", crate::i18n::tr("Demo"), t / 60, t % 60));
     ui.horizontal_wrapped(|ui| {
         for (label, seconds) in [("◀◀ 30 s", -30.0), ("◀ 10 s", -10.0)] {
             if ui.button(label).on_hover_text(format!("rewind {seconds}")).clicked() {
@@ -3542,7 +3586,7 @@ fn demo_controls(ui: &mut egui::Ui, demo: &(String, f64, bool, f32), actions: &m
         }
     });
     ui.horizontal_wrapped(|ui| {
-        ui.label("Speed").on_hover_text("slowmo");
+        ui.label(crate::i18n::tr("Speed")).on_hover_text("slowmo");
         for s in DEMO_SPEEDS {
             if ui.selectable_label((s - speed).abs() < 1e-3, format!("×{s}")).clicked() {
                 actions.push(Action::Demo(DemoControl::Speed(s)));
@@ -3561,29 +3605,29 @@ fn demos_panel(ui: &mut egui::Ui, menus: &mut Menus, c: &mut crate::config::Conf
         ui.label(egui::RichText::new(format!("(to ~/.rexuiz/data/{format}_MAP.dem)")).weak());
     });
     ui.horizontal(|ui| {
-        ui.label("Filter");
+        ui.label(crate::i18n::tr("Filter"));
         ui.add(egui::TextEdit::singleline(&mut menus.demo_filter).desired_width(240.0));
-        if ui.button("Clear").clicked() {
+        if ui.button(crate::i18n::tr("Clear")).clicked() {
             menus.demo_filter.clear();
         }
-        if ui.button("Refresh").clicked() {
+        if ui.button(crate::i18n::tr("Refresh")).clicked() {
             menus.demos = None;
         }
     });
     let filter = menus.demo_filter.to_lowercase();
     let demos: Vec<&(String, std::path::PathBuf)> = menus.demos.iter().flatten().filter(|(n, _)| n.to_lowercase().contains(&filter)).collect();
     if demos.is_empty() {
-        ui.label("No demo found in demos/ or autodemos/ of the game data folders.");
+        ui.label(crate::i18n::tr("No demo found in demos/ or autodemos/ of the game data folders."));
         return;
     }
     egui::ScrollArea::vertical().id_salt("demos").max_height(height.max(120.0)).auto_shrink([false, true]).show(ui, |ui| {
         egui::Grid::new("demo_rows").num_columns(3).striped(true).show(ui, |ui| {
             for (name, path) in demos {
                 ui.label(name.as_str());
-                if ui.button("Play").clicked() {
+                if ui.button(crate::i18n::tr("Play")).clicked() {
                     actions.push(Action::PlayDemo(path.clone(), name.clone(), false));
                 }
-                if ui.button("Timedemo").on_hover_text("As fast as it draws, then the frame rate").clicked() {
+                if ui.button(crate::i18n::tr("Timedemo")).on_hover_text(crate::i18n::tr("As fast as it draws, then the frame rate")).clicked() {
                     actions.push(Action::PlayDemo(path.clone(), name.clone(), true));
                 }
                 ui.end_row();
@@ -3597,8 +3641,8 @@ fn demos_panel(ui: &mut egui::Ui, menus: &mut Menus, c: &mut crate::config::Conf
 fn servers_column(ui: &mut egui::Ui, menus: &mut Menus, table_height: f32, actions: &mut Vec<Action>) {
     let browsing = menus.browse.as_mut().map(Browse::poll);
     ui.horizontal(|ui| {
-        ui.strong("Public servers");
-        let text = if browsing == Some(true) { "Searching..." } else { "Refresh" };
+        ui.strong(crate::i18n::tr("Public servers"));
+        let text = crate::i18n::tr(if browsing == Some(true) { "Searching..." } else { "Refresh" });
         if ui.add_enabled(browsing != Some(true), egui::Button::new(text)).clicked() {
             menus.browse = Some(Browse::start());
         }
@@ -3606,7 +3650,7 @@ fn servers_column(ui: &mut egui::Ui, menus: &mut Menus, table_height: f32, actio
             ui.spinner();
         }
     });
-    ui.add(egui::TextEdit::singleline(&mut menus.filter).hint_text("Filter by name or map").desired_width(f32::INFINITY));
+    ui.add(egui::TextEdit::singleline(&mut menus.filter).hint_text(crate::i18n::tr("Filter by name or map")).desired_width(f32::INFINITY));
     if let Some(browse) = &menus.browse {
         let filter = menus.filter.trim().to_lowercase();
         let mut shown: Vec<serverlist::Entry> = browse
@@ -3616,7 +3660,7 @@ fn servers_column(ui: &mut egui::Ui, menus: &mut Menus, table_height: f32, actio
             .cloned()
             .collect();
         if shown.is_empty() && browsing == Some(false) {
-            ui.label(if browse.servers.is_empty() { "No server answered." } else { "No server matches the filter." });
+            ui.label(crate::i18n::tr(if browse.servers.is_empty() { "No server answered." } else { "No server matches the filter." }));
         }
         sort_servers(&mut shown, menus.sort.0, menus.sort.1);
         server_table(ui, &shown, table_height.max(120.0), &mut menus.sort, actions);
@@ -3626,10 +3670,10 @@ fn servers_column(ui: &mut egui::Ui, menus: &mut Menus, table_height: f32, actio
 /// The Multiplayer tab's field to join a server by its address.
 fn join_address(ui: &mut egui::Ui, menus: &mut Menus, actions: &mut Vec<Action>) {
     ui.horizontal(|ui| {
-        ui.strong("Join an address");
+        ui.strong(crate::i18n::tr("Join an address"));
         let field = ui.add(egui::TextEdit::singleline(&mut menus.address).hint_text("host:port").desired_width(200.0));
         let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-        if ui.button("Join").clicked() || enter {
+        if ui.button(crate::i18n::tr("Join")).clicked() || enter {
             match std::net::ToSocketAddrs::to_socket_addrs(menus.address.trim()).ok().and_then(|mut a| a.next()) {
                 Some(server) => actions.push(Action::Join(server)),
                 None => menus.error = Some(format!("{}: not an address", menus.address.trim())),
@@ -3641,7 +3685,7 @@ fn join_address(ui: &mut egui::Ui, menus: &mut Menus, actions: &mut Vec<Action>)
 /// The Singleplayer tab: the local maps, a list at most `height` points
 /// high; a click starts one.
 fn maps_list(ui: &mut egui::Ui, maps: &[String], height: f32, actions: &mut Vec<Action>) {
-    ui.strong("Play a map");
+    ui.strong(crate::i18n::tr("Play a map"));
     egui::ScrollArea::vertical().id_salt("maps").max_height(height.max(120.0)).auto_shrink([false, true]).show(ui, |ui| {
         for map in maps {
             // "maps/name.bsp" shows as "name".
@@ -3657,17 +3701,17 @@ fn maps_list(ui: &mut egui::Ui, maps: &[String], height: f32, actions: &mut Vec<
 fn settings_panel(ui: &mut egui::Ui, menus: &mut Menus, options: &mut crate::Options, window: Option<&Window>, height: f32) {
     egui::ScrollArea::vertical().id_salt("settings").max_height(height).auto_shrink([false, true]).show(ui, |ui| {
         if let Some(window) = window {
-            egui::CollapsingHeader::new("Display").default_open(true).show(ui, |ui| display_settings(ui, window, &mut menus.display));
+            egui::CollapsingHeader::new(crate::i18n::tr("Display")).default_open(true).show(ui, |ui| display_settings(ui, window, &mut menus.display));
         }
-        egui::CollapsingHeader::new("Graphics").show(ui, |ui| graphics_settings(ui, options, None));
-        egui::CollapsingHeader::new("Player").show(ui, |ui| player_settings(ui, &mut options.config));
-        egui::CollapsingHeader::new("Audio").show(ui, |ui| audio_settings(ui, &mut options.config));
-        egui::CollapsingHeader::new("Interface").show(ui, |ui| interface_settings(ui, &mut options.config));
-        egui::CollapsingHeader::new("Network").show(ui, |ui| network_settings(ui, &mut options.config));
-        egui::CollapsingHeader::new("Game").show(ui, |ui| game_settings(ui, &mut options.config, &options.dirs, &mut menus.crosshairs));
-        egui::CollapsingHeader::new("Weapons").show(ui, |ui| weapon_settings(ui, &mut options.config));
-        egui::CollapsingHeader::new("Controls").show(ui, |ui| controls_settings(ui, &mut options.config, &mut menus.binding, &menus.labels));
-        egui::CollapsingHeader::new("Advanced").show(ui, |ui| advanced_settings(ui, &mut options.config, &mut menus.cvars));
+        egui::CollapsingHeader::new(crate::i18n::tr("Graphics")).show(ui, |ui| graphics_settings(ui, options, None));
+        egui::CollapsingHeader::new(crate::i18n::tr("Player")).show(ui, |ui| player_settings(ui, &mut options.config));
+        egui::CollapsingHeader::new(crate::i18n::tr("Audio")).show(ui, |ui| audio_settings(ui, &mut options.config));
+        egui::CollapsingHeader::new(crate::i18n::tr("Interface")).show(ui, |ui| interface_settings(ui, &mut options.config));
+        egui::CollapsingHeader::new(crate::i18n::tr("Network")).show(ui, |ui| network_settings(ui, &mut options.config));
+        egui::CollapsingHeader::new(crate::i18n::tr("Game")).show(ui, |ui| game_settings(ui, &mut options.config, &options.dirs, &mut menus.crosshairs));
+        egui::CollapsingHeader::new(crate::i18n::tr("Weapons")).show(ui, |ui| weapon_settings(ui, &mut options.config));
+        egui::CollapsingHeader::new(crate::i18n::tr("Controls")).show(ui, |ui| controls_settings(ui, &mut options.config, &mut menus.binding, &menus.labels));
+        egui::CollapsingHeader::new(crate::i18n::tr("Advanced")).show(ui, |ui| advanced_settings(ui, &mut options.config, &mut menus.cvars));
     });
 }
 
@@ -3729,7 +3773,7 @@ fn server_table(ui: &mut egui::Ui, servers: &[serverlist::Entry], max_height: f3
     // The titles: a click sorts by the column, a second click reverses.
     let (header, _) = ui.allocate_exact_size(egui::vec2(width, row), egui::Sense::hover());
     let mut x = header.left();
-    for (n, (title, w)) in ["Server", "Map", "Game", "Players", "Ping"].into_iter().zip(widths).enumerate() {
+    for (n, (title, w)) in ["Server", "Map", "Game", "Players", "Ping"].map(crate::i18n::tr).into_iter().zip(widths).enumerate() {
         let cell = egui::Rect::from_min_size(egui::pos2(x, header.top()), egui::vec2(w, header.height()));
         // ▲ and ▼ come from Hack, the proportional font's last fallback
         // ([`fonts`]).
@@ -3738,7 +3782,7 @@ fn server_table(ui: &mut egui::Ui, servers: &[serverlist::Entry], max_height: f3
         if response.hovered() {
             ui.painter().rect_filled(cell, 2.0, ui.visuals().widgets.hovered.weak_bg_fill);
         }
-        if response.on_hover_text("Sort by this column").clicked() {
+        if response.on_hover_text(crate::i18n::tr("Sort by this column")).clicked() {
             *sort = if sort.0 == n { (n, !sort.1) } else { (n, false) };
         }
         let inner = egui::Rect::from_min_size(egui::pos2(x + 4.0, header.top()), egui::vec2((w - 8.0).max(8.0), header.height()));
@@ -3816,7 +3860,7 @@ fn card(ctx: &egui::Context, id: &str, add: impl FnOnce(&mut egui::Ui)) {
 
 /// A button as wide as the menu.
 fn wide_button(ui: &mut egui::Ui, text: &str) -> egui::Response {
-    ui.add_sized([ui.available_width(), 32.0], egui::Button::new(text))
+    ui.add_sized([ui.available_width(), 32.0], egui::Button::new(crate::i18n::tr_owned(text)))
 }
 
 impl ApplicationHandler for Shell {
@@ -3867,6 +3911,8 @@ impl ApplicationHandler for Shell {
         self.options.multisample = gpu.multisample.clone();
         let ctx = egui::Context::default();
         ctx.set_visuals(egui::Visuals::dark());
+        // The menus' language: prvm_language, else the system's.
+        crate::i18n::set(crate::i18n::choose(self.options.config.game_cvar("prvm_language").as_deref()));
         ctx.set_fonts(fonts());
         let max_texture = gpu.device.limits().max_texture_dimension_2d as usize;
         let state = egui_winit::State::new(ctx.clone(), egui::ViewportId::ROOT, &window, Some(window.scale_factor() as f32), None, Some(max_texture));
@@ -4226,6 +4272,32 @@ mod tests {
         assert_eq!(menus.campaign_progress.as_ref().and_then(|p| p.get("g_campaignrexuiz_index")).map(String::as_str), Some("2"));
         assert!(actions.is_empty());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_menus_draw_in_every_language() {
+        for (code, _, _) in crate::i18n::LANGUAGES {
+            crate::i18n::set(code);
+            let ctx = egui::Context::default();
+            let definitions = fonts();
+            // A system CJK font where there is one (this machine's Noto).
+            if crate::i18n::needs_cjk(code) && crate::i18n::cjk_font(code).is_some() {
+                assert!(definitions.font_data.contains_key("cjk"), "{code}");
+            }
+            ctx.set_fonts(definitions);
+            let mut c = crate::config::Config::default();
+            let mut menus = Menus { winner: Some(Some(None)), ..Menus::default() };
+            ctx.run_ui(Default::default(), |ui| {
+                interface_settings(ui, &mut c);
+                player_settings(ui, &mut c);
+                winner_window(ui.ctx(), &mut menus, &[]);
+            })
+            .textures_delta
+            .clear();
+        }
+        crate::i18n::set("fr");
+        assert_eq!(crate::i18n::tr("Language"), "Langue");
+        crate::i18n::set("en");
     }
 
     #[test]

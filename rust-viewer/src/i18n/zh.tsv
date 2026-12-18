@@ -1,0 +1,414 @@
+# The viewer menus in zh: English<TAB>translation (src/i18n.rs).
+... in the colour above	……使用上方的颜色
+2 teams	2 支队伍
+3 teams	3 支队伍
+4 teams	4 支队伍
+Accelerometer	加速度计
+Actions	动作
+Add to g_profile	添加到 g_profile
+Advanced	高级
+Aim by turning the phone	转动手机瞄准
+Align	对齐
+All	全部
+Allow Nearby devices (or Location) when Android asks.	Android 询问时，请允许“附近的设备”（或“位置信息”）。
+Alpha	不透明度
+Always	总是
+Always near	总是近处
+Always whole map	总是整张地图
+Ambient	环境
+Ambient light	环境光
+An empty rotation: every map of the type	空的轮换：该类型的所有地图
+Android 11 and older find Bluetooth devices only with Location on.	Android 11 及更早版本只有在开启位置信息时才能找到蓝牙设备。
+Antialiasing	抗锯齿
+Applied when a map loads.	加载地图时生效。
+Apply immediately	立即应用
+Apply now	现在应用
+As fast as it draws, then the frame rate	尽可能快地绘制，然后按帧率
+Audio	音频
+Author:	作者：
+Auto switch weapons on pickup	拾取时自动切换武器
+Automatic taunts	自动嘲讽
+Autosave:	自动存档：
+Available	可用
+Back	返回
+Background alpha	背景不透明度
+Background colour	背景颜色
+Beginner	新手
+Big radar	大雷达
+Bind a key or a mouse button	绑定一个按键或鼠标键
+Bloom	泛光
+Blue Team	蓝队
+Bot skill	机器人水平
+Both	两者
+Bound keys	已绑定的按键
+Bright player skins	明亮的玩家皮肤
+Brightness	亮度
+Bullets	子弹
+Campaign	能量电池
+Casings	战役
+Cells	弹壳
+Center or left	居中或左侧
+Center or right	居中或右侧
+Channels	声道
+Chat	聊天
+Chat beep	聊天提示音
+Chat lines	聊天行数
+Classic	经典
+Clear	清除
+Client UDP port	客户端 UDP 端口
+Clock	时钟
+Close	关闭
+Colour	颜色
+Confirm the update in Android's window (the game closes and the new version replaces it).	请在 Android 的窗口中确认更新（游戏会关闭，新版本将替换它）。
+Congratulations!	恭喜！
+Connect	连接
+Contrast	对比度
+Contrast boost	对比度增强
+Controls	操作
+Create	创建
+Credits	制作人员
+Crosshair	准星
+Crouch	蹲下
+Custom	自定义
+Damage blur	受伤模糊
+Date	日期
+Decreased sensitivity when zoomed	缩放时降低灵敏度
+Default	默认
+Default keys	默认按键
+Demo paused	演示已暂停
+Demo unpaused	演示已继续
+Demos	演示
+Desktop	桌面
+Difficulty	难度
+Disconnect	断开连接
+Display	显示
+Down	下
+Download speed (KiB/s)	下载速度（KiB/s）
+Download the game data	下载游戏数据
+Drop all weapons	丢弃所有武器
+Drop weapon	丢弃武器
+East up	东方朝上
+Effects	效果
+Enable demo player	启用演示播放器
+Every map in the rotation (g_maplist)	轮换中的每张地图（g_maplist）
+Expert	专家
+Extra bots	额外机器人
+Features:	特性：
+Few	少
+Field of View	视野
+Field of view	视野
+Filter	筛选
+Filter by name or map	按名称或地图筛选
+Fire	开火
+Fly / walk (single player)	飞行／行走（单人）
+Footsteps	脚步声
+Force center position	强制居中
+Frame rate	帧率
+Frames per second	每秒帧数
+Full	完整
+Fullscreen (Alt+Enter)	全屏（Alt+Enter）
+Fullscreen resolution	全屏分辨率
+Game	游戏
+Game data	游戏数据
+Game types:	游戏类型：
+Gameplay	游戏玩法
+Gamma	伽马
+Gibs	碎块
+Gibs count	碎块数量
+Graphics	图形
+Grappling Hook	钩爪
+Grappling hook	钩爪
+Gravity	重力
+Gyro sensitivity	陀螺仪灵敏度
+Gyroscope	陀螺仪
+HTTP downloads	HTTP 下载
+Half	一半
+Headphone friendly mode	耳机友好模式
+Hidden	隐藏
+High	高
+Hit indicator	命中指示
+Hosting a game needs Rexuiz's dedicated server (linux-bins/<processor>/rexuiz-dedicated, or rexuiz-dedicated.exe), from the Rexuiz install the game data comes from; it was not found there.	建立游戏需要 Rexuiz 的专用服务器（linux-bins/<处理器>/rexuiz-dedicated 或 rexuiz-dedicated.exe），来自游戏数据所在的 Rexuiz 安装目录；但在那里没有找到。
+Hosting a game needs Rexuiz's dedicated server, which does not run on phones: start it on a computer and join it from the Multiplayer tab.	建立游戏需要 Rexuiz 的专用服务器，它无法在手机上运行：请在电脑上启动它，然后从“多人游戏”标签页加入。
+How messages name a command's key	消息如何称呼命令的按键
+Huge (256)	巨大（256）
+Humans and bots, at least	真人和机器人，至少
+In the map rotation (g_maplist)	在地图轮换中（g_maplist）
+Input packets/s	输入数据包/秒
+Instant	即时
+Interface	界面
+Invert Joy-Con pitch	反转 Joy-Con 俯仰
+Invert gyro pitch	反转陀螺仪俯仰
+Invert mouse	反转鼠标
+Jet pack	喷气背包
+Join	加入
+Join an address	加入地址
+Join the best team	加入最佳队伍
+Join the best team (auto-select)	加入最佳队伍（自动选择）
+Joy-Con menu pointer	Joy-Con 菜单指针
+Joy-Con sensitivity	Joy-Con 灵敏度
+Jump	跳跃
+Keys go by their place on the keyboard.	按键以其在键盘上的位置为准。
+Language	语言
+Large (192)	大（192）
+Last weapon	上一把武器
+Leave the game	离开游戏
+Left	左
+Left bottom	左下
+Left middle	左中
+Left top	左上
+Lighting only	仅光照
+Lightmaps	光照贴图
+Load	读取
+Loading a game needs Rexuiz's game program (rexuiz-sdl), which was not found.	读取游戏需要 Rexuiz 的游戏程序（rexuiz-sdl），但没有找到。
+Long	长
+Looking for a mirror...	正在寻找镜像……
+Lots	非常多
+Low	低
+Many	多
+Map	地图
+Map information	地图信息
+Map textures	地图纹理
+Map:	地图：
+Marks time	标记时间
+Master	主音量
+Match settings	比赛设置
+Max FPS	最大 FPS
+Medium	中
+Melee	近战
+Middle bottom	中下
+Middle top	中上
+Milliseconds per frame	每帧毫秒数
+Mirror touch controls	镜像触屏控制
+Model textures	模型纹理
+Models, simple items and bright skins come from DLCs, loaded when you next join or start a map.	模型、简化物品和明亮皮肤来自 DLC，会在下次加入或开始地图时加载。
+Mono	单声道
+Motion blur	动态模糊
+Mouse sensitivity	鼠标灵敏度
+Move back	后退
+Move forward	前进
+Multiplayer	多人游戏
+Mutators:	变体：
+Name	名称
+Near, whole map when zooming	近处，缩放时整张地图
+Net graph	网络图表
+Network	网络
+Network speed	网络速度
+Never	从不
+Nex secondary fire zooms	Nex 副开火进行缩放
+Next weapon	下一把武器
+No demo found in demos/ or autodemos/ of the game data folders.	游戏数据文件夹的 demos/ 或 autodemos/ 中没有演示。
+No demo playing	没有正在播放的演示
+No game data, and no home directory to put it in.	没有游戏数据，也没有可存放它的主目录。
+No limit	无限制
+No report received yet.	尚未收到报告。
+No server answered.	没有服务器响应。
+No server matches the filter.	没有服务器符合筛选条件。
+None	无
+Normal	普通
+Normal (128)	普通（128）
+North up	北方朝上
+Notify lines	通知行数
+OK	确定
+Off	关
+Old mutators:	旧变体：
+On	开
+Opacity	不透明度
+Options	选项
+PIN code	PIN 码
+Pants	裤子
+Particle quality	粒子质量
+Particles	粒子
+Particles and scorch marks change when the next map loads.	粒子和焦痕在加载下一张地图时改变。
+Pause	暂停
+Per weapon crosshairs	按武器设置准星
+Per-channel volumes	各声道音量
+Pickup items	拾取物品
+Pickup weapons	拾取武器
+Ping	延迟
+Pink Team	粉队
+Play	开始
+Play a map	玩一张地图
+Player	玩家
+Player slots	玩家名额
+Players	玩家
+Point limit	分数上限
+Preset	预设
+Press a key…	请按一个键…
+Press the small pairing button on the Joy-Con's rail, then Connect.	按下 Joy-Con 侧轨上的小配对按钮，然后点击“连接”。
+Pressed keys	按下的键
+Previous weapon	上一把武器
+Private	私人
+Pro	专业
+Public	公开
+Public servers	公共服务器
+Quick load	快速读取
+Quick save	快速存档
+Quicksave:	快速存档：
+Quit	退出
+Radar position	雷达位置
+Radar size	雷达大小
+Radar turns	雷达旋转
+Radar zoom	雷达缩放
+Ready	准备
+Rebuilds the textures and the map's drawing	重建纹理和地图绘制
+Record demos while playing	游戏时录制演示
+Red Team	红队
+Refresh	刷新
+Reload	装弹
+Remove from g_profile	从 g_profile 移除
+Resolution scale	分辨率缩放
+Resume	继续
+Rexuiz's dedicated server was not found.	未找到 Rexuiz 的专用服务器。
+Right	右
+Right bottom	右下
+Right middle	右中
+Right top	右上
+Rockets	火箭
+Runes	符文
+Saturation	饱和度
+Save	存档
+Save or load game	保存或读取游戏
+Scorch marks	焦痕
+Scores	得分
+Screenshot	截图
+Searching...	正在搜索……
+Searching: press the pairing button on the Joy-Con's rail.	正在搜索：按下 Joy-Con 侧轨上的配对按钮。
+Secondary fire	副开火
+Server	服务器
+Server mode	服务器模式
+Server name	服务器名称
+Set viewer_server_binary to its path in Options › Advanced, then open this tab again.	在 viewer_server_binary 中设置它的路径（选项 › 高级），然后重新打开此标签页。
+Shells	霰弹
+Shirt	上衣
+Short	短
+Show	显示
+Show binds	显示按键
+Show them in the game	在游戏中显示
+Simple items	简化物品
+Single player	单人游戏
+Singleplayer	单人游戏
+Size	大小
+Size and opacity multiply the ones above.	大小和不透明度会与上方的数值相乘。
+Sky	天空
+Small (96)	小（96）
+Sort by this column	按此列排序
+South up	南方朝上
+Spatial voices	空间语音
+Spectate	观战
+Speed	速度
+Speedometer	速度表
+Start ammo	初始弹药
+Start game!	开始游戏！
+Start multiplayer!	开始多人游戏！
+Start the server on this map	在此地图上启动服务器
+Start weapons	初始武器
+Stereo	立体声
+Strafe left	向左平移
+Strafe right	向右平移
+Superweapons	超级武器
+Swap stereo	交换左右声道
+Taunt range	嘲讽范围
+Taunts	嘲讽
+Team Selection	选择队伍
+Team chat	队伍聊天
+Team colour	队伍颜色
+Team games	团队游戏
+Team radar	队伍雷达
+Team selection	选择队伍
+Team waypoints only	仅队伍路标
+Teams	队伍
+Texture filtering	纹理过滤
+The campaigns run on Rexuiz's dedicated server, which does not run on phones.	战役运行在 Rexuiz 的专用服务器上，它无法在手机上运行。
+The campaigns run on Rexuiz's dedicated server, which was not found: see the Create tab.	战役运行在 Rexuiz 的专用服务器上，但没有找到它：请查看“创建”标签页。
+The game data is missing: download it first (Game data, at the top of this column).	缺少游戏数据：请先下载（游戏数据，在本列顶部）。
+The game data is missing: download it first (Game data, in the Multiplayer tab).	缺少游戏数据：请先下载（游戏数据，在“多人游戏”标签页中）。
+The game data is there.	游戏数据已就绪。
+The game data's settings are not loaded yet.	游戏数据的设置尚未加载。
+The name and colours are sent when you next join a server.	名称和颜色会在下次加入服务器时发送。
+The server stops when you leave the game. Double-click a map for its information.	离开游戏时服务器会停止。双击地图查看其信息。
+Third person	第三人称
+Time	时间
+Time limit (min)	时间限制（分钟）
+Timedemo	Timedemo
+Tint effect	色调效果
+Title:	标题：
+Touch aim sensitivity	触屏瞄准灵敏度
+Touch controls	触屏控制
+Touch controls opacity	触屏控制不透明度
+Touch controls scale	触屏控制大小
+Try again	重试
+Turn Bluetooth on, then Connect.	打开蓝牙，然后点击“连接”。
+UDP port	UDP 端口
+Ultra	超高
+Unbind	解除绑定
+Unlimited	无限
+Up	上
+Update	更新
+Use	使用
+Use ammunition	消耗弹药
+Vertical too	包括垂直方向
+Very long	很长
+Very short	很短
+Visibility culling	可见性剔除
+Vote no	投反对票
+Vote yes	投赞成票
+Walk faster (flying)	走得更快（飞行时）
+Waypoint alpha	路标不透明度
+Waypoint scale	路标大小
+Waypoints	路标
+Weapon	武器
+Weapon location hint	武器位置提示
+Weapon opacity	武器不透明度
+Weapon priority, best first	武器优先级，最好的在前
+Weapons	武器
+Weapons stay	武器保留
+West up	西方朝上
+When spectating	观战时
+Whole map, near when zooming	整张地图，缩放时近处
+Window size	窗口大小
+With backgrounds	带背景
+With the view	随视角
+Without backgrounds	不带背景
+Without teams	无队伍
+Yellow Team	黄队
+You can win	你能赢
+You have successfully completed the Single Player Campaign!	你已成功完成单人战役！
+You might win	你可能会赢
+You will win	你会赢
+Zoom	缩放
+Zoom factor	缩放倍数
+Zoom speed	缩放速度
+cl_hidewaypoints: 1 hides the fixed ones (bases, control points), 2 all	cl_hidewaypoints：1 隐藏固定的（基地、控制点），2 隐藏全部
+cl_port: keep 0 (any port) unless a firewall needs a fixed one	cl_port：保持 0（任意端口），除非防火墙需要固定端口
+cl_teamradar; the radar command (m) shows the whole map	cl_teamradar；radar 命令（m）显示整张地图
+cl_teamradar_zoommode: the part of the map it covers	cl_teamradar_zoommode：它覆盖的地图范围
+cl_weaponpriority: the server switches to the best weapon you carry by it	cl_weaponpriority：服务器按此顺序切换到你携带的最好武器
+hostname; empty for "NAME's Rexuiz server"	hostname；留空则为“NAME 的 Rexuiz 服务器”
+load slotN; quickload, the last quick save	load slotN；quickload，最近一次快速存档
+menu_minplayers: bots fill the game up to it	menu_minplayers：机器人将游戏补足到此人数
+no folder to download to	没有可下载到的文件夹
+none in this mode	此模式下没有
+port: the next free one is taken when it is busy	port：被占用时使用下一个空闲端口
+qu/s (hidden)	qu/s（隐藏）
+rexuiz-credits.txt was not found in the game data.	游戏数据中未找到 rexuiz-credits.txt。
+save slotN	save slotN
+sbar_color_bg_team: how much of your team's colour, in team games	sbar_color_bg_team：团队游戏中使用多少你的队伍颜色
+sv_pin_code: players must give it to join; digits only	sv_pin_code：玩家需输入才能加入；仅限数字
+the join thread panicked	连接线程崩溃
+vid_touchscreen: from the next map or join	vid_touchscreen：从下一张地图或下次加入起生效
+viewsize: 110 drops the panels' backgrounds, 120 the whole status bar	viewsize：110 去掉面板背景，120 去掉整个状态栏
+{} changed	已更改 {} 项
+{} of {} settings	{} / {} 项设置
+{} model	{} 模型
+The Rexuiz game data was not found. It can be downloaded (about 430 MB) to {}.	未找到 Rexuiz 游戏数据。可以下载（约 430 MB）到 {}。
+Server: {}	服务器：{}
+Maps ({})	地图（{}）
+Enabled ({}/{})	已启用（{}/{}）
+Load game ({} saved)	读取游戏（{} 个存档）
+Demo	演示
+Failed: {}	失败：{}
+Update: {}	更新：{}
+A new version is available: build {} (this is {}).	有新版本可用：构建 {}（当前为 {}）。
+Downloading the update: {} of {} MB	正在下载更新：{} / {} MB
+Downloading the update: {} MB	正在下载更新：{} MB
+The download failed: {}	下载失败：{}

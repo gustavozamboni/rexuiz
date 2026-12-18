@@ -78,6 +78,7 @@ mod lerp;
 mod markers;
 mod radar;
 mod saves;
+mod i18n;
 mod fire;
 mod health;
 mod hud;

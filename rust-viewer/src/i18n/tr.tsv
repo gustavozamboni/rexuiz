@@ -1,0 +1,414 @@
+# The viewer menus in tr: English<TAB>translation (src/i18n.rs).
+... in the colour above	... yukarıdaki renkte
+2 teams	2 takım
+3 teams	3 takım
+4 teams	4 takım
+Accelerometer	İvmeölçer
+Actions	Eylemler
+Add to g_profile	g_profile'a ekle
+Advanced	Gelişmiş
+Aim by turning the phone	Telefonu çevirerek nişan al
+Align	Hizalama
+All	Tümü
+Allow Nearby devices (or Location) when Android asks.	Android sorduğunda Yakındaki cihazlar'a (veya Konum'a) izin verin.
+Alpha	Opaklık
+Always	Her zaman
+Always near	Her zaman yakın
+Always whole map	Her zaman tüm harita
+Ambient	Ortam
+Ambient light	Ortam ışığı
+An empty rotation: every map of the type	Boş bir rotasyon: türün tüm haritaları
+Android 11 and older find Bluetooth devices only with Location on.	Android 11 ve öncesi Bluetooth cihazlarını yalnızca konum açıkken bulur.
+Antialiasing	Kenar yumuşatma
+Applied when a map loads.	Bir harita yüklenirken uygulanır.
+Apply immediately	Hemen uygula
+Apply now	Şimdi uygula
+As fast as it draws, then the frame rate	Çizebildiği kadar hızlı, sonra kare hızı
+Audio	Ses
+Author:	Yazar:
+Auto switch weapons on pickup	Alınca silah değiştir
+Automatic taunts	Otomatik alaylar
+Autosave:	Otomatik kayıt:
+Available	Mevcut
+Back	Geri
+Background alpha	Arka plan opaklığı
+Background colour	Arka plan rengi
+Beginner	Acemi
+Big radar	Büyük radar
+Bind a key or a mouse button	Bir tuş veya fare düğmesi ata
+Bloom	Parlama (bloom)
+Blue Team	Mavi takım
+Bot skill	Bot seviyesi
+Both	İkisi de
+Bound keys	Atanmış tuşlar
+Bright player skins	Parlak oyuncu görünümleri
+Brightness	Parlaklık
+Bullets	Mermiler
+Campaign	Hücreler
+Casings	Sefer
+Cells	Kovanlar
+Center or left	Orta veya sol
+Center or right	Orta veya sağ
+Channels	Kanallar
+Chat	Sohbet
+Chat beep	Sohbet sesi
+Chat lines	Sohbet satırları
+Classic	Klasik
+Clear	Temizle
+Client UDP port	İstemci UDP portu
+Clock	Saat
+Close	Kapat
+Colour	Renk
+Confirm the update in Android's window (the game closes and the new version replaces it).	Güncellemeyi Android penceresinde onaylayın (oyun kapanır ve yeni sürüm onun yerini alır).
+Congratulations!	Tebrikler!
+Connect	Bağlan
+Contrast	Kontrast
+Contrast boost	Kontrast artırma
+Controls	Kontroller
+Create	Oluştur
+Credits	Emeği geçenler
+Crosshair	Nişangah
+Crouch	Eğil
+Custom	Özel
+Damage blur	Hasar bulanıklığı
+Date	Tarih
+Decreased sensitivity when zoomed	Yakınlaştırırken azalan hassasiyet
+Default	Varsayılan
+Default keys	Varsayılan tuşlar
+Demo paused	Demo duraklatıldı
+Demo unpaused	Demo devam ediyor
+Demos	Demolar
+Desktop	Masaüstü
+Difficulty	Zorluk
+Disconnect	Bağlantıyı kes
+Display	Ekran
+Down	Aşağı
+Download speed (KiB/s)	İndirme hızı (KiB/s)
+Download the game data	Oyun verilerini indir
+Drop all weapons	Tüm silahları bırak
+Drop weapon	Silahı bırak
+East up	Doğu yukarıda
+Effects	Efektler
+Enable demo player	Demo oynatıcısını etkinleştir
+Every map in the rotation (g_maplist)	Rotasyondaki her harita (g_maplist)
+Expert	Uzman
+Extra bots	Ek botlar
+Features:	Özellikler:
+Few	Az
+Field of View	Görüş alanı
+Field of view	Görüş alanı
+Filter	Filtre
+Filter by name or map	Ada veya haritaya göre filtrele
+Fire	Ateş
+Fly / walk (single player)	Uç / yürü (tek oyunculu)
+Footsteps	Ayak sesleri
+Force center position	Orta konumu zorla
+Frame rate	Kare hızı
+Frames per second	Saniyedeki kare
+Full	Tam
+Fullscreen (Alt+Enter)	Tam ekran (Alt+Enter)
+Fullscreen resolution	Tam ekran çözünürlüğü
+Game	Oyun
+Game data	Oyun verileri
+Game types:	Oyun türleri:
+Gameplay	Oynanış
+Gamma	Gama
+Gibs	Parçalar
+Gibs count	Parça sayısı
+Graphics	Grafik
+Grappling Hook	Kanca
+Grappling hook	Kanca
+Gravity	Yerçekimi
+Gyro sensitivity	Jiroskop hassasiyeti
+Gyroscope	Jiroskop
+HTTP downloads	HTTP indirmeleri
+Half	Yarım
+Headphone friendly mode	Kulaklık dostu mod
+Hidden	Gizli
+High	Yüksek
+Hit indicator	İsabet göstergesi
+Hosting a game needs Rexuiz's dedicated server (linux-bins/<processor>/rexuiz-dedicated, or rexuiz-dedicated.exe), from the Rexuiz install the game data comes from; it was not found there.	Oyun barındırmak için Rexuiz'in özel sunucusu gerekir (linux-bins/<işlemci>/rexuiz-dedicated veya rexuiz-dedicated.exe), oyun verilerinin geldiği Rexuiz kurulumundan; orada bulunamadı.
+Hosting a game needs Rexuiz's dedicated server, which does not run on phones: start it on a computer and join it from the Multiplayer tab.	Oyun barındırmak için telefonlarda çalışmayan Rexuiz özel sunucusu gerekir: onu bir bilgisayarda başlatın ve Çok oyunculu sekmesinden katılın.
+How messages name a command's key	Mesajların bir komutun tuşunu nasıl adlandırdığı
+Huge (256)	Devasa (256)
+Humans and bots, at least	İnsan ve bot, en az
+In the map rotation (g_maplist)	Harita rotasyonunda (g_maplist)
+Input packets/s	Gelen paket/s
+Instant	Anında
+Interface	Arayüz
+Invert Joy-Con pitch	Joy-Con eğimini ters çevir
+Invert gyro pitch	Jiroskop eğimini ters çevir
+Invert mouse	Fareyi ters çevir
+Jet pack	Jetpack
+Join	Katıl
+Join an address	Bir adrese katıl
+Join the best team	En iyi takıma katıl
+Join the best team (auto-select)	En iyi takıma katıl (otomatik)
+Joy-Con menu pointer	Joy-Con menü işaretçisi
+Joy-Con sensitivity	Joy-Con hassasiyeti
+Jump	Zıpla
+Keys go by their place on the keyboard.	Tuşlar klavyedeki yerlerine göre çalışır.
+Language	Dil
+Large (192)	Büyük (192)
+Last weapon	Son silah
+Leave the game	Oyundan çık
+Left	Sol
+Left bottom	Sol alt
+Left middle	Sol orta
+Left top	Sol üst
+Lighting only	Yalnızca aydınlatma
+Lightmaps	Işık haritaları
+Load	Yükle
+Loading a game needs Rexuiz's game program (rexuiz-sdl), which was not found.	Oyun yüklemek için Rexuiz'in oyun programı (rexuiz-sdl) gerekir, bulunamadı.
+Long	Uzun
+Looking for a mirror...	Yansı aranıyor...
+Lots	Çok fazla
+Low	Düşük
+Many	Çok
+Map	Harita
+Map information	Harita bilgisi
+Map textures	Harita dokuları
+Map:	Harita:
+Marks time	Zamanı işaretler
+Master	Ana
+Match settings	Maç ayarları
+Max FPS	Azami FPS
+Medium	Orta
+Melee	Yakın dövüş
+Middle bottom	Orta alt
+Middle top	Orta üst
+Milliseconds per frame	Kare başına milisaniye
+Mirror touch controls	Dokunmatik kontrolleri aynala
+Model textures	Model dokuları
+Models, simple items and bright skins come from DLCs, loaded when you next join or start a map.	Modeller, basit eşyalar ve parlak görünümler DLC'lerden gelir, bir sonraki katılımda veya harita başlangıcında yüklenir.
+Mono	Mono
+Motion blur	Hareket bulanıklığı
+Mouse sensitivity	Fare hassasiyeti
+Move back	Geri git
+Move forward	İleri git
+Multiplayer	Çok oyunculu
+Mutators:	Değiştiriciler:
+Name	Ad
+Near, whole map when zooming	Yakın, yakınlaştırınca tüm harita
+Net graph	Ağ grafiği
+Network	Ağ
+Network speed	Ağ hızı
+Never	Asla
+Nex secondary fire zooms	Nex ikincil ateşi yakınlaştırır
+Next weapon	Sonraki silah
+No demo found in demos/ or autodemos/ of the game data folders.	Oyun verisi klasörlerinin demos/ veya autodemos/ klasöründe demo yok.
+No demo playing	Oynatılan demo yok
+No game data, and no home directory to put it in.	Oyun verisi yok ve onları koyacak ev klasörü de yok.
+No limit	Sınırsız
+No report received yet.	Henüz rapor alınmadı.
+No server answered.	Hiçbir sunucu yanıt vermedi.
+No server matches the filter.	Filtreye uyan sunucu yok.
+None	Hiçbiri
+Normal	Normal
+Normal (128)	Normal (128)
+North up	Kuzey yukarıda
+Notify lines	Bildirim satırları
+OK	Tamam
+Off	Kapalı
+Old mutators:	Eski değiştiriciler:
+On	Açık
+Opacity	Opaklık
+Options	Seçenekler
+PIN code	PIN kodu
+Pants	Pantolon
+Particle quality	Parçacık kalitesi
+Particles	Parçacıklar
+Particles and scorch marks change when the next map loads.	Parçacıklar ve yanık izleri bir sonraki harita yüklenince değişir.
+Pause	Duraklat
+Per weapon crosshairs	Silaha göre nişangah
+Per-channel volumes	Kanal başına ses
+Pickup items	Eşyaları al
+Pickup weapons	Silahları al
+Ping	Ping
+Pink Team	Pembe takım
+Play	Oyna
+Play a map	Bir harita oyna
+Player	Oyuncu
+Player slots	Oyuncu yerleri
+Players	Oyuncular
+Point limit	Puan sınırı
+Preset	Hazır ayar
+Press a key…	Bir tuşa basın…
+Press the small pairing button on the Joy-Con's rail, then Connect.	Joy-Con rayındaki küçük eşleştirme düğmesine basın, sonra Bağlan.
+Pressed keys	Basılan tuşlar
+Previous weapon	Önceki silah
+Private	Özel
+Pro	Pro
+Public	Herkese açık
+Public servers	Herkese açık sunucular
+Quick load	Hızlı yükle
+Quick save	Hızlı kaydet
+Quicksave:	Hızlı kayıt:
+Quit	Çık
+Radar position	Radar konumu
+Radar size	Radar boyutu
+Radar turns	Radar döner
+Radar zoom	Radar yakınlaştırma
+Ready	Hazır
+Rebuilds the textures and the map's drawing	Dokuları ve haritanın çizimini yeniden oluşturur
+Record demos while playing	Oynarken demo kaydet
+Red Team	Kırmızı takım
+Refresh	Yenile
+Reload	Yeniden doldur
+Remove from g_profile	g_profile'dan çıkar
+Resolution scale	Çözünürlük ölçeği
+Resume	Devam et
+Rexuiz's dedicated server was not found.	Rexuiz'in özel sunucusu bulunamadı.
+Right	Sağ
+Right bottom	Sağ alt
+Right middle	Sağ orta
+Right top	Sağ üst
+Rockets	Roketler
+Runes	Rünler
+Saturation	Doygunluk
+Save	Kaydet
+Save or load game	Oyunu kaydet veya yükle
+Scorch marks	Yanık izleri
+Scores	Skorlar
+Screenshot	Ekran görüntüsü
+Searching...	Aranıyor...
+Searching: press the pairing button on the Joy-Con's rail.	Aranıyor: Joy-Con rayındaki eşleştirme düğmesine basın.
+Secondary fire	İkincil ateş
+Server	Sunucu
+Server mode	Sunucu modu
+Server name	Sunucu adı
+Set viewer_server_binary to its path in Options › Advanced, then open this tab again.	Yolunu viewer_server_binary'ye yazın (Seçenekler › Gelişmiş), sonra bu sekmeyi yeniden açın.
+Shells	Fişekler
+Shirt	Gömlek
+Short	Kısa
+Show	Göster
+Show binds	Tuşları göster
+Show them in the game	Oyunda göster
+Simple items	Basit eşyalar
+Single player	Tek oyunculu
+Singleplayer	Tek oyunculu
+Size	Boyut
+Size and opacity multiply the ones above.	Boyut ve opaklık yukarıdakilerle çarpılır.
+Sky	Gökyüzü
+Small (96)	Küçük (96)
+Sort by this column	Bu sütuna göre sırala
+South up	Güney yukarıda
+Spatial voices	Uzamsal sesler
+Spectate	İzle
+Speed	Hız
+Speedometer	Hız göstergesi
+Start ammo	Başlangıç cephanesi
+Start game!	Oyunu başlat!
+Start multiplayer!	Çok oyunculu oyunu başlat!
+Start the server on this map	Sunucuyu bu haritada başlat
+Start weapons	Başlangıç silahları
+Stereo	Stereo
+Strafe left	Sola yan adım
+Strafe right	Sağa yan adım
+Superweapons	Süper silahlar
+Swap stereo	Stereoyu değiştir
+Taunt range	Alay menzili
+Taunts	Alaylar
+Team Selection	Takım seçimi
+Team chat	Takım sohbeti
+Team colour	Takım rengi
+Team games	Takım oyunları
+Team radar	Takım radarı
+Team selection	Takım seçimi
+Team waypoints only	Yalnızca takım yol noktaları
+Teams	Takımlar
+Texture filtering	Doku filtreleme
+The campaigns run on Rexuiz's dedicated server, which does not run on phones.	Seferler, telefonlarda çalışmayan Rexuiz özel sunucusunda çalışır.
+The campaigns run on Rexuiz's dedicated server, which was not found: see the Create tab.	Seferler Rexuiz özel sunucusunda çalışır, o bulunamadı: Oluştur sekmesine bakın.
+The game data is missing: download it first (Game data, at the top of this column).	Oyun verileri eksik: önce indirin (Oyun verileri, bu sütunun üstünde).
+The game data is missing: download it first (Game data, in the Multiplayer tab).	Oyun verileri eksik: önce indirin (Oyun verileri, Çok oyunculu sekmesinde).
+The game data is there.	Oyun verileri mevcut.
+The game data's settings are not loaded yet.	Oyun verilerinin ayarları henüz yüklenmedi.
+The name and colours are sent when you next join a server.	Ad ve renkler bir sunucuya bir sonraki katılışınızda gönderilir.
+The server stops when you leave the game. Double-click a map for its information.	Oyundan çıkınca sunucu durur. Bilgisi için bir haritaya çift tıklayın.
+Third person	Üçüncü şahıs
+Time	Süre
+Time limit (min)	Süre sınırı (dk)
+Timedemo	Timedemo
+Tint effect	Renk tonu efekti
+Title:	Başlık:
+Touch aim sensitivity	Dokunmatik nişan hassasiyeti
+Touch controls	Dokunmatik kontroller
+Touch controls opacity	Dokunmatik kontrollerin opaklığı
+Touch controls scale	Dokunmatik kontrollerin boyutu
+Try again	Yeniden dene
+Turn Bluetooth on, then Connect.	Bluetooth'u açın, sonra Bağlan.
+UDP port	UDP portu
+Ultra	Ultra
+Unbind	Atamayı kaldır
+Unlimited	Sınırsız
+Up	Yukarı
+Update	Güncelle
+Use	Kullan
+Use ammunition	Cephane kullan
+Vertical too	Dikey de
+Very long	Çok uzun
+Very short	Çok kısa
+Visibility culling	Görünürlük ayıklama
+Vote no	Hayır oyu ver
+Vote yes	Evet oyu ver
+Walk faster (flying)	Daha hızlı yürü (uçarken)
+Waypoint alpha	Yol noktası opaklığı
+Waypoint scale	Yol noktası boyutu
+Waypoints	Yol noktaları
+Weapon	Silah
+Weapon location hint	Silah konumu ipucu
+Weapon opacity	Silah opaklığı
+Weapon priority, best first	Silah önceliği, en iyisi önce
+Weapons	Silahlar
+Weapons stay	Silahlar kalır
+West up	Batı yukarıda
+When spectating	İzlerken
+Whole map, near when zooming	Tüm harita, yakınlaştırınca yakın
+Window size	Pencere boyutu
+With backgrounds	Arka planlı
+With the view	Görüşle birlikte
+Without backgrounds	Arka plansız
+Without teams	Takımsız
+Yellow Team	Sarı takım
+You can win	Kazanabilirsin
+You have successfully completed the Single Player Campaign!	Tek oyunculu seferi başarıyla tamamladın!
+You might win	Kazanabilirdin
+You will win	Kazanacaksın
+Zoom	Yakınlaştır
+Zoom factor	Yakınlaştırma katsayısı
+Zoom speed	Yakınlaştırma hızı
+cl_hidewaypoints: 1 hides the fixed ones (bases, control points), 2 all	cl_hidewaypoints: 1 sabit olanları gizler (üsler, kontrol noktaları), 2 hepsini
+cl_port: keep 0 (any port) unless a firewall needs a fixed one	cl_port: bir güvenlik duvarı sabit bir port istemedikçe 0 (herhangi bir port) bırakın
+cl_teamradar; the radar command (m) shows the whole map	cl_teamradar; radar komutu (m) tüm haritayı gösterir
+cl_teamradar_zoommode: the part of the map it covers	cl_teamradar_zoommode: haritanın kapsadığı kısmı
+cl_weaponpriority: the server switches to the best weapon you carry by it	cl_weaponpriority: sunucu taşıdığınız en iyi silaha bu sırayla geçer
+hostname; empty for "NAME's Rexuiz server"	hostname; "AD'ın Rexuiz sunucusu" için boş
+load slotN; quickload, the last quick save	load slotN; quickload, son hızlı kayıt
+menu_minplayers: bots fill the game up to it	menu_minplayers: botlar oyunu bu sayıya kadar doldurur
+no folder to download to	indirilecek klasör yok
+none in this mode	bu modda yok
+port: the next free one is taken when it is busy	port: doluysa bir sonraki boş olan alınır
+qu/s (hidden)	qu/s (gizli)
+rexuiz-credits.txt was not found in the game data.	rexuiz-credits.txt oyun verilerinde bulunamadı.
+save slotN	save slotN
+sbar_color_bg_team: how much of your team's colour, in team games	sbar_color_bg_team: takım oyunlarında takım renginizin ne kadarı
+sv_pin_code: players must give it to join; digits only	sv_pin_code: oyuncular katılmak için girmeli; yalnızca rakam
+the join thread panicked	bağlantı iş parçacığı çöktü
+vid_touchscreen: from the next map or join	vid_touchscreen: bir sonraki harita veya katılımdan itibaren
+viewsize: 110 drops the panels' backgrounds, 120 the whole status bar	viewsize: 110 panellerin arka planlarını, 120 tüm durum çubuğunu kaldırır
+{} changed	{} değişti
+{} of {} settings	{} / {} ayar
+{} model	{} modeli
+The Rexuiz game data was not found. It can be downloaded (about 430 MB) to {}.	Rexuiz oyun verileri bulunamadı. {} konumuna indirilebilir (yaklaşık 430 MB).
+Server: {}	Sunucu: {}
+Maps ({})	Haritalar ({})
+Enabled ({}/{})	Etkin ({}/{})
+Load game ({} saved)	Oyun yükle ({} kayıt)
+Demo	Demo
+Failed: {}	Başarısız: {}
+Update: {}	Güncelleme: {}
+A new version is available: build {} (this is {}).	Yeni bir sürüm var: derleme {} (bu {}).
+Downloading the update: {} of {} MB	Güncelleme indiriliyor: {} / {} MB
+Downloading the update: {} MB	Güncelleme indiriliyor: {} MB
+The download failed: {}	İndirme başarısız: {}

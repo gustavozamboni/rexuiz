@@ -1,0 +1,414 @@
+# The viewer menus in nl: English<TAB>translation (src/i18n.rs).
+... in the colour above	... in de kleur hierboven
+2 teams	2 teams
+3 teams	3 teams
+4 teams	4 teams
+Accelerometer	Versnellingsmeter
+Actions	Acties
+Add to g_profile	Aan g_profile toevoegen
+Advanced	Geavanceerd
+Aim by turning the phone	Richten door de telefoon te draaien
+Align	Uitlijning
+All	Alles
+Allow Nearby devices (or Location) when Android asks.	Sta Apparaten in de buurt (of Locatie) toe wanneer Android erom vraagt.
+Alpha	Dekking
+Always	Altijd
+Always near	Altijd dichtbij
+Always whole map	Altijd de hele kaart
+Ambient	Omgeving
+Ambient light	Omgevingslicht
+An empty rotation: every map of the type	Een lege rotatie: elke kaart van het type
+Android 11 and older find Bluetooth devices only with Location on.	Android 11 en ouder vindt Bluetooth-apparaten alleen met locatie aan.
+Antialiasing	Anti-aliasing
+Applied when a map loads.	Toegepast bij het laden van een kaart.
+Apply immediately	Direct toepassen
+Apply now	Nu toepassen
+As fast as it draws, then the frame rate	Zo snel als het tekent, daarna de framerate
+Audio	Geluid
+Author:	Auteur:
+Auto switch weapons on pickup	Wapen wisselen bij oppakken
+Automatic taunts	Automatisch uitdagen
+Autosave:	Automatisch opslaan:
+Available	Beschikbaar
+Back	Terug
+Background alpha	Dekking van de achtergrond
+Background colour	Achtergrondkleur
+Beginner	Beginner
+Big radar	Grote radar
+Bind a key or a mouse button	Een toets of muisknop toewijzen
+Bloom	Bloom
+Blue Team	Blauw team
+Bot skill	Niveau van de bots
+Both	Beide
+Bound keys	Toegewezen toetsen
+Bright player skins	Heldere spelerskins
+Brightness	Helderheid
+Bullets	Kogels
+Campaign	Cellen
+Casings	Campagne
+Cells	Hulzen
+Center or left	Midden of links
+Center or right	Midden of rechts
+Channels	Kanalen
+Chat	Chat
+Chat beep	Chatpiep
+Chat lines	Chatregels
+Classic	Klassiek
+Clear	Wissen
+Client UDP port	UDP-poort van de client
+Clock	Klok
+Close	Sluiten
+Colour	Kleur
+Confirm the update in Android's window (the game closes and the new version replaces it).	Bevestig de update in het Android-venster (het spel sluit en de nieuwe versie vervangt het).
+Congratulations!	Gefeliciteerd!
+Connect	Verbinden
+Contrast	Contrast
+Contrast boost	Contrastversterking
+Controls	Besturing
+Create	Aanmaken
+Credits	Credits
+Crosshair	Vizier
+Crouch	Bukken
+Custom	Aangepast
+Damage blur	Schadevervaging
+Date	Datum
+Decreased sensitivity when zoomed	Lagere gevoeligheid bij inzoomen
+Default	Standaard
+Default keys	Standaardtoetsen
+Demo paused	Demo gepauzeerd
+Demo unpaused	Demo hervat
+Demos	Demo's
+Desktop	Bureaublad
+Difficulty	Moeilijkheid
+Disconnect	Verbinding verbreken
+Display	Beeldscherm
+Down	Omlaag
+Download speed (KiB/s)	Downloadsnelheid (KiB/s)
+Download the game data	Spelgegevens downloaden
+Drop all weapons	Alle wapens laten vallen
+Drop weapon	Wapen laten vallen
+East up	Oosten boven
+Effects	Effecten
+Enable demo player	Demospeler inschakelen
+Every map in the rotation (g_maplist)	Elke kaart in de rotatie (g_maplist)
+Expert	Expert
+Extra bots	Extra bots
+Features:	Kenmerken:
+Few	Weinig
+Field of View	Gezichtsveld
+Field of view	Gezichtsveld
+Filter	Filter
+Filter by name or map	Filteren op naam of kaart
+Fire	Vuren
+Fly / walk (single player)	Vliegen / lopen (singleplayer)
+Footsteps	Voetstappen
+Force center position	Middenpositie afdwingen
+Frame rate	Framerate
+Frames per second	Frames per seconde
+Full	Volledig
+Fullscreen (Alt+Enter)	Volledig scherm (Alt+Enter)
+Fullscreen resolution	Resolutie volledig scherm
+Game	Spel
+Game data	Spelgegevens
+Game types:	Speltypes:
+Gameplay	Gameplay
+Gamma	Gamma
+Gibs	Gibs
+Gibs count	Aantal gibs
+Graphics	Graphics
+Grappling Hook	Enterhaak
+Grappling hook	Enterhaak
+Gravity	Zwaartekracht
+Gyro sensitivity	Gyrogevoeligheid
+Gyroscope	Gyroscoop
+HTTP downloads	HTTP-downloads
+Half	Half
+Headphone friendly mode	Koptelefoonvriendelijke modus
+Hidden	Verborgen
+High	Hoog
+Hit indicator	Trefferindicator
+Hosting a game needs Rexuiz's dedicated server (linux-bins/<processor>/rexuiz-dedicated, or rexuiz-dedicated.exe), from the Rexuiz install the game data comes from; it was not found there.	Een spel hosten vereist de dedicated server van Rexuiz (linux-bins/<processor>/rexuiz-dedicated, of rexuiz-dedicated.exe), uit de Rexuiz-installatie waar de spelgegevens vandaan komen; hij is daar niet gevonden.
+Hosting a game needs Rexuiz's dedicated server, which does not run on phones: start it on a computer and join it from the Multiplayer tab.	Een spel hosten vereist de dedicated server van Rexuiz, die niet op telefoons draait: start hem op een computer en doe mee via het tabblad Multiplayer.
+How messages name a command's key	Hoe berichten de toets van een commando noemen
+Huge (256)	Enorm (256)
+Humans and bots, at least	Mensen en bots, minstens
+In the map rotation (g_maplist)	In de kaartrotatie (g_maplist)
+Input packets/s	Inkomende pakketten/s
+Instant	Direct
+Interface	Interface
+Invert Joy-Con pitch	Joy-Con-kanteling omkeren
+Invert gyro pitch	Gyrokanteling omkeren
+Invert mouse	Muis omkeren
+Jet pack	Jetpack
+Join	Meedoen
+Join an address	Met een adres verbinden
+Join the best team	Bij het beste team
+Join the best team (auto-select)	Bij het beste team (automatisch)
+Joy-Con menu pointer	Joy-Con-menuaanwijzer
+Joy-Con sensitivity	Joy-Con-gevoeligheid
+Jump	Springen
+Keys go by their place on the keyboard.	Toetsen gaan uit van hun plaats op het toetsenbord.
+Language	Taal
+Large (192)	Groot (192)
+Last weapon	Laatste wapen
+Leave the game	Het spel verlaten
+Left	Links
+Left bottom	Links onder
+Left middle	Links midden
+Left top	Links boven
+Lighting only	Alleen belichting
+Lightmaps	Lightmaps
+Load	Laden
+Loading a game needs Rexuiz's game program (rexuiz-sdl), which was not found.	Een spel laden vereist het spelprogramma van Rexuiz (rexuiz-sdl), dat niet is gevonden.
+Long	Lang
+Looking for a mirror...	Een mirror zoeken...
+Lots	Heel veel
+Low	Laag
+Many	Veel
+Map	Kaart
+Map information	Kaartinformatie
+Map textures	Kaarttexturen
+Map:	Kaart:
+Marks time	Markeert de tijd
+Master	Hoofd
+Match settings	Wedstrijdinstellingen
+Max FPS	Max. FPS
+Medium	Gemiddeld
+Melee	Melee
+Middle bottom	Midden onder
+Middle top	Midden boven
+Milliseconds per frame	Milliseconden per frame
+Mirror touch controls	Aanraakbesturing spiegelen
+Model textures	Modeltexturen
+Models, simple items and bright skins come from DLCs, loaded when you next join or start a map.	Modellen, simpele items en heldere skins komen uit DLC's, geladen bij de volgende keer meedoen of een kaart starten.
+Mono	Mono
+Motion blur	Bewegingsvervaging
+Mouse sensitivity	Muisgevoeligheid
+Move back	Achteruit
+Move forward	Vooruit
+Multiplayer	Multiplayer
+Mutators:	Mutators:
+Name	Naam
+Near, whole map when zooming	Dichtbij, hele kaart bij inzoomen
+Net graph	Netwerkgrafiek
+Network	Netwerk
+Network speed	Netwerksnelheid
+Never	Nooit
+Nex secondary fire zooms	Secundair vuur van de Nex zoomt
+Next weapon	Volgend wapen
+No demo found in demos/ or autodemos/ of the game data folders.	Geen demo in demos/ of autodemos/ van de spelgegevensmappen.
+No demo playing	Er speelt geen demo
+No game data, and no home directory to put it in.	Geen spelgegevens, en geen thuismap om ze in te zetten.
+No limit	Geen limiet
+No report received yet.	Nog geen rapport ontvangen.
+No server answered.	Geen server antwoordde.
+No server matches the filter.	Geen server past bij het filter.
+None	Geen
+Normal	Normaal
+Normal (128)	Normaal (128)
+North up	Noorden boven
+Notify lines	Meldingsregels
+OK	OK
+Off	Uit
+Old mutators:	Oude mutators:
+On	Aan
+Opacity	Dekking
+Options	Opties
+PIN code	Pincode
+Pants	Broek
+Particle quality	Deeltjeskwaliteit
+Particles	Deeltjes
+Particles and scorch marks change when the next map loads.	Deeltjes en schroeiplekken veranderen bij het laden van de volgende kaart.
+Pause	Pauze
+Per weapon crosshairs	Vizier per wapen
+Per-channel volumes	Volume per kanaal
+Pickup items	Items oppakken
+Pickup weapons	Wapens oppakken
+Ping	Ping
+Pink Team	Roze team
+Play	Spelen
+Play a map	Een kaart spelen
+Player	Speler
+Player slots	Spelersplaatsen
+Players	Spelers
+Point limit	Puntenlimiet
+Preset	Voorinstelling
+Press a key…	Druk op een toets…
+Press the small pairing button on the Joy-Con's rail, then Connect.	Druk op de kleine koppelknop op de rail van de Joy-Con, daarna Verbinden.
+Pressed keys	Ingedrukte toetsen
+Previous weapon	Vorig wapen
+Private	Privé
+Pro	Pro
+Public	Openbaar
+Public servers	Openbare servers
+Quick load	Snel laden
+Quick save	Snel opslaan
+Quicksave:	Snel opslaan:
+Quit	Afsluiten
+Radar position	Radarpositie
+Radar size	Radargrootte
+Radar turns	Radar draait
+Radar zoom	Radarzoom
+Ready	Klaar
+Rebuilds the textures and the map's drawing	Bouwt de texturen en de tekening van de kaart opnieuw op
+Record demos while playing	Demo's opnemen tijdens het spelen
+Red Team	Rood team
+Refresh	Vernieuwen
+Reload	Herladen
+Remove from g_profile	Uit g_profile halen
+Resolution scale	Resolutieschaal
+Resume	Hervatten
+Rexuiz's dedicated server was not found.	De dedicated server van Rexuiz is niet gevonden.
+Right	Rechts
+Right bottom	Rechts onder
+Right middle	Rechts midden
+Right top	Rechts boven
+Rockets	Raketten
+Runes	Runen
+Saturation	Verzadiging
+Save	Opslaan
+Save or load game	Spel opslaan of laden
+Scorch marks	Schroeiplekken
+Scores	Scores
+Screenshot	Schermafbeelding
+Searching...	Zoeken...
+Searching: press the pairing button on the Joy-Con's rail.	Zoeken: druk op de koppelknop op de rail van de Joy-Con.
+Secondary fire	Secundair vuur
+Server	Server
+Server mode	Servermodus
+Server name	Servernaam
+Set viewer_server_binary to its path in Options › Advanced, then open this tab again.	Zet zijn pad in viewer_server_binary (Opties › Geavanceerd) en open dit tabblad opnieuw.
+Shells	Hagel
+Shirt	Shirt
+Short	Kort
+Show	Tonen
+Show binds	Toetsen tonen
+Show them in the game	In het spel tonen
+Simple items	Simpele items
+Single player	Singleplayer
+Singleplayer	Singleplayer
+Size	Grootte
+Size and opacity multiply the ones above.	Grootte en dekking vermenigvuldigen die hierboven.
+Sky	Lucht
+Small (96)	Klein (96)
+Sort by this column	Op deze kolom sorteren
+South up	Zuiden boven
+Spatial voices	Ruimtelijke stemmen
+Spectate	Toeschouwen
+Speed	Snelheid
+Speedometer	Snelheidsmeter
+Start ammo	Startmunitie
+Start game!	Spel starten!
+Start multiplayer!	Multiplayerspel starten!
+Start the server on this map	De server op deze kaart starten
+Start weapons	Startwapens
+Stereo	Stereo
+Strafe left	Zijwaarts links
+Strafe right	Zijwaarts rechts
+Superweapons	Superwapens
+Swap stereo	Stereo omwisselen
+Taunt range	Bereik van uitdagingen
+Taunts	Uitdagingen
+Team Selection	Teamkeuze
+Team chat	Teamchat
+Team colour	Teamkleur
+Team games	Teamspellen
+Team radar	Teamradar
+Team selection	Teamkeuze
+Team waypoints only	Alleen teamwaypoints
+Teams	Teams
+Texture filtering	Texturefiltering
+The campaigns run on Rexuiz's dedicated server, which does not run on phones.	De campagnes draaien op de dedicated server van Rexuiz, die niet op telefoons draait.
+The campaigns run on Rexuiz's dedicated server, which was not found: see the Create tab.	De campagnes draaien op de dedicated server van Rexuiz, die niet is gevonden: zie het tabblad Aanmaken.
+The game data is missing: download it first (Game data, at the top of this column).	De spelgegevens ontbreken: download ze eerst (Spelgegevens, bovenaan deze kolom).
+The game data is missing: download it first (Game data, in the Multiplayer tab).	De spelgegevens ontbreken: download ze eerst (Spelgegevens, in het tabblad Multiplayer).
+The game data is there.	De spelgegevens zijn aanwezig.
+The game data's settings are not loaded yet.	De instellingen van de spelgegevens zijn nog niet geladen.
+The name and colours are sent when you next join a server.	De naam en kleuren worden verzonden wanneer je de volgende keer met een server verbindt.
+The server stops when you leave the game. Double-click a map for its information.	De server stopt wanneer je het spel verlaat. Dubbelklik op een kaart voor de informatie.
+Third person	Derde persoon
+Time	Tijd
+Time limit (min)	Tijdslimiet (min)
+Timedemo	Timedemo
+Tint effect	Tinteffect
+Title:	Titel:
+Touch aim sensitivity	Gevoeligheid van aanraakrichten
+Touch controls	Aanraakbesturing
+Touch controls opacity	Dekking van de aanraakbesturing
+Touch controls scale	Grootte van de aanraakbesturing
+Try again	Opnieuw proberen
+Turn Bluetooth on, then Connect.	Zet Bluetooth aan, daarna Verbinden.
+UDP port	UDP-poort
+Ultra	Ultra
+Unbind	Ontkoppelen
+Unlimited	Onbeperkt
+Up	Omhoog
+Update	Bijwerken
+Use	Gebruiken
+Use ammunition	Munitie gebruiken
+Vertical too	Ook verticaal
+Very long	Heel lang
+Very short	Heel kort
+Visibility culling	Zichtbaarheidsculling
+Vote no	Nee stemmen
+Vote yes	Ja stemmen
+Walk faster (flying)	Sneller lopen (vliegend)
+Waypoint alpha	Dekking van waypoints
+Waypoint scale	Grootte van waypoints
+Waypoints	Waypoints
+Weapon	Wapen
+Weapon location hint	Hint over wapenlocaties
+Weapon opacity	Dekking van het wapen
+Weapon priority, best first	Wapenprioriteit, de beste eerst
+Weapons	Wapens
+Weapons stay	Wapens blijven liggen
+West up	Westen boven
+When spectating	Bij toeschouwen
+Whole map, near when zooming	Hele kaart, dichtbij bij inzoomen
+Window size	Venstergrootte
+With backgrounds	Met achtergronden
+With the view	Met het beeld mee
+Without backgrounds	Zonder achtergronden
+Without teams	Zonder teams
+Yellow Team	Geel team
+You can win	Je kunt winnen
+You have successfully completed the Single Player Campaign!	Je hebt de singleplayercampagne voltooid!
+You might win	Je zou kunnen winnen
+You will win	Je gaat winnen
+Zoom	Zoom
+Zoom factor	Zoomfactor
+Zoom speed	Zoomsnelheid
+cl_hidewaypoints: 1 hides the fixed ones (bases, control points), 2 all	cl_hidewaypoints: 1 verbergt de vaste (bases, controlepunten), 2 alle
+cl_port: keep 0 (any port) unless a firewall needs a fixed one	cl_port: laat 0 (elke poort) tenzij een firewall een vaste nodig heeft
+cl_teamradar; the radar command (m) shows the whole map	cl_teamradar; het commando radar (m) toont de hele kaart
+cl_teamradar_zoommode: the part of the map it covers	cl_teamradar_zoommode: het deel van de kaart dat hij toont
+cl_weaponpriority: the server switches to the best weapon you carry by it	cl_weaponpriority: de server wisselt in deze volgorde naar het beste wapen dat je draagt
+hostname; empty for "NAME's Rexuiz server"	hostname; leeg voor "Rexuiz-server van NAAM"
+load slotN; quickload, the last quick save	load slotN; quickload, de laatste snelle opslag
+menu_minplayers: bots fill the game up to it	menu_minplayers: bots vullen het spel aan tot dit aantal
+no folder to download to	geen map om naar te downloaden
+none in this mode	geen in deze modus
+port: the next free one is taken when it is busy	port: de volgende vrije wordt genomen als hij bezet is
+qu/s (hidden)	qu/s (verborgen)
+rexuiz-credits.txt was not found in the game data.	rexuiz-credits.txt is niet gevonden in de spelgegevens.
+save slotN	save slotN
+sbar_color_bg_team: how much of your team's colour, in team games	sbar_color_bg_team: hoeveel van je teamkleur, in teamspellen
+sv_pin_code: players must give it to join; digits only	sv_pin_code: spelers moeten hem opgeven om mee te doen; alleen cijfers
+the join thread panicked	de verbindingsthread is gecrasht
+vid_touchscreen: from the next map or join	vid_touchscreen: vanaf de volgende kaart of verbinding
+viewsize: 110 drops the panels' backgrounds, 120 the whole status bar	viewsize: 110 haalt de achtergronden van de panelen weg, 120 de hele statusbalk
+{} changed	{} gewijzigd
+{} of {} settings	{} van {} instellingen
+{} model	Model {}
+The Rexuiz game data was not found. It can be downloaded (about 430 MB) to {}.	De Rexuiz-spelgegevens zijn niet gevonden. Ze kunnen gedownload worden (ongeveer 430 MB) naar {}.
+Server: {}	Server: {}
+Maps ({})	Kaarten ({})
+Enabled ({}/{})	Ingeschakeld ({}/{})
+Load game ({} saved)	Spel laden ({} opgeslagen)
+Demo	Demo
+Failed: {}	Mislukt: {}
+Update: {}	Update: {}
+A new version is available: build {} (this is {}).	Er is een nieuwe versie: build {} (dit is {}).
+Downloading the update: {} of {} MB	Update downloaden: {} van {} MB
+Downloading the update: {} MB	Update downloaden: {} MB
+The download failed: {}	Het downloaden is mislukt: {}

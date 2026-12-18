@@ -1,0 +1,414 @@
+# The viewer menus in ko: English<TAB>translation (src/i18n.rs).
+... in the colour above	... 위의 색으로
+2 teams	2팀
+3 teams	3팀
+4 teams	4팀
+Accelerometer	가속도계
+Actions	동작
+Add to g_profile	g_profile에 추가
+Advanced	고급
+Aim by turning the phone	휴대폰을 돌려 조준
+Align	정렬
+All	전체
+Allow Nearby devices (or Location) when Android asks.	Android가 물으면 근처 기기(또는 위치) 권한을 허용하세요.
+Alpha	불투명도
+Always	항상
+Always near	항상 가까이
+Always whole map	항상 맵 전체
+Ambient	환경음
+Ambient light	주변광
+An empty rotation: every map of the type	빈 로테이션: 해당 유형의 모든 맵
+Android 11 and older find Bluetooth devices only with Location on.	Android 11 이하는 위치가 켜져 있어야 블루투스 기기를 찾습니다.
+Antialiasing	안티앨리어싱
+Applied when a map loads.	맵을 불러올 때 적용됩니다.
+Apply immediately	즉시 적용
+Apply now	지금 적용
+As fast as it draws, then the frame rate	그릴 수 있는 만큼 빠르게, 그 다음 프레임 속도
+Audio	오디오
+Author:	제작자:
+Auto switch weapons on pickup	주울 때 무기 자동 전환
+Automatic taunts	자동 도발
+Autosave:	자동 저장:
+Available	사용 가능
+Back	뒤로
+Background alpha	배경 불투명도
+Background colour	배경색
+Beginner	초보
+Big radar	큰 레이더
+Bind a key or a mouse button	키나 마우스 버튼 지정
+Bloom	블룸
+Blue Team	파랑 팀
+Bot skill	봇 실력
+Both	둘 다
+Bound keys	지정된 키
+Bright player skins	밝은 플레이어 스킨
+Brightness	밝기
+Bullets	총알
+Campaign	셀
+Casings	캠페인
+Cells	탄피
+Center or left	가운데 또는 왼쪽
+Center or right	가운데 또는 오른쪽
+Channels	채널
+Chat	채팅
+Chat beep	채팅 알림음
+Chat lines	채팅 줄 수
+Classic	클래식
+Clear	지우기
+Client UDP port	클라이언트 UDP 포트
+Clock	시계
+Close	닫기
+Colour	색
+Confirm the update in Android's window (the game closes and the new version replaces it).	Android 창에서 업데이트를 확인하세요(게임이 닫히고 새 버전으로 바뀝니다).
+Congratulations!	축하합니다!
+Connect	연결
+Contrast	대비
+Contrast boost	대비 강화
+Controls	조작
+Create	만들기
+Credits	제작진
+Crosshair	조준점
+Crouch	앉기
+Custom	사용자 지정
+Damage blur	피격 흐림
+Date	날짜
+Decreased sensitivity when zoomed	줌 중 감도 낮추기
+Default	기본값
+Default keys	기본 키
+Demo paused	데모 일시정지
+Demo unpaused	데모 재개
+Demos	데모
+Desktop	데스크톱
+Difficulty	난이도
+Disconnect	연결 끊기
+Display	화면
+Down	아래
+Download speed (KiB/s)	다운로드 속도 (KiB/s)
+Download the game data	게임 데이터 다운로드
+Drop all weapons	모든 무기 버리기
+Drop weapon	무기 버리기
+East up	동쪽이 위
+Effects	효과
+Enable demo player	데모 플레이어 사용
+Every map in the rotation (g_maplist)	로테이션의 모든 맵 (g_maplist)
+Expert	전문가
+Extra bots	추가 봇
+Features:	특징:
+Few	적게
+Field of View	시야각
+Field of view	시야각
+Filter	필터
+Filter by name or map	이름이나 맵으로 거르기
+Fire	발사
+Fly / walk (single player)	비행 / 걷기 (싱글)
+Footsteps	발소리
+Force center position	가운데 위치 강제
+Frame rate	프레임 속도
+Frames per second	초당 프레임
+Full	전체
+Fullscreen (Alt+Enter)	전체 화면 (Alt+Enter)
+Fullscreen resolution	전체 화면 해상도
+Game	게임
+Game data	게임 데이터
+Game types:	게임 유형:
+Gameplay	게임플레이
+Gamma	감마
+Gibs	고어 조각
+Gibs count	고어 조각 수
+Graphics	그래픽
+Grappling Hook	갈고리
+Grappling hook	갈고리
+Gravity	중력
+Gyro sensitivity	자이로 감도
+Gyroscope	자이로스코프
+HTTP downloads	HTTP 다운로드
+Half	절반
+Headphone friendly mode	헤드폰 친화 모드
+Hidden	숨김
+High	높음
+Hit indicator	적중 표시
+Hosting a game needs Rexuiz's dedicated server (linux-bins/<processor>/rexuiz-dedicated, or rexuiz-dedicated.exe), from the Rexuiz install the game data comes from; it was not found there.	게임을 열려면 게임 데이터가 있는 Rexuiz 설치의 전용 서버(linux-bins/<프로세서>/rexuiz-dedicated 또는 rexuiz-dedicated.exe)가 필요한데, 찾지 못했습니다.
+Hosting a game needs Rexuiz's dedicated server, which does not run on phones: start it on a computer and join it from the Multiplayer tab.	게임을 열려면 Rexuiz 전용 서버가 필요한데 휴대폰에서는 실행되지 않습니다: 컴퓨터에서 실행하고 멀티플레이 탭에서 참가하세요.
+How messages name a command's key	메시지가 명령의 키를 부르는 방식
+Huge (256)	매우 큼 (256)
+Humans and bots, at least	사람과 봇, 최소
+In the map rotation (g_maplist)	맵 로테이션에 포함 (g_maplist)
+Input packets/s	수신 패킷/초
+Instant	즉시
+Interface	인터페이스
+Invert Joy-Con pitch	Joy-Con 피치 반전
+Invert gyro pitch	자이로 피치 반전
+Invert mouse	마우스 반전
+Jet pack	제트팩
+Join	참가
+Join an address	주소로 참가
+Join the best team	가장 좋은 팀에 참가
+Join the best team (auto-select)	가장 좋은 팀에 참가 (자동)
+Joy-Con menu pointer	Joy-Con 메뉴 포인터
+Joy-Con sensitivity	Joy-Con 감도
+Jump	점프
+Keys go by their place on the keyboard.	키는 키보드 위치를 따릅니다.
+Language	언어
+Large (192)	큼 (192)
+Last weapon	이전에 쓴 무기
+Leave the game	게임 나가기
+Left	왼쪽
+Left bottom	왼쪽 아래
+Left middle	왼쪽 가운데
+Left top	왼쪽 위
+Lighting only	조명만
+Lightmaps	라이트맵
+Load	불러오기
+Loading a game needs Rexuiz's game program (rexuiz-sdl), which was not found.	게임을 불러오려면 Rexuiz 게임 프로그램(rexuiz-sdl)이 필요한데, 찾지 못했습니다.
+Long	김
+Looking for a mirror...	미러 찾는 중...
+Lots	아주 많이
+Low	낮음
+Many	많이
+Map	맵
+Map information	맵 정보
+Map textures	맵 텍스처
+Map:	맵:
+Marks time	시간을 알림
+Master	마스터
+Match settings	경기 설정
+Max FPS	최대 FPS
+Medium	중간
+Melee	근접
+Middle bottom	가운데 아래
+Middle top	가운데 위
+Milliseconds per frame	프레임당 밀리초
+Mirror touch controls	터치 조작 좌우 반전
+Model textures	모델 텍스처
+Models, simple items and bright skins come from DLCs, loaded when you next join or start a map.	모델, 단순 아이템, 밝은 스킨은 DLC에서 오며 다음 참가나 맵 시작 때 불러옵니다.
+Mono	모노
+Motion blur	모션 블러
+Mouse sensitivity	마우스 감도
+Move back	뒤로 이동
+Move forward	앞으로 이동
+Multiplayer	멀티플레이
+Mutators:	뮤테이터:
+Name	이름
+Near, whole map when zooming	가까이, 줌 중엔 맵 전체
+Net graph	네트워크 그래프
+Network	네트워크
+Network speed	네트워크 속도
+Never	안 함
+Nex secondary fire zooms	Nex 보조 사격으로 줌
+Next weapon	다음 무기
+No demo found in demos/ or autodemos/ of the game data folders.	게임 데이터 폴더의 demos/나 autodemos/에 데모가 없습니다.
+No demo playing	재생 중인 데모 없음
+No game data, and no home directory to put it in.	게임 데이터도, 그것을 둘 홈 폴더도 없습니다.
+No limit	제한 없음
+No report received yet.	아직 받은 보고가 없습니다.
+No server answered.	응답한 서버가 없습니다.
+No server matches the filter.	필터에 맞는 서버가 없습니다.
+None	없음
+Normal	보통
+Normal (128)	보통 (128)
+North up	북쪽이 위
+Notify lines	알림 줄 수
+OK	확인
+Off	끔
+Old mutators:	옛 뮤테이터:
+On	켬
+Opacity	불투명도
+Options	옵션
+PIN code	PIN 코드
+Pants	바지
+Particle quality	입자 품질
+Particles	입자
+Particles and scorch marks change when the next map loads.	입자와 그을음 자국은 다음 맵을 불러올 때 바뀝니다.
+Pause	일시정지
+Per weapon crosshairs	무기별 조준점
+Per-channel volumes	채널별 음량
+Pickup items	아이템 줍기
+Pickup weapons	무기 줍기
+Ping	핑
+Pink Team	분홍 팀
+Play	플레이
+Play a map	맵 플레이
+Player	플레이어
+Player slots	플레이어 자리
+Players	플레이어
+Point limit	점수 제한
+Preset	프리셋
+Press a key…	키를 누르세요…
+Press the small pairing button on the Joy-Con's rail, then Connect.	Joy-Con 레일의 작은 페어링 버튼을 누른 다음 연결을 누르세요.
+Pressed keys	누른 키
+Previous weapon	이전 무기
+Private	비공개
+Pro	프로
+Public	공개
+Public servers	공개 서버
+Quick load	빠른 불러오기
+Quick save	빠른 저장
+Quicksave:	빠른 저장:
+Quit	종료
+Radar position	레이더 위치
+Radar size	레이더 크기
+Radar turns	레이더 회전
+Radar zoom	레이더 줌
+Ready	준비
+Rebuilds the textures and the map's drawing	텍스처와 맵 그리기를 다시 만듭니다
+Record demos while playing	플레이 중 데모 녹화
+Red Team	빨강 팀
+Refresh	새로 고침
+Reload	재장전
+Remove from g_profile	g_profile에서 빼기
+Resolution scale	해상도 배율
+Resume	계속
+Rexuiz's dedicated server was not found.	Rexuiz 전용 서버를 찾지 못했습니다.
+Right	오른쪽
+Right bottom	오른쪽 아래
+Right middle	오른쪽 가운데
+Right top	오른쪽 위
+Rockets	로켓
+Runes	룬
+Saturation	채도
+Save	저장
+Save or load game	게임 저장/불러오기
+Scorch marks	그을음 자국
+Scores	점수
+Screenshot	스크린샷
+Searching...	찾는 중...
+Searching: press the pairing button on the Joy-Con's rail.	찾는 중: Joy-Con 레일의 페어링 버튼을 누르세요.
+Secondary fire	보조 사격
+Server	서버
+Server mode	서버 모드
+Server name	서버 이름
+Set viewer_server_binary to its path in Options › Advanced, then open this tab again.	viewer_server_binary에 경로를 넣고(옵션 › 고급) 이 탭을 다시 여세요.
+Shells	산탄
+Shirt	셔츠
+Short	짧게
+Show	표시
+Show binds	키 표시
+Show them in the game	게임에서 표시
+Simple items	단순 아이템
+Single player	싱글 플레이
+Singleplayer	싱글 플레이
+Size	크기
+Size and opacity multiply the ones above.	크기와 불투명도는 위의 값에 곱해집니다.
+Sky	하늘
+Small (96)	작음 (96)
+Sort by this column	이 열로 정렬
+South up	남쪽이 위
+Spatial voices	입체 음성
+Spectate	관전
+Speed	속도
+Speedometer	속도계
+Start ammo	시작 탄약
+Start game!	게임 시작!
+Start multiplayer!	멀티플레이 시작!
+Start the server on this map	이 맵에서 서버 시작
+Start weapons	시작 무기
+Stereo	스테레오
+Strafe left	왼쪽으로 게걸음
+Strafe right	오른쪽으로 게걸음
+Superweapons	슈퍼 무기
+Swap stereo	스테레오 좌우 바꾸기
+Taunt range	도발 범위
+Taunts	도발
+Team Selection	팀 선택
+Team chat	팀 채팅
+Team colour	팀 색
+Team games	팀 게임
+Team radar	팀 레이더
+Team selection	팀 선택
+Team waypoints only	팀 웨이포인트만
+Teams	팀
+Texture filtering	텍스처 필터링
+The campaigns run on Rexuiz's dedicated server, which does not run on phones.	캠페인은 Rexuiz 전용 서버에서 돌아가는데, 휴대폰에서는 실행되지 않습니다.
+The campaigns run on Rexuiz's dedicated server, which was not found: see the Create tab.	캠페인은 Rexuiz 전용 서버에서 돌아가는데, 찾지 못했습니다: 만들기 탭을 보세요.
+The game data is missing: download it first (Game data, at the top of this column).	게임 데이터가 없습니다: 먼저 다운로드하세요(이 열 맨 위의 게임 데이터).
+The game data is missing: download it first (Game data, in the Multiplayer tab).	게임 데이터가 없습니다: 먼저 다운로드하세요(멀티플레이 탭의 게임 데이터).
+The game data is there.	게임 데이터가 있습니다.
+The game data's settings are not loaded yet.	게임 데이터의 설정을 아직 불러오지 않았습니다.
+The name and colours are sent when you next join a server.	이름과 색은 다음에 서버에 참가할 때 보내집니다.
+The server stops when you leave the game. Double-click a map for its information.	게임을 나가면 서버가 멈춥니다. 맵을 두 번 클릭하면 정보를 봅니다.
+Third person	3인칭
+Time	시간
+Time limit (min)	시간 제한 (분)
+Timedemo	Timedemo
+Tint effect	색조 효과
+Title:	제목:
+Touch aim sensitivity	터치 조준 감도
+Touch controls	터치 조작
+Touch controls opacity	터치 조작 불투명도
+Touch controls scale	터치 조작 크기
+Try again	다시 시도
+Turn Bluetooth on, then Connect.	블루투스를 켠 다음 연결을 누르세요.
+UDP port	UDP 포트
+Ultra	울트라
+Unbind	지정 해제
+Unlimited	무제한
+Up	위
+Update	업데이트
+Use	사용
+Use ammunition	탄약 소모
+Vertical too	세로도
+Very long	아주 김
+Very short	아주 짧게
+Visibility culling	가시성 컬링
+Vote no	반대 투표
+Vote yes	찬성 투표
+Walk faster (flying)	더 빨리 걷기 (비행 중)
+Waypoint alpha	웨이포인트 불투명도
+Waypoint scale	웨이포인트 크기
+Waypoints	웨이포인트
+Weapon	무기
+Weapon location hint	무기 위치 힌트
+Weapon opacity	무기 불투명도
+Weapon priority, best first	무기 우선순위, 좋은 것부터
+Weapons	무기
+Weapons stay	무기가 남음
+West up	서쪽이 위
+When spectating	관전할 때
+Whole map, near when zooming	맵 전체, 줌 중엔 가까이
+Window size	창 크기
+With backgrounds	배경 있음
+With the view	시점과 함께
+Without backgrounds	배경 없음
+Without teams	팀 없음
+Yellow Team	노랑 팀
+You can win	이길 수 있습니다
+You have successfully completed the Single Player Campaign!	싱글 플레이 캠페인을 완료했습니다!
+You might win	이길지도 모릅니다
+You will win	이깁니다
+Zoom	줌
+Zoom factor	줌 배율
+Zoom speed	줌 속도
+cl_hidewaypoints: 1 hides the fixed ones (bases, control points), 2 all	cl_hidewaypoints: 1은 고정된 것(기지, 거점)을, 2는 전부 숨김
+cl_port: keep 0 (any port) unless a firewall needs a fixed one	cl_port: 방화벽이 고정 포트를 요구하지 않으면 0(아무 포트)으로 두세요
+cl_teamradar; the radar command (m) shows the whole map	cl_teamradar; radar 명령(m)은 맵 전체를 보여 줍니다
+cl_teamradar_zoommode: the part of the map it covers	cl_teamradar_zoommode: 보여 주는 맵의 범위
+cl_weaponpriority: the server switches to the best weapon you carry by it	cl_weaponpriority: 서버가 이 순서대로 가진 무기 중 가장 좋은 것으로 바꿉니다
+hostname; empty for "NAME's Rexuiz server"	hostname; 비우면 "NAME의 Rexuiz 서버"
+load slotN; quickload, the last quick save	load slotN; quickload는 마지막 빠른 저장
+menu_minplayers: bots fill the game up to it	menu_minplayers: 봇이 이 인원까지 게임을 채웁니다
+no folder to download to	다운로드할 폴더가 없음
+none in this mode	이 모드에는 없음
+port: the next free one is taken when it is busy	port: 사용 중이면 다음 빈 포트를 씁니다
+qu/s (hidden)	qu/s (숨김)
+rexuiz-credits.txt was not found in the game data.	게임 데이터에서 rexuiz-credits.txt를 찾지 못했습니다.
+save slotN	save slotN
+sbar_color_bg_team: how much of your team's colour, in team games	sbar_color_bg_team: 팀 게임에서 팀 색을 얼마나 쓸지
+sv_pin_code: players must give it to join; digits only	sv_pin_code: 참가하려면 플레이어가 입력해야 함; 숫자만
+the join thread panicked	연결 스레드가 비정상 종료됨
+vid_touchscreen: from the next map or join	vid_touchscreen: 다음 맵이나 참가부터
+viewsize: 110 drops the panels' backgrounds, 120 the whole status bar	viewsize: 110은 패널 배경을, 120은 상태 표시줄 전체를 없앰
+{} changed	{}개 변경됨
+{} of {} settings	{} / {}개 설정
+{} model	{} 모델
+The Rexuiz game data was not found. It can be downloaded (about 430 MB) to {}.	Rexuiz 게임 데이터를 찾지 못했습니다. {}에 (약 430 MB) 다운로드할 수 있습니다.
+Server: {}	서버: {}
+Maps ({})	맵 ({})
+Enabled ({}/{})	사용 중 ({}/{})
+Load game ({} saved)	게임 불러오기 ({}개 저장됨)
+Demo	데모
+Failed: {}	실패: {}
+Update: {}	업데이트: {}
+A new version is available: build {} (this is {}).	새 버전이 있습니다: 빌드 {} (현재 {}).
+Downloading the update: {} of {} MB	업데이트 다운로드 중: {} / {} MB
+Downloading the update: {} MB	업데이트 다운로드 중: {} MB
+The download failed: {}	다운로드 실패: {}

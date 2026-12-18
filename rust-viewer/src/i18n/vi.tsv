@@ -1,0 +1,414 @@
+# The viewer menus in vi: English<TAB>translation (src/i18n.rs).
+... in the colour above	... theo màu ở trên
+2 teams	2 đội
+3 teams	3 đội
+4 teams	4 đội
+Accelerometer	Gia tốc kế
+Actions	Hành động
+Add to g_profile	Thêm vào g_profile
+Advanced	Nâng cao
+Aim by turning the phone	Ngắm bằng cách xoay điện thoại
+Align	Căn chỉnh
+All	Tất cả
+Allow Nearby devices (or Location) when Android asks.	Cho phép Thiết bị lân cận (hoặc Vị trí) khi Android hỏi.
+Alpha	Độ mờ đục
+Always	Luôn luôn
+Always near	Luôn ở gần
+Always whole map	Luôn toàn bản đồ
+Ambient	Môi trường
+Ambient light	Ánh sáng môi trường
+An empty rotation: every map of the type	Vòng xoay trống: mọi bản đồ của loại này
+Android 11 and older find Bluetooth devices only with Location on.	Android 11 trở về trước chỉ tìm thấy thiết bị Bluetooth khi bật Vị trí.
+Antialiasing	Khử răng cưa
+Applied when a map loads.	Áp dụng khi tải bản đồ.
+Apply immediately	Áp dụng ngay lập tức
+Apply now	Áp dụng ngay
+As fast as it draws, then the frame rate	Nhanh nhất có thể, sau đó theo tốc độ khung hình
+Audio	Âm thanh
+Author:	Tác giả:
+Auto switch weapons on pickup	Tự đổi vũ khí khi nhặt
+Automatic taunts	Chế nhạo tự động
+Autosave:	Tự lưu:
+Available	Có sẵn
+Back	Quay lại
+Background alpha	Độ mờ đục nền
+Background colour	Màu nền
+Beginner	Người mới
+Big radar	Radar lớn
+Bind a key or a mouse button	Gán một phím hoặc nút chuột
+Bloom	Bloom
+Blue Team	Đội xanh dương
+Bot skill	Trình độ bot
+Both	Cả hai
+Bound keys	Phím đã gán
+Bright player skins	Skin người chơi sáng
+Brightness	Độ sáng
+Bullets	Đạn
+Campaign	Pin năng lượng
+Casings	Chiến dịch
+Cells	Vỏ đạn
+Center or left	Giữa hoặc trái
+Center or right	Giữa hoặc phải
+Channels	Kênh
+Chat	Trò chuyện
+Chat beep	Tiếng bíp trò chuyện
+Chat lines	Dòng trò chuyện
+Classic	Cổ điển
+Clear	Xóa
+Client UDP port	Cổng UDP của máy khách
+Clock	Đồng hồ
+Close	Đóng
+Colour	Màu
+Confirm the update in Android's window (the game closes and the new version replaces it).	Xác nhận cập nhật trong cửa sổ của Android (trò chơi đóng lại và phiên bản mới thay thế).
+Congratulations!	Chúc mừng!
+Connect	Kết nối
+Contrast	Tương phản
+Contrast boost	Tăng tương phản
+Controls	Điều khiển
+Create	Tạo
+Credits	Ghi công
+Crosshair	Tâm ngắm
+Crouch	Ngồi xuống
+Custom	Tùy chỉnh
+Damage blur	Mờ khi bị thương
+Date	Ngày
+Decreased sensitivity when zoomed	Giảm độ nhạy khi phóng to
+Default	Mặc định
+Default keys	Phím mặc định
+Demo paused	Demo tạm dừng
+Demo unpaused	Demo tiếp tục
+Demos	Demo
+Desktop	Màn hình nền
+Difficulty	Độ khó
+Disconnect	Ngắt kết nối
+Display	Hiển thị
+Down	Xuống
+Download speed (KiB/s)	Tốc độ tải xuống (KiB/s)
+Download the game data	Tải dữ liệu trò chơi
+Drop all weapons	Thả tất cả vũ khí
+Drop weapon	Thả vũ khí
+East up	Đông ở trên
+Effects	Hiệu ứng
+Enable demo player	Bật trình phát demo
+Every map in the rotation (g_maplist)	Mọi bản đồ trong vòng xoay (g_maplist)
+Expert	Chuyên gia
+Extra bots	Bot thêm
+Features:	Tính năng:
+Few	Ít
+Field of View	Trường nhìn
+Field of view	Trường nhìn
+Filter	Bộ lọc
+Filter by name or map	Lọc theo tên hoặc bản đồ
+Fire	Bắn
+Fly / walk (single player)	Bay / đi bộ (chơi đơn)
+Footsteps	Tiếng bước chân
+Force center position	Buộc vị trí ở giữa
+Frame rate	Tốc độ khung hình
+Frames per second	Khung hình mỗi giây
+Full	Đầy đủ
+Fullscreen (Alt+Enter)	Toàn màn hình (Alt+Enter)
+Fullscreen resolution	Độ phân giải toàn màn hình
+Game	Trò chơi
+Game data	Dữ liệu trò chơi
+Game types:	Loại trò chơi:
+Gameplay	Lối chơi
+Gamma	Gamma
+Gibs	Mảnh vụn
+Gibs count	Số mảnh vụn
+Graphics	Đồ họa
+Grappling Hook	Móc kéo
+Grappling hook	Móc kéo
+Gravity	Trọng lực
+Gyro sensitivity	Độ nhạy con quay
+Gyroscope	Con quay hồi chuyển
+HTTP downloads	Tải xuống HTTP
+Half	Một nửa
+Headphone friendly mode	Chế độ dành cho tai nghe
+Hidden	Ẩn
+High	Cao
+Hit indicator	Chỉ báo trúng đích
+Hosting a game needs Rexuiz's dedicated server (linux-bins/<processor>/rexuiz-dedicated, or rexuiz-dedicated.exe), from the Rexuiz install the game data comes from; it was not found there.	Tổ chức trận đấu cần máy chủ chuyên dụng của Rexuiz (linux-bins/<bộ xử lý>/rexuiz-dedicated, hoặc rexuiz-dedicated.exe), từ bản cài Rexuiz chứa dữ liệu trò chơi; không tìm thấy nó ở đó.
+Hosting a game needs Rexuiz's dedicated server, which does not run on phones: start it on a computer and join it from the Multiplayer tab.	Tổ chức trận đấu cần máy chủ chuyên dụng của Rexuiz, vốn không chạy trên điện thoại: hãy chạy nó trên máy tính và tham gia từ thẻ Nhiều người chơi.
+How messages name a command's key	Cách tin nhắn gọi tên phím của một lệnh
+Huge (256)	Rất lớn (256)
+Humans and bots, at least	Người và bot, ít nhất
+In the map rotation (g_maplist)	Trong vòng xoay bản đồ (g_maplist)
+Input packets/s	Gói tin vào/giây
+Instant	Tức thì
+Interface	Giao diện
+Invert Joy-Con pitch	Đảo độ nghiêng Joy-Con
+Invert gyro pitch	Đảo độ nghiêng con quay
+Invert mouse	Đảo chuột
+Jet pack	Ba lô phản lực
+Join	Tham gia
+Join an address	Tham gia một địa chỉ
+Join the best team	Vào đội tốt nhất
+Join the best team (auto-select)	Vào đội tốt nhất (tự chọn)
+Joy-Con menu pointer	Con trỏ menu Joy-Con
+Joy-Con sensitivity	Độ nhạy Joy-Con
+Jump	Nhảy
+Keys go by their place on the keyboard.	Các phím theo vị trí của chúng trên bàn phím.
+Language	Ngôn ngữ
+Large (192)	Lớn (192)
+Last weapon	Vũ khí trước đó
+Leave the game	Rời trận đấu
+Left	Trái
+Left bottom	Trái dưới
+Left middle	Trái giữa
+Left top	Trái trên
+Lighting only	Chỉ ánh sáng
+Lightmaps	Lightmap
+Load	Tải
+Loading a game needs Rexuiz's game program (rexuiz-sdl), which was not found.	Tải trận đấu cần chương trình trò chơi Rexuiz (rexuiz-sdl), không tìm thấy.
+Long	Dài
+Looking for a mirror...	Đang tìm máy chủ phản chiếu...
+Lots	Rất nhiều
+Low	Thấp
+Many	Nhiều
+Map	Bản đồ
+Map information	Thông tin bản đồ
+Map textures	Kết cấu bản đồ
+Map:	Bản đồ:
+Marks time	Đánh dấu thời gian
+Master	Tổng
+Match settings	Thiết lập trận đấu
+Max FPS	FPS tối đa
+Medium	Trung bình
+Melee	Cận chiến
+Middle bottom	Giữa dưới
+Middle top	Giữa trên
+Milliseconds per frame	Mili giây mỗi khung hình
+Mirror touch controls	Đảo gương điều khiển cảm ứng
+Model textures	Kết cấu mô hình
+Models, simple items and bright skins come from DLCs, loaded when you next join or start a map.	Mô hình, vật phẩm đơn giản và skin sáng đến từ DLC, được tải khi bạn tham gia hoặc bắt đầu bản đồ tiếp theo.
+Mono	Mono
+Motion blur	Mờ chuyển động
+Mouse sensitivity	Độ nhạy chuột
+Move back	Lùi
+Move forward	Tiến
+Multiplayer	Nhiều người chơi
+Mutators:	Biến thể:
+Name	Tên
+Near, whole map when zooming	Gần, toàn bản đồ khi phóng to
+Net graph	Biểu đồ mạng
+Network	Mạng
+Network speed	Tốc độ mạng
+Never	Không bao giờ
+Nex secondary fire zooms	Bắn phụ của Nex sẽ phóng to
+Next weapon	Vũ khí tiếp theo
+No demo found in demos/ or autodemos/ of the game data folders.	Không có demo trong demos/ hoặc autodemos/ của thư mục dữ liệu trò chơi.
+No demo playing	Không có demo nào đang phát
+No game data, and no home directory to put it in.	Không có dữ liệu trò chơi và không có thư mục chính để đặt.
+No limit	Không giới hạn
+No report received yet.	Chưa nhận được báo cáo nào.
+No server answered.	Không máy chủ nào trả lời.
+No server matches the filter.	Không máy chủ nào khớp bộ lọc.
+None	Không
+Normal	Bình thường
+Normal (128)	Bình thường (128)
+North up	Bắc ở trên
+Notify lines	Dòng thông báo
+OK	OK
+Off	Tắt
+Old mutators:	Biến thể cũ:
+On	Bật
+Opacity	Độ mờ đục
+Options	Tùy chọn
+PIN code	Mã PIN
+Pants	Quần
+Particle quality	Chất lượng hạt
+Particles	Hạt
+Particles and scorch marks change when the next map loads.	Hạt và vết cháy thay đổi khi tải bản đồ tiếp theo.
+Pause	Tạm dừng
+Per weapon crosshairs	Tâm ngắm theo vũ khí
+Per-channel volumes	Âm lượng từng kênh
+Pickup items	Nhặt vật phẩm
+Pickup weapons	Nhặt vũ khí
+Ping	Ping
+Pink Team	Đội hồng
+Play	Chơi
+Play a map	Chơi một bản đồ
+Player	Người chơi
+Player slots	Số chỗ người chơi
+Players	Người chơi
+Point limit	Giới hạn điểm
+Preset	Thiết lập sẵn
+Press a key…	Nhấn một phím…
+Press the small pairing button on the Joy-Con's rail, then Connect.	Nhấn nút ghép đôi nhỏ trên ray của Joy-Con, sau đó Kết nối.
+Pressed keys	Phím đang nhấn
+Previous weapon	Vũ khí trước
+Private	Riêng tư
+Pro	Chuyên nghiệp
+Public	Công khai
+Public servers	Máy chủ công khai
+Quick load	Tải nhanh
+Quick save	Lưu nhanh
+Quicksave:	Lưu nhanh:
+Quit	Thoát
+Radar position	Vị trí radar
+Radar size	Kích thước radar
+Radar turns	Radar xoay
+Radar zoom	Phóng to radar
+Ready	Sẵn sàng
+Rebuilds the textures and the map's drawing	Dựng lại kết cấu và hình vẽ của bản đồ
+Record demos while playing	Ghi demo khi chơi
+Red Team	Đội đỏ
+Refresh	Làm mới
+Reload	Nạp đạn
+Remove from g_profile	Bỏ khỏi g_profile
+Resolution scale	Tỷ lệ độ phân giải
+Resume	Tiếp tục
+Rexuiz's dedicated server was not found.	Không tìm thấy máy chủ chuyên dụng của Rexuiz.
+Right	Phải
+Right bottom	Phải dưới
+Right middle	Phải giữa
+Right top	Phải trên
+Rockets	Tên lửa
+Runes	Rune
+Saturation	Độ bão hòa
+Save	Lưu
+Save or load game	Lưu hoặc tải trận đấu
+Scorch marks	Vết cháy
+Scores	Điểm số
+Screenshot	Chụp màn hình
+Searching...	Đang tìm...
+Searching: press the pairing button on the Joy-Con's rail.	Đang tìm: nhấn nút ghép đôi trên ray của Joy-Con.
+Secondary fire	Bắn phụ
+Server	Máy chủ
+Server mode	Chế độ máy chủ
+Server name	Tên máy chủ
+Set viewer_server_binary to its path in Options › Advanced, then open this tab again.	Đặt đường dẫn của nó trong viewer_server_binary (Tùy chọn › Nâng cao), rồi mở lại thẻ này.
+Shells	Đạn hoa cải
+Shirt	Áo
+Short	Ngắn
+Show	Hiện
+Show binds	Hiện phím
+Show them in the game	Hiện trong trò chơi
+Simple items	Vật phẩm đơn giản
+Single player	Chơi đơn
+Singleplayer	Chơi đơn
+Size	Kích thước
+Size and opacity multiply the ones above.	Kích thước và độ mờ đục nhân với các giá trị ở trên.
+Sky	Bầu trời
+Small (96)	Nhỏ (96)
+Sort by this column	Sắp xếp theo cột này
+South up	Nam ở trên
+Spatial voices	Giọng nói không gian
+Spectate	Theo dõi
+Speed	Tốc độ
+Speedometer	Đồng hồ tốc độ
+Start ammo	Đạn khởi đầu
+Start game!	Bắt đầu trận!
+Start multiplayer!	Bắt đầu trận nhiều người chơi!
+Start the server on this map	Khởi động máy chủ trên bản đồ này
+Start weapons	Vũ khí khởi đầu
+Stereo	Stereo
+Strafe left	Bước ngang trái
+Strafe right	Bước ngang phải
+Superweapons	Siêu vũ khí
+Swap stereo	Đảo kênh stereo
+Taunt range	Tầm chế nhạo
+Taunts	Chế nhạo
+Team Selection	Chọn đội
+Team chat	Trò chuyện đội
+Team colour	Màu đội
+Team games	Trò chơi theo đội
+Team radar	Radar đội
+Team selection	Chọn đội
+Team waypoints only	Chỉ điểm đánh dấu của đội
+Teams	Đội
+Texture filtering	Lọc kết cấu
+The campaigns run on Rexuiz's dedicated server, which does not run on phones.	Các chiến dịch chạy trên máy chủ chuyên dụng của Rexuiz, vốn không chạy trên điện thoại.
+The campaigns run on Rexuiz's dedicated server, which was not found: see the Create tab.	Các chiến dịch chạy trên máy chủ chuyên dụng của Rexuiz, không tìm thấy nó: xem thẻ Tạo.
+The game data is missing: download it first (Game data, at the top of this column).	Thiếu dữ liệu trò chơi: hãy tải về trước (Dữ liệu trò chơi, ở đầu cột này).
+The game data is missing: download it first (Game data, in the Multiplayer tab).	Thiếu dữ liệu trò chơi: hãy tải về trước (Dữ liệu trò chơi, trong thẻ Nhiều người chơi).
+The game data is there.	Dữ liệu trò chơi đã có.
+The game data's settings are not loaded yet.	Thiết lập của dữ liệu trò chơi chưa được tải.
+The name and colours are sent when you next join a server.	Tên và màu được gửi khi bạn tham gia máy chủ lần tới.
+The server stops when you leave the game. Double-click a map for its information.	Máy chủ dừng khi bạn rời trận. Nhấp đúp vào bản đồ để xem thông tin.
+Third person	Góc nhìn thứ ba
+Time	Thời gian
+Time limit (min)	Giới hạn thời gian (phút)
+Timedemo	Timedemo
+Tint effect	Hiệu ứng tô màu
+Title:	Tiêu đề:
+Touch aim sensitivity	Độ nhạy ngắm cảm ứng
+Touch controls	Điều khiển cảm ứng
+Touch controls opacity	Độ mờ đục điều khiển cảm ứng
+Touch controls scale	Kích thước điều khiển cảm ứng
+Try again	Thử lại
+Turn Bluetooth on, then Connect.	Bật Bluetooth, sau đó Kết nối.
+UDP port	Cổng UDP
+Ultra	Cực cao
+Unbind	Bỏ gán
+Unlimited	Không giới hạn
+Up	Lên
+Update	Cập nhật
+Use	Sử dụng
+Use ammunition	Dùng đạn
+Vertical too	Cả chiều dọc
+Very long	Rất dài
+Very short	Rất ngắn
+Visibility culling	Loại bỏ phần không thấy
+Vote no	Bỏ phiếu không
+Vote yes	Bỏ phiếu có
+Walk faster (flying)	Đi nhanh hơn (khi bay)
+Waypoint alpha	Độ mờ đục điểm đánh dấu
+Waypoint scale	Kích thước điểm đánh dấu
+Waypoints	Điểm đánh dấu
+Weapon	Vũ khí
+Weapon location hint	Gợi ý vị trí vũ khí
+Weapon opacity	Độ mờ đục vũ khí
+Weapon priority, best first	Ưu tiên vũ khí, tốt nhất trước
+Weapons	Vũ khí
+Weapons stay	Vũ khí ở lại
+West up	Tây ở trên
+When spectating	Khi theo dõi
+Whole map, near when zooming	Toàn bản đồ, gần khi phóng to
+Window size	Kích thước cửa sổ
+With backgrounds	Có nền
+With the view	Theo góc nhìn
+Without backgrounds	Không nền
+Without teams	Không chia đội
+Yellow Team	Đội vàng
+You can win	Bạn có thể thắng
+You have successfully completed the Single Player Campaign!	Bạn đã hoàn thành Chiến dịch chơi đơn!
+You might win	Bạn có thể đã thắng
+You will win	Bạn sẽ thắng
+Zoom	Phóng to
+Zoom factor	Hệ số phóng to
+Zoom speed	Tốc độ phóng to
+cl_hidewaypoints: 1 hides the fixed ones (bases, control points), 2 all	cl_hidewaypoints: 1 ẩn các điểm cố định (căn cứ, điểm kiểm soát), 2 ẩn tất cả
+cl_port: keep 0 (any port) unless a firewall needs a fixed one	cl_port: để 0 (cổng bất kỳ) trừ khi tường lửa cần một cổng cố định
+cl_teamradar; the radar command (m) shows the whole map	cl_teamradar; lệnh radar (m) hiện toàn bản đồ
+cl_teamradar_zoommode: the part of the map it covers	cl_teamradar_zoommode: phần bản đồ mà nó bao phủ
+cl_weaponpriority: the server switches to the best weapon you carry by it	cl_weaponpriority: máy chủ chuyển sang vũ khí tốt nhất bạn mang theo thứ tự này
+hostname; empty for "NAME's Rexuiz server"	hostname; để trống cho "Máy chủ Rexuiz của TÊN"
+load slotN; quickload, the last quick save	load slotN; quickload, lần lưu nhanh gần nhất
+menu_minplayers: bots fill the game up to it	menu_minplayers: bot lấp đầy trận đến số này
+no folder to download to	không có thư mục để tải xuống
+none in this mode	không có trong chế độ này
+port: the next free one is taken when it is busy	port: cổng trống tiếp theo được dùng khi nó bận
+qu/s (hidden)	qu/s (ẩn)
+rexuiz-credits.txt was not found in the game data.	Không tìm thấy rexuiz-credits.txt trong dữ liệu trò chơi.
+save slotN	save slotN
+sbar_color_bg_team: how much of your team's colour, in team games	sbar_color_bg_team: lượng màu đội của bạn, trong trò chơi theo đội
+sv_pin_code: players must give it to join; digits only	sv_pin_code: người chơi phải nhập để tham gia; chỉ chữ số
+the join thread panicked	luồng kết nối bị lỗi
+vid_touchscreen: from the next map or join	vid_touchscreen: từ bản đồ hoặc lần kết nối tiếp theo
+viewsize: 110 drops the panels' backgrounds, 120 the whole status bar	viewsize: 110 bỏ nền các bảng, 120 bỏ cả thanh trạng thái
+{} changed	Đã đổi {}
+{} of {} settings	{} trên {} thiết lập
+{} model	Mô hình {}
+The Rexuiz game data was not found. It can be downloaded (about 430 MB) to {}.	Không tìm thấy dữ liệu trò chơi Rexuiz. Có thể tải về (khoảng 430 MB) vào {}.
+Server: {}	Máy chủ: {}
+Maps ({})	Bản đồ ({})
+Enabled ({}/{})	Đã bật ({}/{})
+Load game ({} saved)	Tải trận đấu ({} đã lưu)
+Demo	Demo
+Failed: {}	Thất bại: {}
+Update: {}	Cập nhật: {}
+A new version is available: build {} (this is {}).	Có phiên bản mới: bản dựng {} (bản này là {}).
+Downloading the update: {} of {} MB	Đang tải bản cập nhật: {} trên {} MB
+Downloading the update: {} MB	Đang tải bản cập nhật: {} MB
+The download failed: {}	Tải xuống thất bại: {}

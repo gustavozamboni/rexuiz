@@ -223,6 +223,33 @@ rate is used) and channel layouts past stereo. `cl_sound_maptime_warning`
 is in the game's menu but only the server plays the time warnings, and
 Rexuiz's client never reads it.
 
+## Menu languages
+
+The menus come in English, Simplified Chinese, Spanish, French,
+Portuguese, Russian, German, Japanese, Indonesian, Turkish, Korean,
+Vietnamese, Italian and Dutch, chosen at the top of Options ›
+Interface. The choice is saved as `prvm_language`, the cvar of Rexuiz's
+language dialog. When the cvar is empty, the system's language is used
+(`LC_ALL`, `LC_MESSAGES` or `LANG`), and English when it is not one of
+these. The change takes effect at once.
+
+Each language's texts are in `src/i18n/CODE.tsv`, one
+`English<TAB>translation` line per text, built into the program. A text
+missing from a table shows in English. To add a language, add a table
+and a line to `LANGUAGES` in `src/i18n.rs`. The test
+`every_table_reads_and_keeps_its_placeholders` checks that each `{}`
+survives. The console, server messages and the game's own texts stay as
+the server sends them.
+
+Chinese, Japanese and Korean draw with a system font: Noto Sans CJK or
+Droid Sans Fallback on Linux and Android, Microsoft YaHei, Yu Gothic or
+Malgun Gothic on Windows, and PingFang, Hiragino or Apple SD Gothic Neo
+on macOS. The program carries no CJK font, so it stays small. The font
+loads only when one of these languages is chosen. Arabic, Hindi,
+Bengali and Urdu, also among the most spoken, need letters joined or
+reordered, which the menus' toolkit (egui) does not do yet, so they are
+not offered.
+
 ## Interface settings
 
 Options has the game's Interface tab, also in the in-game menu:

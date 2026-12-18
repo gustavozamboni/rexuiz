@@ -1,0 +1,414 @@
+# The viewer menus in ru: English<TAB>translation (src/i18n.rs).
+... in the colour above	... цветом выше
+2 teams	2 команды
+3 teams	3 команды
+4 teams	4 команды
+Accelerometer	Акселерометр
+Actions	Действия
+Add to g_profile	Добавить в g_profile
+Advanced	Дополнительно
+Aim by turning the phone	Прицеливание поворотом телефона
+Align	Выравнивание
+All	Все
+Allow Nearby devices (or Location) when Android asks.	Разрешите «Устройства поблизости» (или «Местоположение»), когда Android спросит.
+Alpha	Непрозрачность
+Always	Всегда
+Always near	Всегда вблизи
+Always whole map	Всегда вся карта
+Ambient	Окружение
+Ambient light	Окружающий свет
+An empty rotation: every map of the type	Пустая ротация: все карты этого типа
+Android 11 and older find Bluetooth devices only with Location on.	Android 11 и старше находит Bluetooth-устройства только с включённым местоположением.
+Antialiasing	Сглаживание
+Applied when a map loads.	Применяется при загрузке карты.
+Apply immediately	Применять сразу
+Apply now	Применить
+As fast as it draws, then the frame rate	Так быстро, как рисует, затем частота кадров
+Audio	Звук
+Author:	Автор:
+Auto switch weapons on pickup	Сменять оружие при подборе
+Automatic taunts	Автоматические насмешки
+Autosave:	Автосохранение:
+Available	Доступно
+Back	Назад
+Background alpha	Непрозрачность фона
+Background colour	Цвет фона
+Beginner	Новичок
+Big radar	Большой радар
+Bind a key or a mouse button	Назначить клавишу или кнопку мыши
+Bloom	Свечение (bloom)
+Blue Team	Синяя команда
+Bot skill	Уровень ботов
+Both	Оба
+Bound keys	Назначенные клавиши
+Bright player skins	Яркие скины игроков
+Brightness	Яркость
+Bullets	Пули
+Campaign	Батареи
+Casings	Кампания
+Cells	Гильзы
+Center or left	Центр или слева
+Center or right	Центр или справа
+Channels	Каналы
+Chat	Чат
+Chat beep	Сигнал чата
+Chat lines	Строки чата
+Classic	Классика
+Clear	Очистить
+Client UDP port	UDP-порт клиента
+Clock	Часы
+Close	Закрыть
+Colour	Цвет
+Confirm the update in Android's window (the game closes and the new version replaces it).	Подтвердите обновление в окне Android (игра закроется, и новая версия заменит её).
+Congratulations!	Поздравляем!
+Connect	Подключить
+Contrast	Контраст
+Contrast boost	Усиление контраста
+Controls	Управление
+Create	Создать
+Credits	Авторы
+Crosshair	Прицел
+Crouch	Присесть
+Custom	Свой
+Damage blur	Размытие при уроне
+Date	Дата
+Decreased sensitivity when zoomed	Сниженная чувствительность при приближении
+Default	По умолчанию
+Default keys	Клавиши по умолчанию
+Demo paused	Демо на паузе
+Demo unpaused	Демо продолжено
+Demos	Демо
+Desktop	Рабочий стол
+Difficulty	Сложность
+Disconnect	Отключиться
+Display	Экран
+Down	Вниз
+Download speed (KiB/s)	Скорость загрузки (КиБ/с)
+Download the game data	Скачать данные игры
+Drop all weapons	Бросить всё оружие
+Drop weapon	Бросить оружие
+East up	Восток сверху
+Effects	Эффекты
+Enable demo player	Включить проигрыватель демо
+Every map in the rotation (g_maplist)	Все карты ротации (g_maplist)
+Expert	Эксперт
+Extra bots	Дополнительные боты
+Features:	Особенности:
+Few	Мало
+Field of View	Поле зрения
+Field of view	Поле зрения
+Filter	Фильтр
+Filter by name or map	Фильтр по имени или карте
+Fire	Огонь
+Fly / walk (single player)	Летать / ходить (одиночная игра)
+Footsteps	Шаги
+Force center position	Принудительно по центру
+Frame rate	Частота кадров
+Frames per second	Кадров в секунду
+Full	Полностью
+Fullscreen (Alt+Enter)	Полный экран (Alt+Enter)
+Fullscreen resolution	Разрешение полного экрана
+Game	Игра
+Game data	Данные игры
+Game types:	Типы игры:
+Gameplay	Игровой процесс
+Gamma	Гамма
+Gibs	Ошмётки
+Gibs count	Количество ошмётков
+Graphics	Графика
+Grappling Hook	Крюк-кошка
+Grappling hook	Крюк-кошка
+Gravity	Гравитация
+Gyro sensitivity	Чувствительность гироскопа
+Gyroscope	Гироскоп
+HTTP downloads	Загрузки по HTTP
+Half	Половина
+Headphone friendly mode	Режим для наушников
+Hidden	Скрыто
+High	Высокое
+Hit indicator	Индикатор попадания
+Hosting a game needs Rexuiz's dedicated server (linux-bins/<processor>/rexuiz-dedicated, or rexuiz-dedicated.exe), from the Rexuiz install the game data comes from; it was not found there.	Для создания игры нужен выделенный сервер Rexuiz (linux-bins/<процессор>/rexuiz-dedicated или rexuiz-dedicated.exe) из той установки Rexuiz, откуда взяты данные игры; там он не найден.
+Hosting a game needs Rexuiz's dedicated server, which does not run on phones: start it on a computer and join it from the Multiplayer tab.	Для создания игры нужен выделенный сервер Rexuiz, который не работает на телефонах: запустите его на компьютере и подключитесь через вкладку «Сетевая игра».
+How messages name a command's key	Как сообщения называют клавишу команды
+Huge (256)	Огромный (256)
+Humans and bots, at least	Людей и ботов, не меньше
+In the map rotation (g_maplist)	В ротации карт (g_maplist)
+Input packets/s	Входящих пакетов/с
+Instant	Мгновенно
+Interface	Интерфейс
+Invert Joy-Con pitch	Инвертировать наклон Joy-Con
+Invert gyro pitch	Инвертировать наклон гироскопа
+Invert mouse	Инвертировать мышь
+Jet pack	Реактивный ранец
+Join	Подключиться
+Join an address	Подключиться по адресу
+Join the best team	Войти в лучшую команду
+Join the best team (auto-select)	Войти в лучшую команду (автовыбор)
+Joy-Con menu pointer	Указатель меню Joy-Con
+Joy-Con sensitivity	Чувствительность Joy-Con
+Jump	Прыжок
+Keys go by their place on the keyboard.	Клавиши определяются по их месту на клавиатуре.
+Language	Язык
+Large (192)	Большой (192)
+Last weapon	Предыдущее оружие
+Leave the game	Покинуть игру
+Left	Слева
+Left bottom	Слева снизу
+Left middle	Слева посередине
+Left top	Слева сверху
+Lighting only	Только освещение
+Lightmaps	Карты освещения
+Load	Загрузить
+Loading a game needs Rexuiz's game program (rexuiz-sdl), which was not found.	Для загрузки игры нужна программа игры Rexuiz (rexuiz-sdl), она не найдена.
+Long	Долго
+Looking for a mirror...	Поиск зеркала...
+Lots	Очень много
+Low	Низкое
+Many	Много
+Map	Карта
+Map information	Сведения о карте
+Map textures	Текстуры карт
+Map:	Карта:
+Marks time	Отмечает время
+Master	Общая
+Match settings	Настройки матча
+Max FPS	Макс. FPS
+Medium	Среднее
+Melee	Ближний бой
+Middle bottom	Посередине снизу
+Middle top	Посередине сверху
+Milliseconds per frame	Миллисекунд на кадр
+Mirror touch controls	Зеркальное сенсорное управление
+Model textures	Текстуры моделей
+Models, simple items and bright skins come from DLCs, loaded when you next join or start a map.	Модели, простые предметы и яркие скины берутся из DLC и загружаются при следующем подключении или запуске карты.
+Mono	Моно
+Motion blur	Размытие в движении
+Mouse sensitivity	Чувствительность мыши
+Move back	Назад
+Move forward	Вперёд
+Multiplayer	Сетевая игра
+Mutators:	Мутаторы:
+Name	Имя
+Near, whole map when zooming	Вблизи, вся карта при приближении
+Net graph	Сетевой график
+Network	Сеть
+Network speed	Скорость сети
+Never	Никогда
+Nex secondary fire zooms	Альтернативный огонь Nex приближает
+Next weapon	Следующее оружие
+No demo found in demos/ or autodemos/ of the game data folders.	Нет демо в demos/ или autodemos/ папок данных игры.
+No demo playing	Демо не воспроизводится
+No game data, and no home directory to put it in.	Нет данных игры и нет домашней папки для них.
+No limit	Без ограничения
+No report received yet.	Отчётов пока не получено.
+No server answered.	Ни один сервер не ответил.
+No server matches the filter.	Ни один сервер не подходит под фильтр.
+None	Нет
+Normal	Обычно
+Normal (128)	Обычный (128)
+North up	Север сверху
+Notify lines	Строки уведомлений
+OK	ОК
+Off	Выкл.
+Old mutators:	Старые мутаторы:
+On	Вкл.
+Opacity	Непрозрачность
+Options	Настройки
+PIN code	PIN-код
+Pants	Штаны
+Particle quality	Качество частиц
+Particles	Частицы
+Particles and scorch marks change when the next map loads.	Частицы и следы гари изменятся при загрузке следующей карты.
+Pause	Пауза
+Per weapon crosshairs	Прицел для каждого оружия
+Per-channel volumes	Громкость по каналам
+Pickup items	Подбирать предметы
+Pickup weapons	Подбирать оружие
+Ping	Пинг
+Pink Team	Розовая команда
+Play	Играть
+Play a map	Играть на карте
+Player	Игрок
+Player slots	Мест для игроков
+Players	Игроки
+Point limit	Лимит очков
+Preset	Предустановка
+Press a key…	Нажмите клавишу…
+Press the small pairing button on the Joy-Con's rail, then Connect.	Нажмите маленькую кнопку сопряжения на боковой панели Joy-Con, затем «Подключить».
+Pressed keys	Нажатые клавиши
+Previous weapon	Предыдущее оружие
+Private	Частный
+Pro	Профи
+Public	Публичный
+Public servers	Публичные серверы
+Quick load	Быстрая загрузка
+Quick save	Быстрое сохранение
+Quicksave:	Быстрое сохранение:
+Quit	Выход
+Radar position	Положение радара
+Radar size	Размер радара
+Radar turns	Радар поворачивается
+Radar zoom	Масштаб радара
+Ready	Готов
+Rebuilds the textures and the map's drawing	Пересоздаёт текстуры и отрисовку карты
+Record demos while playing	Записывать демо во время игры
+Red Team	Красная команда
+Refresh	Обновить
+Reload	Перезарядить
+Remove from g_profile	Убрать из g_profile
+Resolution scale	Масштаб разрешения
+Resume	Продолжить
+Rexuiz's dedicated server was not found.	Выделенный сервер Rexuiz не найден.
+Right	Справа
+Right bottom	Справа снизу
+Right middle	Справа посередине
+Right top	Справа сверху
+Rockets	Ракеты
+Runes	Руны
+Saturation	Насыщенность
+Save	Сохранить
+Save or load game	Сохранить или загрузить игру
+Scorch marks	Следы гари
+Scores	Счёт
+Screenshot	Снимок экрана
+Searching...	Поиск...
+Searching: press the pairing button on the Joy-Con's rail.	Поиск: нажмите кнопку сопряжения на боковой панели Joy-Con.
+Secondary fire	Альтернативный огонь
+Server	Сервер
+Server mode	Режим сервера
+Server name	Имя сервера
+Set viewer_server_binary to its path in Options › Advanced, then open this tab again.	Укажите его путь в viewer_server_binary (Настройки › Дополнительно) и снова откройте эту вкладку.
+Shells	Патроны для дробовика
+Shirt	Рубашка
+Short	Коротко
+Show	Показать
+Show binds	Показать клавиши
+Show them in the game	Показывать в игре
+Simple items	Простые предметы
+Single player	Одиночная игра
+Singleplayer	Одиночная игра
+Size	Размер
+Size and opacity multiply the ones above.	Размер и непрозрачность умножают заданные выше.
+Sky	Небо
+Small (96)	Маленький (96)
+Sort by this column	Сортировать по этому столбцу
+South up	Юг сверху
+Spatial voices	Пространственные голоса
+Spectate	Наблюдать
+Speed	Скорость
+Speedometer	Спидометр
+Start ammo	Начальные боеприпасы
+Start game!	Начать игру!
+Start multiplayer!	Начать сетевую игру!
+Start the server on this map	Запустить сервер на этой карте
+Start weapons	Начальное оружие
+Stereo	Стерео
+Strafe left	Шаг влево
+Strafe right	Шаг вправо
+Superweapons	Супероружие
+Swap stereo	Поменять каналы стерео
+Taunt range	Дальность насмешек
+Taunts	Насмешки
+Team Selection	Выбор команды
+Team chat	Командный чат
+Team colour	Цвет команды
+Team games	Командные игры
+Team radar	Командный радар
+Team selection	Выбор команды
+Team waypoints only	Только командные метки
+Teams	Команды
+Texture filtering	Фильтрация текстур
+The campaigns run on Rexuiz's dedicated server, which does not run on phones.	Кампании работают на выделенном сервере Rexuiz, который не работает на телефонах.
+The campaigns run on Rexuiz's dedicated server, which was not found: see the Create tab.	Кампании работают на выделенном сервере Rexuiz, он не найден: см. вкладку «Создать».
+The game data is missing: download it first (Game data, at the top of this column).	Нет данных игры: сначала скачайте их («Данные игры», вверху этого столбца).
+The game data is missing: download it first (Game data, in the Multiplayer tab).	Нет данных игры: сначала скачайте их («Данные игры», на вкладке «Сетевая игра»).
+The game data is there.	Данные игры на месте.
+The game data's settings are not loaded yet.	Настройки данных игры ещё не загружены.
+The name and colours are sent when you next join a server.	Имя и цвета отправляются при следующем подключении к серверу.
+The server stops when you leave the game. Double-click a map for its information.	Сервер останавливается, когда вы покидаете игру. Дважды щёлкните карту, чтобы увидеть сведения о ней.
+Third person	Вид от третьего лица
+Time	Время
+Time limit (min)	Лимит времени (мин)
+Timedemo	Timedemo
+Tint effect	Эффект оттенка
+Title:	Название:
+Touch aim sensitivity	Чувствительность сенсорного прицеливания
+Touch controls	Сенсорное управление
+Touch controls opacity	Непрозрачность сенсорного управления
+Touch controls scale	Размер сенсорного управления
+Try again	Повторить
+Turn Bluetooth on, then Connect.	Включите Bluetooth, затем «Подключить».
+UDP port	UDP-порт
+Ultra	Ультра
+Unbind	Снять
+Unlimited	Без ограничений
+Up	Вверх
+Update	Обновить
+Use	Использовать
+Use ammunition	Расходовать боеприпасы
+Vertical too	И по вертикали
+Very long	Очень долго
+Very short	Очень коротко
+Visibility culling	Отсечение невидимого
+Vote no	Голосовать «нет»
+Vote yes	Голосовать «да»
+Walk faster (flying)	Идти быстрее (в полёте)
+Waypoint alpha	Непрозрачность меток
+Waypoint scale	Размер меток
+Waypoints	Метки
+Weapon	Оружие
+Weapon location hint	Подсказка о месте оружия
+Weapon opacity	Непрозрачность оружия
+Weapon priority, best first	Приоритет оружия, лучшее первым
+Weapons	Оружие
+Weapons stay	Оружие остаётся
+West up	Запад сверху
+When spectating	При наблюдении
+Whole map, near when zooming	Вся карта, вблизи при приближении
+Window size	Размер окна
+With backgrounds	С фоном
+With the view	Вместе с видом
+Without backgrounds	Без фона
+Without teams	Без команд
+Yellow Team	Жёлтая команда
+You can win	Вы можете победить
+You have successfully completed the Single Player Campaign!	Вы прошли одиночную кампанию!
+You might win	Вы могли бы победить
+You will win	Вы победите
+Zoom	Приближение
+Zoom factor	Кратность приближения
+Zoom speed	Скорость приближения
+cl_hidewaypoints: 1 hides the fixed ones (bases, control points), 2 all	cl_hidewaypoints: 1 скрывает постоянные (базы, контрольные точки), 2 все
+cl_port: keep 0 (any port) unless a firewall needs a fixed one	cl_port: оставьте 0 (любой порт), если брандмауэру не нужен фиксированный
+cl_teamradar; the radar command (m) shows the whole map	cl_teamradar; команда radar (m) показывает всю карту
+cl_teamradar_zoommode: the part of the map it covers	cl_teamradar_zoommode: какую часть карты он охватывает
+cl_weaponpriority: the server switches to the best weapon you carry by it	cl_weaponpriority: сервер переключает на лучшее имеющееся оружие в этом порядке
+hostname; empty for "NAME's Rexuiz server"	hostname; пусто для «Сервер Rexuiz игрока ИМЯ»
+load slotN; quickload, the last quick save	load slotN; quickload — последнее быстрое сохранение
+menu_minplayers: bots fill the game up to it	menu_minplayers: боты дополняют игру до этого числа
+no folder to download to	нет папки для загрузки
+none in this mode	нет в этом режиме
+port: the next free one is taken when it is busy	port: если он занят, берётся следующий свободный
+qu/s (hidden)	qu/s (скрыто)
+rexuiz-credits.txt was not found in the game data.	rexuiz-credits.txt не найден в данных игры.
+save slotN	save slotN
+sbar_color_bg_team: how much of your team's colour, in team games	sbar_color_bg_team: доля цвета вашей команды в командных играх
+sv_pin_code: players must give it to join; digits only	sv_pin_code: игроки должны ввести его для подключения; только цифры
+the join thread panicked	поток подключения аварийно завершился
+vid_touchscreen: from the next map or join	vid_touchscreen: со следующей карты или подключения
+viewsize: 110 drops the panels' backgrounds, 120 the whole status bar	viewsize: 110 убирает фон панелей, 120 — всю строку состояния
+{} changed	Изменено: {}
+{} of {} settings	{} из {} настроек
+{} model	Модель: {}
+The Rexuiz game data was not found. It can be downloaded (about 430 MB) to {}.	Данные игры Rexuiz не найдены. Их можно скачать (около 430 МБ) в {}.
+Server: {}	Сервер: {}
+Maps ({})	Карты ({})
+Enabled ({}/{})	Включено ({}/{})
+Load game ({} saved)	Загрузить игру (сохранений: {})
+Demo	Демо
+Failed: {}	Ошибка: {}
+Update: {}	Обновление: {}
+A new version is available: build {} (this is {}).	Доступна новая версия: сборка {} (у вас {}).
+Downloading the update: {} of {} MB	Загрузка обновления: {} из {} МБ
+Downloading the update: {} MB	Загрузка обновления: {} МБ
+The download failed: {}	Загрузка не удалась: {}

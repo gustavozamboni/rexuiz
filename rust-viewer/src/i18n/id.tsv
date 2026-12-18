@@ -1,0 +1,414 @@
+# The viewer menus in id: English<TAB>translation (src/i18n.rs).
+... in the colour above	... dengan warna di atas
+2 teams	2 tim
+3 teams	3 tim
+4 teams	4 tim
+Accelerometer	Akselerometer
+Actions	Aksi
+Add to g_profile	Tambahkan ke g_profile
+Advanced	Lanjutan
+Aim by turning the phone	Membidik dengan memutar ponsel
+Align	Perataan
+All	Semua
+Allow Nearby devices (or Location) when Android asks.	Izinkan Perangkat sekitar (atau Lokasi) saat Android meminta.
+Alpha	Opasitas
+Always	Selalu
+Always near	Selalu dekat
+Always whole map	Selalu seluruh peta
+Ambient	Suasana
+Ambient light	Cahaya sekitar
+An empty rotation: every map of the type	Rotasi kosong: semua peta dari jenis ini
+Android 11 and older find Bluetooth devices only with Location on.	Android 11 dan lebih lama hanya menemukan perangkat Bluetooth bila Lokasi aktif.
+Antialiasing	Antialiasing
+Applied when a map loads.	Diterapkan saat peta dimuat.
+Apply immediately	Terapkan langsung
+Apply now	Terapkan sekarang
+As fast as it draws, then the frame rate	Secepat ia menggambar, lalu laju bingkai
+Audio	Audio
+Author:	Pembuat:
+Auto switch weapons on pickup	Ganti senjata saat mengambil
+Automatic taunts	Ejekan otomatis
+Autosave:	Simpan otomatis:
+Available	Tersedia
+Back	Kembali
+Background alpha	Opasitas latar
+Background colour	Warna latar
+Beginner	Pemula
+Big radar	Radar besar
+Bind a key or a mouse button	Tetapkan tombol atau tombol mouse
+Bloom	Bloom
+Blue Team	Tim biru
+Bot skill	Tingkat bot
+Both	Keduanya
+Bound keys	Tombol yang ditetapkan
+Bright player skins	Skin pemain terang
+Brightness	Kecerahan
+Bullets	Peluru
+Campaign	Sel
+Casings	Kampanye
+Cells	Selongsong
+Center or left	Tengah atau kiri
+Center or right	Tengah atau kanan
+Channels	Kanal
+Chat	Obrolan
+Chat beep	Bunyi obrolan
+Chat lines	Baris obrolan
+Classic	Klasik
+Clear	Hapus
+Client UDP port	Port UDP klien
+Clock	Jam
+Close	Tutup
+Colour	Warna
+Confirm the update in Android's window (the game closes and the new version replaces it).	Konfirmasi pembaruan di jendela Android (game ditutup dan versi baru menggantikannya).
+Congratulations!	Selamat!
+Connect	Hubungkan
+Contrast	Kontras
+Contrast boost	Penguat kontras
+Controls	Kontrol
+Create	Buat
+Credits	Kredit
+Crosshair	Bidikan
+Crouch	Jongkok
+Custom	Khusus
+Damage blur	Blur kerusakan
+Date	Tanggal
+Decreased sensitivity when zoomed	Sensitivitas berkurang saat zoom
+Default	Bawaan
+Default keys	Tombol bawaan
+Demo paused	Demo dijeda
+Demo unpaused	Demo dilanjutkan
+Demos	Demo
+Desktop	Desktop
+Difficulty	Kesulitan
+Disconnect	Putuskan
+Display	Tampilan
+Down	Bawah
+Download speed (KiB/s)	Kecepatan unduh (KiB/s)
+Download the game data	Unduh data game
+Drop all weapons	Jatuhkan semua senjata
+Drop weapon	Jatuhkan senjata
+East up	Timur di atas
+Effects	Efek
+Enable demo player	Aktifkan pemutar demo
+Every map in the rotation (g_maplist)	Setiap peta dalam rotasi (g_maplist)
+Expert	Ahli
+Extra bots	Bot tambahan
+Features:	Fitur:
+Few	Sedikit
+Field of View	Bidang pandang
+Field of view	Bidang pandang
+Filter	Filter
+Filter by name or map	Saring menurut nama atau peta
+Fire	Tembak
+Fly / walk (single player)	Terbang / jalan (pemain tunggal)
+Footsteps	Langkah kaki
+Force center position	Paksa posisi tengah
+Frame rate	Laju bingkai
+Frames per second	Bingkai per detik
+Full	Penuh
+Fullscreen (Alt+Enter)	Layar penuh (Alt+Enter)
+Fullscreen resolution	Resolusi layar penuh
+Game	Game
+Game data	Data game
+Game types:	Jenis game:
+Gameplay	Gameplay
+Gamma	Gamma
+Gibs	Gib
+Gibs count	Jumlah gib
+Graphics	Grafis
+Grappling Hook	Kait
+Grappling hook	Kait
+Gravity	Gravitasi
+Gyro sensitivity	Sensitivitas giroskop
+Gyroscope	Giroskop
+HTTP downloads	Unduhan HTTP
+Half	Setengah
+Headphone friendly mode	Mode ramah headphone
+Hidden	Tersembunyi
+High	Tinggi
+Hit indicator	Indikator kena
+Hosting a game needs Rexuiz's dedicated server (linux-bins/<processor>/rexuiz-dedicated, or rexuiz-dedicated.exe), from the Rexuiz install the game data comes from; it was not found there.	Menjadi host game memerlukan server khusus Rexuiz (linux-bins/<prosesor>/rexuiz-dedicated, atau rexuiz-dedicated.exe), dari instalasi Rexuiz asal data game; server itu tidak ditemukan di sana.
+Hosting a game needs Rexuiz's dedicated server, which does not run on phones: start it on a computer and join it from the Multiplayer tab.	Menjadi host game memerlukan server khusus Rexuiz, yang tidak berjalan di ponsel: jalankan di komputer dan bergabunglah dari tab Multipemain.
+How messages name a command's key	Cara pesan menyebut tombol suatu perintah
+Huge (256)	Raksasa (256)
+Humans and bots, at least	Manusia dan bot, setidaknya
+In the map rotation (g_maplist)	Dalam rotasi peta (g_maplist)
+Input packets/s	Paket masuk/s
+Instant	Instan
+Interface	Antarmuka
+Invert Joy-Con pitch	Balik kemiringan Joy-Con
+Invert gyro pitch	Balik kemiringan giroskop
+Invert mouse	Balik mouse
+Jet pack	Jetpack
+Join	Gabung
+Join an address	Gabung ke alamat
+Join the best team	Gabung ke tim terbaik
+Join the best team (auto-select)	Gabung ke tim terbaik (otomatis)
+Joy-Con menu pointer	Penunjuk menu Joy-Con
+Joy-Con sensitivity	Sensitivitas Joy-Con
+Jump	Lompat
+Keys go by their place on the keyboard.	Tombol mengikuti letaknya di keyboard.
+Language	Bahasa
+Large (192)	Besar (192)
+Last weapon	Senjata terakhir
+Leave the game	Keluar dari game
+Left	Kiri
+Left bottom	Kiri bawah
+Left middle	Kiri tengah
+Left top	Kiri atas
+Lighting only	Hanya pencahayaan
+Lightmaps	Lightmap
+Load	Muat
+Loading a game needs Rexuiz's game program (rexuiz-sdl), which was not found.	Memuat game memerlukan program game Rexuiz (rexuiz-sdl), yang tidak ditemukan.
+Long	Lama
+Looking for a mirror...	Mencari mirror...
+Lots	Banyak sekali
+Low	Rendah
+Many	Banyak
+Map	Peta
+Map information	Info peta
+Map textures	Tekstur peta
+Map:	Peta:
+Marks time	Menandai waktu
+Master	Utama
+Match settings	Pengaturan pertandingan
+Max FPS	FPS maks.
+Medium	Sedang
+Melee	Jarak dekat
+Middle bottom	Tengah bawah
+Middle top	Tengah atas
+Milliseconds per frame	Milidetik per bingkai
+Mirror touch controls	Cerminkan kontrol sentuh
+Model textures	Tekstur model
+Models, simple items and bright skins come from DLCs, loaded when you next join or start a map.	Model, item sederhana, dan skin terang berasal dari DLC, dimuat saat Anda bergabung atau memulai peta berikutnya.
+Mono	Mono
+Motion blur	Blur gerakan
+Mouse sensitivity	Sensitivitas mouse
+Move back	Mundur
+Move forward	Maju
+Multiplayer	Multipemain
+Mutators:	Mutator:
+Name	Nama
+Near, whole map when zooming	Dekat, seluruh peta saat zoom
+Net graph	Grafik jaringan
+Network	Jaringan
+Network speed	Kecepatan jaringan
+Never	Tidak pernah
+Nex secondary fire zooms	Tembakan sekunder Nex melakukan zoom
+Next weapon	Senjata berikutnya
+No demo found in demos/ or autodemos/ of the game data folders.	Tidak ada demo di demos/ atau autodemos/ folder data game.
+No demo playing	Tidak ada demo yang diputar
+No game data, and no home directory to put it in.	Tidak ada data game, dan tidak ada folder home untuk menaruhnya.
+No limit	Tanpa batas
+No report received yet.	Belum ada laporan diterima.
+No server answered.	Tidak ada server yang menjawab.
+No server matches the filter.	Tidak ada server yang cocok dengan filter.
+None	Tidak ada
+Normal	Normal
+Normal (128)	Normal (128)
+North up	Utara di atas
+Notify lines	Baris notifikasi
+OK	OK
+Off	Mati
+Old mutators:	Mutator lama:
+On	Nyala
+Opacity	Opasitas
+Options	Opsi
+PIN code	Kode PIN
+Pants	Celana
+Particle quality	Kualitas partikel
+Particles	Partikel
+Particles and scorch marks change when the next map loads.	Partikel dan bekas hangus berubah saat peta berikutnya dimuat.
+Pause	Jeda
+Per weapon crosshairs	Bidikan per senjata
+Per-channel volumes	Volume per kanal
+Pickup items	Ambil item
+Pickup weapons	Ambil senjata
+Ping	Ping
+Pink Team	Tim merah muda
+Play	Main
+Play a map	Mainkan peta
+Player	Pemain
+Player slots	Slot pemain
+Players	Pemain
+Point limit	Batas poin
+Preset	Prasetel
+Press a key…	Tekan tombol…
+Press the small pairing button on the Joy-Con's rail, then Connect.	Tekan tombol pemasangan kecil di rel Joy-Con, lalu Hubungkan.
+Pressed keys	Tombol yang ditekan
+Previous weapon	Senjata sebelumnya
+Private	Privat
+Pro	Pro
+Public	Publik
+Public servers	Server publik
+Quick load	Muat cepat
+Quick save	Simpan cepat
+Quicksave:	Simpan cepat:
+Quit	Keluar
+Radar position	Posisi radar
+Radar size	Ukuran radar
+Radar turns	Radar berputar
+Radar zoom	Zoom radar
+Ready	Siap
+Rebuilds the textures and the map's drawing	Membangun ulang tekstur dan gambar peta
+Record demos while playing	Rekam demo saat bermain
+Red Team	Tim merah
+Refresh	Segarkan
+Reload	Isi ulang
+Remove from g_profile	Hapus dari g_profile
+Resolution scale	Skala resolusi
+Resume	Lanjutkan
+Rexuiz's dedicated server was not found.	Server khusus Rexuiz tidak ditemukan.
+Right	Kanan
+Right bottom	Kanan bawah
+Right middle	Kanan tengah
+Right top	Kanan atas
+Rockets	Roket
+Runes	Rune
+Saturation	Saturasi
+Save	Simpan
+Save or load game	Simpan atau muat game
+Scorch marks	Bekas hangus
+Scores	Skor
+Screenshot	Tangkapan layar
+Searching...	Mencari...
+Searching: press the pairing button on the Joy-Con's rail.	Mencari: tekan tombol pemasangan di rel Joy-Con.
+Secondary fire	Tembakan sekunder
+Server	Server
+Server mode	Mode server
+Server name	Nama server
+Set viewer_server_binary to its path in Options › Advanced, then open this tab again.	Atur jalurnya di viewer_server_binary (Opsi › Lanjutan), lalu buka tab ini lagi.
+Shells	Peluru gotri
+Shirt	Baju
+Short	Singkat
+Show	Tampilkan
+Show binds	Tampilkan tombol
+Show them in the game	Tampilkan di dalam game
+Simple items	Item sederhana
+Single player	Pemain tunggal
+Singleplayer	Pemain tunggal
+Size	Ukuran
+Size and opacity multiply the ones above.	Ukuran dan opasitas mengalikan yang di atas.
+Sky	Langit
+Small (96)	Kecil (96)
+Sort by this column	Urutkan menurut kolom ini
+South up	Selatan di atas
+Spatial voices	Suara spasial
+Spectate	Menonton
+Speed	Kecepatan
+Speedometer	Spidometer
+Start ammo	Amunisi awal
+Start game!	Mulai game!
+Start multiplayer!	Mulai game multipemain!
+Start the server on this map	Jalankan server di peta ini
+Start weapons	Senjata awal
+Stereo	Stereo
+Strafe left	Geser kiri
+Strafe right	Geser kanan
+Superweapons	Senjata super
+Swap stereo	Tukar stereo
+Taunt range	Jangkauan ejekan
+Taunts	Ejekan
+Team Selection	Pilihan tim
+Team chat	Obrolan tim
+Team colour	Warna tim
+Team games	Game tim
+Team radar	Radar tim
+Team selection	Pilihan tim
+Team waypoints only	Hanya titik arah tim
+Teams	Tim
+Texture filtering	Penyaringan tekstur
+The campaigns run on Rexuiz's dedicated server, which does not run on phones.	Kampanye berjalan di server khusus Rexuiz, yang tidak berjalan di ponsel.
+The campaigns run on Rexuiz's dedicated server, which was not found: see the Create tab.	Kampanye berjalan di server khusus Rexuiz, yang tidak ditemukan: lihat tab Buat.
+The game data is missing: download it first (Game data, at the top of this column).	Data game tidak ada: unduh dulu (Data game, di atas kolom ini).
+The game data is missing: download it first (Game data, in the Multiplayer tab).	Data game tidak ada: unduh dulu (Data game, di tab Multipemain).
+The game data is there.	Data game sudah ada.
+The game data's settings are not loaded yet.	Pengaturan data game belum dimuat.
+The name and colours are sent when you next join a server.	Nama dan warna dikirim saat Anda bergabung ke server berikutnya.
+The server stops when you leave the game. Double-click a map for its information.	Server berhenti saat Anda keluar dari game. Klik dua kali peta untuk melihat infonya.
+Third person	Orang ketiga
+Time	Waktu
+Time limit (min)	Batas waktu (menit)
+Timedemo	Timedemo
+Tint effect	Efek warna
+Title:	Judul:
+Touch aim sensitivity	Sensitivitas bidik sentuh
+Touch controls	Kontrol sentuh
+Touch controls opacity	Opasitas kontrol sentuh
+Touch controls scale	Ukuran kontrol sentuh
+Try again	Coba lagi
+Turn Bluetooth on, then Connect.	Nyalakan Bluetooth, lalu Hubungkan.
+UDP port	Port UDP
+Ultra	Ultra
+Unbind	Lepas
+Unlimited	Tak terbatas
+Up	Atas
+Update	Perbarui
+Use	Gunakan
+Use ammunition	Gunakan amunisi
+Vertical too	Vertikal juga
+Very long	Sangat lama
+Very short	Sangat singkat
+Visibility culling	Culling visibilitas
+Vote no	Pilih tidak
+Vote yes	Pilih ya
+Walk faster (flying)	Berjalan lebih cepat (terbang)
+Waypoint alpha	Opasitas titik arah
+Waypoint scale	Ukuran titik arah
+Waypoints	Titik arah
+Weapon	Senjata
+Weapon location hint	Petunjuk lokasi senjata
+Weapon opacity	Opasitas senjata
+Weapon priority, best first	Prioritas senjata, terbaik lebih dulu
+Weapons	Senjata
+Weapons stay	Senjata tetap ada
+West up	Barat di atas
+When spectating	Saat menonton
+Whole map, near when zooming	Seluruh peta, dekat saat zoom
+Window size	Ukuran jendela
+With backgrounds	Dengan latar
+With the view	Mengikuti pandangan
+Without backgrounds	Tanpa latar
+Without teams	Tanpa tim
+Yellow Team	Tim kuning
+You can win	Kamu bisa menang
+You have successfully completed the Single Player Campaign!	Kamu telah menyelesaikan Kampanye Pemain Tunggal!
+You might win	Kamu mungkin menang
+You will win	Kamu akan menang
+Zoom	Zoom
+Zoom factor	Faktor zoom
+Zoom speed	Kecepatan zoom
+cl_hidewaypoints: 1 hides the fixed ones (bases, control points), 2 all	cl_hidewaypoints: 1 menyembunyikan yang tetap (markas, titik kendali), 2 semua
+cl_port: keep 0 (any port) unless a firewall needs a fixed one	cl_port: biarkan 0 (port apa saja) kecuali firewall butuh port tetap
+cl_teamradar; the radar command (m) shows the whole map	cl_teamradar; perintah radar (m) menampilkan seluruh peta
+cl_teamradar_zoommode: the part of the map it covers	cl_teamradar_zoommode: bagian peta yang dicakup
+cl_weaponpriority: the server switches to the best weapon you carry by it	cl_weaponpriority: server beralih ke senjata terbaik yang Anda bawa menurut urutan ini
+hostname; empty for "NAME's Rexuiz server"	hostname; kosong untuk "Server Rexuiz milik NAMA"
+load slotN; quickload, the last quick save	load slotN; quickload, simpan cepat terakhir
+menu_minplayers: bots fill the game up to it	menu_minplayers: bot mengisi game hingga jumlah ini
+no folder to download to	tidak ada folder untuk mengunduh
+none in this mode	tidak ada dalam mode ini
+port: the next free one is taken when it is busy	port: port bebas berikutnya dipakai bila sedang terpakai
+qu/s (hidden)	qu/s (tersembunyi)
+rexuiz-credits.txt was not found in the game data.	rexuiz-credits.txt tidak ditemukan dalam data game.
+save slotN	save slotN
+sbar_color_bg_team: how much of your team's colour, in team games	sbar_color_bg_team: seberapa banyak warna tim Anda, di game tim
+sv_pin_code: players must give it to join; digits only	sv_pin_code: pemain harus memasukkannya untuk bergabung; hanya angka
+the join thread panicked	thread koneksi mengalami crash
+vid_touchscreen: from the next map or join	vid_touchscreen: mulai peta atau koneksi berikutnya
+viewsize: 110 drops the panels' backgrounds, 120 the whole status bar	viewsize: 110 menghapus latar panel, 120 seluruh bilah status
+{} changed	{} diubah
+{} of {} settings	{} dari {} pengaturan
+{} model	Model {}
+The Rexuiz game data was not found. It can be downloaded (about 430 MB) to {}.	Data game Rexuiz tidak ditemukan. Data dapat diunduh (sekitar 430 MB) ke {}.
+Server: {}	Server: {}
+Maps ({})	Peta ({})
+Enabled ({}/{})	Aktif ({}/{})
+Load game ({} saved)	Muat game ({} tersimpan)
+Demo	Demo
+Failed: {}	Gagal: {}
+Update: {}	Pembaruan: {}
+A new version is available: build {} (this is {}).	Versi baru tersedia: build {} (ini {}).
+Downloading the update: {} of {} MB	Mengunduh pembaruan: {} dari {} MB
+Downloading the update: {} MB	Mengunduh pembaruan: {} MB
+The download failed: {}	Unduhan gagal: {}

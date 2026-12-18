@@ -1,0 +1,414 @@
+# The viewer menus in ja: English<TAB>translation (src/i18n.rs).
+... in the colour above	…上の色で
+2 teams	2チーム
+3 teams	3チーム
+4 teams	4チーム
+Accelerometer	加速度センサー
+Actions	アクション
+Add to g_profile	g_profile に追加
+Advanced	詳細
+Aim by turning the phone	スマホを回して照準
+Align	配置
+All	すべて
+Allow Nearby devices (or Location) when Android asks.	Android に聞かれたら「付近のデバイス」(または「位置情報」)を許可してください。
+Alpha	不透明度
+Always	常に
+Always near	常に近く
+Always whole map	常にマップ全体
+Ambient	環境
+Ambient light	環境光
+An empty rotation: every map of the type	空のローテーション: そのタイプの全マップ
+Android 11 and older find Bluetooth devices only with Location on.	Android 11 以前は位置情報がオンのときだけ Bluetooth 機器を見つけます。
+Antialiasing	アンチエイリアス
+Applied when a map loads.	マップ読み込み時に適用されます。
+Apply immediately	すぐに適用
+Apply now	今すぐ適用
+As fast as it draws, then the frame rate	描画できる限り速く、その後フレームレート
+Audio	オーディオ
+Author:	作者:
+Auto switch weapons on pickup	拾ったら武器を自動切替
+Automatic taunts	自動挑発
+Autosave:	オートセーブ:
+Available	利用可能
+Back	戻る
+Background alpha	背景の不透明度
+Background colour	背景色
+Beginner	初心者
+Big radar	大きなレーダー
+Bind a key or a mouse button	キーまたはマウスボタンを割り当て
+Bloom	ブルーム
+Blue Team	青チーム
+Bot skill	ボットの強さ
+Both	両方
+Bound keys	割り当て済みキー
+Bright player skins	明るいプレイヤースキン
+Brightness	明るさ
+Bullets	弾丸
+Campaign	セル
+Casings	キャンペーン
+Cells	薬莢
+Center or left	中央か左
+Center or right	中央か右
+Channels	チャンネル
+Chat	チャット
+Chat beep	チャット音
+Chat lines	チャット行数
+Classic	クラシック
+Clear	クリア
+Client UDP port	クライアントの UDP ポート
+Clock	時計
+Close	閉じる
+Colour	色
+Confirm the update in Android's window (the game closes and the new version replaces it).	Android の画面で更新を確認してください(ゲームが閉じ、新しいバージョンに置き換わります)。
+Congratulations!	おめでとうございます!
+Connect	接続
+Contrast	コントラスト
+Contrast boost	コントラスト強調
+Controls	操作
+Create	作成
+Credits	クレジット
+Crosshair	照準
+Crouch	しゃがむ
+Custom	カスタム
+Damage blur	ダメージぼかし
+Date	日付
+Decreased sensitivity when zoomed	ズーム中は感度を下げる
+Default	デフォルト
+Default keys	デフォルトのキー
+Demo paused	デモ一時停止
+Demo unpaused	デモ再開
+Demos	デモ
+Desktop	デスクトップ
+Difficulty	難易度
+Disconnect	切断
+Display	表示
+Down	下
+Download speed (KiB/s)	ダウンロード速度 (KiB/s)
+Download the game data	ゲームデータをダウンロード
+Drop all weapons	全武器を捨てる
+Drop weapon	武器を捨てる
+East up	東が上
+Effects	エフェクト
+Enable demo player	デモプレイヤーを有効化
+Every map in the rotation (g_maplist)	ローテーションの全マップ (g_maplist)
+Expert	エキスパート
+Extra bots	追加ボット
+Features:	特徴:
+Few	少し
+Field of View	視野角
+Field of view	視野角
+Filter	フィルター
+Filter by name or map	名前かマップで絞り込み
+Fire	発射
+Fly / walk (single player)	飛行 / 歩行 (シングル)
+Footsteps	足音
+Force center position	中央位置に固定
+Frame rate	フレームレート
+Frames per second	フレーム毎秒
+Full	フル
+Fullscreen (Alt+Enter)	フルスクリーン (Alt+Enter)
+Fullscreen resolution	フルスクリーン解像度
+Game	ゲーム
+Game data	ゲームデータ
+Game types:	ゲームタイプ:
+Gameplay	ゲームプレイ
+Gamma	ガンマ
+Gibs	肉片
+Gibs count	肉片の数
+Graphics	グラフィック
+Grappling Hook	グラップリングフック
+Grappling hook	グラップリングフック
+Gravity	重力
+Gyro sensitivity	ジャイロ感度
+Gyroscope	ジャイロ
+HTTP downloads	HTTP ダウンロード
+Half	半分
+Headphone friendly mode	ヘッドホン向けモード
+Hidden	非表示
+High	高
+Hit indicator	ヒット表示
+Hosting a game needs Rexuiz's dedicated server (linux-bins/<processor>/rexuiz-dedicated, or rexuiz-dedicated.exe), from the Rexuiz install the game data comes from; it was not found there.	ゲームのホストには Rexuiz の専用サーバー (linux-bins/<プロセッサ>/rexuiz-dedicated または rexuiz-dedicated.exe) が、ゲームデータと同じ Rexuiz のインストールに必要ですが、見つかりませんでした。
+Hosting a game needs Rexuiz's dedicated server, which does not run on phones: start it on a computer and join it from the Multiplayer tab.	ゲームのホストには Rexuiz の専用サーバーが必要ですが、スマホでは動きません: パソコンで起動し、マルチプレイタブから参加してください。
+How messages name a command's key	メッセージでのコマンドのキーの呼び方
+Huge (256)	特大 (256)
+Humans and bots, at least	人間とボットの最低数
+In the map rotation (g_maplist)	マップローテーション内 (g_maplist)
+Input packets/s	受信パケット/秒
+Instant	即時
+Interface	インターフェース
+Invert Joy-Con pitch	Joy-Con のピッチを反転
+Invert gyro pitch	ジャイロのピッチを反転
+Invert mouse	マウスを反転
+Jet pack	ジェットパック
+Join	参加
+Join an address	アドレスに参加
+Join the best team	最適なチームに参加
+Join the best team (auto-select)	最適なチームに参加 (自動)
+Joy-Con menu pointer	Joy-Con のメニューポインター
+Joy-Con sensitivity	Joy-Con 感度
+Jump	ジャンプ
+Keys go by their place on the keyboard.	キーはキーボード上の位置で判断されます。
+Language	言語
+Large (192)	大 (192)
+Last weapon	前の武器
+Leave the game	ゲームを抜ける
+Left	左
+Left bottom	左下
+Left middle	左中央
+Left top	左上
+Lighting only	照明のみ
+Lightmaps	ライトマップ
+Load	ロード
+Loading a game needs Rexuiz's game program (rexuiz-sdl), which was not found.	ゲームのロードには Rexuiz のゲームプログラム (rexuiz-sdl) が必要ですが、見つかりませんでした。
+Long	長い
+Looking for a mirror...	ミラーを探しています...
+Lots	大量
+Low	低
+Many	多い
+Map	マップ
+Map information	マップ情報
+Map textures	マップのテクスチャ
+Map:	マップ:
+Marks time	時間を刻む
+Master	マスター
+Match settings	試合設定
+Max FPS	最大 FPS
+Medium	中
+Melee	近接
+Middle bottom	中央下
+Middle top	中央上
+Milliseconds per frame	ミリ秒毎フレーム
+Mirror touch controls	タッチ操作を左右反転
+Model textures	モデルのテクスチャ
+Models, simple items and bright skins come from DLCs, loaded when you next join or start a map.	モデル、シンプルアイテム、明るいスキンは DLC から来て、次の参加かマップ開始時に読み込まれます。
+Mono	モノラル
+Motion blur	モーションブラー
+Mouse sensitivity	マウス感度
+Move back	後退
+Move forward	前進
+Multiplayer	マルチプレイ
+Mutators:	ミューテーター:
+Name	名前
+Near, whole map when zooming	近く、ズーム中はマップ全体
+Net graph	ネットグラフ
+Network	ネットワーク
+Network speed	ネットワーク速度
+Never	しない
+Nex secondary fire zooms	Nex のセカンダリでズーム
+Next weapon	次の武器
+No demo found in demos/ or autodemos/ of the game data folders.	ゲームデータフォルダの demos/ や autodemos/ にデモがありません。
+No demo playing	再生中のデモはありません
+No game data, and no home directory to put it in.	ゲームデータも、それを置くホームフォルダもありません。
+No limit	無制限
+No report received yet.	まだレポートを受け取っていません。
+No server answered.	応答したサーバーはありません。
+No server matches the filter.	フィルターに合うサーバーはありません。
+None	なし
+Normal	普通
+Normal (128)	普通 (128)
+North up	北が上
+Notify lines	通知行数
+OK	OK
+Off	オフ
+Old mutators:	旧ミューテーター:
+On	オン
+Opacity	不透明度
+Options	オプション
+PIN code	PIN コード
+Pants	ズボン
+Particle quality	パーティクル品質
+Particles	パーティクル
+Particles and scorch marks change when the next map loads.	パーティクルと焦げ跡は次のマップ読み込みで変わります。
+Pause	一時停止
+Per weapon crosshairs	武器ごとの照準
+Per-channel volumes	チャンネル別音量
+Pickup items	アイテムを拾う
+Pickup weapons	武器を拾う
+Ping	Ping
+Pink Team	ピンクチーム
+Play	プレイ
+Play a map	マップをプレイ
+Player	プレイヤー
+Player slots	プレイヤー枠
+Players	プレイヤー
+Point limit	ポイント上限
+Preset	プリセット
+Press a key…	キーを押してください…
+Press the small pairing button on the Joy-Con's rail, then Connect.	Joy-Con のレールにある小さなペアリングボタンを押してから「接続」を押してください。
+Pressed keys	押されたキー
+Previous weapon	前の武器
+Private	プライベート
+Pro	プロ
+Public	公開
+Public servers	公開サーバー
+Quick load	クイックロード
+Quick save	クイックセーブ
+Quicksave:	クイックセーブ:
+Quit	終了
+Radar position	レーダーの位置
+Radar size	レーダーの大きさ
+Radar turns	レーダーが回転
+Radar zoom	レーダーのズーム
+Ready	準備完了
+Rebuilds the textures and the map's drawing	テクスチャとマップの描画を作り直します
+Record demos while playing	プレイ中にデモを録画
+Red Team	赤チーム
+Refresh	更新
+Reload	リロード
+Remove from g_profile	g_profile から外す
+Resolution scale	解像度スケール
+Resume	再開
+Rexuiz's dedicated server was not found.	Rexuiz の専用サーバーが見つかりませんでした。
+Right	右
+Right bottom	右下
+Right middle	右中央
+Right top	右上
+Rockets	ロケット
+Runes	ルーン
+Saturation	彩度
+Save	セーブ
+Save or load game	ゲームのセーブ/ロード
+Scorch marks	焦げ跡
+Scores	スコア
+Screenshot	スクリーンショット
+Searching...	検索中...
+Searching: press the pairing button on the Joy-Con's rail.	検索中: Joy-Con のレールにあるペアリングボタンを押してください。
+Secondary fire	セカンダリ攻撃
+Server	サーバー
+Server mode	サーバーモード
+Server name	サーバー名
+Set viewer_server_binary to its path in Options › Advanced, then open this tab again.	viewer_server_binary にそのパスを設定し (オプション › 詳細)、このタブを開き直してください。
+Shells	ショットシェル
+Shirt	シャツ
+Short	短い
+Show	表示
+Show binds	キーを表示
+Show them in the game	ゲーム内に表示
+Simple items	シンプルアイテム
+Single player	シングルプレイ
+Singleplayer	シングルプレイ
+Size	サイズ
+Size and opacity multiply the ones above.	サイズと不透明度は上の値に掛け合わされます。
+Sky	空
+Small (96)	小 (96)
+Sort by this column	この列で並べ替え
+South up	南が上
+Spatial voices	立体音声
+Spectate	観戦
+Speed	速度
+Speedometer	スピードメーター
+Start ammo	初期弾薬
+Start game!	ゲーム開始!
+Start multiplayer!	マルチプレイ開始!
+Start the server on this map	このマップでサーバーを起動
+Start weapons	初期武器
+Stereo	ステレオ
+Strafe left	左へ平行移動
+Strafe right	右へ平行移動
+Superweapons	スーパー武器
+Swap stereo	ステレオを入れ替え
+Taunt range	挑発の範囲
+Taunts	挑発
+Team Selection	チーム選択
+Team chat	チームチャット
+Team colour	チームカラー
+Team games	チーム戦
+Team radar	チームレーダー
+Team selection	チーム選択
+Team waypoints only	チームのウェイポイントのみ
+Teams	チーム
+Texture filtering	テクスチャフィルタリング
+The campaigns run on Rexuiz's dedicated server, which does not run on phones.	キャンペーンは Rexuiz の専用サーバーで動きますが、スマホでは動きません。
+The campaigns run on Rexuiz's dedicated server, which was not found: see the Create tab.	キャンペーンは Rexuiz の専用サーバーで動きますが、見つかりませんでした: 作成タブを見てください。
+The game data is missing: download it first (Game data, at the top of this column).	ゲームデータがありません: 先にダウンロードしてください (この列の上のゲームデータ)。
+The game data is missing: download it first (Game data, in the Multiplayer tab).	ゲームデータがありません: 先にダウンロードしてください (マルチプレイタブのゲームデータ)。
+The game data is there.	ゲームデータはあります。
+The game data's settings are not loaded yet.	ゲームデータの設定はまだ読み込まれていません。
+The name and colours are sent when you next join a server.	名前と色は次にサーバーに参加したときに送られます。
+The server stops when you leave the game. Double-click a map for its information.	ゲームを抜けるとサーバーは止まります。マップをダブルクリックすると情報を表示します。
+Third person	三人称視点
+Time	時間
+Time limit (min)	制限時間 (分)
+Timedemo	Timedemo
+Tint effect	色調効果
+Title:	タイトル:
+Touch aim sensitivity	タッチ照準の感度
+Touch controls	タッチ操作
+Touch controls opacity	タッチ操作の不透明度
+Touch controls scale	タッチ操作の大きさ
+Try again	再試行
+Turn Bluetooth on, then Connect.	Bluetooth をオンにしてから「接続」を押してください。
+UDP port	UDP ポート
+Ultra	ウルトラ
+Unbind	割り当て解除
+Unlimited	無制限
+Up	上
+Update	更新
+Use	使う
+Use ammunition	弾薬を消費
+Vertical too	縦方向も
+Very long	とても長い
+Very short	とても短い
+Visibility culling	可視性カリング
+Vote no	反対に投票
+Vote yes	賛成に投票
+Walk faster (flying)	速く歩く (飛行中)
+Waypoint alpha	ウェイポイントの不透明度
+Waypoint scale	ウェイポイントの大きさ
+Waypoints	ウェイポイント
+Weapon	武器
+Weapon location hint	武器の場所のヒント
+Weapon opacity	武器の不透明度
+Weapon priority, best first	武器の優先順位 (良いものから)
+Weapons	武器
+Weapons stay	武器が残る
+West up	西が上
+When spectating	観戦中
+Whole map, near when zooming	マップ全体、ズーム中は近く
+Window size	ウィンドウサイズ
+With backgrounds	背景あり
+With the view	視点と一緒に
+Without backgrounds	背景なし
+Without teams	チームなし
+Yellow Team	黄チーム
+You can win	勝てます
+You have successfully completed the Single Player Campaign!	シングルプレイキャンペーンをクリアしました!
+You might win	勝てるかも
+You will win	勝ちます
+Zoom	ズーム
+Zoom factor	ズーム倍率
+Zoom speed	ズーム速度
+cl_hidewaypoints: 1 hides the fixed ones (bases, control points), 2 all	cl_hidewaypoints: 1 で固定のもの (基地、制御点) を、2 ですべてを隠す
+cl_port: keep 0 (any port) unless a firewall needs a fixed one	cl_port: ファイアウォールが固定ポートを要求しない限り 0 (任意) のまま
+cl_teamradar; the radar command (m) shows the whole map	cl_teamradar; radar コマンド (m) でマップ全体を表示
+cl_teamradar_zoommode: the part of the map it covers	cl_teamradar_zoommode: 表示するマップの範囲
+cl_weaponpriority: the server switches to the best weapon you carry by it	cl_weaponpriority: サーバーはこの順で持っている最良の武器に切り替えます
+hostname; empty for "NAME's Rexuiz server"	hostname; 空なら「NAME の Rexuiz サーバー」
+load slotN; quickload, the last quick save	load slotN; quickload は最後のクイックセーブ
+menu_minplayers: bots fill the game up to it	menu_minplayers: ボットがこの人数までゲームを埋めます
+no folder to download to	ダウンロード先のフォルダがありません
+none in this mode	このモードにはありません
+port: the next free one is taken when it is busy	port: 使用中なら次の空きポートを使います
+qu/s (hidden)	qu/s (非表示)
+rexuiz-credits.txt was not found in the game data.	ゲームデータに rexuiz-credits.txt が見つかりませんでした。
+save slotN	save slotN
+sbar_color_bg_team: how much of your team's colour, in team games	sbar_color_bg_team: チーム戦でのチームカラーの割合
+sv_pin_code: players must give it to join; digits only	sv_pin_code: 参加するにはプレイヤーが入力する必要あり。数字のみ
+the join thread panicked	接続スレッドが異常終了しました
+vid_touchscreen: from the next map or join	vid_touchscreen: 次のマップか参加から
+viewsize: 110 drops the panels' backgrounds, 120 the whole status bar	viewsize: 110 でパネルの背景を、120 でステータスバー全体を消す
+{} changed	{} 件変更
+{} of {} settings	{} / {} 件の設定
+{} model	{} のモデル
+The Rexuiz game data was not found. It can be downloaded (about 430 MB) to {}.	Rexuiz のゲームデータが見つかりません。{} に (約 430 MB) ダウンロードできます。
+Server: {}	サーバー: {}
+Maps ({})	マップ ({})
+Enabled ({}/{})	有効 ({}/{})
+Load game ({} saved)	ゲームをロード ({} 件のセーブ)
+Demo	デモ
+Failed: {}	失敗: {}
+Update: {}	更新: {}
+A new version is available: build {} (this is {}).	新しいバージョンがあります: ビルド {} (現在は {})。
+Downloading the update: {} of {} MB	更新をダウンロード中: {} / {} MB
+Downloading the update: {} MB	更新をダウンロード中: {} MB
+The download failed: {}	ダウンロードに失敗しました: {}

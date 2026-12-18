@@ -1,0 +1,414 @@
+# The viewer menus in it: English<TAB>translation (src/i18n.rs).
+... in the colour above	... nel colore sopra
+2 teams	2 squadre
+3 teams	3 squadre
+4 teams	4 squadre
+Accelerometer	Accelerometro
+Actions	Azioni
+Add to g_profile	Aggiungi a g_profile
+Advanced	Avanzate
+Aim by turning the phone	Mira ruotando il telefono
+Align	Allineamento
+All	Tutto
+Allow Nearby devices (or Location) when Android asks.	Consenti Dispositivi nelle vicinanze (o Posizione) quando Android lo chiede.
+Alpha	Opacità
+Always	Sempre
+Always near	Sempre vicino
+Always whole map	Sempre tutta la mappa
+Ambient	Ambiente
+Ambient light	Luce ambientale
+An empty rotation: every map of the type	Una rotazione vuota: tutte le mappe del tipo
+Android 11 and older find Bluetooth devices only with Location on.	Android 11 e precedenti trovano i dispositivi Bluetooth solo con la posizione attiva.
+Antialiasing	Antialiasing
+Applied when a map loads.	Applicato al caricamento di una mappa.
+Apply immediately	Applica subito
+Apply now	Applica ora
+As fast as it draws, then the frame rate	Veloce quanto disegna, poi la frequenza dei fotogrammi
+Audio	Audio
+Author:	Autore:
+Auto switch weapons on pickup	Cambia arma alla raccolta
+Automatic taunts	Provocazioni automatiche
+Autosave:	Salvataggio automatico:
+Available	Disponibile
+Back	Indietro
+Background alpha	Opacità dello sfondo
+Background colour	Colore dello sfondo
+Beginner	Principiante
+Big radar	Radar grande
+Bind a key or a mouse button	Assegna un tasto o un pulsante del mouse
+Bloom	Bagliore (bloom)
+Blue Team	Squadra blu
+Bot skill	Livello dei bot
+Both	Entrambi
+Bound keys	Tasti assegnati
+Bright player skins	Skin dei giocatori luminose
+Brightness	Luminosità
+Bullets	Proiettili
+Campaign	Celle
+Casings	Campagna
+Cells	Bossoli
+Center or left	Centro o sinistra
+Center or right	Centro o destra
+Channels	Canali
+Chat	Chat
+Chat beep	Segnale della chat
+Chat lines	Righe della chat
+Classic	Classico
+Clear	Cancella
+Client UDP port	Porta UDP del client
+Clock	Orologio
+Close	Chiudi
+Colour	Colore
+Confirm the update in Android's window (the game closes and the new version replaces it).	Conferma l'aggiornamento nella finestra di Android (il gioco si chiude e la nuova versione lo sostituisce).
+Congratulations!	Congratulazioni!
+Connect	Connetti
+Contrast	Contrasto
+Contrast boost	Potenziamento del contrasto
+Controls	Controlli
+Create	Crea
+Credits	Riconoscimenti
+Crosshair	Mirino
+Crouch	Accovacciati
+Custom	Personalizzato
+Damage blur	Sfocatura da danno
+Date	Data
+Decreased sensitivity when zoomed	Sensibilità ridotta con lo zoom
+Default	Predefinito
+Default keys	Tasti predefiniti
+Demo paused	Demo in pausa
+Demo unpaused	Demo ripresa
+Demos	Demo
+Desktop	Desktop
+Difficulty	Difficoltà
+Disconnect	Disconnetti
+Display	Schermo
+Down	Giù
+Download speed (KiB/s)	Velocità di download (KiB/s)
+Download the game data	Scarica i dati del gioco
+Drop all weapons	Getta tutte le armi
+Drop weapon	Getta l'arma
+East up	Est in alto
+Effects	Effetti
+Enable demo player	Attiva il lettore di demo
+Every map in the rotation (g_maplist)	Ogni mappa della rotazione (g_maplist)
+Expert	Esperto
+Extra bots	Bot aggiuntivi
+Features:	Caratteristiche:
+Few	Pochi
+Field of View	Campo visivo
+Field of view	Campo visivo
+Filter	Filtro
+Filter by name or map	Filtra per nome o mappa
+Fire	Spara
+Fly / walk (single player)	Vola / cammina (giocatore singolo)
+Footsteps	Passi
+Force center position	Forza la posizione centrale
+Frame rate	Frequenza dei fotogrammi
+Frames per second	Fotogrammi al secondo
+Full	Pieno
+Fullscreen (Alt+Enter)	Schermo intero (Alt+Invio)
+Fullscreen resolution	Risoluzione a schermo intero
+Game	Gioco
+Game data	Dati del gioco
+Game types:	Tipi di gioco:
+Gameplay	Giocabilità
+Gamma	Gamma
+Gibs	Frattaglie
+Gibs count	Quantità di frattaglie
+Graphics	Grafica
+Grappling Hook	Rampino
+Grappling hook	Rampino
+Gravity	Gravità
+Gyro sensitivity	Sensibilità del giroscopio
+Gyroscope	Giroscopio
+HTTP downloads	Download HTTP
+Half	Metà
+Headphone friendly mode	Modalità per cuffie
+Hidden	Nascosto
+High	Alto
+Hit indicator	Indicatore di colpo
+Hosting a game needs Rexuiz's dedicated server (linux-bins/<processor>/rexuiz-dedicated, or rexuiz-dedicated.exe), from the Rexuiz install the game data comes from; it was not found there.	Ospitare una partita richiede il server dedicato di Rexuiz (linux-bins/<processore>/rexuiz-dedicated, o rexuiz-dedicated.exe), dall'installazione di Rexuiz da cui vengono i dati del gioco; non è stato trovato lì.
+Hosting a game needs Rexuiz's dedicated server, which does not run on phones: start it on a computer and join it from the Multiplayer tab.	Ospitare una partita richiede il server dedicato di Rexuiz, che non funziona sui telefoni: avvialo su un computer e unisciti dalla scheda Multigiocatore.
+How messages name a command's key	Come i messaggi chiamano il tasto di un comando
+Huge (256)	Enorme (256)
+Humans and bots, at least	Umani e bot, almeno
+In the map rotation (g_maplist)	Nella rotazione delle mappe (g_maplist)
+Input packets/s	Pacchetti in ingresso/s
+Instant	Istantaneo
+Interface	Interfaccia
+Invert Joy-Con pitch	Inverti l'inclinazione dei Joy-Con
+Invert gyro pitch	Inverti l'inclinazione del giroscopio
+Invert mouse	Inverti il mouse
+Jet pack	Jetpack
+Join	Unisciti
+Join an address	Unisciti a un indirizzo
+Join the best team	Unisciti alla squadra migliore
+Join the best team (auto-select)	Unisciti alla squadra migliore (automatico)
+Joy-Con menu pointer	Puntatore del menu con Joy-Con
+Joy-Con sensitivity	Sensibilità dei Joy-Con
+Jump	Salta
+Keys go by their place on the keyboard.	I tasti seguono la loro posizione sulla tastiera.
+Language	Lingua
+Large (192)	Grande (192)
+Last weapon	Ultima arma
+Leave the game	Lascia la partita
+Left	Sinistra
+Left bottom	Sinistra in basso
+Left middle	Sinistra al centro
+Left top	Sinistra in alto
+Lighting only	Solo illuminazione
+Lightmaps	Lightmap
+Load	Carica
+Loading a game needs Rexuiz's game program (rexuiz-sdl), which was not found.	Caricare una partita richiede il programma del gioco Rexuiz (rexuiz-sdl), che non è stato trovato.
+Long	Lungo
+Looking for a mirror...	Ricerca di un mirror...
+Lots	Moltissimi
+Low	Basso
+Many	Molti
+Map	Mappa
+Map information	Informazioni sulla mappa
+Map textures	Texture delle mappe
+Map:	Mappa:
+Marks time	Segna il tempo
+Master	Generale
+Match settings	Impostazioni della partita
+Max FPS	FPS max
+Medium	Medio
+Melee	Corpo a corpo
+Middle bottom	Centro in basso
+Middle top	Centro in alto
+Milliseconds per frame	Millisecondi per fotogramma
+Mirror touch controls	Controlli touch specchiati
+Model textures	Texture dei modelli
+Models, simple items and bright skins come from DLCs, loaded when you next join or start a map.	Modelli, oggetti semplici e skin luminose vengono dai DLC, caricati al prossimo ingresso o avvio di una mappa.
+Mono	Mono
+Motion blur	Sfocatura di movimento
+Mouse sensitivity	Sensibilità del mouse
+Move back	Indietreggia
+Move forward	Avanza
+Multiplayer	Multigiocatore
+Mutators:	Mutatori:
+Name	Nome
+Near, whole map when zooming	Vicino, tutta la mappa con lo zoom
+Net graph	Grafico di rete
+Network	Rete
+Network speed	Velocità di rete
+Never	Mai
+Nex secondary fire zooms	Il fuoco secondario del Nex fa zoom
+Next weapon	Arma successiva
+No demo found in demos/ or autodemos/ of the game data folders.	Nessuna demo in demos/ o autodemos/ delle cartelle dei dati del gioco.
+No demo playing	Nessuna demo in riproduzione
+No game data, and no home directory to put it in.	Nessun dato del gioco e nessuna cartella personale in cui metterli.
+No limit	Nessun limite
+No report received yet.	Nessun rapporto ricevuto finora.
+No server answered.	Nessun server ha risposto.
+No server matches the filter.	Nessun server corrisponde al filtro.
+None	Nessuno
+Normal	Normale
+Normal (128)	Normale (128)
+North up	Nord in alto
+Notify lines	Righe di notifica
+OK	OK
+Off	Spento
+Old mutators:	Vecchi mutatori:
+On	Acceso
+Opacity	Opacità
+Options	Opzioni
+PIN code	Codice PIN
+Pants	Pantaloni
+Particle quality	Qualità delle particelle
+Particles	Particelle
+Particles and scorch marks change when the next map loads.	Le particelle e i segni di bruciatura cambiano al caricamento della prossima mappa.
+Pause	Pausa
+Per weapon crosshairs	Mirino per arma
+Per-channel volumes	Volumi per canale
+Pickup items	Raccogli oggetti
+Pickup weapons	Raccogli armi
+Ping	Ping
+Pink Team	Squadra rosa
+Play	Gioca
+Play a map	Gioca una mappa
+Player	Giocatore
+Player slots	Posti per giocatori
+Players	Giocatori
+Point limit	Limite di punti
+Preset	Preimpostazione
+Press a key…	Premi un tasto…
+Press the small pairing button on the Joy-Con's rail, then Connect.	Premi il piccolo pulsante di associazione sulla guida del Joy-Con, poi Connetti.
+Pressed keys	Tasti premuti
+Previous weapon	Arma precedente
+Private	Privato
+Pro	Pro
+Public	Pubblico
+Public servers	Server pubblici
+Quick load	Caricamento rapido
+Quick save	Salvataggio rapido
+Quicksave:	Salvataggio rapido:
+Quit	Esci
+Radar position	Posizione del radar
+Radar size	Dimensione del radar
+Radar turns	Il radar ruota
+Radar zoom	Zoom del radar
+Ready	Pronto
+Rebuilds the textures and the map's drawing	Ricostruisce le texture e il disegno della mappa
+Record demos while playing	Registra demo mentre giochi
+Red Team	Squadra rossa
+Refresh	Aggiorna
+Reload	Ricarica
+Remove from g_profile	Rimuovi da g_profile
+Resolution scale	Scala della risoluzione
+Resume	Riprendi
+Rexuiz's dedicated server was not found.	Il server dedicato di Rexuiz non è stato trovato.
+Right	Destra
+Right bottom	Destra in basso
+Right middle	Destra al centro
+Right top	Destra in alto
+Rockets	Razzi
+Runes	Rune
+Saturation	Saturazione
+Save	Salva
+Save or load game	Salva o carica partita
+Scorch marks	Segni di bruciatura
+Scores	Punteggi
+Screenshot	Screenshot
+Searching...	Ricerca...
+Searching: press the pairing button on the Joy-Con's rail.	Ricerca: premi il pulsante di associazione sulla guida del Joy-Con.
+Secondary fire	Fuoco secondario
+Server	Server
+Server mode	Modalità del server
+Server name	Nome del server
+Set viewer_server_binary to its path in Options › Advanced, then open this tab again.	Imposta il suo percorso in viewer_server_binary (Opzioni › Avanzate), poi riapri questa scheda.
+Shells	Cartucce
+Shirt	Maglia
+Short	Breve
+Show	Mostra
+Show binds	Mostra i tasti
+Show them in the game	Mostrali nel gioco
+Simple items	Oggetti semplici
+Single player	Giocatore singolo
+Singleplayer	Giocatore singolo
+Size	Dimensione
+Size and opacity multiply the ones above.	Dimensione e opacità moltiplicano quelle sopra.
+Sky	Cielo
+Small (96)	Piccolo (96)
+Sort by this column	Ordina per questa colonna
+South up	Sud in alto
+Spatial voices	Voci spaziali
+Spectate	Osserva
+Speed	Velocità
+Speedometer	Tachimetro
+Start ammo	Munizioni iniziali
+Start game!	Inizia la partita!
+Start multiplayer!	Inizia la partita multigiocatore!
+Start the server on this map	Avvia il server su questa mappa
+Start weapons	Armi iniziali
+Stereo	Stereo
+Strafe left	Passo a sinistra
+Strafe right	Passo a destra
+Superweapons	Superarmi
+Swap stereo	Inverti stereo
+Taunt range	Raggio delle provocazioni
+Taunts	Provocazioni
+Team Selection	Scelta della squadra
+Team chat	Chat di squadra
+Team colour	Colore della squadra
+Team games	Giochi a squadre
+Team radar	Radar di squadra
+Team selection	Scelta della squadra
+Team waypoints only	Solo punti di riferimento della squadra
+Teams	Squadre
+Texture filtering	Filtraggio delle texture
+The campaigns run on Rexuiz's dedicated server, which does not run on phones.	Le campagne girano sul server dedicato di Rexuiz, che non funziona sui telefoni.
+The campaigns run on Rexuiz's dedicated server, which was not found: see the Create tab.	Le campagne girano sul server dedicato di Rexuiz, che non è stato trovato: vedi la scheda Crea.
+The game data is missing: download it first (Game data, at the top of this column).	Mancano i dati del gioco: scaricali prima (Dati del gioco, in cima a questa colonna).
+The game data is missing: download it first (Game data, in the Multiplayer tab).	Mancano i dati del gioco: scaricali prima (Dati del gioco, nella scheda Multigiocatore).
+The game data is there.	I dati del gioco sono presenti.
+The game data's settings are not loaded yet.	Le impostazioni dei dati del gioco non sono ancora caricate.
+The name and colours are sent when you next join a server.	Il nome e i colori vengono inviati al prossimo ingresso in un server.
+The server stops when you leave the game. Double-click a map for its information.	Il server si ferma quando lasci la partita. Fai doppio clic su una mappa per le sue informazioni.
+Third person	Terza persona
+Time	Tempo
+Time limit (min)	Limite di tempo (min)
+Timedemo	Timedemo
+Tint effect	Effetto tinta
+Title:	Titolo:
+Touch aim sensitivity	Sensibilità della mira touch
+Touch controls	Controlli touch
+Touch controls opacity	Opacità dei controlli touch
+Touch controls scale	Dimensione dei controlli touch
+Try again	Riprova
+Turn Bluetooth on, then Connect.	Attiva il Bluetooth, poi Connetti.
+UDP port	Porta UDP
+Ultra	Ultra
+Unbind	Rimuovi assegnazione
+Unlimited	Illimitato
+Up	Su
+Update	Aggiorna
+Use	Usa
+Use ammunition	Usa munizioni
+Vertical too	Anche in verticale
+Very long	Molto lungo
+Very short	Molto breve
+Visibility culling	Esclusione del non visibile
+Vote no	Vota no
+Vote yes	Vota sì
+Walk faster (flying)	Cammina più veloce (in volo)
+Waypoint alpha	Opacità dei punti di riferimento
+Waypoint scale	Dimensione dei punti di riferimento
+Waypoints	Punti di riferimento
+Weapon	Arma
+Weapon location hint	Indizio sulla posizione delle armi
+Weapon opacity	Opacità dell'arma
+Weapon priority, best first	Priorità delle armi, la migliore prima
+Weapons	Armi
+Weapons stay	Le armi restano
+West up	Ovest in alto
+When spectating	Quando osservi
+Whole map, near when zooming	Tutta la mappa, vicino con lo zoom
+Window size	Dimensione della finestra
+With backgrounds	Con sfondi
+With the view	Con la vista
+Without backgrounds	Senza sfondi
+Without teams	Senza squadre
+Yellow Team	Squadra gialla
+You can win	Puoi vincere
+You have successfully completed the Single Player Campaign!	Hai completato la campagna per giocatore singolo!
+You might win	Potresti vincere
+You will win	Vincerai
+Zoom	Zoom
+Zoom factor	Fattore di zoom
+Zoom speed	Velocità dello zoom
+cl_hidewaypoints: 1 hides the fixed ones (bases, control points), 2 all	cl_hidewaypoints: 1 nasconde quelli fissi (basi, punti di controllo), 2 tutti
+cl_port: keep 0 (any port) unless a firewall needs a fixed one	cl_port: lascia 0 (qualsiasi porta) a meno che un firewall ne richieda una fissa
+cl_teamradar; the radar command (m) shows the whole map	cl_teamradar; il comando radar (m) mostra tutta la mappa
+cl_teamradar_zoommode: the part of the map it covers	cl_teamradar_zoommode: la parte della mappa che copre
+cl_weaponpriority: the server switches to the best weapon you carry by it	cl_weaponpriority: il server passa alla migliore arma che porti in quest'ordine
+hostname; empty for "NAME's Rexuiz server"	hostname; vuoto per «Server Rexuiz di NOME»
+load slotN; quickload, the last quick save	load slotN; quickload, l'ultimo salvataggio rapido
+menu_minplayers: bots fill the game up to it	menu_minplayers: i bot riempiono la partita fino a questo numero
+no folder to download to	nessuna cartella in cui scaricare
+none in this mode	nessuno in questa modalità
+port: the next free one is taken when it is busy	port: se è occupata si prende la prossima libera
+qu/s (hidden)	qu/s (nascosto)
+rexuiz-credits.txt was not found in the game data.	rexuiz-credits.txt non è stato trovato nei dati del gioco.
+save slotN	save slotN
+sbar_color_bg_team: how much of your team's colour, in team games	sbar_color_bg_team: quanto del colore della tua squadra, nei giochi a squadre
+sv_pin_code: players must give it to join; digits only	sv_pin_code: i giocatori devono fornirlo per entrare; solo cifre
+the join thread panicked	il thread di connessione è andato in crash
+vid_touchscreen: from the next map or join	vid_touchscreen: dalla prossima mappa o connessione
+viewsize: 110 drops the panels' backgrounds, 120 the whole status bar	viewsize: 110 toglie gli sfondi dei pannelli, 120 tutta la barra di stato
+{} changed	{} modificate
+{} of {} settings	{} di {} impostazioni
+{} model	Modello {}
+The Rexuiz game data was not found. It can be downloaded (about 430 MB) to {}.	I dati del gioco Rexuiz non sono stati trovati. Possono essere scaricati (circa 430 MB) in {}.
+Server: {}	Server: {}
+Maps ({})	Mappe ({})
+Enabled ({}/{})	Attivi ({}/{})
+Load game ({} saved)	Carica partita ({} salvate)
+Demo	Demo
+Failed: {}	Non riuscito: {}
+Update: {}	Aggiornamento: {}
+A new version is available: build {} (this is {}).	È disponibile una nuova versione: build {} (questa è {}).
+Downloading the update: {} of {} MB	Download dell'aggiornamento: {} di {} MB
+Downloading the update: {} MB	Download dell'aggiornamento: {} MB
+The download failed: {}	Il download non è riuscito: {}
