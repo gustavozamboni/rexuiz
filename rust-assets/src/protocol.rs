@@ -74,6 +74,19 @@ impl<'a> Reader<'a> {
         Some(&self.data[self.pos - n..self.pos])
     }
 
+    /// `MSG_ReadBytes`: the next `n` bytes; fewer past the end, which
+    /// marks the read bad.
+    pub fn bytes(&mut self, n: usize) -> &'a [u8] {
+        match self.take(n) {
+            Some(b) => b,
+            None => {
+                let rest = &self.data[self.pos.min(self.data.len())..];
+                self.pos = self.data.len();
+                rest
+            }
+        }
+    }
+
     /// `MSG_ReadByte`: 0 to 255, or -1 past the end.
     pub fn byte(&mut self) -> i32 {
         self.take(1).map_or(-1, |b| b[0] as i32)
@@ -295,5 +308,7 @@ pub mod clc {
     pub const MOVE: i32 = 3;
     pub const STRINGCMD: i32 = 4;
     pub const ACKFRAME: i32 = 50;
+    /// `clc_ackdownloaddata`: a download block arrived (start, size).
+    pub const ACKDOWNLOADDATA: i32 = 51;
 }
 

@@ -409,6 +409,13 @@ pub const ENGINE_CVARS: &[(&str, &str, bool, bool)] = &[
     ("sv_rust_clock", "1", false, false),
     ("sv_rust_match_flow", "1", false, false),
     ("sv_rust_overtime", "1", false, false),
+    // Not the engine's: `rexuiz-rs` clients may download the map's packs
+    // over the game connection (`Engine::start_download`); 0 turns it off.
+    ("sv_rust_packdownloads", "1", false, false),
+    // Not the engine's: the extra download blocks sent to a `rexuiz-rs`
+    // client each frame, in packets of their own (the engine sends one
+    // block a frame, about 40 KB/s); 0 for the engine's pace.
+    ("sv_rust_downloadblocks", "16", false, false),
     ("sv_rust_warmup", "1", false, false),
     ("sv_sound_land", "demon/dland2.wav", false, false),
     ("sv_sound_watersplash", "misc/h2ohit1.wav", false, false),

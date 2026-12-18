@@ -227,12 +227,6 @@ pub struct Download {
     pub started: bool,
 }
 
-/// `FS_CheckNastyPath`: a name that could leave the game directory or is
-/// not portable (empty, `\`, `:`, `//`, `..`, absolute, `./`, `/.`).
-pub fn nasty_path(path: &str) -> bool {
-    path.is_empty() || ["\\", ":", "//", "..", "./", "/."].iter().any(|p| path.contains(p)) || path.starts_with('/')
-}
-
 /// `csprogs.dat`, the client game the server offers (`csqc_progname`):
 /// its name, size and CRC go to each client, which checks its own copy.
 #[derive(Debug, Clone)]
@@ -733,6 +727,12 @@ impl Engine {
         out
     }
 
+    /// The file name of the pack the map is read from, if any.
+    pub fn which_pack_of_map(&self) -> Option<String> {
+        let pack = self.files.which_pack(&format!("maps/{}.bsp", self.world.as_ref()?.name))?;
+        Some(pack.rsplit('/').next().unwrap_or(&pack).to_string())
+    }
+
     /// `SV_DropClient`: the client in `slot` leaves. A person is told
     /// (unless `crash`), `ClientDisconnect` runs if `ClientConnect` did,
     /// everyone learns the slot is empty and its entity is cleared.
@@ -845,7 +845,6 @@ impl Engine {
                     });
                 }
             }
-            // Downloads from the server (`udp:/`) are not served yet.
             "download" => self.start_download(slot, &words),
             "sv_startdownload" => {
                 if let Some(d) = self.clients[slot].download.as_mut() {
@@ -1153,6 +1152,11 @@ impl Engine {
                     };
                     let text = String::from_utf8_lossy(text).into_owned();
                     let lower = text.to_ascii_lowercase();
+                    // The client's version, for the extras of Rust
+                    // clients; the game hears it too.
+                    if let Some(version) = lower.strip_prefix("clientversion ").or_else(|| lower.strip_prefix("cmd clientversion ")) {
+                        self.clients[slot].version = version.trim().trim_matches('"').to_string();
+                    }
                     if lower.starts_with("spawn") || lower.starts_with("begin") || lower.starts_with("prespawn") {
                         self.client_command(vm, slot, &text)?;
                     } else if let Some(f) = vm.progs.function("SV_ParseClientCommand") {
@@ -1177,7 +1181,7 @@ impl Engine {
                 }
                 // `clc_ackdownloaddata`: a block arrived; a gap sends again
                 // from the first missing byte.
-                51 => {
+                clc::ACKDOWNLOADDATA => {
                     let (start, count) = (r.long(), r.short());
                     self.download_acknowledged(slot, start, count);
                 }
@@ -1682,7 +1686,7 @@ impl Engine {
             self.client_print(slot, b"usage: download <filename> {<extensions>}*\n       supported extensions: deflate\n");
             return;
         };
-        if nasty_path(&name) {
+        if rexuiz_assets::vfs::nasty_path(&name) {
             self.client_print(slot, format!("Download rejected: nasty filename \"{name}\"\n").as_bytes());
             return;
         }
@@ -1690,7 +1694,7 @@ impl Engine {
             // A new request aborts the one going on.
             self.client_commands(slot, b"\nstopdownload\n");
         }
-        let csqc = self.csqc.as_ref().filter(|c| c.name == name).map(|c| c.data.clone());
+        let csqc = self.csqc.as_ref().filter(|c| c.name == name).map(|c| c.data.clone()).or_else(|| self.rust_client_pack(slot, &name));
         let data = match csqc {
             Some(data) => data,
             None => {
@@ -1732,6 +1736,24 @@ impl Engine {
         c.download = Some(Download { name, data, ..Download::default() });
         // Make sure the message goes out.
         c.send_signon = 1;
+    }
+
+    /// A Rust client's extra (`sv_rust_packdownloads`): a pack this
+    /// server offers at `udp:/` for its map (`curl --pak`), read whole
+    /// from where it is mounted, `dlcache` included. The engine's checks
+    /// refuse archives and the `dlcache` by default, so for other clients
+    /// `udp:/` packs stay refused, as on Rexuiz's servers. `None` when the
+    /// client is not `rexuiz-rs`, the pack is not offered or unreadable.
+    fn rust_client_pack(&self, slot: usize, name: &str) -> Option<Vec<u8>> {
+        if !self.clients[slot].version.starts_with("rexuiz-rs") || self.console.cvars.number("sv_rust_packdownloads") == 0.0 {
+            return None;
+        }
+        let offered = self.curl_requirements().lines().any(|l| l.starts_with("curl --pak") && l.ends_with(&format!(" udp:/{name}")));
+        if !offered {
+            return None;
+        }
+        let data = std::fs::read(self.files.pack_path(name)?).ok()?;
+        (data.len() <= 1 << 30).then_some(data)
     }
 
     /// `clc_ackdownloaddata`: the client got `count` bytes at `start`. The
@@ -1805,6 +1827,28 @@ impl Engine {
         }
         if c.send_signon == 1 && conn.channel.reliable.is_empty() {
             c.send_signon = 2;
+        }
+        // A Rust client's extra: more blocks, each in a packet of its own
+        // (`sv_rust_downloadblocks`). A lost one shows as a gap in the
+        // acknowledgements, and sending goes back to it.
+        let extra = if c.version.starts_with("rexuiz-rs") { self.console.cvars.number("sv_rust_downloadblocks").clamp(0.0, 64.0) as usize } else { 0 };
+        for _ in 0..extra {
+            let c = &mut self.clients[slot];
+            let Some(d) = c.download.as_mut().filter(|d| d.started && d.position < d.data.len()) else { break };
+            let Some(conn) = c.connection.as_mut() else { break };
+            let start = d.position;
+            let block = &d.data[start..(start + max2 - 7).min(d.data.len())];
+            d.position = start + block.len();
+            let mut msg = Vec::new();
+            put(&mut msg, |w| {
+                w.byte(svc::DOWNLOADDATA);
+                w.long(start as i32);
+                w.short(block.len() as i32);
+                w.bytes(block);
+            });
+            if let Some(packets) = conn.channel.send(realtime, &msg, true) {
+                self.outbox.extend(packets.into_iter().map(|p| (conn.address, p)));
+            }
         }
         Ok(())
     }
@@ -2302,6 +2346,21 @@ mod tests {
             run(&mut server, &mut channel, &mut messages, &[], 3, &mut now);
             assert!(has(&messages, why), "{command}");
         }
+        // The map's pack, offered at `udp:/`: refused as an archive, as
+        // the engine does, until the client says it is the Rust viewer.
+        let pack = server.engine.which_pack_of_map().expect("accident is in a pack");
+        let curl = server.engine.curl_requirements();
+        assert!(curl.contains(&format!(" udp:/{pack}\n")), "{curl}");
+        for (command, expect) in [(format!("download {pack}"), "is an archive".to_string()), ("clientversion rexuiz-rs-b1".into(), String::new()), (format!("download {pack}"), format!("cl_downloadbegin {} {pack}", std::fs::metadata(server.engine.files.pack_path(&pack).unwrap()).unwrap().len()))] {
+            put(&mut channel.reliable, |w| {
+                w.byte(clc::STRINGCMD);
+                w.string(&command);
+            });
+            run(&mut server, &mut channel, &mut messages, &[], 3, &mut now);
+            assert!(expect.is_empty() || has(&messages, &expect), "{command}");
+        }
+        assert_eq!(server.engine.clients[0].version, "rexuiz-rs-b1");
+        server.engine.clients[0].download = None;
         let angles = server.vm.field_vector(1, server.engine.fields.v_angle);
         assert!((angles[0] - 10.0).abs() < 0.01 && (angles[1] - 45.0).abs() < 0.01, "{angles:?}");
         assert!(server.engine.clients[0].ping >= 0.0);

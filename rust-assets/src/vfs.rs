@@ -364,6 +364,15 @@ impl Vfs {
         Some(names.into_iter().collect())
     }
 
+    /// The path of the mounted archive whose file name is `file_name`
+    /// (case ignored), such as `rexuiz-base-maps.pk3`; `None` when none is.
+    pub fn pack_path(&self, file_name: &str) -> Option<PathBuf> {
+        self.sources.iter().rev().find_map(|source| match source {
+            Source::Pk3 { path, .. } if path.file_name().is_some_and(|f| f.to_string_lossy().eq_ignore_ascii_case(file_name)) => Some(path.clone()),
+            _ => None,
+        })
+    }
+
     /// `FS_WhichPack`: the file name of the archive `name` is read from,
     /// or `None` when it is loose or missing.
     pub fn which_pack(&self, name: &str) -> Option<String> {
@@ -383,6 +392,13 @@ impl Vfs {
     pub fn archive_count(&self) -> usize {
         self.sources.iter().filter(|s| matches!(s, Source::Pk3 { .. })).count()
     }
+}
+
+/// `FS_CheckNastyPath`: a file name that could leave the game directory
+/// or is not portable (empty, `\\`, `:`, `//`, `..`, absolute, `./`,
+/// `/.`), refused by both ends of a download.
+pub fn nasty_path(path: &str) -> bool {
+    path.is_empty() || ["\\", ":", "//", "..", "./", "/."].iter().any(|p| path.contains(p)) || path.starts_with('/')
 }
 
 #[cfg(test)]

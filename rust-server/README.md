@@ -30,9 +30,10 @@ build (`cmd clientversion rexuiz-rs-bN`).
    and the engine's own walk for programs without `SV_PlayerPhysics`.
    The official client joins and plays. *Done.*
 5. **Hosting:** the viewer's Create tab starts this server, Rexuiz's own
-   kept as a fallback.
+   kept as a fallback. *Done.*
 6. **Rust client and server together:** extras for clients named
-   `rexuiz-rs`.
+   `rexuiz-rs` (below). First: the map's packs over the game
+   connection, fast.
 
 ## The virtual machine
 
@@ -162,6 +163,17 @@ default). The channel (`netchan.rs`) and the message reader and writer
   half of it at most while downloading); a gap in the acknowledgements
   sends again from the first missing byte, and the last block brings
   `cl_downloadfinished` with the size and CRC.
+- **Rust clients** (`clientversion rexuiz-rs...`, noted as it reaches
+  the game): extras the engine does not have, each with a cvar to turn
+  it off.
+  - `sv_rust_packdownloads` (1): the packs this server offers at `udp:/`
+    for its map (`curl --pak`) are sent, from wherever they are mounted,
+    `dlcache` included, where the engine's checks refuse archives. A
+    friend who lacks a map hosted from the viewer gets it this way.
+  - `sv_rust_downloadblocks` (16): extra download blocks each frame, in
+    packets of their own, about 800 KB/s instead of the engine's 40.
+    A lost block shows as a gap in the acknowledgements; sending goes
+    back to it. 0 keeps the engine's pace.
 - **Map changes:** `changelevel NAME` (what Rexuiz's map rotation and
   votes queue with `localcmd`) keeps everyone: `SetChangeParms` saves
   each player's parameters and `serverflags`. `map NAME` drops everyone

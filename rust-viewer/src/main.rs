@@ -4166,9 +4166,10 @@ fn settle(mut c: client::Connection, dirs: &[PathBuf], dlcs: &[&str], status: &m
     }
     // The map's packages (`curl --pak`): one whose files are all there
     // is skipped (`--for`); one in a `dlcache` is mounted; the others are
-    // downloaded there over http(s). `udp:/` (the game connection's own
-    // download) is not ported.
+    // downloaded there over http(s), or over the game connection for
+    // `udp:/` ([`udp_download`]).
     let mut paks: Vec<client::PakRequest> = Vec::new();
+    let mut udp = Vec::new();
     let mut seen = std::collections::HashSet::new();
     for request in c.joined.session.paks.clone() {
         // A package asked for twice (a map's and a server package) once.
@@ -4184,10 +4185,16 @@ fn settle(mut c: client::Connection, dirs: &[PathBuf], dlcs: &[&str], status: &m
         }
         match vfs.mount_cached_pk3(dirs, &request.name) {
             Some(path) => println!("map package {}: {}", request.name, path.display()),
-            None if request.url.starts_with("udp:") => {
-                eprintln!("map package {}: the server offers it only over the game connection, which the viewer cannot download yet", request.name)
-            }
+            None if request.url.starts_with("udp:") => udp.push(request.name),
             None => paks.push(request),
+        }
+    }
+    if let Some(cache) = dlc::cache_dir() {
+        for name in udp {
+            match udp_download(&mut c, &name, &cache, status).and_then(|path| vfs.mount_pk3(&path).map(|()| path)) {
+                Ok(path) => println!("map package {name}: downloaded from the server to {}", path.display()),
+                Err(e) => eprintln!("map package {name}: {e:#}"),
+            }
         }
     }
     if let (false, Some(cache)) = (paks.is_empty(), dlc::cache_dir()) {
@@ -4244,6 +4251,51 @@ fn settle(mut c: client::Connection, dirs: &[PathBuf], dlcs: &[&str], status: &m
         }
     }
     Ok((c, vfs))
+}
+
+/// Download pack `name` over the game connection `c` (`download`, as the
+/// engine does for `udp:/`) into the `cache` folder, telling `status`
+/// how far it got. The server sends the blocks, acknowledged in the
+/// input packets, then the size and CRC, checked here. Returns the file
+/// written. Errors: the server refused or stopped, a corrupt file, no
+/// block for 15 s, the connection closed, or the file not written.
+fn udp_download(c: &mut client::Connection, name: &str, cache: &std::path::Path, status: &mut dyn FnMut(String)) -> Result<PathBuf> {
+    let s = &mut c.joined.session;
+    s.download_end = None;
+    s.command(&format!("download {name}"));
+    status(format!("downloading {name} from the server"));
+    let (mut progress, mut said) = ((c.elapsed(), 0usize), 0);
+    let data = loop {
+        anyhow::ensure!(!c.closed, "the connection closed");
+        c.poll()?;
+        let s = &mut c.joined.session;
+        if let Some(end) = s.download_end.take() {
+            match end {
+                client::DownloadEnd::Done(got, data) if got == name => break data,
+                client::DownloadEnd::Done(got, _) => anyhow::bail!("the server sent {got} instead"),
+                client::DownloadEnd::Failed(what, why) => anyhow::bail!("{}: {why}", if what.is_empty() { name } else { &what }),
+            }
+        }
+        let (got, size) = s.download.as_ref().map_or((0, 0), |d| (d.received, d.data.len()));
+        if got != progress.1 {
+            progress = (c.elapsed(), got);
+            let percent = got * 100 / size.max(1);
+            if percent >= said + 10 {
+                said = percent;
+                status(format!("downloading {name} from the server: {percent} %"));
+            }
+        } else if c.elapsed() > progress.0 + 15.0 {
+            c.joined.session.command("stopdownload");
+            anyhow::bail!("no data for 15 s");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    };
+    std::fs::create_dir_all(cache)?;
+    let path = cache.join(name);
+    let part = cache.join(format!("{name}.part"));
+    std::fs::write(&part, &data).with_context(|| format!("writing {}", part.display()))?;
+    std::fs::rename(&part, &path).with_context(|| format!("writing {}", path.display()))?;
+    Ok(path)
 }
 
 /// Whether one of `dirs` holds a package (`.pk3`): the base game data,

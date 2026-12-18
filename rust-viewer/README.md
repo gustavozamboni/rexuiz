@@ -660,9 +660,15 @@ the next `curl --clear_autodownload`; after the sign-on, a package
 whose files are all there is skipped, one in a `dlcache` is mounted,
 and the others are downloaded over http(s) into
 `~/.rexuiz/data/dlcache` (each once, 1 GiB at most, checked to hold
-its `--for` files) and mounted, before the map loads. Not yet: `udp:/`
-packages, which DarkPlaces downloads over the game connection (the
-join then says so). As in `Cbuf_Execute`, `//` begins a comment only
+its `--for` files) and mounted, before the map loads. `udp:/` packages
+come over the game connection, one at a time, as DarkPlaces does:
+`download NAME`, then `cl_downloadbegin` and `sv_startdownload`, the
+blocks acknowledged in the input packets (`clc_ackdownloaddata`), and
+`cl_downloadfinished`, whose size and CRC must match; the file goes to
+the `dlcache` too. A refusal (`stopdownload`) or 15 s without data
+skips the package. Rexuiz's servers refuse archives by default; the Rust
+server sends its map's packs to the viewer
+([`rust-server`](../rust-server/README.md), Rust clients). As in `Cbuf_Execute`, `//` begins a comment only
 at a line's start or after a space, so `http://` addresses stay whole.
 
 The window's icon is the Rexuiz logo (`assets/rexuiz_icon.png`, the

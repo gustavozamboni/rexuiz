@@ -217,6 +217,9 @@ pub struct Client {
     pub overflowed: bool,
     /// The view angles a `fixangle` asked to set, to send to the client.
     pub fixangle: Option<rexuiz_assets::math::Vec3>,
+    /// What the client said it is (`clientversion`), such as
+    /// `rexuiz-rs-b818` for the Rust viewer; empty until then.
+    pub version: String,
     /// A file being sent over the game connection (`download_file`).
     pub download: Option<crate::net::Download>,
     /// What it was sent of the entities and stats.

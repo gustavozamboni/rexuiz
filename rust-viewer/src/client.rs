@@ -230,6 +230,9 @@ fn temp_entity(kind: i32, r: &mut Reader, p: Protocol) -> Option<TempEntity> {
 pub enum Message {
     /// `svc_nop`.
     Nop,
+    /// `svc_downloaddata`: a block of the file being downloaded, at
+    /// byte `start`.
+    DownloadData(i32, Vec<u8>),
     /// `svc_disconnect`: the server dropped us.
     Disconnect,
     /// `svc_updatestat`, `svc_updatestatubyte`: a stat and its value.
@@ -373,6 +376,11 @@ pub fn parse(data: &[u8], mut protocol: Option<Protocol>, state: &mut ParseState
             svc::PRINT => Message::Print(r.string()),
             svc::CENTERPRINT => Message::CenterPrint(r.string()),
             svc::STUFFTEXT => Message::StuffText(r.string()),
+            svc::DOWNLOADDATA => {
+                let start = r.long();
+                let size = r.ushort() as usize;
+                Message::DownloadData(start, r.bytes(size).to_vec())
+            }
             svc::DAMAGE => {
                 let armor = r.byte();
                 let blood = r.byte();
@@ -705,6 +713,22 @@ impl Default for PlayerInfo {
     }
 }
 
+/// A file coming over the game connection (`cls.qw_download*`): its name,
+/// the buffer of its announced size, and the end of the blocks so far.
+#[derive(Debug, Default)]
+pub struct UdpDownload {
+    pub name: String,
+    pub data: Vec<u8>,
+    pub received: usize,
+}
+
+/// How a [`UdpDownload`] ended: whole (name, data), or not (name, why).
+#[derive(Debug)]
+pub enum DownloadEnd {
+    Done(String, Vec<u8>),
+    Failed(String, String),
+}
+
 /// One `curl --pak` request of a server (`Curl_SendRequirement`): a
 /// package its map needs, named `name`, needed only when one of `files`
 /// is missing, at `url` (`udp:/` for the game connection's own
@@ -845,6 +869,13 @@ const LATESTFRAMENUMS: usize = 32;
 #[derive(Debug, Default)]
 pub struct Session {
     pub player: PlayerInfo,
+    /// A file downloaded over the game connection (`udp:/`), and how it
+    /// ended, for the caller to take.
+    pub download: Option<UdpDownload>,
+    pub download_end: Option<DownloadEnd>,
+    /// `cls.dp_downloadack`: the blocks to acknowledge in the next input
+    /// packet (start, size).
+    download_acks: Vec<(i32, i32)>,
     pub info: Option<ServerInfo>,
     /// `cls.signon`: 0 to [`SIGNONS`].
     pub signon: i32,
@@ -993,6 +1024,39 @@ impl Session {
                         None => format!("sentcvar {}", words[1]),
                     };
                     self.command(&reply);
+                }
+                // `CL_DownloadBegin_f`: the server sends the file now.
+                "cl_downloadbegin" if words.len() >= 3 => {
+                    let size = atoi(&words[1]);
+                    let name = words[2].clone();
+                    if !(0..=1 << 30).contains(&size) || rexuiz_assets::vfs::nasty_path(&name) {
+                        self.download = None;
+                        self.download_end = Some(DownloadEnd::Failed(name, "bogus information".into()));
+                    } else if words.get(3).is_some_and(|w| w == "deflate") {
+                        // Asked for plainly: compressed data is not read.
+                        self.download = None;
+                        self.download_end = Some(DownloadEnd::Failed(name, "compressed".into()));
+                        self.command("stopdownload");
+                    } else {
+                        self.download = Some(UdpDownload { name, data: vec![0; size as usize], received: 0 });
+                        self.command("sv_startdownload");
+                    }
+                }
+                // `CL_DownloadFinished_f`: whole when its size and CRC match.
+                "cl_downloadfinished" if words.len() >= 3 => {
+                    if let Some(d) = self.download.take() {
+                        let crc = i32::from(rexuiz_assets::text::crc16(&d.data, false));
+                        self.download_end = Some(if d.data.len() as i32 == atoi(&words[1]) && crc == atoi(&words[2]) && d.received == d.data.len() {
+                            DownloadEnd::Done(d.name, d.data)
+                        } else {
+                            DownloadEnd::Failed(d.name, "corrupt".into())
+                        });
+                    }
+                }
+                // `CL_StopDownload_f`: the server refused or gave up.
+                "stopdownload" => {
+                    let name = self.download.take().map(|d| d.name).unwrap_or_default();
+                    self.download_end = Some(DownloadEnd::Failed(name, "stopped by the server".into()));
                 }
                 "set" | "seta" if words.len() >= 3 => {
                     self.cvars.insert(words[1].clone(), words[2].clone());
@@ -1283,6 +1347,19 @@ impl Session {
                     self.console.push(s.clone());
                     self.stuff(s);
                 }
+                // `CL_ParseDownload`: every block is acknowledged; one
+                // past the announced size is dropped (the engine stops
+                // with an error).
+                Message::DownloadData(start, data) => {
+                    self.download_acks.push((*start, data.len() as i32));
+                    if let Some(d) = self.download.as_mut() {
+                        let start = usize::try_from(*start).unwrap_or(usize::MAX);
+                        if start.checked_add(data.len()).is_some_and(|end| end <= d.data.len()) {
+                            d.data[start..start + data.len()].copy_from_slice(data);
+                            d.received = start + data.len();
+                        }
+                    }
+                }
                 _ => {}
             }
         }
@@ -1372,12 +1449,18 @@ impl Session {
                 w.long(frame);
             }
         }
+        for &(start, size) in &self.download_acks {
+            w.byte(clc::ACKDOWNLOADDATA);
+            w.long(start);
+            w.short(size);
+        }
         w.0
     }
 
     /// After an input packet went: the commands move down one slot, for
     /// the next frame's command (`cl.movecmd[i] = cl.movecmd[i-1]`).
     pub fn sent_move(&mut self) {
+        self.download_acks.clear();
         if self.movecmds.is_empty() {
             return;
         }
@@ -1848,6 +1931,41 @@ impl Connection {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A `udp:/` download: `cl_downloadbegin` asks for the blocks, each is
+    /// acknowledged in the next input packet, and the end is checked by
+    /// size and CRC; a refusal and a bad CRC fail.
+    #[test]
+    fn files_download_over_the_game_connection() {
+        let mut s = Session::new(PlayerInfo::default());
+        s.stuff("\ncl_downloadbegin 6 maps.pk3\n");
+        assert!(s.reliable.0.ends_with(b"\x04sv_startdownload\0"));
+        let block = |start: i32, data: &[u8]| {
+            let mut w = Writer::default();
+            w.byte(svc::DOWNLOADDATA);
+            w.long(start);
+            w.short(data.len() as i32);
+            w.bytes(data);
+            w.0
+        };
+        s.receive(&block(0, b"abc"));
+        s.receive(&block(3, b"def"));
+        let acks = s.input_packet();
+        assert!(acks.ends_with(&[51, 0, 0, 0, 0, 3, 0, 51, 3, 0, 0, 0, 3, 0]), "{acks:?}");
+        s.sent_move();
+        assert!(!s.input_packet().contains(&51));
+        let crc = rexuiz_assets::text::crc16(b"abcdef", false);
+        s.stuff(&format!("\ncl_downloadfinished 6 {crc} maps.pk3\n"));
+        assert!(matches!(s.download_end.take(), Some(DownloadEnd::Done(n, d)) if n == "maps.pk3" && d == b"abcdef"));
+        s.stuff("cl_downloadbegin 3 x.pk3");
+        s.receive(&block(0, b"xyz"));
+        s.stuff("cl_downloadfinished 3 1 x.pk3");
+        assert!(matches!(s.download_end.take(), Some(DownloadEnd::Failed(_, why)) if why == "corrupt"));
+        s.stuff("cl_downloadbegin 3 ../x.pk3");
+        assert!(matches!(s.download_end.take(), Some(DownloadEnd::Failed(..))) && s.download.is_none());
+        s.stuff("cl_downloadbegin 3 y.pk3\nstopdownload");
+        assert!(matches!(s.download_end.take(), Some(DownloadEnd::Failed(n, _)) if n == "y.pk3"));
+    }
 
     #[test]
     fn stuffed_text_splits_into_commands_and_words() {
