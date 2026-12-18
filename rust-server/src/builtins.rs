@@ -958,10 +958,23 @@ impl Engine {
                     std::cmp::Ordering::Greater => 1.0,
                 });
             }
-            // addstat(number, type, field)
+            // addstat(number, type, field): stats 32 to 255, a string
+            // taking 4; the same number again replaces it.
             232 => {
-                let entry = (vm.parm_float(0) as i32, vm.parm_float(1) as i32, vm.parm(2) as u32);
-                self.stats.push(entry);
+                let (number, kind, field) = (vm.parm_float(0) as i32, vm.parm_float(1) as i32 & 255, vm.parm(2) as u32);
+                let max = crate::net::MAX_CL_STATS as i32;
+                if number < 32 {
+                    vm.warn("PF_SV_AddStat: index may not be less than 32\n".into());
+                } else if number >= max {
+                    vm.warn("PF_SV_AddStat: index >= MAX_CL_STATS\n".into());
+                } else if number > max - 4 && kind == 1 {
+                    vm.warn("PF_SV_AddStat: index > (MAX_CL_STATS-4) with string\n".into());
+                } else {
+                    self.stats.retain(|&(n, _, _)| n != number);
+                    self.stats.push((number, kind, field));
+                    // Applied in number order, as the engine's table is.
+                    self.stats.sort_by_key(|&(n, _, _)| n);
+                }
             }
             // checkpvs: no visibility data yet, so all is visible
             240 => vm.set_return_float(1.0),

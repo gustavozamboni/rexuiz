@@ -74,7 +74,7 @@ mod touch;
 mod client;
 mod config;
 mod csqc;
-mod entframe;
+use rexuiz_assets::entframe;
 mod lerp;
 mod markers;
 mod radar;

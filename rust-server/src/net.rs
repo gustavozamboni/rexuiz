@@ -607,6 +607,10 @@ impl Engine {
         c.weapon_model_index = 0;
         c.cmd = UserCmd { time, ..UserCmd::default() };
         c.stats = vec![0; MAX_CL_STATS];
+        // Entity frames start over (`EntityFrame5_AllocDatabase`, the CSQC
+        // scopes and the stats deltas).
+        c.latest_frame = 0;
+        c.frames = crate::entframes::ClientFrames::new();
         c.camera = slot as i32 + 1;
         (c.prespawned, c.spawned, c.begun) = (false, false, false);
         c.send_signon = 1;
@@ -1150,11 +1154,14 @@ impl Engine {
                     r.long();
                     r.short();
                 }
+                // Ignored until the client has begun: it may come from
+                // the previous map.
                 clc::ACKFRAME => {
                     let n = r.long();
+                    let send_entity = self.fields.send_entity;
                     let c = &mut self.clients[slot];
-                    if c.begun && c.latest_frame < n {
-                        c.latest_frame = n;
+                    if c.begun {
+                        c.frames.ack(&mut c.latest_frame, n, |e| vm.field_int(e, send_entity) != 0);
                     }
                 }
                 _ => {
@@ -1638,7 +1645,7 @@ impl Engine {
     /// unreliable messages; before, a `svc_nop` every 5 seconds. The
     /// reliable message goes along when the channel is free, except
     /// between stages 1 and 2 of the sign-on.
-    fn send_client_datagram(&mut self, vm: &mut Vm, slot: usize) {
+    fn send_client_datagram(&mut self, vm: &mut Vm, slot: usize) -> Result<()> {
         let mut msg = Vec::new();
         let (max, max2) = (1400, 1400);
         if self.clients[slot].begun {
@@ -1650,9 +1657,12 @@ impl Engine {
                 w.byte(svc::TIME);
                 w.float(time);
             });
-            let stats = self.write_clientdata(vm, slot, source, &mut msg);
-            self.clients[slot].stats = stats.to_vec();
+            let mut stats = self.write_clientdata(vm, slot, source, &mut msg);
+            self.update_custom_stats(vm, source, &mut stats);
+            let c = &mut self.clients[slot];
+            c.frames.update_stats(&mut c.stats, &stats);
             Self::write_unreliable(&mut self.clients[slot], &mut msg, max / 2, max2);
+            self.write_entities_to_client(vm, slot, &mut msg, max)?;
         } else if self.realtime > self.clients[slot].keepalive_time {
             self.clients[slot].keepalive_time = self.realtime + 5.0;
             msg.push(svc::NOP as u8);
@@ -1660,7 +1670,7 @@ impl Engine {
         let realtime = self.realtime;
         let c = &mut self.clients[slot];
         let suppress = c.send_signon == 2;
-        let Some(conn) = c.connection.as_mut() else { return };
+        let Some(conn) = c.connection.as_mut() else { return Ok(()) };
         match conn.channel.send(realtime, &msg, suppress) {
             Some(packets) => self.outbox.extend(packets.into_iter().map(|p| (conn.address, p))),
             None => c.overflowed = true,
@@ -1668,6 +1678,7 @@ impl Engine {
         if c.send_signon == 1 && conn.channel.reliable.is_empty() {
             c.send_signon = 2;
         }
+        Ok(())
     }
 
     /// `SV_SendClientMessages`: the broadcast and reliable data to the
@@ -1676,6 +1687,7 @@ impl Engine {
     pub fn send_client_messages(&mut self, vm: &mut Vm) -> Result<()> {
         self.flush_broadcast();
         self.update_to_reliable_messages(vm);
+        let mut prepared = false;
         for slot in 0..self.clients.len() {
             let c = &self.clients[slot];
             if !c.active || c.connection.is_none() {
@@ -1685,9 +1697,24 @@ impl Engine {
                 self.drop_client(vm, slot, true)?;
                 continue;
             }
-            self.send_client_datagram(vm, slot);
+            // Once a frame, before the first client.
+            if !prepared {
+                prepared = true;
+                self.prepare_entities_for_sending(vm);
+            }
+            self.send_client_datagram(vm, slot)?;
         }
+        self.cleanup_entities(vm);
         Ok(())
+    }
+
+    /// `SV_CleanupEnts`: muzzle flashes last one frame.
+    fn cleanup_entities(&mut self, vm: &mut Vm) {
+        let effects = self.fields.effects;
+        for e in 1..self.num_edicts {
+            let v = vm.field_float(e, effects) as i32;
+            vm.set_field_float(e, effects, (v & !2) as f32);
+        }
     }
 
     /// `NetConn_BuildStatusResponse`: the `infoResponse` or, `full`, the
@@ -2053,9 +2080,18 @@ mod tests {
                     w.float(0.0);
                 }
                 w.short(0);
+                // The frame the client last got.
+                w.byte(clc::ACKFRAME);
+                w.long(server.engine.clients[0].frames.latest_frame());
             });
             run(&mut server, &mut channel, &mut messages, &m, 1, &mut now);
         }
+        // Entity frames went out and came back acknowledged; both kinds of
+        // entities were prepared.
+        let c = &server.engine.clients[0];
+        assert!(c.frames.latest_frame() > 10 && c.latest_frame > 10, "{} {}", c.frames.latest_frame(), c.latest_frame);
+        let sent = &server.engine.sending.entities;
+        assert!(sent.iter().any(|s| s.csqc) && sent.iter().any(|s| !s.csqc && s.state.model != 0), "{} entities", sent.len());
         let angles = server.vm.field_vector(1, server.engine.fields.v_angle);
         assert!((angles[0] - 10.0).abs() < 0.01 && (angles[1] - 45.0).abs() < 0.01, "{angles:?}");
         assert!(server.engine.clients[0].ping >= 0.0);

@@ -16,6 +16,7 @@
 pub mod builtins;
 pub mod console;
 pub mod engine_cvars;
+pub mod entframes;
 pub mod extensions;
 pub mod net;
 pub mod offsets;

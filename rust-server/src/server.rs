@@ -217,6 +217,8 @@ pub struct Client {
     pub overflowed: bool,
     /// The view angles a `fixangle` asked to set, to send to the client.
     pub fixangle: Option<rexuiz_assets::math::Vec3>,
+    /// What it was sent of the entities and stats.
+    pub frames: crate::entframes::ClientFrames,
 }
 
 /// A string buffer's strings (`prvm_stringbuffer_t`), `None` for a hole.
@@ -309,6 +311,8 @@ pub struct Engine {
     pub reliable_datagram: Vec<u8>,
     pub signon: Vec<u8>,
     pub entity_message: Vec<u8>,
+    /// The entities prepared for the clients this frame.
+    pub sending: crate::entframes::Sending,
     /// The client game offered to clients, if found.
     pub csqc: Option<crate::net::CsqcProgs>,
     /// Packets to send, and where.
@@ -437,6 +441,13 @@ impl Engine {
         let e = &mut self.edicts[n as usize];
         e.free = true;
         e.free_time = self.time;
+        // A CSQC entity that comes back is sent whole.
+        if let Some(v) = self.sending.csqc_version.get_mut(n as usize) {
+            *v = 0;
+        }
+        for c in &mut self.clients {
+            c.frames.entity_freed(n);
+        }
     }
 
     pub fn unlink(&mut self, n: u32) {
@@ -706,6 +717,7 @@ impl Server {
             reliable_datagram: Vec::new(),
             signon: Vec::new(),
             entity_message: Vec::new(),
+            sending: Default::default(),
             csqc: None,
             outbox: Vec::new(),
         };

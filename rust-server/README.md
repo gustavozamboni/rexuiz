@@ -22,9 +22,10 @@ build (`cmd clientversion rexuiz-rs-bN`).
 3. **Network:** connection and sign-on, entity updates, CSQC entities,
    sounds and stats (`sv_main.c`, `sv_send.c`). The Rust viewer joins.
    *Started:* the handshake, the sign-on, the clients' commands and
-   moves, and the messages (prints, sounds, effects, `Write*`) are
-   done; the viewer joins and reaches the last stage before entities.
-   Next: entity updates (DP7 frames and CSQC entities) and stats.
+   moves, the messages (prints, sounds, effects, `Write*`), entity
+   updates (DP7 frames and CSQC entities) and stats are done; the viewer
+   joins, plays and sees the game. Next: the official client, downloads
+   and map changes.
 4. **Players:** input and movement (`sv_user.c`). The official client
    joins too.
 5. **Hosting:** the viewer's Create tab starts this server, Rexuiz's own
@@ -147,8 +148,46 @@ default). The channel (`netchan.rs`) and the message reader and writer
 - **Server console:** `sv_cmd` runs the program's `GameCommand`, in
   order with the rest of the buffer (Rexuiz's DLC uses it).
 
-Not done yet: entity updates and stats (so a client stays at sign-on
-stage 3), downloads from the server itself (`udp:/`), the engine's
+### Entity updates
+
+`entframes.rs` follows `SV_PrepareEntitiesForSending`,
+`SV_WriteEntitiesToClient` and `protocol.c`'s `EntityFrame5_*` and
+`EntityFrameCSQC_*`. The update format (`E5_*` bits, the state, reading
+and writing) is `rust-assets`' `entframe.rs`, which the viewer reads
+with.
+
+- **Preparing:** once a frame, each entity with a model, a light or an
+  effect becomes a network state: model, frame, skin, effects, alpha,
+  scale, colours, light, glow, attachment, trail, frame groups
+  (`sendcomplexanimation`). Its culling box (the model's bounds for its
+  rotation, widened by its lights) and the PVS clusters the box touches
+  are kept until it moves. A CSQC entity hands its `SendFlags` (or all
+  of them on a new `Version`) to every client.
+- **Culling, per client:** its own entity always; the others pass
+  `customizeentityforclient`, `nodrawtoclient`, `drawonlytoclient`
+  (`existsonlyfor`), `viewmodelforclient`, their parent for attached
+  ones, then the PVS around the eyes (`sv_cullentities_pvs`, 1) and
+  lines of sight through the map's node tree (`sv_cullentities_trace`,
+  which Rexuiz sets; a seen entity stays for `_delay` seconds). The eyes
+  are the view, the eye `_prediction_time` ahead and the places
+  `camera_transform` entities (warpzones, cameras) show. Brush models
+  are never traced; doors do not hide entities
+  (`sv_cullentities_trace_entityocclusion` is not supported).
+- **CSQC entities** go first in `svc_csqcentities`, each written by its
+  `SendEntity` function into the packet (`MSG_ENTITY`) with the flags
+  the client still needs; a refusal removes it.
+- **DP7 frames:** what the client is assumed to have is kept per
+  entity; the changes go most urgent first (the viewer, then by waiting
+  time, players, removals, big changes, nearness), as many as fit in
+  1400 bytes, after the stats that changed (`addstat` ones included).
+  Each frame is logged; when `clc_ackframe` skips frames, their updates
+  and stats are marked again, and CSQC flags recovered the same way.
+
+Differences from the engine: the packet logs are sorted by number where
+the engine's `qsort` call is mistaken; skeletons (`skeletonindex`) are
+not sent; frame-group ages are not shortened for looping animations.
+
+Not done yet: downloads from the server itself (`udp:/`), the engine's
 player movement for programs without `SV_PlayerPhysics`, and
 `WritePicture`'s picture (only its name is sent).
 
@@ -165,8 +204,9 @@ console; `quit` stops.
 
 Code both the viewer and the server need lives once in `rust-assets`:
 collision, Quake math (`math.rs`), text helpers (`text.rs`: colour codes,
-info strings, CRC-16, patterns), file searches, the network channel and
-the protocol's messages.
+info strings, CRC-16, patterns), file searches, the network channel,
+the protocol's messages, the entity updates and the map's visibility
+(`bsp.rs`: fat PVS, box clusters, line of sight).
 
 ## Tests
 
@@ -191,4 +231,7 @@ server has them (`prvm_edicts server`), with 705 entities in use against
 play, staying on the map. A client then joins through the server's
 packet handling and the shared channel: challenge, accept, server info,
 `prespawn`, `spawn`, `begin`, and moves whose view angles reach its
-entity.
+entity; entity frames go out, CSQC and network entities, and are
+acknowledged. Unit tests write DP7 frames and read them back with the
+viewer's reader: changes, removals, priorities, a full packet, lost
+frames sent again.

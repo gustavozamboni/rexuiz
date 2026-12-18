@@ -8,39 +8,69 @@
 //! on top of the entity's last state; `E5_FULLUPDATE` first resets the
 //! entity to the default state. The list ends with entity number 0x8000
 //! (a removal of the world, which cannot happen).
+//!
+//! The client reads frames with [`read_frame`]; the server writes each
+//! entity with [`write_update`], after [`delta_bits`] has named what
+//! changed since the state the client last received.
 
-use crate::client::{Protocol, Reader};
+use crate::protocol::{Protocol, Reader, Writer};
 use std::collections::HashMap;
 
 // The update bits (`E5_*`, `protocol.h`). The first byte holds bits 0-7;
 // each EXTEND bit announces one more byte.
-const FULLUPDATE: u32 = 1 << 0;
-const ORIGIN: u32 = 1 << 1;
-const ANGLES: u32 = 1 << 2;
-const MODEL: u32 = 1 << 3;
-const FRAME: u32 = 1 << 4;
-const SKIN: u32 = 1 << 5;
-const EFFECTS: u32 = 1 << 6;
-const EXTEND1: u32 = 1 << 7;
-const FLAGS: u32 = 1 << 8;
-const ALPHA: u32 = 1 << 9;
-const SCALE: u32 = 1 << 10;
-const ORIGIN32: u32 = 1 << 11;
-const ANGLES16: u32 = 1 << 12;
-const MODEL16: u32 = 1 << 13;
-const COLORMAP: u32 = 1 << 14;
-const EXTEND2: u32 = 1 << 15;
-const ATTACHMENT: u32 = 1 << 16;
-const LIGHT: u32 = 1 << 17;
-const GLOW: u32 = 1 << 18;
-const EFFECTS16: u32 = 1 << 19;
-const EFFECTS32: u32 = 1 << 20;
-const FRAME16: u32 = 1 << 21;
-const COLORMOD: u32 = 1 << 22;
-const EXTEND3: u32 = 1 << 23;
-const GLOWMOD: u32 = 1 << 24;
-const COMPLEXANIMATION: u32 = 1 << 25;
-const TRAILEFFECTNUM: u32 = 1 << 26;
+pub const FULLUPDATE: u32 = 1 << 0;
+pub const ORIGIN: u32 = 1 << 1;
+pub const ANGLES: u32 = 1 << 2;
+pub const MODEL: u32 = 1 << 3;
+pub const FRAME: u32 = 1 << 4;
+pub const SKIN: u32 = 1 << 5;
+pub const EFFECTS: u32 = 1 << 6;
+pub const EXTEND1: u32 = 1 << 7;
+pub const FLAGS: u32 = 1 << 8;
+pub const ALPHA: u32 = 1 << 9;
+pub const SCALE: u32 = 1 << 10;
+pub const ORIGIN32: u32 = 1 << 11;
+pub const ANGLES16: u32 = 1 << 12;
+pub const MODEL16: u32 = 1 << 13;
+pub const COLORMAP: u32 = 1 << 14;
+pub const EXTEND2: u32 = 1 << 15;
+pub const ATTACHMENT: u32 = 1 << 16;
+pub const LIGHT: u32 = 1 << 17;
+pub const GLOW: u32 = 1 << 18;
+pub const EFFECTS16: u32 = 1 << 19;
+pub const EFFECTS32: u32 = 1 << 20;
+pub const FRAME16: u32 = 1 << 21;
+pub const COLORMOD: u32 = 1 << 22;
+pub const EXTEND3: u32 = 1 << 23;
+pub const GLOWMOD: u32 = 1 << 24;
+pub const COMPLEXANIMATION: u32 = 1 << 25;
+pub const TRAILEFFECTNUM: u32 = 1 << 26;
+
+/// Packets whose entity updates the server remembers until the client
+/// acknowledges or loses them (`ENTITYFRAME5_MAXPACKETLOGS`).
+pub const MAX_PACKET_LOGS: usize = 64;
+/// The most entity updates in one frame (`ENTITYFRAME5_MAXSTATES`).
+pub const MAX_STATES: usize = 1024;
+/// Update priorities, 0 (nothing to send) to 31 (the viewer's entity)
+/// (`ENTITYFRAME5_PRIORITYLEVELS`).
+pub const PRIORITY_LEVELS: usize = 32;
+
+/// `RENDER_*`: [`NetEntity::flags`], which the server derives from the
+/// entity's fields (`protocol.h`).
+pub mod render {
+    /// Interpolated as a walking monster (`MOVETYPE_STEP`).
+    pub const STEP: i32 = 1;
+    pub const GLOWTRAIL: i32 = 2;
+    /// Drawn relative to the view (`viewmodelforclient`).
+    pub const VIEWMODEL: i32 = 4;
+    /// Hidden in first person (`exteriormodeltoclient` is the viewer).
+    pub const EXTERIORMODEL: i32 = 8;
+    /// The origin may travel as 13-bit eighths (`EF_LOWPRECISION`).
+    pub const LOWPRECISION: i32 = 16;
+    pub const COLORMAPPED: i32 = 32;
+    /// Frame groups or a skeleton follow (`sendcomplexanimation`).
+    pub const COMPLEXANIMATION: i32 = 128;
+}
 
 /// One of the four blended frame groups of `E5_COMPLEXANIMATION`.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -309,10 +339,219 @@ fn read_update(r: &mut Reader, s: &mut NetEntity) -> Option<()> {
     Some(())
 }
 
+/// `EntityState5_DeltaBits`: the update bits naming what differs from
+/// `o` (what the client has) to `n`. A state that comes or goes is a full
+/// update; size bits (`ORIGIN32`, `MODEL16`...) are added by
+/// [`write_update`].
+pub fn delta_bits(o: &NetEntity, n: &NetEntity) -> u32 {
+    if !n.active {
+        return if o.active { FULLUPDATE } else { 0 };
+    }
+    let mut bits = 0;
+    let mut set = |changed: bool, bit: u32| {
+        if changed {
+            bits |= bit;
+        }
+    };
+    set(!o.active, FULLUPDATE);
+    set(o.origin != n.origin, ORIGIN);
+    set(o.angles != n.angles, ANGLES);
+    set(o.model != n.model, MODEL);
+    set(o.frame != n.frame, FRAME);
+    set(o.skin != n.skin, SKIN);
+    set(o.effects != n.effects, EFFECTS);
+    set(o.flags != n.flags, FLAGS);
+    set(o.alpha != n.alpha, ALPHA);
+    set(o.scale != n.scale, SCALE);
+    set(o.colormap != n.colormap, COLORMAP);
+    set(o.tag_entity != n.tag_entity || o.tag_index != n.tag_index, ATTACHMENT);
+    set(o.light != n.light || o.light_style != n.light_style || o.light_pflags != n.light_pflags, LIGHT);
+    set(o.glow_size != n.glow_size || o.glow_color != n.glow_color, GLOW);
+    set(o.colormod != n.colormod, COLORMOD);
+    set(o.glowmod != n.glowmod, GLOWMOD);
+    if n.flags & render::COMPLEXANIMATION != 0 {
+        // A skeleton that comes, goes or moves, else other frame groups.
+        let changed = match (&o.skeleton, &n.skeleton) {
+            (None, None) => o.frame_blend != n.frame_blend,
+            (Some(a), Some(b)) => a != b || o.model != n.model,
+            _ => true,
+        };
+        set(changed, COMPLEXANIMATION);
+    }
+    set(o.trail_effect != n.trail_effect, TRAILEFFECTNUM);
+    bits
+}
+
+/// `MSG_WriteCoord13i` and `MSG_WriteAngle8i`: rounded half away from
+/// zero, as the engine does.
+fn round_away(x: f64) -> i32 {
+    if x >= 0.0 { (x + 0.5) as i32 } else { (x - 0.5) as i32 }
+}
+
+/// `EntityState5_WriteUpdate`: entity `number`'s update with the fields
+/// `changed` names (from [`delta_bits`]), or its removal (2 bytes) when
+/// `s` is inactive. The engine adds the size bits here: a 32-bit float
+/// origin unless the entity is `RENDER_LOWPRECISION` and within ±4096
+/// units, or `precise` (a player, an attached, view or exterior model);
+/// 16-bit angles unless low precision; 16-bit model and frame numbers
+/// past 255; effects in 1, 2 or 4 bytes. Frame-group ages are written in
+/// milliseconds as they are (`anim_reducetime` would shorten them past
+/// 65.535 s for a looping animation; the models' frame rates are not
+/// known here).
+pub fn write_update(w: &mut Writer, number: u32, s: &NetEntity, changed: u32, precise: bool) {
+    if !s.active {
+        w.short((number | 0x8000) as i32);
+        return;
+    }
+    let mut bits = changed;
+    let in_range = |c: f32| c > -4096.0625 && c < 4095.9375;
+    if bits & ORIGIN != 0 && (s.flags & render::LOWPRECISION == 0 || precise || !s.origin.iter().all(|&c| in_range(c))) {
+        bits |= ORIGIN32;
+    }
+    if bits & ANGLES != 0 && s.flags & render::LOWPRECISION == 0 {
+        bits |= ANGLES16;
+    }
+    if bits & MODEL != 0 && s.model >= 256 {
+        bits |= MODEL16;
+    }
+    if bits & FRAME != 0 && s.frame >= 256 {
+        bits |= FRAME16;
+    }
+    if bits & EFFECTS != 0 {
+        if s.effects & 0xFFFF_0000 != 0 {
+            bits |= EFFECTS32;
+        } else if s.effects & 0xFFFF_FF00 != 0 {
+            bits |= EFFECTS16;
+        }
+    }
+    if bits >= 1 << 8 {
+        bits |= EXTEND1;
+    }
+    if bits >= 1 << 16 {
+        bits |= EXTEND2;
+    }
+    if bits >= 1 << 24 {
+        bits |= EXTEND3;
+    }
+    w.short(number as i32);
+    w.byte((bits & 0xFF) as i32);
+    for (extend, shift) in [(EXTEND1, 8), (EXTEND2, 16), (EXTEND3, 24)] {
+        if bits & extend != 0 {
+            w.byte(((bits >> shift) & 0xFF) as i32);
+        }
+    }
+    if bits & FLAGS != 0 {
+        w.byte(s.flags);
+    }
+    if bits & ORIGIN != 0 {
+        for c in s.origin {
+            if bits & ORIGIN32 != 0 {
+                w.float(c);
+            } else {
+                w.short(round_away(f64::from(c) * 8.0));
+            }
+        }
+    }
+    if bits & ANGLES != 0 {
+        for a in s.angles {
+            if bits & ANGLES16 != 0 {
+                w.angle16(a);
+            } else {
+                w.byte(round_away(f64::from(a) * (256.0 / 360.0)) & 255);
+            }
+        }
+    }
+    if bits & MODEL != 0 {
+        if bits & MODEL16 != 0 { w.short(s.model as i32) } else { w.byte(s.model as i32) }
+    }
+    if bits & FRAME != 0 {
+        if bits & FRAME16 != 0 { w.short(s.frame as i32) } else { w.byte(s.frame as i32) }
+    }
+    if bits & SKIN != 0 {
+        w.byte(s.skin);
+    }
+    if bits & EFFECTS != 0 {
+        if bits & EFFECTS32 != 0 {
+            w.long(s.effects as i32);
+        } else if bits & EFFECTS16 != 0 {
+            w.short(s.effects as i32);
+        } else {
+            w.byte(s.effects as i32);
+        }
+    }
+    if bits & ALPHA != 0 {
+        w.byte(s.alpha);
+    }
+    if bits & SCALE != 0 {
+        w.byte(s.scale);
+    }
+    if bits & COLORMAP != 0 {
+        w.byte(s.colormap);
+    }
+    if bits & ATTACHMENT != 0 {
+        w.short(s.tag_entity as i32);
+        w.byte(s.tag_index);
+    }
+    if bits & LIGHT != 0 {
+        for l in s.light {
+            w.short(l as i32);
+        }
+        w.byte(s.light_style);
+        w.byte(s.light_pflags);
+    }
+    if bits & GLOW != 0 {
+        w.byte(s.glow_size);
+        w.byte(s.glow_color);
+    }
+    if bits & COLORMOD != 0 {
+        for c in s.colormod {
+            w.byte(c);
+        }
+    }
+    if bits & GLOWMOD != 0 {
+        for c in s.glowmod {
+            w.byte(c);
+        }
+    }
+    if bits & COMPLEXANIMATION != 0 {
+        match &s.skeleton {
+            Some((model, poses)) => {
+                w.byte(4);
+                w.short(*model);
+                w.byte(poses.len() as i32);
+                for pose in poses {
+                    for &v in pose {
+                        w.short(i32::from(v));
+                    }
+                }
+            }
+            None => {
+                // The highest group with a weight sets the type; one
+                // group sends no weight.
+                let n = (1..4).rev().find(|&i| s.frame_blend[i].lerp > 0.0).unwrap_or(0) + 1;
+                w.byte(n as i32 - 1);
+                for b in &s.frame_blend[..n] {
+                    w.short(b.frame);
+                }
+                for b in &s.frame_blend[..n] {
+                    w.short((f64::from(b.age.max(0.0)) * 1000.0) as i32);
+                }
+                if n > 1 {
+                    for b in &s.frame_blend[..n] {
+                        w.byte((b.lerp * 255.0) as i32);
+                    }
+                }
+            }
+        }
+    }
+    if bits & TRAILEFFECTNUM != 0 {
+        w.short(s.trail_effect as i32);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::client::Writer;
 
     #[test]
     fn updates_change_only_their_fields_and_the_list_ends_at_0x8000() {
@@ -388,5 +627,57 @@ mod tests {
         // An unknown animation type stops the reading.
         let mut r = Reader::new(&[0, 0, 0, 0, 1, 0, 0x81, 0x80, 0x80, 0x02, 9]);
         assert_eq!(read_frame(&mut r, Protocol::Dp6, &mut Entities::new(), 0.0), None);
+    }
+
+    #[test]
+    fn written_updates_read_back_and_removals_take_two_bytes() {
+        let mut moved = NetEntity {
+            active: true,
+            origin: [5000.0, -12.25, 3.0],
+            angles: [0.0, 90.0, -45.0],
+            model: 300,
+            frame: 2,
+            effects: 0x0001_0000,
+            alpha: 128,
+            tag_entity: 1,
+            tag_index: 3,
+            light: [256, 128, 0, 200],
+            colormod: [64, 32, 0],
+            trail_effect: 7,
+            ..NetEntity::default()
+        };
+        let low = NetEntity { active: true, origin: [10.0, -20.5, 3.0], angles: [0.0, 90.0, 0.0], flags: render::LOWPRECISION, ..NetEntity::default() };
+        moved.flags = render::COMPLEXANIMATION;
+        moved.frame_blend[0] = FrameBlend { frame: 4, age: 0.5, lerp: 0.6 };
+        moved.frame_blend[1] = FrameBlend { frame: 5, age: 0.25, lerp: 0.4 };
+        let mut w = Writer::default();
+        w.long(9);
+        w.long(3);
+        let base = NetEntity::default();
+        for (n, s) in [(2, &moved), (3, &low)] {
+            write_update(&mut w, n, s, FULLUPDATE | delta_bits(&base, s), false);
+        }
+        let start = w.0.len();
+        write_update(&mut w, 4, &NetEntity::default(), FULLUPDATE, false);
+        assert_eq!(w.0.len() - start, 2);
+        w.short(0x8000);
+        let mut entities = Entities::new();
+        entities.insert(4, NetEntity { active: true, ..NetEntity::default() });
+        let mut r = Reader::new(&w.0);
+        let f = read_frame(&mut r, Protocol::Dp7, &mut entities, 0.0).unwrap();
+        assert!(r.done() && !r.bad);
+        assert_eq!(f.changed, vec![2, 3, 4]);
+        let got = &entities[&2];
+        assert_eq!((got.origin, got.model, got.effects, got.trail_effect), (moved.origin, 300, 0x0001_0000, 7));
+        assert_eq!((got.tag_entity, got.tag_index, got.light, got.colormod), (1, 3, moved.light, moved.colormod));
+        assert!((got.angles[2] + 45.0).abs() < 0.01);
+        assert_eq!((got.frame_blend[1].frame, got.frame_blend[1].age), (5, 0.25));
+        assert!((got.frame_blend[0].lerp - 0.6).abs() < 0.01);
+        // Low precision: eighths of a unit and 8-bit angles.
+        assert_eq!((entities[&3].origin, entities[&3].angles[1]), ([10.0, -20.5, 3.0], 90.0));
+        assert!(!entities[&4].active);
+        // Nothing changed, nothing to send; a removal is a full update.
+        assert_eq!(delta_bits(&moved, &moved), 0);
+        assert_eq!(delta_bits(&moved, &NetEntity::default()), FULLUPDATE);
     }
 }

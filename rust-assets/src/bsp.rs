@@ -399,6 +399,157 @@ impl Bsp {
         }
         if index < 0 { (-(index + 1)) as usize } else { 0 }
     }
+
+    /// The node or leaf the tree starts from: node 0, or leaf 0 for a map
+    /// without nodes. Children use the same numbering.
+    fn root(&self) -> i32 {
+        if self.nodes.is_empty() { -1 } else { 0 }
+    }
+
+    /// `PlaneDiff`: how far `p` is in front of node `index`'s plane, or
+    /// `None` for a leaf or a broken node.
+    fn node_plane(&self, index: i32) -> Option<(&Node, &Plane)> {
+        let node = self.nodes.get(usize::try_from(index).ok()?)?;
+        Some((node, self.planes.get(usize::try_from(node.plane).ok()?)?))
+    }
+
+    /// The cluster of the leaf a negative child names, -1 if unknown.
+    fn leaf_cluster(&self, child: i32) -> i32 {
+        usize::try_from(-(child + 1)).ok().and_then(|l| self.leafs.get(l)).map_or(-1, |l| l.cluster)
+    }
+
+    /// `Mod_Q1BSP_FatPVS`: the clusters seen from any leaf within `radius`
+    /// units of `org`, one bit each (`bytes_per_cluster` bytes), OR-ed
+    /// into `pvs`, which is cleared first unless `merge`. A map without
+    /// visibility data, or an `org` outside every cluster, sees all: every
+    /// bit is set. Returns false for a map without visibility data (no
+    /// bits at all), when the caller skips PVS culling.
+    pub fn fat_pvs(&self, org: [f32; 3], radius: f32, pvs: &mut Vec<u8>, merge: bool) -> bool {
+        let v = &self.visibility;
+        if v.bits.is_empty() || v.bytes_per_cluster == 0 {
+            pvs.clear();
+            return false;
+        }
+        pvs.resize(v.bytes_per_cluster, 0);
+        if self.cluster_at(org) < 0 {
+            pvs.fill(0xFF);
+            return true;
+        }
+        if !merge {
+            pvs.fill(0);
+        }
+        let mut stack = vec![self.root()];
+        while let Some(mut index) = stack.pop() {
+            while let Some((node, plane)) = self.node_plane(index) {
+                let d = dot(plane.normal, org) - plane.dist;
+                index = if d > radius {
+                    node.children[0]
+                } else if d < -radius {
+                    node.children[1]
+                } else {
+                    stack.push(node.children[0]);
+                    node.children[1]
+                };
+            }
+            let cluster = self.leaf_cluster(index);
+            if let Ok(c) = usize::try_from(cluster) {
+                let row = v.bits.get(c * v.bytes_per_cluster..(c + 1) * v.bytes_per_cluster).unwrap_or(&[]);
+                for (b, r) in pvs.iter_mut().zip(row) {
+                    *b |= r;
+                }
+            }
+        }
+        true
+    }
+
+    /// `Mod_Q1BSP_FindBoxClusters`: the cluster of every leaf the box
+    /// touches (-1 for a leaf outside the map), or `None` for a map
+    /// without visibility data. A NaN box touches nothing that can be
+    /// trusted and also gives `None`.
+    pub fn box_clusters(&self, mins: [f32; 3], maxs: [f32; 3]) -> Option<Vec<i32>> {
+        if self.visibility.bits.is_empty() {
+            return None;
+        }
+        let mut clusters = Vec::new();
+        let mut stack = vec![self.root()];
+        while let Some(mut index) = stack.pop() {
+            while let Some((node, plane)) = self.node_plane(index) {
+                // `BoxOnPlaneSide`: the nearest and farthest corners.
+                let (mut near, mut far) = (0.0, 0.0);
+                for i in 0..3 {
+                    let (a, b) = (plane.normal[i] * mins[i], plane.normal[i] * maxs[i]);
+                    near += a.min(b);
+                    far += a.max(b);
+                }
+                let sides = u8::from(far >= plane.dist) | (u8::from(near < plane.dist) << 1);
+                index = match sides {
+                    0 => return None,
+                    1 => node.children[0],
+                    2 => node.children[1],
+                    _ => {
+                        if stack.len() < 1024 {
+                            stack.push(node.children[0]);
+                        }
+                        node.children[1]
+                    }
+                };
+            }
+            if !clusters.contains(&self.leaf_cluster(index)) {
+                clusters.push(self.leaf_cluster(index));
+            }
+        }
+        Some(clusters)
+    }
+
+    /// `Mod_Q3BSP_TraceLineOfSight` on the world: whether the segment
+    /// stays out of the leafs outside the map (cluster -1), the walls of
+    /// the node tree. Detail brushes and curves do not block it
+    /// (`mod_q3bsp_tracelineofsight_brushes` 0). A segment that starts
+    /// outside the map is blocked too, as in the engine.
+    pub fn line_of_sight(&self, start: [f32; 3], end: [f32; 3]) -> bool {
+        let p1 = start.map(f64::from);
+        let p2 = end.map(f64::from);
+        self.sight_check(self.root(), p1, p2, 0) == 0
+    }
+
+    /// `Mod_Q3BSP_TraceLineOfSight_RecursiveNodeCheck`: 0 open, 1 solid,
+    /// 2 open then solid (blocked).
+    fn sight_check(&self, mut index: i32, p1: [f64; 3], p2: [f64; 3], depth: u32) -> u8 {
+        while let Some((node, plane)) = self.node_plane(index) {
+            let n = plane.normal.map(f64::from);
+            let d = f64::from(plane.dist);
+            let t1 = n[0] * p1[0] + n[1] * p1[1] + n[2] * p1[2] - d;
+            let t2 = n[0] * p2[0] + n[1] * p2[1] + n[2] * p2[2] - d;
+            let side = match (t1 < 0.0, t2 < 0.0) {
+                (true, true) => {
+                    index = node.children[1];
+                    continue;
+                }
+                (false, false) => {
+                    index = node.children[0];
+                    continue;
+                }
+                (true, false) => 1,
+                (false, true) => 0,
+            };
+            if depth > 1024 {
+                return 0;
+            }
+            let f = t1 / (t1 - t2);
+            let mid = [0, 1, 2].map(|i| p1[i] + f * (p2[i] - p1[i]));
+            let ret = self.sight_check(node.children[side], p1, mid, depth + 1);
+            if ret != 0 {
+                return ret;
+            }
+            let ret = self.sight_check(node.children[side ^ 1], mid, p2, depth + 1);
+            return if ret != 1 { ret } else { 2 };
+        }
+        u8::from(self.leaf_cluster(index) < 0)
+    }
+}
+
+fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 
 /// Triangles that share a shader and a lightmap.
@@ -779,5 +930,51 @@ mod tests {
         let vis = Visibility { cluster_count: 2, bytes_per_cluster: 1, bits: vec![0b01, 0b11] };
         assert!(vis.can_see(0, 0) && !vis.can_see(0, 1) && vis.can_see(1, 0));
         assert!(Visibility::default().can_see(3, 7));
+    }
+
+    /// Two rooms split by the plane x = 0, then the outside past x = 100
+    /// (leaf 2, cluster -1). Room 0 sees only itself, room 1 both.
+    fn rooms() -> Bsp {
+        let plane = |x: f32| Plane { normal: [1.0, 0.0, 0.0], dist: x };
+        let leaf = |cluster| Leaf { cluster, area: 0, mins: [0; 3], maxs: [0; 3], first_leaf_face: 0, leaf_face_count: 0 };
+        let node = |plane, children| Node { plane, children, mins: [0; 3], maxs: [0; 3] };
+        Bsp {
+            planes: vec![plane(0.0), plane(100.0)],
+            // Node 0: x >= 0 goes to node 1, else leaf 0. Node 1: x >= 100
+            // is leaf 2, else leaf 1.
+            nodes: vec![node(0, [1, -1]), node(1, [-3, -2])],
+            leafs: vec![leaf(0), leaf(1), leaf(-1)],
+            visibility: Visibility { cluster_count: 2, bytes_per_cluster: 1, bits: vec![0b01, 0b11] },
+            ..Bsp::default()
+        }
+    }
+
+    #[test]
+    fn the_fat_pvs_joins_the_leafs_near_the_eye() {
+        let bsp = rooms();
+        let mut pvs = Vec::new();
+        assert!(bsp.fat_pvs([-50.0, 0.0, 0.0], 8.0, &mut pvs, false));
+        assert_eq!(pvs, vec![0b01]);
+        // Near the split, both rooms' rows.
+        bsp.fat_pvs([-4.0, 0.0, 0.0], 8.0, &mut pvs, false);
+        assert_eq!(pvs, vec![0b11]);
+        // Outside the map: everything.
+        bsp.fat_pvs([200.0, 0.0, 0.0], 8.0, &mut pvs, false);
+        assert_eq!(pvs, vec![0xFF]);
+        // No visibility data: no culling.
+        assert!(!Bsp::default().fat_pvs([0.0; 3], 8.0, &mut pvs, false) && pvs.is_empty());
+    }
+
+    #[test]
+    fn boxes_list_their_clusters_and_walls_block_sight() {
+        let bsp = rooms();
+        let mut c = bsp.box_clusters([-10.0, -1.0, -1.0], [10.0, 1.0, 1.0]).unwrap();
+        c.sort();
+        assert_eq!(c, vec![0, 1]);
+        assert_eq!(bsp.box_clusters([150.0; 3], [160.0; 3]), Some(vec![-1]));
+        assert_eq!(Bsp::default().box_clusters([0.0; 3], [1.0; 3]), None);
+        assert!(bsp.line_of_sight([-50.0, 0.0, 0.0], [50.0, 0.0, 0.0]));
+        assert!(!bsp.line_of_sight([-50.0, 0.0, 0.0], [150.0, 0.0, 0.0]));
+        assert!(!bsp.line_of_sight([150.0, 0.0, 0.0], [50.0, 0.0, 0.0]));
     }
 }
