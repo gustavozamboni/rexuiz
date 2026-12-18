@@ -3695,7 +3695,20 @@ fn open_credits(menus: &mut Menus, dirs: &[std::path::PathBuf]) {
 
 /// The credits of this client, before the game's (`**` a title, `*` a
 /// role, as `rexuiz-credits.txt`).
-const RUST_CLIENT_CREDITS: [&str; 7] = ["**Rexuiz Rust client", "", "Gustavo Zamboni (https://github.com/gustavozamboni)", "*Project lead", "", "Claude (Anthropic)", "*Programming assistant"];
+/// kasymovga (802.1ad in the game's credits) leads Rexuiz upstream,
+/// the game and engine this client follows.
+const RUST_CLIENT_CREDITS: [&str; 10] = [
+    "**Rexuiz Rust client",
+    "",
+    "Gustavo Zamboni (https://github.com/gustavozamboni)",
+    "*Project lead",
+    "",
+    "kasymovga, 802.1ad (https://github.com/kasymovga/rexuiz)",
+    "*Rexuiz, the game this client plays",
+    "",
+    "Claude (Anthropic)",
+    "*Programming assistant",
+];
 
 /// The Credits dialog: titles (`**`), roles (`*`) and names centred,
 /// scrolling a line a second as the game's (`gui_rexuiz_credits_draw`)
@@ -4401,6 +4414,8 @@ impl ApplicationHandler for Shell {
         {
             let _ = ui.state.on_window_event(window, &event);
         }
+        // The vote's clicks are its own: the game would take the mouse.
+        let vote_click = voting && matches!(event, WindowEvent::MouseInput { .. } | WindowEvent::MouseWheel { .. });
         if let Some(game) = &mut self.game
             && ((!self.menu_open && self.typing.is_none() && !self.console.open && !hud && !vote_click) || matches!(event, WindowEvent::Resized(_)))
         {
@@ -4414,8 +4429,6 @@ impl ApplicationHandler for Shell {
         {
             game.device_event(event);
         }
-        // The vote's clicks are its own: the game would take the mouse.
-        let vote_click = voting && matches!(event, WindowEvent::MouseInput { .. } | WindowEvent::MouseWheel { .. });
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
@@ -4470,19 +4483,6 @@ impl ApplicationHandler for Shell {
         }
     }
 }
-/// The function keys, whose binds run in menus too.
-const FUNCTION_KEYS: [KeyCode; 12] = [
-    KeyCode::F1,
-    KeyCode::F2,
-    KeyCode::F3,
-    KeyCode::F4,
-    KeyCode::F5,
-    KeyCode::F6,
-    KeyCode::F7,
-    KeyCode::F8,
-    KeyCode::F9,
-    KeyCode::F10,
-    KeyCode::F11,
 /// The vote slot of a number key (`map_vote_input_event`): 1 to 9 the
 /// first nine, 0 the tenth.
 fn vote_key(code: KeyCode) -> Option<usize> {
@@ -4573,6 +4573,19 @@ fn vote_texture(ctx: &egui::Context, name: &str, image: &rexuiz_assets::image::I
     ctx.load_texture(format!("map vote {name}"), pixels, egui::TextureOptions::LINEAR)
 }
 
+/// The function keys, whose binds run in menus too.
+const FUNCTION_KEYS: [KeyCode; 12] = [
+    KeyCode::F1,
+    KeyCode::F2,
+    KeyCode::F3,
+    KeyCode::F4,
+    KeyCode::F5,
+    KeyCode::F6,
+    KeyCode::F7,
+    KeyCode::F8,
+    KeyCode::F9,
+    KeyCode::F10,
+    KeyCode::F11,
     KeyCode::F12,
 ];
 
