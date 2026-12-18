@@ -232,8 +232,11 @@ pub type StringBuffer = Vec<Option<Vec<u8>>>;
 /// A file a program opened (`fopen`).
 #[derive(Debug)]
 pub enum OpenFile {
-    /// Read from its start, `at` bytes in.
-    Read { data: Vec<u8>, at: usize },
+    /// Read from its start, `at` bytes in. `data` is read on the first
+    /// `fgets` (`None` until then): `file_exists` opens and closes files,
+    /// models among them, without reading them, as the engine's files
+    /// unpack as they are read.
+    Read { name: String, data: Option<Vec<u8>>, at: usize },
     /// Written, on disk: `data/NAME` in the user game folder (the last
     /// mounted), as `FS_OpenRealFile`. Buffered; written out at `fclose`,
     /// or when the handle is dropped (a new map's program).
@@ -862,6 +865,7 @@ impl Server {
             let mut game_command = None;
             let mut map_command = None;
             let mut configs = Vec::new();
+            let mut profiles = Vec::new();
             engine.console.execute(&read, &mut |console, words| {
                 let stopped = game_command.is_some() || map_command.is_some();
                 let map_word = words.get(1).cloned();
@@ -901,7 +905,9 @@ impl Server {
                     }
                     return;
                 }
-                if words[0] == "saveconfig" {
+                if words[0] == "prvm_profile" {
+                    profiles.push(words.get(1).and_then(|n| n.parse::<usize>().ok()).unwrap_or(30));
+                } else if words[0] == "saveconfig" {
                     configs.push(words.get(1).cloned().unwrap_or_else(|| "config.cfg".into()));
                 } else if words[0] == "curl" {
                     let url = words.iter().skip(1).rfind(|w| !w.starts_with("--")).cloned();
@@ -918,6 +924,25 @@ impl Server {
             });
             for file in configs {
                 engine.save_config(&file);
+            }
+            for count in profiles {
+                // `prvm_profile [N]`: the first turns the program's time
+                // profile on; the next print its `N` (30) costliest
+                // functions by their own time, and built-ins.
+                let Some(p) = self.vm.profile.as_ref() else {
+                    self.vm.profile = Some(Default::default());
+                    engine.print("Profiling started: run prvm_profile again for the times.\n".to_string());
+                    continue;
+                };
+                let (functions, builtins) = p.report(&self.vm.progs, count);
+                let mut text = String::from("  calls      own ms    total ms  function\n");
+                for (name, calls, own, total) in functions {
+                    text.push_str(&format!("{calls:7} {own:11.1} {total:11.1}  {name}\n"));
+                }
+                for (n, calls, ms) in builtins {
+                    text.push_str(&format!("{calls:7} {ms:11.1} {:>11}  built-in #{n}\n", ""));
+                }
+                engine.print(text);
             }
             if !packs.is_empty() {
                 let dirs = engine.files.game_dirs();
@@ -1556,7 +1581,8 @@ mod real {
         write(e, 1, b"two\n");
         assert_eq!(std::fs::read(dir.join("data/test/notes.txt")).unwrap(), b"one\ntwo\n");
         let h = e.fopen(b"test/notes.txt", 0);
-        assert!(matches!(&e.open_files[h as usize], Some(OpenFile::Read { data, .. }) if data == b"one\ntwo\n"));
+        assert!(matches!(&e.open_files[h as usize], Some(OpenFile::Read { name, data: None, .. }) if name == "data/test/notes.txt"));
+        assert_eq!(e.files.read("data/test/notes.txt").as_deref(), Some(&b"one\ntwo\n"[..]));
         e.open_files[h as usize] = None;
         write(e, 2, b"three\n");
         assert_eq!(std::fs::read(dir.join("data/test/notes.txt")).unwrap(), b"three\n");
@@ -1701,6 +1727,43 @@ mod real {
         let max_speed = server.engine.console.cvars.number("sv_maxspeed");
         assert!(top > 100.0 && top <= max_speed + 1.0, "{top} of {max_speed}");
         assert!(travelled > 50.0 && speed(&server) < 1.0);
+    }
+
+    /// The cost of a busy game: 16 bots on `aggressor`, frame times and
+    /// the program's profile ([`crate::vm::Profile`]) printed (`cargo
+    /// test --release -- --ignored --nocapture busy_games_frame_time`).
+    /// Nearly every frame must fit in its 1/60 s; the bots' route
+    /// planning (Rexuiz's `navigation_routerating`) can take most of one.
+    #[test]
+    #[ignore = "needs Rexuiz's data in ~/Rexuiz/data"]
+    fn busy_games_frame_time() {
+        let mut server = Server::new(game_files(), 16).unwrap();
+        server.engine.console.add_text("bot_join_empty 1; bot_number 16");
+        server.run_console();
+        server.spawn("aggressor").unwrap();
+        for _ in 0..300 {
+            server.frame(1.0 / 60.0).unwrap();
+        }
+        server.vm.profile = Some(Default::default());
+        let mut times: Vec<f64> = (0..1200)
+            .map(|_| {
+                let t = std::time::Instant::now();
+                server.frame(1.0 / 60.0).unwrap();
+                t.elapsed().as_secs_f64() * 1000.0
+            })
+            .collect();
+        times.sort_by(f64::total_cmp);
+        let mean = times.iter().sum::<f64>() / times.len() as f64;
+        let bots = (1..=16).filter(|&n| server.engine.clients.get(n - 1).is_some_and(|c| c.active)).count();
+        eprintln!("{bots} bots: frame mean {mean:.3} ms, median {:.3}, 99% {:.3}, max {:.3}", times[600], times[1188], times[1199]);
+        let (functions, builtins) = server.vm.profile.as_ref().unwrap().report(&server.vm.progs, 15);
+        for (name, calls, own, total) in functions {
+            eprintln!("  {name}: {calls} calls, {own:.1} ms own, {total:.1} ms in all");
+        }
+        for (n, calls, ms) in builtins {
+            eprintln!("  #{n}: {calls} calls, {ms:.1} ms");
+        }
+        assert!(times[1188] < 1000.0 / 60.0, "frames take longer than a tick");
     }
 
     #[test]

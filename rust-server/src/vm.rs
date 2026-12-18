@@ -54,6 +54,46 @@ struct Frame {
     function: usize,
 }
 
+/// Time spent in the program (`prvm_timeprofiling`, `prvm_profile`), on
+/// while [`Vm::profile`] is set.
+#[derive(Debug, Clone, Default)]
+pub struct Profile {
+    /// Per function: calls, its own time (its statements alone) and its
+    /// time with what it called, in seconds. A recursive function counts
+    /// its inner calls into its total again.
+    pub functions: Vec<(u64, f64, f64)>,
+    /// Per built-in number: calls and time, in seconds.
+    pub builtins: std::collections::HashMap<u32, (u64, f64)>,
+    /// For each function running: when it started, and the time of what
+    /// it called.
+    running: Vec<(std::time::Instant, f64)>,
+}
+
+/// A [`Profile::report`]: functions as `(name, calls, own ms, total
+/// ms)`, built-ins as `(number, calls, ms)`.
+pub type Report = (Vec<(String, u64, f64, f64)>, Vec<(u32, u64, f64)>);
+
+impl Profile {
+    /// The `count` functions that took longest by their own time, as
+    /// `(name, calls, own ms, total ms)`, and the built-ins as
+    /// `(number, calls, ms)`, longest first.
+    pub fn report(&self, progs: &Progs, count: usize) -> Report {
+        let mut f: Vec<(String, u64, f64, f64)> = self
+            .functions
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| p.0 > 0)
+            .map(|(i, p)| (String::from_utf8_lossy(progs.string(progs.functions[i].name)).into_owned(), p.0, p.1 * 1000.0, p.2 * 1000.0))
+            .collect();
+        f.sort_by(|a, b| b.2.total_cmp(&a.2));
+        f.truncate(count);
+        let mut b: Vec<(u32, u64, f64)> = self.builtins.iter().map(|(&n, &(c, t))| (n, c, t * 1000.0)).collect();
+        b.sort_by(|x, y| y.2.total_cmp(&x.2));
+        b.truncate(count);
+        (f, b)
+    }
+}
+
 /// A program's state: its globals, its entities' fields and its strings.
 pub struct Vm {
     pub progs: Progs,
@@ -84,6 +124,8 @@ pub struct Vm {
     /// Writes to the world entity are expected (`allowworldwrites`, while
     /// a map loads): no warning.
     pub allow_world_writes: bool,
+    /// Time profiling, when set ([`Profile`]).
+    pub profile: Option<Box<Profile>>,
 }
 
 impl Vm {
@@ -136,6 +178,7 @@ impl Vm {
             state,
             warnings: Vec::new(),
             allow_world_writes: false,
+            profile: None,
         }
     }
 
@@ -348,13 +391,47 @@ impl Vm {
             }
         }
         self.function = function;
+        if let Some(p) = self.profile.as_mut() {
+            p.running.push((std::time::Instant::now(), 0.0));
+        }
         Ok(f.first_statement as usize)
+    }
+
+    /// A built-in call, timed when profiling.
+    fn call_builtin(&mut self, n: u32, builtins: &mut dyn Builtins) -> Result<()> {
+        if self.profile.is_none() {
+            return builtins.call(self, n);
+        }
+        let start = std::time::Instant::now();
+        let result = builtins.call(self, n);
+        let time = start.elapsed().as_secs_f64();
+        if let Some(p) = self.profile.as_mut() {
+            let e = p.builtins.entry(n).or_default();
+            *e = (e.0 + 1, e.1 + time);
+            if let Some(caller) = p.running.last_mut() {
+                caller.1 += time;
+            }
+        }
+        result
     }
 
     /// Back to the caller: its locals restored, its statement returned.
     fn leave(&mut self) -> Result<usize> {
         let f = &self.progs.functions[self.function];
         let (start, count) = (f.parm_start as usize, f.locals as usize);
+        if let Some(p) = self.profile.as_mut()
+            && let Some((began, inner)) = p.running.pop()
+        {
+            let total = began.elapsed().as_secs_f64();
+            if p.functions.len() <= self.function {
+                p.functions.resize(self.progs.functions.len().max(self.function + 1), (0, 0.0, 0.0));
+            }
+            let e = &mut p.functions[self.function];
+            *e = (e.0 + 1, e.1 + (total - inner).max(0.0), e.2 + total);
+            if let Some(caller) = p.running.last_mut() {
+                caller.1 += total;
+            }
+        }
         let Some(at) = self.locals.len().checked_sub(count) else { bail!("locals stack underflow") };
         self.globals[start..start + count].copy_from_slice(&self.locals[at..]);
         self.locals.truncate(at);
@@ -373,7 +450,7 @@ impl Vm {
             bail!("call of the null function");
         }
         if f.first_statement < 0 {
-            return builtins.call(self, (-f.first_statement) as u32);
+            return self.call_builtin((-f.first_statement) as u32, builtins);
         }
         let (depth, temp, saved) = (self.stack.len(), self.temp.len(), (self.function, self.statement));
         let result = self.run(function, depth, builtins);
@@ -538,7 +615,7 @@ impl Vm {
                     let Some(target) = self.progs.functions.get(callee) else { bail!("CALL outside the program") };
                     if target.first_statement < 0 {
                         let n = (-target.first_statement) as u32;
-                        builtins.call(self, n).map_err(|e| e.context(format!("in built-in #{n}")))?;
+                        self.call_builtin(n, builtins).map_err(|e| e.context(format!("in built-in #{n}")))?;
                     } else {
                         pc = self.enter(callee)?;
                         continue;

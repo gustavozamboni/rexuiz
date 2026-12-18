@@ -319,9 +319,8 @@ impl Engine {
         let data_name = format!("data/{name}");
         let file = match mode {
             0 | 3 => {
-                let read = |n: &str| self.files.read(n);
-                let data = if mode == 0 { read(&data_name).or_else(|| read(&name)) } else { read(&name) };
-                data.map(|data| OpenFile::Read { data, at: 0 })
+                let found = if mode == 0 && self.files.exists(&data_name) { Some(data_name) } else { self.files.exists(&name).then_some(name) };
+                found.map(|name| OpenFile::Read { name, data: None, at: 0 })
             }
             1 | 2 => self.real_file(&data_name, mode == 1).map(|f| OpenFile::Write(std::io::BufWriter::new(f))),
             _ => return -3,
@@ -840,7 +839,16 @@ impl Engine {
             }
             112 => {
                 vm.set_return(0);
-                if let Some(OpenFile::Read { data, at }) = self.open_file(vm, "fgets") {
+                // Found as `open_file` does, beside the file system that
+                // reads it the first time.
+                let h = vm.parm_float(0) as i32;
+                let Self { files, open_files, .. } = self;
+                let open = usize::try_from(h).ok().and_then(|h| open_files.get_mut(h)).and_then(Option::as_mut);
+                if open.is_none() {
+                    vm.warn(format!("fgets: invalid file handle {h}"));
+                }
+                if let Some(OpenFile::Read { name, data, at }) = open {
+                    let data = data.get_or_insert_with(|| files.read(name).unwrap_or_default());
                     let rest = &data[*at..];
                     let end = rest.iter().position(|&c| c == b'\r' || c == b'\n');
                     let line = rest[..end.unwrap_or(rest.len())].to_vec();

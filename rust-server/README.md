@@ -291,6 +291,29 @@ info strings, CRC-16, patterns), file searches, the network channel,
 the protocol's messages, the entity updates and the map's visibility
 (`bsp.rs`: fat PVS, box clusters, line of sight).
 
+## Performance
+
+`prvm_profile [N]` (console) turns the program's time profile on, then
+prints its `N` (30) costliest functions by their own time, with their
+calls and time including what they called, and the built-ins' time
+([`Profile`](src/vm.rs)). `busy_games_frame_time` (an ignored test)
+runs 16 bots on `aggressor` and prints frame times and that profile:
+in a release build on an Intel Core i5-10600K, a frame takes 2.3 ms on average,
+the 99th percentile 11 ms, the worst 17 ms (a tick is 16.7 ms).
+
+- Traces are most of the cost: the bots' sight and route planning
+  (`traceline`, `tracebox`, 330,000 calls a minute). A trace skips the
+  map's brushes whose bounds the move's segment, widened by its box,
+  cannot touch, rather than all those in the box swept from start to
+  end: a long diagonal sight line went from 8 µs to 2.4 µs. The skip
+  is conservative; a unit test finds the same hits as clipping every
+  brush.
+- `fopen` for reading checks that the file is there and reads it at the
+  first `fgets`: `file_exists` (an open and a close) no longer
+  unpacks a model, which took 17 ms during a respawn.
+- The longest frames left are Rexuiz's own bots planning their routes
+  (`navigation_routerating`), as on DarkPlacesRM.
+
 ## Tests
 
 `cargo test -p rexuiz-server` runs hand-assembled programs:
