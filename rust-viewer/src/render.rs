@@ -304,8 +304,13 @@ impl Gpu {
             apply_limit_buckets: false,
         }))?;
         let adapter_name = format!("{} ({:?})", adapter.get_info().name, adapter.get_info().backend);
+        // The format features beyond WebGPU's (2× multisampling, for
+        // one), where the adapter has them: without them only 1 and 4
+        // samples are allowed.
+        let specific = adapter.features().contains(wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES);
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("rexuiz-viewer"),
+            required_features: if specific { wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES } else { wgpu::Features::empty() },
             ..Default::default()
         }))?;
 
@@ -329,7 +334,7 @@ impl Gpu {
         let depth = adapter.get_texture_format_features(DEPTH_FORMAT).flags;
         let multisample = [2, 4]
             .into_iter()
-            .filter(|&n| color.sample_count_supported(n) && depth.sample_count_supported(n) && color.contains(wgpu::TextureFormatFeatureFlags::MULTISAMPLE_RESOLVE))
+            .filter(|&n| (specific || n == 4) && color.sample_count_supported(n) && depth.sample_count_supported(n) && color.contains(wgpu::TextureFormatFeatureFlags::MULTISAMPLE_RESOLVE))
             .collect();
         Ok(Self { window, surface, device, queue, config, adapter_name, indirect_execution, multisample, instance, screenshot: std::cell::Cell::new(None) })
     }
