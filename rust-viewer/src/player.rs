@@ -36,6 +36,11 @@ pub struct Params {
     pub step_air_slowdown: f32,
     pub max_water_speed: f32,
     pub water_friction: f32,
+    /// `g_waterfriction_use_waterlevel` (Rexuiz 2026-12, on in Defrag):
+    /// the water friction scales with the water level less one, so a
+    /// swimmer (level 2) keeps the plain friction and one fully under
+    /// (level 3) gets twice as much.
+    pub water_friction_use_waterlevel: bool,
     pub water_accelerate: f32,
     /// Upward speed of a jump out of water onto a ledge.
     pub water_jump_velocity: f32,
@@ -97,6 +102,7 @@ impl Default for Params {
             step_air_slowdown: 0.05,
             max_water_speed: 280.0,
             water_friction: 7.0,
+            water_friction_use_waterlevel: false,
             water_accelerate: 8.0,
             water_jump_velocity: 225.0,
             hook_speed_pull: 2000.0,
@@ -396,7 +402,8 @@ impl Player {
                 wishvel.z = -p.gravity * 0.075;
             }
             let wishspeed = wishvel.length().min(p.max_water_speed);
-            self.velocity *= (1.0 - dt * p.water_friction).max(0.0);
+            let level = if p.water_friction_use_waterlevel { self.water_level as f32 - 1.0 } else { 1.0 };
+            self.velocity *= (1.0 - dt * p.water_friction * level).max(0.0);
             self.accelerate(wishvel.normalize_or_zero(), wishspeed, wishspeed, p.water_accelerate, 1.0, 0.0, dt);
         } else if input.ladder {
             // On a ladder (after the ground and water cases, as in
@@ -1101,6 +1108,26 @@ mod tests {
         let mut player = Player::new(Vec3::new(0.0, 0.0, 24.1));
         run(&mut player, walk, 1.0, &wall);
         assert!(player.origin.x < 100.0 - 16.0 + 0.5, "{:?}", player.origin);
+    }
+
+    #[test]
+    fn water_friction_may_follow_the_water_level() {
+        // Deep water; one frame of a sideways glide, fully under.
+        let trace = world(0.0);
+        let water = |p: Vec3| if p.z < 400.0 { rexuiz_assets::collision::CONTENTS_WATER } else { 0 };
+        let env = Env { trace: &trace, contents: &water };
+        let glide = |use_level: bool| {
+            let mut player = Player::new(Vec3::new(0.0, 0.0, 200.0));
+            player.frame(&Input::default(), 0.01, &Params::default(), &env);
+            assert_eq!(player.water_level, WATER_SUBMERGED);
+            player.velocity = Vec3::new(100.0, 0.0, 0.0);
+            let p = Params { water_friction_use_waterlevel: use_level, ..Params::default() };
+            player.frame(&Input::default(), 0.01, &p, &env);
+            player.velocity.x
+        };
+        // 1 − 0.01 × 7, and twice the friction at level 3.
+        assert!((glide(false) - 93.0).abs() < 0.01, "{}", glide(false));
+        assert!((glide(true) - 86.0).abs() < 0.01, "{}", glide(true));
     }
 
     #[test]

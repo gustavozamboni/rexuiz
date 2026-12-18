@@ -116,6 +116,9 @@ impl NetPhysics {
             p.walljump = switches & 32 != 0;
             p.dodging = switches & 64 != 0;
             p.doublejump = switches & 8_388_608 != 0;
+            // The second switches byte.
+            let switches2 = float(e, "switches2").unwrap_or(0.0) as i64;
+            p.water_friction_use_waterlevel = switches2 & 128 != 0;
             set(&mut p.walljump_delay, "g_walljump_delay");
             set(&mut p.walljump_delay_other_plane, "g_walljump_delay_other_plane");
             set(&mut p.walljump_force, "g_walljump_force");

@@ -21,7 +21,11 @@ pub const FIRST: i32 = 100;
 pub const LAST_PLUS_ONE: i32 = 135;
 
 /// A race message (`race_read`, the `RACE_NET_*` codes). Times stay as
-/// sent, in `TIME_FACTOR` units (`TIME_DECODE` divides by it).
+/// sent, in `TIME_FACTOR` units (`TIME_DECODE` divides by it): 100 per
+/// second before Rexuiz's game code of 2026-12-18, 125 since (shown with
+/// three decimals). The message does not say which, so a time is only
+/// decoded knowing the server's version. Code 4 is no longer sent since
+/// then (`RACE_NET_UNUSED`), but older servers still send it.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Race {
     /// 0: checkpoint, time, previous best time, its holder, speed, best
