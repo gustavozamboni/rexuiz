@@ -565,8 +565,11 @@ impl Engine {
     /// `connection` or a bot without (`spawnclient`). `SetNewParms` gives
     /// its spawn parameters and its entity is cleared; a person is then
     /// sent the server info, a bot is in the game at once.
+    /// A loaded game (`loadgame`) keeps the slot's saved spawn parameters
+    /// and its entity as the save left it.
     pub fn connect_client(&mut self, vm: &mut Vm, slot: usize, connection: Option<Connection>) -> Result<()> {
         let bot = connection.is_none();
+        let saved_parms = self.clients[slot].spawn_parms;
         self.clients[slot] = Client {
             active: true,
             bot,
@@ -579,19 +582,23 @@ impl Engine {
             ..Client::default()
         };
         let g = self.globals;
-        vm.set_float(g.time as usize, self.time as f32);
-        vm.set_int(g.self_ as usize, 0);
-        if let Some(f) = vm.progs.function("SetNewParms") {
-            vm.execute(f, self)?;
+        if self.loadgame {
+            self.clients[slot].spawn_parms = saved_parms;
         } else {
-            anyhow::bail!("QC function SetNewParms is missing");
-        }
-        if g.parm1 != u32::MAX {
-            for (i, v) in self.clients[slot].spawn_parms.iter_mut().enumerate() {
-                *v = vm.float(g.parm1 as usize + i);
+            vm.set_float(g.time as usize, self.time as f32);
+            vm.set_int(g.self_ as usize, 0);
+            if let Some(f) = vm.progs.function("SetNewParms") {
+                vm.execute(f, self)?;
+            } else {
+                anyhow::bail!("QC function SetNewParms is missing");
             }
+            if g.parm1 != u32::MAX {
+                for (i, v) in self.clients[slot].spawn_parms.iter_mut().enumerate() {
+                    *v = vm.float(g.parm1 as usize + i);
+                }
+            }
+            self.clear(vm, slot as u32 + 1);
         }
-        self.clear(vm, slot as u32 + 1);
         if bot {
             let c = &mut self.clients[slot];
             (c.prespawned, c.spawned, c.begun) = (true, true, true);
@@ -898,15 +905,25 @@ impl Engine {
         self.clients[slot].name_time = 0.0;
         let e = slot as u32 + 1;
         let g = self.globals;
-        self.load_spawn_parms(vm, slot);
-        self.clients[slot].client_connect_called = true;
-        vm.set_float(g.time as usize, self.time as f32);
-        vm.set_int(g.self_ as usize, e as i32);
-        vm.execute(vm.progs.function("ClientConnect").context("QC function ClientConnect is missing")?, self)?;
-        let name = self.clients[slot].name.clone();
-        self.print(format!("{name} connected\n"));
-        vm.set_float(g.time as usize, self.time as f32);
-        vm.execute(vm.progs.function("PutClientInServer").context("QC function PutClientInServer is missing")?, self)?;
+        if self.loadgame {
+            // A loaded game's entities are set up already; the program
+            // may fix what a load breaks (`RestoreGame`).
+            if let Some(f) = vm.progs.function("RestoreGame") {
+                vm.set_float(g.time as usize, self.time as f32);
+                vm.set_int(g.self_ as usize, e as i32);
+                vm.execute(f, self)?;
+            }
+        } else {
+            self.load_spawn_parms(vm, slot);
+            self.clients[slot].client_connect_called = true;
+            vm.set_float(g.time as usize, self.time as f32);
+            vm.set_int(g.self_ as usize, e as i32);
+            vm.execute(vm.progs.function("ClientConnect").context("QC function ClientConnect is missing")?, self)?;
+            let name = self.clients[slot].name.clone();
+            self.print(format!("{name} connected\n"));
+            vm.set_float(g.time as usize, self.time as f32);
+            vm.execute(vm.progs.function("PutClientInServer").context("QC function PutClientInServer is missing")?, self)?;
+        }
         if self.clients[slot].connection.is_none() {
             return Ok(());
         }
@@ -915,7 +932,8 @@ impl Engine {
         let styles: Vec<(i32, Vec<u8>)> = self.light_styles.iter().enumerate().filter(|(_, s)| !s.is_empty()).map(|(i, s)| (i as i32, s.clone())).collect();
         let global = |g: u32| if g == u32::MAX { 0 } else { vm.float(g as usize) as i32 };
         let totals = [(stat::TOTALSECRETS, global(g.total_secrets)), (stat::TOTALMONSTERS, global(g.total_monsters)), (stat::SECRETS, global(g.found_secrets)), (stat::MONSTERS, global(g.killed_monsters))];
-        let angles = vm.field_vector(e, self.fields.angles);
+        // A loaded game turns the view as it was saved, never rolled.
+        let angles = vm.field_vector(e, if self.loadgame { self.fields.v_angle } else { self.fields.angles });
         let mut data = Vec::new();
         put(&mut data, |w| {
             w.byte(svc::TIME);
@@ -968,6 +986,11 @@ impl Engine {
             self.print("Begin not valid -- already begun\n".to_string());
         } else {
             c.begun = true;
+            if self.loadgame && self.clients.iter().all(|c| !c.active || c.spawned) {
+                self.print("Loaded game, everyone rejoined - unpausing\n".to_string());
+                self.paused = false;
+                self.loadgame = false;
+            }
         }
     }
 
@@ -2071,11 +2094,12 @@ impl Server {
 
     /// One host frame of a running server at `realtime` seconds: the
     /// clients' packets were read before; the world runs `frame_time`
-    /// (none when paused) and every client gets its packet.
+    /// (none when paused, though the console still runs) and every
+    /// client gets its packet.
     pub fn host_frame(&mut self, realtime: f64, frame_time: f64) -> Result<()> {
         self.engine.realtime = realtime;
         self.engine.check_timeouts(&mut self.vm)?;
-        if !self.engine.paused && frame_time > 0.0 {
+        if frame_time > 0.0 {
             self.frame(frame_time)?;
         }
         let Self { vm, engine, .. } = self;

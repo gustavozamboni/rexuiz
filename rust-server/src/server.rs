@@ -264,6 +264,9 @@ pub struct Engine {
     pub num_edicts: u32,
     pub fields: Fields,
     pub globals: Globals,
+    /// A saved game was loaded and waits for its players
+    /// (`sv.loadgame`); the game is paused until they are back.
+    pub loadgame: bool,
     /// `sv.model_precache` and `sv.sound_precache`: index 0 is "".
     pub models: Vec<Model>,
     pub sounds: Vec<String>,
@@ -577,6 +580,22 @@ impl Engine {
         Some(Model { alias, tags, ..Model::with_bounds(name, None, mins, maxs) })
     }
 
+    /// A saved game's model precaches (`sv.model_precache`), `(index,
+    /// name)`, in place of the map's: a model already loaded is kept,
+    /// another is loaded.
+    pub fn set_model_precaches(&mut self, list: &[(usize, String)]) {
+        let len = list.iter().map(|(i, _)| i + 1).max().unwrap_or(1).max(1);
+        let mut models: Vec<Model> = vec![Model::with_bounds("", None, [0.0; 3], [0.0; 3]); len];
+        for (i, name) in list {
+            let model = match self.models.iter().find(|m| &m.name == name) {
+                Some(m) => m.clone(),
+                None => self.load_model(name).map(|m| Model { name: name.clone(), ..m }).unwrap_or_else(|| Model::with_bounds(name, None, [0.0; 3], [0.0; 3])),
+            };
+            models[*i] = model;
+        }
+        self.models = models;
+    }
+
     /// `SV_ModelIndex`: the precache index of `name`, added if new; 0 for
     /// "". `warn` (mode 1, `setmodel`) prints that it was not precached
     /// when the map already runs.
@@ -722,6 +741,9 @@ pub enum MapCommand {
     ChangeLevel(String),
     /// `restart`: the same map again.
     Restart,
+    /// `save NAME` and `load NAME`: a saved game ([`crate::savegame`]).
+    Save(String),
+    Load(String),
 }
 
 impl Server {
@@ -778,6 +800,7 @@ impl Server {
             csqc: None,
             outbox: Vec::new(),
             server_flags: 0.0,
+            loadgame: false,
             last_check: 0,
             last_check_time: 0.0,
             check_pvs: Vec::new(),
@@ -809,6 +832,16 @@ impl Server {
                     ("map", Some(m)) if words.len() == 2 => Some(MapCommand::Map(m)),
                     ("changelevel", Some(m)) if words.len() == 2 => Some(MapCommand::ChangeLevel(m)),
                     ("restart", None) => Some(MapCommand::Restart),
+                    ("save", Some(m)) if words.len() == 2 => Some(MapCommand::Save(m)),
+                    ("load", Some(m)) if words.len() == 2 => Some(MapCommand::Load(m)),
+                    ("save", _) => {
+                        console.print("save <savename> : save a game".into());
+                        return;
+                    }
+                    ("load", _) => {
+                        console.print("load <savename> : load a game".into());
+                        return;
+                    }
                     ("map", _) => {
                         console.print("map <levelname> : start a new game (kicks off all players)".into());
                         return;
@@ -872,6 +905,24 @@ impl Server {
     /// and saves their spawn parameters (`SV_SaveSpawnparms`).
     pub fn map_command(&mut self, command: &MapCommand) -> Result<()> {
         let active = self.engine.world.is_some();
+        // A save or load that fails says why and changes nothing else.
+        let report = |server: &mut Self, result: Result<()>| {
+            if let Err(e) = result {
+                server.engine.print(format!("{e:#}\n"));
+            }
+            Ok(())
+        };
+        match command {
+            MapCommand::Save(name) => {
+                let result = self.save_game(name);
+                return report(self, result);
+            }
+            MapCommand::Load(name) => {
+                let result = self.load_game(name);
+                return report(self, result);
+            }
+            _ => {}
+        }
         let name = match command {
             MapCommand::Restart if !active => {
                 self.engine.print("Only the server may restart\n".to_string());
@@ -879,6 +930,7 @@ impl Server {
             }
             MapCommand::Restart => self.engine.world.as_ref().map(|w| w.name.clone()).unwrap_or_default(),
             MapCommand::Map(m) | MapCommand::ChangeLevel(m) => m.clone(),
+            MapCommand::Save(_) | MapCommand::Load(_) => unreachable!("handled above"),
         };
         if !matches!(command, MapCommand::Restart) && !self.engine.files.exists(&format!("maps/{name}.bsp")) {
             self.engine.print(format!("map: no map file named maps/{name}.bsp\n"));
@@ -901,8 +953,9 @@ impl Server {
                 }
                 self.engine.server_flags = 0.0;
             }
-            MapCommand::Restart => {}
+            MapCommand::Restart | MapCommand::Save(_) | MapCommand::Load(_) => {}
         }
+        self.engine.loadgame = false;
         self.spawn(&name)?;
         Ok(())
     }
@@ -1240,40 +1293,58 @@ pub fn curl_cached_pack(words: &[String]) -> Option<String> {
 }
 
 /// `PRVM_ED_ParseEpair`: set field `def` of entity `n` from its text
-/// (`escapes`: `\n` and `\\` in strings). False for a function or field
-/// name the program does not have.
+/// (`escapes`: `\n`, `\r` and `\c` in strings). False for a field name
+/// without its leading dot, or a function or field the program does not
+/// have.
 pub fn parse_epair(vm: &mut Vm, n: u32, def: &crate::progs::Def, value: &str, escapes: bool) -> bool {
+    match epair_slots(vm, def.kind, value, escapes) {
+        Some(slots) => {
+            for (i, v) in slots.into_iter().enumerate() {
+                vm.set_field_int(n, def.ofs + i as u32, v);
+            }
+            true
+        }
+        None => false,
+    }
+}
+
+/// [`parse_epair`] for a global (`ent` NULL).
+pub fn parse_global_epair(vm: &mut Vm, def: &crate::progs::Def, value: &str, escapes: bool) -> bool {
+    match epair_slots(vm, def.kind, value, escapes) {
+        Some(slots) => {
+            for (i, v) in slots.into_iter().enumerate() {
+                vm.set_int(def.ofs as usize + i, v);
+            }
+            true
+        }
+        None => false,
+    }
+}
+
+/// The slots a value of type `kind` written as `value` takes; `None`
+/// when it names nothing the program has.
+fn epair_slots(vm: &mut Vm, kind: crate::progs::Type, value: &str, escapes: bool) -> Option<Vec<i32>> {
     use crate::progs::Type;
-    match def.kind {
+    let bits = |f: f32| f.to_bits() as i32;
+    Some(match kind {
         Type::String => {
             let text = if escapes { new_string(value) } else { value.as_bytes().to_vec() };
-            let s = vm.alloc_string(&text);
-            vm.set_field_int(n, def.ofs, s);
+            vec![vm.alloc_string(&text)]
         }
-        Type::Float => vm.set_field_float(n, def.ofs, math::atof(value)),
+        Type::Float => vec![bits(math::atof(value))],
         Type::Vector => {
             // `sscanf`-like: up to three numbers, the rest 0.
-            let mut v = [0.0; 3];
+            let mut v = [0; 3];
             for (i, w) in value.split_whitespace().take(3).enumerate() {
-                v[i] = math::atof(w);
+                v[i] = bits(math::atof(w));
             }
-            vm.set_field_vector(n, def.ofs, v);
+            v.to_vec()
         }
-        Type::Entity => vm.set_field_int(n, def.ofs, value.trim().parse().unwrap_or(0)),
-        Type::Field => match vm.progs.field(value) {
-            Some(d) => {
-                let ofs = d.ofs as i32;
-                vm.set_field_int(n, def.ofs, ofs);
-            }
-            None => return false,
-        },
-        Type::Function => match vm.progs.function(value) {
-            Some(f) => vm.set_field_int(n, def.ofs, f as i32),
-            None => return false,
-        },
-        _ => {}
-    }
-    true
+        Type::Entity => vec![value.trim().parse().unwrap_or(0)],
+        Type::Field => vec![vm.progs.field(value.strip_prefix('.')?)?.ofs as i32],
+        Type::Function => vec![vm.progs.function(value)? as i32],
+        _ => vec![0],
+    })
 }
 
 /// `PRVM_ED_NewString`: `\n` becomes a line break, `\\` a backslash.
@@ -1368,6 +1439,59 @@ mod real {
         for w in server.vm.warnings.iter().take(10) {
             eprintln!("warning: {w}");
         }
+    }
+
+    /// A game with two bots is saved, loaded and saved again: the second
+    /// save matches the first, the time and entities are back, and the
+    /// game waits paused for its players.
+    #[test]
+    #[ignore = "needs Rexuiz's data in ~/Rexuiz/data"]
+    fn games_save_and_load() {
+        let dir = std::env::temp_dir().join(format!("rexuiz-save-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut files = game_files();
+        // The saves go to the last game directory: a temporary one.
+        files.mount_game_dir(&dir).unwrap();
+        let mut server = Server::new(files, 4).unwrap();
+        server.engine.console.add_text("bot_join_empty 1; bot_number 2");
+        server.run_console();
+        server.spawn("accident").unwrap();
+        for _ in 0..300 {
+            server.frame(1.0 / 60.0).unwrap();
+        }
+        server.engine.console.add_text("save test");
+        server.frame(1.0 / 60.0).unwrap();
+        let written = std::fs::read_to_string(dir.join("test.sav")).expect("the save was written");
+        assert!(written.starts_with("5\n") && written.contains("\naccident\n") && written.trim_end().ends_with("*/"));
+        // The save ran before the frame's physics: the state now.
+        let first = crate::savegame::write(&server);
+        std::fs::write(dir.join("test.sav"), &first).unwrap();
+        let (time, count) = (server.engine.time, server.engine.num_edicts);
+        let f = server.engine.fields;
+        // An entity whose saved fields are all zero comes back free, as in
+        // the engine: those with a class are compared.
+        let origins: Vec<_> = (0..count).filter(|&n| !server.engine.is_free(n) && server.vm.field_int(n, f.classname) != 0).map(|n| (n, server.vm.field_vector(n, f.origin))).collect();
+        server.engine.prints.clear();
+        server.engine.console.add_text("load test");
+        server.frame(1.0 / 60.0).unwrap();
+        for p in server.engine.prints.iter().filter(|p| !p.starts_with("Unknown command")).take(10) {
+            eprint!("{p}");
+        }
+        assert!(server.engine.loadgame && server.engine.paused);
+        // The time is saved with 6 decimals (`%f`).
+        assert!((server.engine.time - time).abs() < 1e-6 && server.engine.num_edicts == count, "{} {}", server.engine.time, server.engine.num_edicts);
+        for (n, o) in origins {
+            assert!(!server.engine.is_free(n), "{n} is back");
+            assert_eq!(server.vm.field_vector(n, f.origin), o, "entity {n}");
+        }
+        let again = crate::savegame::write(&server);
+        std::fs::remove_dir_all(&dir).unwrap();
+        // Loading links every entity it reads (`SV_LinkEdict`), which
+        // gives boxes to those never linked before: their boxes aside.
+        let lines = |t: &str| t.lines().filter(|l| !l.starts_with("\"absmin\"") && !l.starts_with("\"absmax\"")).map(str::to_string).collect::<Vec<_>>();
+        let (a, b) = (lines(&first), lines(&again));
+        let differ: Vec<_> = a.iter().zip(&b).filter(|(x, y)| x != y).take(5).collect();
+        assert!(differ.is_empty() && a.len() == b.len(), "{} and {} lines; {differ:?}", a.len(), b.len());
     }
 
     /// With `sv_playerphysicsqc 0` the engine moves the players itself

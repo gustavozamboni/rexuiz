@@ -163,6 +163,20 @@ default). The channel (`netchan.rs`) and the message reader and writer
   half of it at most while downloading); a gap in the acknowledgements
   sends again from the first missing byte, and the last block brings
   `cl_downloadfinished` with the size and CRC.
+- **Saved games** (`save NAME`, `load NAME`, [`savegame.rs`](src/savegame.rs)):
+  DarkPlaces' version 5 text format, written to the user's game folder:
+  the first player's spawn parameters, skill, map, time and light
+  styles; the globals marked for saving; each entity's fields that are
+  not zero (but `*_?` names); then the extended block of light styles
+  and precaches. A load starts the map, puts it all back and keeps the
+  game paused until the players are back: they keep the saved spawn
+  parameters and `RestoreGame` runs for each instead of `ClientConnect`.
+  Rexuiz's program loads these saves and the Rust server loads its: a
+  save loaded and saved again by the other is the same, line for line,
+  but the boxes loading gives to entities never linked (`absmin`,
+  `absmax`). An entity whose saved fields are all zero comes back free,
+  and the time keeps a float's precision, as in the engine. Saved string
+  buffers are left out: Rexuiz's server code makes none.
 - **Rust clients** (`clientversion rexuiz-rs...`, noted as it reaches
   the game): extras the engine does not have, each with a cvar to turn
   it off.

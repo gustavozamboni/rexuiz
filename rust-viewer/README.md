@@ -530,13 +530,11 @@ server from the install the game data comes from and joins it.
   (`g_start_ammo_*`). Both are written to the server's config with the
   tab's other cvars; the viewer keeps them in its settings file, where the
   game's `set` cvars last until it quits.
-- The server (`viewer_server`, Advanced): `auto`, the default, hosts on
-  the Rust server ([`rust-server`](../rust-server/README.md)) in a thread
-  of the viewer, except a saved game to load and, when the game's own
-  program is there, a game for this computer alone (it can save); `rust`
-  hosts everything it can on it (loads stay on Rexuiz's program); and
-  `rexuiz` always uses Rexuiz's. The Rust server needs only the game
-  data, so phones and installs without Rexuiz's programs host too. When
+- The server (`viewer_server`, Advanced): `auto`, the default, or
+  `rust` hosts on the Rust server
+  ([`rust-server`](../rust-server/README.md)) in a thread of the viewer,
+  saved games included; `rexuiz` uses Rexuiz's programs. The Rust server
+  needs only the game data, so phones and installs without Rexuiz's programs host too. When
   it does not start, Rexuiz's server takes over if there is one.
 - Rexuiz's server: `linux-bins/<processor>/rexuiz-dedicated` (its
   executable bit set when missing, as the game's script does), or
@@ -603,16 +601,17 @@ into each). A slot's line is the `_slot_descriptionN` cvar of the
 player's `config.cfg` ("MAP - DATE"), the files and cvars Rexuiz's own
 Load Game dialog reads.
 
-- The dedicated server is built without `save` and `load`
-  (`CONFIG_SV`). So a game only this computer joins (Singleplayer,
-  campaigns, a Create tab game on "This computer only", a load) runs on
-  the game's own program with `-dedicated` (`linux-bins/<arch>/rexuiz-sdl`
-  on Linux; on Windows and macOS the install's `rexuiz-sdl` names are
-  tried), and the dedicated server is kept for the others or when that
-  program is missing. A campaign level without bots gets one player slot,
-  as in Rexuiz, so its saves load back the same way.
-- Loading starts that program with `+exec viewer-server.cfg +set
-  _restore_game 1 +load slotN` and `maxplayers 1`, as the dialog's
+- The Rust server saves and loads in DarkPlaces' format: its saves load
+  in Rexuiz and Rexuiz's load in it. A game only this computer joins
+  (Singleplayer, campaigns, a Create tab game on "This computer only", a
+  load) can save. With `viewer_server rexuiz`, such a game runs on the
+  game's own program with `-dedicated` (`linux-bins/<arch>/rexuiz-sdl` on
+  Linux; on Windows and macOS the install's `rexuiz-sdl` names are
+  tried), since Rexuiz's dedicated server is built without `save` and
+  `load` (`CONFIG_SV`). A campaign level without bots gets one player
+  slot, as in Rexuiz, so its saves load back the same way.
+- Loading runs `exec viewer-server.cfg`, `set _restore_game 1` and
+  `load slotN` with `maxplayers 1`, as the dialog's
   `set _restore_game 1; maxplayers 1; load slotN`. The config first
   mounts with `curl --pak` the downloaded DLC packs (`dlcache/`) the
   saved game used: the map's, and for each model or sound of its
@@ -623,7 +622,10 @@ Load Game dialog reads.
   menu's Save or load game section also saves into slots 1 to 10. Console
   commands: `quickload` (the last quick save, `_slot_quick_secondary`),
   `load slotN` and `save slotN`.
-- The game's server code runs `saveconfig` after each save. On a server
+- The game's server code runs `saveconfig` after each save; the Rust
+  server writes no config, so the slot descriptions of the game's own
+  autosaves and quick saves (`_slot_descriptionN`) are not recorded
+  there yet; the viewer's Save writes its own. On a server
   sharing the player's folder, that writes the server's cvars over the
   player's `config.cfg`, binds included. While the viewer hosts, it checks
   the file twice a second and when the server stops, and puts the player's

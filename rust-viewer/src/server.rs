@@ -766,18 +766,12 @@ pub enum Engine {
 
 impl Engine {
     /// The server for `start` with `folders` and the `viewer_server`
-    /// setting (`auto`, `rust` or `rexuiz`). `auto`, the default: the Rust
-    /// server, except where Rexuiz's program can do more: a saved game to
-    /// load, or a game for this computer alone when the game's own
-    /// program (which saves) is there. `rust` keeps loads on Rexuiz's
-    /// program, as the Rust server cannot load yet; `rexuiz` always
-    /// uses it. Without Rexuiz's programs, the Rust server.
+    /// setting: `rexuiz` uses Rexuiz's programs when they are there (the
+    /// game's own for a game this computer alone joins, which saves);
+    /// anything else (`auto`, the default, or `rust`) the Rust server,
+    /// which saves and loads in the same format.
     pub fn choose(setting: &str, folders: &Folders, start: &Start) -> Self {
-        let rexuiz = match setting.trim() {
-            "rexuiz" => folders.program.is_some() || (start.mode == Mode::Single && folders.game.is_some()),
-            "rust" => start.load.is_some(),
-            _ => start.load.is_some() || (start.mode == Mode::Single && folders.game.is_some()),
-        };
+        let rexuiz = setting.trim() == "rexuiz" && (folders.program.is_some() || (start.mode == Mode::Single && folders.game.is_some()));
         if rexuiz { Self::Rexuiz } else { Self::Rust }
     }
 }
@@ -895,7 +889,7 @@ impl Hosted {
             port: start.port,
             max_players: start.max_players,
             map: None,
-            commands: vec![format!("set serverconfig {CFG_NAME}")],
+            commands: Self::rust_commands(start),
         };
         let log = Arc::new(Mutex::new(Log::default()));
         let (control, lines) = std::sync::mpsc::channel::<String>();
@@ -920,7 +914,21 @@ impl Hosted {
         let port = bound.recv().map_err(|_| anyhow::anyhow!("the Rust server stopped"))??;
         let address = std::net::SocketAddr::from(([127, 0, 0, 1], port));
         let (guard, guarding) = Self::guard_config(&folders.data());
-        Ok(Self { backend: Backend::Thread { control, thread }, address, log, guard, guarding, program: "the Rust server".into(), saves: false })
+        // A game for this computer alone saves, as on the game's own
+        // program.
+        let saves = start.mode == Mode::Single;
+        Ok(Self { backend: Backend::Thread { control, thread }, address, log, guard, guarding, program: "the Rust server".into(), saves })
+    }
+
+    /// The Rust server's first commands: the config Rexuiz's
+    /// `startmap_dm` runs (`serverconfig`); for a saved game, the config
+    /// at once and then `load`, as [`Start::arguments`] gives Rexuiz's.
+    fn rust_commands(start: &Start) -> Vec<String> {
+        let mut commands = vec![format!("set serverconfig {CFG_NAME}")];
+        if let Some(slot) = start.load {
+            commands.extend([format!("exec {CFG_NAME}"), "set _restore_game 1".into(), format!("load slot{slot}")]);
+        }
+        commands
     }
 
     /// Keep the player's `config.cfg` in `data` from the server's

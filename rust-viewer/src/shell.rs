@@ -2238,14 +2238,12 @@ impl Shell {
             Action::LoadGame(slot) => {
                 self.menus.saves = None;
                 let folders = self.menus.host_folders.clone().flatten().or_else(|| server_folders(&self.options));
+                // The Rust server loads; Rexuiz's game program only when
+                // `viewer_server` asks for it.
                 let Some(folders) = folders else {
-                    self.menus.error = Some(crate::i18n::tr("Rexuiz's dedicated server was not found.").into());
+                    self.menus.error = Some(crate::i18n::tr("The game data is missing: download it first (Game data, in the Multiplayer tab).").into());
                     return;
                 };
-                if folders.game.is_none() {
-                    self.menus.error = Some(crate::i18n::tr("Loading a game needs Rexuiz's game program (rexuiz-sdl), which was not found.").into());
-                    return;
-                }
                 let data = folders.data();
                 let config = std::fs::read_to_string(data.join("config.cfg")).unwrap_or_default();
                 match crate::saves::list(&data, &config).into_iter().find(|s| s.number == slot) {

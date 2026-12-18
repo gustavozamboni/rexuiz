@@ -1600,8 +1600,12 @@ impl Server {
     /// (`Host_Error`): the map should end.
     pub fn frame(&mut self, frame_time: f64) -> Result<()> {
         // `Cbuf_Execute` each host frame: what `localcmd` queued. A map
-        // change it runs starts the new map's first frame.
+        // change it runs starts the new map's first frame. A paused game
+        // (or one loaded, waiting for its players) does not move.
         self.run_console();
+        if self.engine.paused {
+            return Ok(());
+        }
         self.physics(frame_time)
     }
 

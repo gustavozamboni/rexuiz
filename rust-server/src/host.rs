@@ -25,7 +25,8 @@ pub struct Options {
     /// dedicated server does (Rexuiz: `map _init/_init`, the
     /// `serverconfig`, then the map its `nextmap` names).
     pub map: Option<String>,
-    /// Console commands run before the map, as `+` arguments are.
+    /// Console commands run before the map, as `+` arguments are; a
+    /// `load` among them starts the map itself.
     pub commands: Vec<String>,
 }
 
@@ -59,11 +60,16 @@ pub fn run(options: Options, control: &Receiver<String>, print: &mut dyn FnMut(&
     for c in &options.commands {
         server.engine.console.add_text(c);
     }
-    server.engine.console.add_text(&match &options.map {
-        Some(map) => format!("map \"{map}\""),
-        None => "startmap_dm".to_string(),
-    });
     server.run_console();
+    // The map, unless the commands started one (`load`): as the engine,
+    // `startmap_dm` when none is named.
+    if server.engine.world.is_none() {
+        server.engine.console.add_text(&match &options.map {
+            Some(map) => format!("map \"{map}\""),
+            None => "startmap_dm".to_string(),
+        });
+        server.run_console();
+    }
     flush(&mut server);
     if server.engine.world.is_none() {
         anyhow::bail!("no map was started");
