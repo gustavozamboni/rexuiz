@@ -156,6 +156,32 @@ impl Tree {
         self.split(first + 1, right, start + half, hulls);
     }
 
+    /// Call `f` with every hull whose bounds `sweep` may touch.
+    fn visit_sweep(&self, sweep: &Sweep, mut f: impl FnMut(usize)) {
+        for &i in &self.always {
+            f(i as usize);
+        }
+        if self.nodes.is_empty() {
+            return;
+        }
+        let mut stack = vec![0usize];
+        while let Some(n) = stack.pop() {
+            let node = &self.nodes[n];
+            if !sweep.touches(node.mins, node.maxs) {
+                continue;
+            }
+            if node.count > 0 {
+                let run = node.first as usize..(node.first + node.count) as usize;
+                for &i in &self.items[run] {
+                    f(i as usize);
+                }
+            } else {
+                stack.push(node.first as usize);
+                stack.push(node.first as usize + 1);
+            }
+        }
+    }
+
     /// Call `f` with every hull whose bounds may overlap `lo..hi`.
     fn visit(&self, lo: [f32; 3], hi: [f32; 3], mut f: impl FnMut(usize)) {
         for &i in &self.always {
@@ -180,6 +206,53 @@ impl Tree {
                 stack.push(node.first as usize + 1);
             }
         }
+    }
+}
+
+/// A box's move from `start` to `end`, for skipping hulls: the bounds a
+/// hull must touch to meet the box somewhere along the way, with the
+/// 1-unit margin of the swept-box test it refines. A long diagonal move
+/// (a bot's sight line) sweeps a box over much of the map, while the
+/// hulls near its segment are few.
+struct Sweep {
+    start: [f32; 3],
+    delta: [f32; 3],
+    /// The box's `mins` less the margin, and `maxs` plus it.
+    lo: [f32; 3],
+    hi: [f32; 3],
+}
+
+impl Sweep {
+    fn new(start: [f32; 3], end: [f32; 3], mins: [f32; 3], maxs: [f32; 3]) -> Self {
+        Self { start, delta: std::array::from_fn(|i| end[i] - start[i]), lo: mins.map(|m| m - 1.0), hi: maxs.map(|m| m + 1.0) }
+    }
+
+    /// Whether the box, somewhere along the move, overlaps `mins..maxs`
+    /// (with the margin): the box's position must lie in `mins - hi ..
+    /// maxs - lo` on each axis, for a common part of the move. Rounding
+    /// keeps a hull rather than skips it (a little slack on the times).
+    fn touches(&self, mins: [f32; 3], maxs: [f32; 3]) -> bool {
+        let (mut first, mut last) = (0.0f32, 1.0f32);
+        for a in 0..3 {
+            let (lo, hi) = (mins[a] - self.hi[a], maxs[a] - self.lo[a]);
+            let (s, d) = (self.start[a], self.delta[a]);
+            if d.abs() < 1e-6 {
+                if s < lo || s > hi {
+                    return false;
+                }
+                continue;
+            }
+            let (mut t0, mut t1) = ((lo - s) / d, (hi - s) / d);
+            if t0 > t1 {
+                std::mem::swap(&mut t0, &mut t1);
+            }
+            first = first.max(t0);
+            last = last.min(t1);
+            if first > last + 1e-4 {
+                return false;
+            }
+        }
+        true
     }
 }
 
@@ -395,12 +468,15 @@ impl Collision {
         // Space swept by the box, to skip hulls quickly.
         let lo: [f32; 3] = std::array::from_fn(|i| start[i].min(end[i]) + mins[i] - 1.0);
         let hi: [f32; 3] = std::array::from_fn(|i| start[i].max(end[i]) + maxs[i] + 1.0);
+        // Only the hulls near the move's segment: the same as the swept
+        // box finds, fewer for long diagonal moves.
+        let sweep = Sweep::new(start, end, mins, maxs);
         let mut candidates = Vec::new();
-        self.tree().visit(lo, hi, |i| candidates.push(i));
+        self.tree().visit_sweep(&sweep, |i| candidates.push(i));
         // In map order, as without the tree.
         candidates.sort_unstable();
         for hull in candidates.into_iter().map(|i| &self.hulls[i]) {
-            if !keep(hull.contents) || (0..3).any(|i| hull.maxs[i] < lo[i] || hull.mins[i] > hi[i]) {
+            if !keep(hull.contents) || (0..3).any(|i| hull.maxs[i] < lo[i] || hull.mins[i] > hi[i]) || !sweep.touches(hull.mins, hull.maxs) {
                 continue;
             }
             if clip_hull(hull, start, end, mins, maxs, &mut result) {
@@ -681,7 +757,7 @@ mod tests {
     }
 
     #[test]
-    fn the_tree_finds_the_same_hits_as_testing_every_hull() {
+    fn traces_find_the_same_hits_as_clipping_every_hull() {
         // The same scattered blocks, once in the tree and once as boxes
         // (always tested, one by one).
         let mut seed = 12345u32;
@@ -699,12 +775,36 @@ mod tests {
             tree.hulls.push(block(at, maxs, contents));
             linear.add_box(at, maxs, contents);
         }
-        for _ in 0..500 {
+        // Every hull clipped, in map order, nothing skipped.
+        let every = |c: &Collision, start: [f32; 3], end: [f32; 3], mins: [f32; 3], maxs: [f32; 3]| {
+            let mut result = Trace { fraction: 1.0, end, normal: [0.0; 3], start_solid: false, all_solid: false, surface_flags: 0, contents: 0 };
+            for hull in c.hulls.iter().filter(|h| h.contents & CONTENTS_SOLID != 0) {
+                if clip_hull(hull, start, end, mins, maxs, &mut result) {
+                    return result;
+                }
+            }
+            if result.fraction < 1.0 {
+                result.end = std::array::from_fn(|i| start[i] + (end[i] - start[i]) * result.fraction);
+            }
+            result
+        };
+        for k in 0..3000 {
             let start: [f32; 3] = std::array::from_fn(|_| next() * 2400.0 - 1200.0);
-            let end: [f32; 3] = std::array::from_fn(|_| next() * 2400.0 - 1200.0);
-            let half = next() * 16.0;
+            let mut end: [f32; 3] = std::array::from_fn(|_| next() * 2400.0 - 1200.0);
+            // Moves along an axis, very short ones, none at all, and
+            // ones grazing a block's face.
+            match k % 5 {
+                1 => end = [start[0], start[1], end[2]],
+                2 => end = std::array::from_fn(|i| start[i] + (end[i] - start[i]) * 1e-4),
+                3 => end = start,
+                4 => end = [end[0], start[1], start[2]],
+                _ => {}
+            }
+            let half = if k % 2 == 0 { 0.0 } else { next() * 16.0 };
             let (mins, maxs) = ([-half; 3], [half; 3]);
-            assert_eq!(tree.trace(start, end, mins, maxs, CONTENTS_SOLID), linear.trace(start, end, mins, maxs, CONTENTS_SOLID));
+            let expected = every(&tree, start, end, mins, maxs);
+            assert_eq!(tree.trace(start, end, mins, maxs, CONTENTS_SOLID), expected, "{start:?} {end:?} {half}");
+            assert_eq!(linear.trace(start, end, mins, maxs, CONTENTS_SOLID), expected);
             assert_eq!(tree.point_contents(start), linear.point_contents(start));
         }
     }
