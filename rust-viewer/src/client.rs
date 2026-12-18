@@ -1407,7 +1407,11 @@ impl Session {
     /// last command sent (`msec`, 0 to 255, 100 past 250). It is marked
     /// predicted, as Rexuiz forces `cl_movement 1`. The first two
     /// sequences carry no input.
-    pub fn build_move(&mut self, time: f64, angles: [f32; 3], moves: [f32; 3], buttons: u32, impulse: u8) {
+    /// Returns whether the move carries `impulse`: not when its time has
+    /// not advanced a millisecond since the last move's, which a
+    /// predicting server drops as a repeat (`moveframetime < 0.0005`),
+    /// impulse and all; the caller keeps it for a later move.
+    pub fn build_move(&mut self, time: f64, angles: [f32; 3], moves: [f32; 3], buttons: u32, impulse: u8) -> bool {
         if self.movecmds.len() < CL_MAX_USERCMDS {
             self.movecmds.resize(CL_MAX_USERCMDS, MoveCmd::default());
         }
@@ -1451,7 +1455,12 @@ impl Session {
             }
             w.byte(clc::MOVE);
             w.long(if cmd.predicted { cmd.sequence as i32 } else { 0 });
+        let carried = time - self.movecmds[1].time >= 0.001;
+        if !carried {
+            cmd.impulse = 0;
+        }
             w.float(cmd.time as f32);
+        carried
             for a in cmd.angles {
                 w.angle16(a);
             }
@@ -1937,8 +1946,8 @@ impl Connection {
                 out.session.move_sequence = c.unreliable_sequence();
                 let moves = out.session.moves(&self.keys);
                 let time = out.session.state.clock.time;
-                out.session.build_move(time, self.angles, moves, self.buttons, self.impulse);
-                if now >= self.last_packet + 1.0 / net_fps || self.impulse != 0 {
+                let carried = out.session.build_move(time, self.angles, moves, self.buttons, self.impulse);
+                if now >= self.last_packet + 1.0 / net_fps || (self.impulse != 0 && carried) {
                     self.last_packet = (now * net_fps).floor() / net_fps;
                     c.reliable.append(&mut out.session.reliable.0);
                     let unreliable = out.session.input_packet();
@@ -1948,7 +1957,9 @@ impl Connection {
                         self.socket.send_to(&p, self.server)?;
                     }
                     out.session.sent_move();
-                    self.impulse = 0;
+                    if carried {
+                        self.impulse = 0;
+                    }
                 }
             }
         }
@@ -1979,6 +1990,18 @@ mod tests {
         // The row stays while one of its entities does.
         s.remove_score_entity(40);
         assert_eq!(s.player_scores.len(), 2);
+    #[test]
+    fn an_impulse_waits_for_a_move_whose_time_advanced() {
+        let mut s = Session { move_sequence: 10, ..Session::default() };
+        assert!(s.build_move(5.0, [0.0; 3], [0.0; 3], 0, 1));
+        s.sent_move();
+        // The same time: a predicting server would drop the move.
+        assert!(!s.build_move(5.0, [0.0; 3], [0.0; 3], 0, 1));
+        assert_eq!(s.movecmds[0].impulse, 0);
+        assert!(s.build_move(5.002, [0.0; 3], [0.0; 3], 0, 1));
+        assert_eq!(s.movecmds[0].impulse, 1);
+    }
+
         s.remove_score_entity(41);
         assert_eq!(s.player_scores.keys().copied().collect::<Vec<_>>(), [7]);
         // An entity that moves to another slot leaves the old one.
