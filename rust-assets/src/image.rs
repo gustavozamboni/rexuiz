@@ -79,6 +79,59 @@ pub fn save(path: &std::path::Path, width: u32, height: u32, rgba: &[u8]) -> any
     Ok(())
 }
 
+/// `Image_Compress`: `image` as a JPEG of at most `max_size` bytes, for
+/// `WritePicture` (the map vote's previews). It is halved
+/// (`Image_MipReduce32`, 2×2 averages) until it has at most 32², 64²,
+/// 128² or 256² pixels for a `max_size` up to 768, 1024, 4096 or more;
+/// then the quality starts at DarkPlaces' guess for map pictures, plus
+/// `extra_quality` (`sv_writepicture_quality`, 10), and goes down by one
+/// until the JPEG fits. `None` when it never fits.
+pub fn compress(image: &Image, max_size: usize, extra_quality: i32) -> Option<Vec<u8>> {
+    let max_pixels = match max_size {
+        0..=768 => 32 * 32,
+        769..=1024 => 64 * 64,
+        1025..=4096 => 128 * 128,
+        _ => 256 * 256,
+    };
+    let (mut width, mut height) = (image.width as usize, image.height as usize);
+    let mut rgba = image.rgba.to_vec();
+    while width * height > max_pixels && (width > 1 || height > 1) {
+        let (w, h) = ((width / 2).max(1), (height / 2).max(1));
+        let mut half = vec![0u8; w * h * 4];
+        for y in 0..h {
+            for x in 0..w {
+                // The 2×2 block (1 wide or high at an edge of 1).
+                let xs = [(x * 2).min(width - 1), (x * 2 + 1).min(width - 1)];
+                let ys = [(y * 2).min(height - 1), (y * 2 + 1).min(height - 1)];
+                for c in 0..4 {
+                    let mut sum = 0u32;
+                    for sy in ys {
+                        for sx in xs {
+                            sum += u32::from(rgba[(sy * width + sx) * 4 + c]);
+                        }
+                    }
+                    half[(y * w + x) * 4 + c] = (sum / 4) as u8;
+                }
+            }
+        }
+        (width, height, rgba) = (w, h, half);
+    }
+    let rgb: Vec<u8> = rgba.chunks_exact(4).flat_map(|p| [p[0], p[1], p[2]]).collect();
+    // `JPEG_SaveImage_to_Buffer`'s guess (fits Nexuiz's map pictures).
+    let guess = ((256 * max_size as i64 - 81920) / (width * height) as i64 - 8).clamp(0, 100) as i32;
+    let mut quality = (guess + extra_quality).clamp(0, 100);
+    while quality >= 0 {
+        let mut out = Vec::new();
+        // The encoder's lowest quality is 1.
+        let encoded = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, quality.max(1) as u8).encode(&rgb, width as u32, height as u32, image::ExtendedColorType::Rgb8);
+        if encoded.is_ok() && out.len() <= max_size {
+            return Some(out);
+        }
+        quality -= 1;
+    }
+    None
+}
+
 /// Load an image by name, trying each extension in DarkPlacesRM's order.
 /// As in the engine, a file that exists but fails to decode is skipped and
 /// the next extension is tried. A JPEG takes its alpha channel from the
@@ -178,6 +231,21 @@ pub fn load_sky_box(vfs: &Vfs, base: &str) -> Option<Vec<Image>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pictures_compress_to_fit_their_room() {
+        // A 512×384 gradient: halved to 128×96 for 4096 bytes, and back.
+        let (w, h) = (512u32, 384u32);
+        let rgba: Vec<u8> = (0..w * h).flat_map(|i| [(i % w) as u8, (i / w) as u8, 128, 255]).collect();
+        let image = Image { width: w, height: h, rgba: Arc::new(rgba) };
+        let jpeg = compress(&image, 4096, 10).unwrap();
+        assert!(jpeg.len() <= 4096);
+        let back = decode(&jpeg, "jpg").unwrap();
+        assert_eq!((back.width, back.height), (128, 96));
+        // 32×24 for 768 bytes; nothing fits 10.
+        assert!(compress(&image, 768, 10).is_some_and(|j| j.len() <= 768));
+        assert_eq!(compress(&image, 10, 10), None);
+    }
 
     /// A folder holding `textures/a.png` (one red pixel) as a game folder.
     fn png_folder(tag: &str) -> std::path::PathBuf {

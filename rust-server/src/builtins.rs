@@ -1602,16 +1602,23 @@ impl Engine {
                 }
             }
             // WritePicture(dest, name, max size): the picture's name, then
-            // its compressed data; pictures are not compressed yet, so its
-            // size is 0 and the client shows none
+            // its JPEG's size (a short) and bytes (`Image_Compress`, at most
+            // the size asked, 65535 at most), or a size of 0 when the
+            // picture is missing or never fits
             501 => {
                 let dest = self.write_dest(vm, vm.parm_float(0));
                 let name = vm.parm_string(1).to_vec();
+                let max_size = (vm.parm_float(2).max(0.0) as usize).min(65535);
+                let extra_quality = self.console.cvars.number("sv_writepicture_quality") as i32;
+                let jpeg = rexuiz_assets::image::load(&self.files, &lossy(&name))
+                    .and_then(|image| rexuiz_assets::image::compress(&image, max_size, extra_quality))
+                    .unwrap_or_default();
                 if let Some(buffer) = self.dest_buffer(dest) {
                     crate::net::put(buffer, |w| {
                         w.bytes(&name);
                         w.byte(0);
-                        w.short(0);
+                        w.short(jpeg.len() as i32);
+                        w.bytes(&jpeg);
                     });
                 }
             }

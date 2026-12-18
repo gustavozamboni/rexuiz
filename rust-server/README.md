@@ -272,7 +272,13 @@ Differences from the engine: the packet logs are sorted by number where
 the engine's `qsort` call is mistaken; skeletons (`skeletonindex`) are
 not sent; frame-group ages are not shortened for looping animations.
 
-Not done yet: `WritePicture`'s picture (only its name is sent).
+`WritePicture` (the map vote's previews, asked with `cmd mv_getpic`)
+sends the picture as the engine's `Image_Compress` does
+(`rexuiz_assets::image::compress`): halved until it has at most 32², 64²,
+128² or 256² pixels for the size allowed, then a JPEG whose quality
+starts at the engine's guess plus `sv_writepicture_quality` (10) and
+drops until it fits. A picture missing or too big is sent with a size
+of 0, as the engine does. Unlike the engine, the JPEGs are not cached.
 
 `rexuiz-server` runs a dedicated server:
 
