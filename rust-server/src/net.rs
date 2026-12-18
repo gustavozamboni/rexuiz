@@ -1802,7 +1802,7 @@ impl Server {
     /// is a query or a step of the handshake. Replies go to
     /// [`Engine::outbox`].
     pub fn packet(&mut self, from: SocketAddr, data: &[u8]) -> Result<()> {
-        let Self { vm, engine: e, handshakes } = self;
+        let Self { vm, engine: e, handshakes, .. } = self;
         if data.len() >= 5 && data[..4] == CONNECTIONLESS {
             return Self::connectionless(vm, e, handshakes, from, &data[4..]);
         }

@@ -23,9 +23,9 @@ build (`cmd clientversion rexuiz-rs-bN`).
    sounds and stats (`sv_main.c`, `sv_send.c`). The Rust viewer joins.
    *Started:* the handshake, the sign-on, the clients' commands and
    moves, the messages (prints, sounds, effects, `Write*`), entity
-   updates (DP7 frames and CSQC entities) and stats are done; the viewer
-   joins, plays and sees the game. Next: the official client, downloads
-   and map changes.
+   updates (DP7 frames and CSQC entities), stats and map changes are
+   done. The viewer and Rexuiz's own client join, play and follow map
+   changes. Next: downloads from the server (`udp:/`).
 4. **Players:** input and movement (`sv_user.c`). The official client
    joins too.
 5. **Hosting:** the viewer's Create tab starts this server, Rexuiz's own
@@ -147,6 +147,15 @@ default). The channel (`netchan.rs`) and the message reader and writer
   share of the unreliable messages.
 - **Server console:** `sv_cmd` runs the program's `GameCommand`, in
   order with the rest of the buffer (Rexuiz's DLC uses it).
+- **Map changes:** `changelevel NAME` (what Rexuiz's map rotation and
+  votes queue with `localcmd`) keeps everyone: `SetChangeParms` saves
+  each player's parameters and `serverflags`. `map NAME` drops everyone
+  first; `restart` loads the same map. A map that is not there changes
+  nothing. Like `SV_SpawnServer`, a later map runs `SV_Shutdown`,
+  reloads `progs.dat` (globals, strings and `addstat`s start over),
+  settles for `sv_init_frame_count` (2) frames of 0.1 s, then sends
+  people the server info again and brings bots back at once
+  (`ClientConnect`, `PutClientInServer`).
 
 ### Entity updates
 
@@ -232,6 +241,8 @@ play, staying on the map. A client then joins through the server's
 packet handling and the shared channel: challenge, accept, server info,
 `prespawn`, `spawn`, `begin`, and moves whose view angles reach its
 entity; entity frames go out, CSQC and network entities, and are
-acknowledged. Unit tests write DP7 frames and read them back with the
+acknowledged. With `bot_number 2`, `changelevel aggressor` brings both
+bots to the new map, a missing map is refused and `map accident` starts
+over. Unit tests write DP7 frames and read them back with the
 viewer's reader: changes, removals, priorities, a full packet, lost
 frames sent again.

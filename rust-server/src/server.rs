@@ -317,6 +317,8 @@ pub struct Engine {
     pub csqc: Option<crate::net::CsqcProgs>,
     /// Packets to send, and where.
     pub outbox: Vec<(std::net::SocketAddr, Vec<u8>)>,
+    /// `serverflags` kept between maps (`svs.serverflags`), 0 after `map`.
+    pub server_flags: f32,
 }
 
 impl Engine {
@@ -665,6 +667,21 @@ pub struct Server {
     pub engine: Engine,
     /// The connection handshakes in progress.
     pub handshakes: crate::net::Handshakes,
+    /// The program has not run a map yet: the next map needs no reload.
+    pub fresh_vm: bool,
+    /// `SV_Shutdown` ran for the current map.
+    pub shut_down: bool,
+}
+
+/// A console command that changes the map.
+#[derive(Debug, Clone, PartialEq)]
+pub enum MapCommand {
+    /// `map NAME`: a new game; everyone is dropped.
+    Map(String),
+    /// `changelevel NAME`: the next map, with everyone.
+    ChangeLevel(String),
+    /// `restart`: the same map again.
+    Restart,
 }
 
 impl Server {
@@ -720,9 +737,10 @@ impl Server {
             sending: Default::default(),
             csqc: None,
             outbox: Vec::new(),
+            server_flags: 0.0,
         };
         engine.console.add_text("exec quake.rc");
-        let mut server = Self { vm, engine, handshakes: Default::default() };
+        let mut server = Self { vm, engine, handshakes: Default::default(), fresh_vm: true, shut_down: false };
         server.run_console();
         Ok(server)
     }
@@ -740,7 +758,36 @@ impl Server {
             let mut unknown = Vec::new();
             let mut packs = Vec::new();
             let mut game_command = None;
+            let mut map_command = None;
             engine.console.execute(&read, &mut |console, words| {
+                let stopped = game_command.is_some() || map_command.is_some();
+                let map_word = words.get(1).cloned();
+                let command = match (words[0].as_str(), map_word) {
+                    ("map", Some(m)) if words.len() == 2 => Some(MapCommand::Map(m)),
+                    ("changelevel", Some(m)) if words.len() == 2 => Some(MapCommand::ChangeLevel(m)),
+                    ("restart", None) => Some(MapCommand::Restart),
+                    ("map", _) => {
+                        console.print("map <levelname> : start a new game (kicks off all players)".into());
+                        return;
+                    }
+                    ("changelevel", _) => {
+                        console.print("changelevel <levelname> : continue game on a new level".into());
+                        return;
+                    }
+                    ("restart", _) => {
+                        console.print("restart : restart current level".into());
+                        return;
+                    }
+                    _ => None,
+                };
+                if let Some(c) = command {
+                    if !stopped {
+                        map_command = Some(c);
+                        // The rest of the buffer runs on the new map.
+                        console.insert_text("wait");
+                    }
+                    return;
+                }
                 if words[0] == "curl" {
                     packs.extend(curl_cached_pack(words));
                 } else if words[0] == "sv_cmd" && game_command.is_none() {
@@ -763,11 +810,112 @@ impl Server {
             for u in unknown {
                 engine.print(format!("Unknown command \"{u}\""));
             }
+            if let Some(c) = map_command {
+                if let Err(e) = self.map_command(&c) {
+                    self.engine.print(format!("{e:#}\n"));
+                }
+                continue;
+            }
             let Some(args) = game_command else { break };
             if let Err(e) = self.game_command(&args) {
                 self.engine.print(format!("sv_cmd: {e:#}\n"));
             }
         }
+    }
+
+    /// `Host_Map_f`, `Host_Changelevel_f` and `Host_Restart_f`. A map
+    /// that is not there is refused before anything changes; `map` drops
+    /// everyone first (`Host_ShutdownServer`), `changelevel` keeps them
+    /// and saves their spawn parameters (`SV_SaveSpawnparms`).
+    pub fn map_command(&mut self, command: &MapCommand) -> Result<()> {
+        let active = self.engine.world.is_some();
+        let name = match command {
+            MapCommand::Restart if !active => {
+                self.engine.print("Only the server may restart\n".to_string());
+                return Ok(());
+            }
+            MapCommand::Restart => self.engine.world.as_ref().map(|w| w.name.clone()).unwrap_or_default(),
+            MapCommand::Map(m) | MapCommand::ChangeLevel(m) => m.clone(),
+        };
+        if !matches!(command, MapCommand::Restart) && !self.engine.files.exists(&format!("maps/{name}.bsp")) {
+            self.engine.print(format!("map: no map file named maps/{name}.bsp\n"));
+            return Ok(());
+        }
+        match command {
+            MapCommand::ChangeLevel(_) if active => {
+                self.engine.print("changelevel called\n".to_string());
+                self.save_spawn_parms()?;
+            }
+            MapCommand::Map(_) | MapCommand::ChangeLevel(_) => {
+                if active {
+                    self.shutdown()?;
+                    for slot in 0..self.engine.clients.len() {
+                        if self.engine.clients[slot].active {
+                            self.engine.drop_client(&mut self.vm, slot, false)?;
+                        }
+                    }
+                    self.engine.world = None;
+                }
+                self.engine.server_flags = 0.0;
+            }
+            MapCommand::Restart => {}
+        }
+        self.spawn(&name)?;
+        Ok(())
+    }
+
+    /// `SV_SaveSpawnparms`: `serverflags`, and each client's
+    /// `SetChangeParms`, kept for the next map.
+    fn save_spawn_parms(&mut self) -> Result<()> {
+        let g = self.engine.globals;
+        if g.serverflags != u32::MAX {
+            self.engine.server_flags = self.vm.float(g.serverflags as usize);
+        }
+        let function = self.vm.progs.function("SetChangeParms").context("QC function SetChangeParms is missing")?;
+        for slot in 0..self.engine.clients.len() {
+            if !self.engine.clients[slot].active {
+                continue;
+            }
+            self.vm.set_int(g.self_ as usize, slot as i32 + 1);
+            self.call(function, None)?;
+            if g.parm1 != u32::MAX {
+                for i in 0..crate::net::NUM_SPAWN_PARMS {
+                    self.engine.clients[slot].spawn_parms[i] = self.vm.float(g.parm1 as usize + i);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The program's `SV_Shutdown`, once, before its map ends.
+    fn shutdown(&mut self) -> Result<()> {
+        if let Some(f) = self.vm.progs.function("SV_Shutdown")
+            && !self.shut_down
+            && self.engine.world.is_some()
+        {
+            // `PRVM_serverfunction(SV_Shutdown) = 0`: not called again.
+            self.shut_down = true;
+            self.call(f, None)?;
+        }
+        Ok(())
+    }
+
+    /// `SV_VM_Setup` on a later map: `progs.dat` loaded afresh (globals,
+    /// strings and fields back to their start) and the program's engine
+    /// state let go: strings, buffers, files, searches, `addstat`s.
+    fn reload_program(&mut self) -> Result<()> {
+        let data = self.engine.files.read("progs.dat").context("no progs.dat in the game data")?;
+        let progs = Progs::parse(&data).context("cannot read progs.dat")?;
+        self.vm = Vm::new(progs, offsets::ENGINE_FIELDS, offsets::ENGINE_GLOBALS, EDICTS_START);
+        let e = &mut self.engine;
+        e.engine_strings.clear();
+        e.buffers.clear();
+        e.open_files = vec![None; 256];
+        e.searches = vec![None; 128];
+        e.tokens.clear();
+        e.stats.clear();
+        e.touch_depth = 0;
+        Ok(())
     }
 
     /// `SV_GameCommand_f`: `GameCommand(args)`, if the program has it.
@@ -800,6 +948,15 @@ impl Server {
     /// spawned and how many were dropped.
     pub fn spawn(&mut self, name: &str) -> Result<(usize, usize)> {
         let path = format!("maps/{name}.bsp");
+        if !self.engine.files.exists(&path) {
+            bail!("SpawnServer: no map file named {path}");
+        }
+        self.shutdown()?;
+        if !self.fresh_vm {
+            self.reload_program()?;
+        }
+        self.fresh_vm = false;
+        self.shut_down = false;
         let data = self.engine.files.read(&path).with_context(|| format!("no {path}"))?;
         let bsp = Bsp::parse(&data).with_context(|| format!("cannot read {path}"))?;
         let world_geometry = rexuiz_assets::bsp::World::build(&bsp);
@@ -823,6 +980,11 @@ impl Server {
             e.model_index(&format!("*{i}"), false)?;
         }
         e.sounds = vec![String::new()];
+        // What `memset(&sv)` forgets.
+        e.light_styles = vec![Vec::new(); 256];
+        e.particle_effects = vec![String::new()];
+        e.sending = Default::default();
+        e.paused = false;
         e.datagram.clear();
         e.reliable_datagram.clear();
         e.signon.clear();
@@ -858,7 +1020,11 @@ impl Server {
         }
         let map_name = e.engine_string(vm, name.as_bytes());
         vm.set_int(g.mapname as usize, map_name);
+        if g.serverflags != u32::MAX {
+            vm.set_float(g.serverflags as usize, e.server_flags);
+        }
         for n in 1..=e.max_clients {
+            e.clients[n as usize - 1].begun = false;
             e.clear(vm, n);
         }
 
@@ -869,15 +1035,43 @@ impl Server {
         let e = &mut self.engine;
         let vm = &mut self.vm;
         vm.set_field_vector(0, f.angles, [0.0; 3]);
-        e.loading = false;
         e.time = 1.0001;
-        // The people still connected start their sign-on again.
-        for slot in 0..e.clients.len() {
-            e.clients[slot].client_connect_called = false;
-            if e.clients[slot].active && e.clients[slot].connection.is_some() {
-                e.send_serverinfo(vm, slot);
-            }
+        // The map settles for a few 0.1 s frames before anyone joins.
+        let settle = e.console.cvars.number("sv_init_frame_count").max(0.0) as u32;
+        for _ in 0..settle {
+            self.physics(0.1)?;
         }
+        let e = &mut self.engine;
+        e.loading = false;
+        // The people still connected start their sign-on again; bots are
+        // back in the game at once.
+        for slot in 0..e.clients.len() {
+            self.engine.clients[slot].client_connect_called = false;
+            if !self.engine.clients[slot].active {
+                continue;
+            }
+            if self.engine.clients[slot].connection.is_some() {
+                self.engine.send_serverinfo(&mut self.vm, slot);
+                continue;
+            }
+            let g = self.engine.globals;
+            if g.parm1 != u32::MAX {
+                for (i, v) in self.engine.clients[slot].spawn_parms.into_iter().enumerate() {
+                    self.vm.set_float(g.parm1 as usize + i, v);
+                }
+            }
+            self.engine.clients[slot].client_connect_called = true;
+            for name in ["ClientConnect", "PutClientInServer"] {
+                let function = self.vm.progs.function(name).with_context(|| format!("QC function {name} is missing"))?;
+                self.vm.set_int(g.self_ as usize, slot as i32 + 1);
+                self.call(function, None)?;
+            }
+            self.engine.clients[slot].begun = true;
+        }
+        // The map's title (not its file name).
+        let message = self.vm.field_int(0, f.message);
+        let message = String::from_utf8_lossy(self.vm.string(message)).into_owned();
+        self.engine.console.cvars.set("sv_worldmessage", &message);
         Ok(counts)
     }
 
@@ -1091,6 +1285,47 @@ mod real {
 
     /// Four bots play `accident` for 20 s: they join, spawn and move,
     /// on the ground or in the air, never into the void.
+    #[test]
+    #[ignore = "needs the Rexuiz game data"]
+    fn levels_change_with_their_players() {
+        let mut server = Server::new(game_files(), 8).unwrap();
+        server.engine.console.add_text("bot_join_empty 1; bot_number 2");
+        server.run_console();
+        server.spawn("accident").unwrap();
+        for _ in 0..120 {
+            server.frame(1.0 / 60.0).unwrap();
+        }
+        let bots = |s: &Server| s.engine.clients.iter().filter(|c| c.active && c.bot && c.begun).count();
+        assert_eq!(bots(&server), 2);
+        // `changelevel`, as Rexuiz's map rotation queues it: the bots come
+        // along, on a fresh program, after the two settling frames.
+        server.engine.console.add_text("changelevel aggressor");
+        server.engine.prints.clear();
+        server.frame(1.0 / 60.0).unwrap();
+        assert_eq!(server.engine.world.as_ref().unwrap().name, "aggressor");
+        assert!(server.engine.prints.iter().any(|p| p.contains("changelevel called")));
+        assert!(server.engine.time > 1.2, "{}", server.engine.time);
+        for _ in 0..120 {
+            server.frame(1.0 / 60.0).unwrap();
+        }
+        assert_eq!(bots(&server), 2);
+        let f = server.engine.fields;
+        for n in 1..=2 {
+            let name = String::from_utf8_lossy(server.vm.string(server.vm.field_int(n, f.netname))).into_owned();
+            assert!(name.contains("[BOT]"), "{name}");
+        }
+        // A missing map changes nothing; `map` starts over without anyone.
+        server.engine.console.add_text("changelevel nowhere");
+        server.frame(1.0 / 60.0).unwrap();
+        assert_eq!(server.engine.world.as_ref().unwrap().name, "aggressor");
+        server.engine.console.add_text("map accident");
+        server.frame(1.0 / 60.0).unwrap();
+        assert_eq!(server.engine.world.as_ref().unwrap().name, "accident");
+        for w in server.vm.warnings.iter().take(10) {
+            eprintln!("warning: {w}");
+        }
+    }
+
     #[test]
     #[ignore = "needs Rexuiz's data in ~/Rexuiz/data"]
     fn bots_play_a_real_map() {

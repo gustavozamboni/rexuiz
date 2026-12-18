@@ -1437,8 +1437,15 @@ impl Server {
     /// `EndFrame`, then the time moves on. An error is the program's
     /// (`Host_Error`): the map should end.
     pub fn frame(&mut self, frame_time: f64) -> Result<()> {
-        // `Cbuf_Execute` each host frame: what `localcmd` queued.
+        // `Cbuf_Execute` each host frame: what `localcmd` queued. A map
+        // change it runs starts the new map's first frame.
         self.run_console();
+        self.physics(frame_time)
+    }
+
+    /// `SV_Physics` alone, without the console (the frames a new map
+    /// settles with, `sv_init_frame_count`).
+    pub fn physics(&mut self, frame_time: f64) -> Result<()> {
         let Self { vm, engine: e, .. } = self;
         let g = e.globals;
         e.frame_time = frame_time;

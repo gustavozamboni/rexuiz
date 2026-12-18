@@ -227,7 +227,7 @@ impl Console {
         }
     }
 
-    fn print(&mut self, line: String) {
+    pub(crate) fn print(&mut self, line: String) {
         self.output.push(line);
     }
 
