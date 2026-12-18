@@ -10,8 +10,10 @@
 
 use anyhow::{Result, bail};
 use rexuiz_assets::math::{self, Vec3, atof};
+use rexuiz_assets::protocol::svc;
 use rexuiz_assets::text;
 
+use crate::net::PROTOCOL;
 use crate::progs::Type;
 use crate::server::{Engine, OpenFile};
 use crate::vm::{Builtins, Vm};
@@ -252,19 +254,18 @@ impl Engine {
         }
     }
 
-    /// `VM_SV_spawnclient`: the first free player slot as a bot, its
-    /// entity cleared after `SetNewParms`; the world when all are taken.
+    /// `VM_SV_spawnclient`: the first free player slot as a bot
+    /// (`SV_ConnectClient` without a connection); the world when all are
+    /// taken.
     fn spawn_client(&mut self, vm: &mut Vm) -> Result<i32> {
         let Some(slot) = self.clients.iter().position(|c| !c.active) else { return Ok(0) };
-        self.clients[slot] = crate::server::Client { active: true, bot: true, ..Default::default() };
-        let e = slot as u32 + 1;
-        vm.set_float(self.globals.time as usize, self.time as f32);
-        vm.set_int(self.globals.self_ as usize, 0);
-        if let Some(f) = vm.progs.function("SetNewParms") {
-            vm.execute(f, self)?;
-        }
-        self.clear(vm, e);
-        Ok(e as i32)
+        self.connect_client(vm, slot, None)?;
+        Ok(slot as i32 + 1)
+    }
+
+    /// The slot of entity `e` if it is an active client's.
+    fn client_slot(&self, e: i32) -> Option<usize> {
+        usize::try_from(e - 1).ok().filter(|&s| self.clients.get(s).is_some_and(|c| c.active))
     }
 
     /// `VM_SV_droptofloor`: move `self` down up to 256 units onto what is
@@ -411,8 +412,35 @@ impl Engine {
                 let r = self.random();
                 vm.set_return_float(r);
             }
-            // sound: to clients
-            8 => {}
+            // sound(entity, channel, sample, volume, attenuation[, speed
+            // percent[, flags]]): channels 8 to 15 without flags are the
+            // reliable 0 to 7 (QuakeWorld's habit)
+            8 => {
+                let e = self.edict(vm, 0)?;
+                let mut channel = vm.parm_float(1) as i32;
+                let sample = lossy(vm.parm_string(2));
+                let volume = (vm.parm_float(3) * 255.0) as i32;
+                let attenuation = if vm.argc < 5 { 1.0 } else { vm.parm_float(4) };
+                let speed = if vm.argc < 6 { 0.0 } else { vm.parm_float(5) * 0.01 };
+                let reliable = if vm.argc < 7 {
+                    let r = (8..=15).contains(&channel);
+                    if r {
+                        channel -= 8;
+                    }
+                    r
+                } else {
+                    vm.parm_float(6) as i32 & 1 != 0
+                };
+                if !(0..=255).contains(&volume) {
+                    vm.warn("SV_StartSound: volume must be in range 0-1".into());
+                } else if !(0.0..=4.0).contains(&attenuation) {
+                    vm.warn("SV_StartSound: attenuation must be in range 0-4".into());
+                } else if !(-128..=127).contains(&channel) {
+                    vm.warn("SV_StartSound: channel must be in range 0-127".into());
+                } else {
+                    self.start_sound(vm, e, channel, &sample, volume, attenuation, reliable, speed)?;
+                }
+            }
             // normalize
             9 => vm.set_return_vector(math::normalize(vm.parm_vector(0))),
             // error
@@ -477,8 +505,15 @@ impl Engine {
                 self.model_index(&name, false)?;
                 vm.set_return(vm.parm(0));
             }
-            // stuffcmd: to a client
-            21 => {}
+            // stuffcmd: console text for a client to run
+            21 => {
+                let e = vm.parm(0);
+                let text = var_string(vm, 1);
+                match self.client_slot(e) {
+                    Some(slot) => self.client_commands(slot, &text),
+                    None => vm.warn("Can't stuffcmd to a non-client".into()),
+                }
+            }
             // findradius
             22 => {
                 let (org, radius) = (vm.parm_vector(0), vm.parm_float(1));
@@ -506,12 +541,24 @@ impl Engine {
                 })?;
                 vm.set_return(chain);
             }
-            // bprint, sprint: to clients; kept for the log
+            // bprint: to every client (and the log)
             23 => {
-                let text = lossy(&var_string(vm, 0));
-                self.print(text);
+                let text = var_string(vm, 0);
+                self.broadcast_print(&text);
             }
-            24 => {}
+            // sprint: to one client; to the log for the world
+            24 => {
+                let e = vm.parm(0);
+                let text = var_string(vm, 1);
+                if e == 0 {
+                    self.print(lossy(&text));
+                } else {
+                    match self.client_slot(e) {
+                        Some(slot) => self.client_print(slot, &text),
+                        None => vm.warn("tried to centerprint to a non-client".into()),
+                    }
+                }
+            }
             // ftos, vtos
             26 => vm.set_return_string(ftos(vm.parm_float(0)).as_bytes()),
             27 => vm.set_return_string(vtos(vm.parm_vector(0)).as_bytes()),
@@ -531,7 +578,23 @@ impl Engine {
                 if !(0..256).contains(&style) {
                     bail!("PF_lightstyle: style: {style} >= 256");
                 }
-                self.light_styles[style as usize] = vm.parm_string(1).to_vec();
+                let value = vm.parm_string(1).to_vec();
+                self.light_styles[style as usize] = value.clone();
+                // Clients already in get the change.
+                if !self.loading && self.world.is_some() {
+                    for slot in 0..self.clients.len() {
+                        if self.clients[slot].active
+                            && let Some(m) = self.message(slot)
+                        {
+                            crate::net::put(m, |w| {
+                                w.byte(svc::LIGHTSTYLE);
+                                w.byte(style);
+                                w.bytes(&value);
+                                w.byte(0);
+                            });
+                        }
+                    }
+                }
             }
             // rint, floor, ceil, fabs
             36 => vm.set_return_float(math::rint(vm.parm_float(0))),
@@ -566,8 +629,27 @@ impl Engine {
                 let up = (vm.argc >= 2).then(|| vm.parm_vector(1));
                 vm.set_return_vector(math::vectors_angles(vm.parm_vector(0), up));
             }
-            // WriteByte .. WriteEntity: network messages
-            52..=59 => {}
+            // WriteByte, WriteChar, WriteShort, WriteLong, WriteCoord,
+            // WriteAngle, WriteString, WriteEntity
+            52..=59 => {
+                let dest = self.write_dest(vm, vm.parm_float(0));
+                let (v, e) = (vm.parm_float(1), vm.parm(1));
+                let text = if number == 58 { vm.parm_string(1).to_vec() } else { Vec::new() };
+                if let Some(buffer) = self.dest_buffer(dest) {
+                    crate::net::put(buffer, |w| match number {
+                        52 | 53 => w.byte(v as i32),
+                        54 => w.short(v as i32),
+                        55 => w.long(v as i32),
+                        56 => w.coord(v, PROTOCOL),
+                        57 => w.angle(v, PROTOCOL),
+                        58 => {
+                            w.bytes(&text);
+                            w.byte(0);
+                        }
+                        _ => w.short(e),
+                    });
+                }
+            }
             // sin, cos, sqrt
             60 => vm.set_return_float(vm.parm_float(0).sin()),
             61 => vm.set_return_float(vm.parm_float(0).cos()),
@@ -608,10 +690,42 @@ impl Engine {
                     Some(_) => self.console.cvars.set(&name, &value),
                 }
             }
-            // centerprint: to a client
-            73 => {}
-            // ambientsound: to clients at sign-on
-            74 => {}
+            // centerprint: a message in the middle of a client's screen
+            73 => {
+                let e = vm.parm(0);
+                match self.client_slot(e) {
+                    Some(slot) => {
+                        let text = var_string(vm, 1);
+                        if let Some(m) = self.message(slot) {
+                            crate::net::put(m, |w| {
+                                w.byte(svc::CENTERPRINT);
+                                w.bytes(&text);
+                                w.byte(0);
+                            });
+                        }
+                    }
+                    None => vm.warn("tried to centerprint to a non-client".into()),
+                }
+            }
+            // ambientsound: a looping sound, in the sign-on
+            74 => {
+                let (at, sample) = (vm.parm_vector(0), lossy(vm.parm_string(1)));
+                let (volume, attenuation) = (vm.parm_float(2), vm.parm_float(3));
+                let sound = self.sound_index(&sample, true)?;
+                if sound != 0 {
+                    crate::net::put(&mut self.signon, |w| {
+                        w.byte(if sound >= 256 { svc::SPAWNSTATICSOUND2 } else { svc::SPAWNSTATICSOUND });
+                        w.vector(at, PROTOCOL);
+                        if sound >= 256 {
+                            w.short(sound as i32);
+                        } else {
+                            w.byte(sound as i32);
+                        }
+                        w.byte((volume * 255.0) as i32);
+                        w.byte((attenuation * 64.0) as i32);
+                    });
+                }
+            }
             // stof, stov
             81 => vm.set_return_float(atof(&lossy(&var_string(vm, 0)))),
             117 => vm.set_return_vector(atov(&var_string(vm, 0))),
@@ -864,8 +978,42 @@ impl Engine {
                 };
                 vm.set_return_float(i as f32);
             }
-            // trailparticles, pointparticles: to clients
-            336 | 337 => {}
+            // trailparticles(entity, effect, start, end)
+            336 => {
+                if vm.parm_float(0) as i32 >= 0 {
+                    let (e, effect, start, end) = (vm.parm(0), vm.parm_float(1) as i32, vm.parm_vector(2), vm.parm_vector(3));
+                    crate::net::put(&mut self.datagram, |w| {
+                        w.byte(svc::TRAILPARTICLES);
+                        w.short(e);
+                        w.short(effect);
+                        w.vector(start, PROTOCOL);
+                        w.vector(end, PROTOCOL);
+                    });
+                    self.flush_broadcast();
+                }
+            }
+            // pointparticles(effect, origin, velocity, count)
+            337 => {
+                let effect = vm.parm_float(0) as i32;
+                if effect >= 0 {
+                    let (at, velocity) = (vm.parm_vector(1), vm.parm_vector(2));
+                    let count = (vm.parm_float(3) as i32).clamp(0, 65535);
+                    crate::net::put(&mut self.datagram, |w| {
+                        if count == 1 && velocity == [0.0; 3] {
+                            w.byte(svc::POINTPARTICLES1);
+                            w.short(effect);
+                            w.vector(at, PROTOCOL);
+                        } else {
+                            w.byte(svc::POINTPARTICLES);
+                            w.short(effect);
+                            w.vector(at, PROTOCOL);
+                            w.vector(velocity, PROTOCOL);
+                            w.short(count);
+                        }
+                    });
+                    self.flush_broadcast();
+                }
+            }
             // print
             339 => {
                 let text = lossy(&var_string(vm, 0));
@@ -908,7 +1056,7 @@ impl Engine {
                 } else {
                     vm.set_field_float(e, f.clientcolors, c as f32);
                     vm.set_field_float(e, f.team, ((c & 15) + 1) as f32);
-                    self.clients[e as usize - 1].colors = c;
+                    self.set_client_colors(e as usize - 1, c);
                 }
             }
             // findchain(field, text), findchainfloat(field, value)
@@ -922,8 +1070,53 @@ impl Engine {
                 let e = self.find_chain(vm, 2, |vm, e| vm.field_float(e, field) == wanted)?;
                 vm.set_return(e);
             }
-            // te_*: effects for clients
-            411 | 416 | 417 | 421 | 422 | 428 | 429 => {}
+            // te_spark, te_smallflash, te_customflash, te_explosion,
+            // te_tarexplosion, te_lightning1, te_lightning2: temporary
+            // effects for every client
+            411 | 416 | 417 | 421 | 422 | 428 | 429 => {
+                let (a, b, c, d) = (vm.parm_vector(0), vm.parm_vector(1), vm.parm_vector(2), vm.parm_vector(3));
+                let (e, n1, n2) = (vm.parm(0), vm.parm_float(1), vm.parm_float(2));
+                let skip = (number == 411 && n2 < 1.0) || (number == 417 && (n1 < 8.0 || n2 < 1.0 / 256.0));
+                if !skip {
+                    crate::net::put(&mut self.datagram, |w| {
+                        w.byte(svc::TEMP_ENTITY);
+                        match number {
+                            411 => {
+                                w.byte(51);
+                                w.vector(a, PROTOCOL);
+                                for x in b {
+                                    w.byte((x as i32).clamp(-128, 127));
+                                }
+                                w.byte((n2 as i32).clamp(0, 255));
+                            }
+                            416 | 421 | 422 => {
+                                w.byte(match number {
+                                    416 => 72,
+                                    421 => 3,
+                                    _ => 4,
+                                });
+                                w.vector(a, PROTOCOL);
+                            }
+                            417 => {
+                                w.byte(73);
+                                w.vector(a, PROTOCOL);
+                                w.byte((n1 / 8.0 - 1.0).clamp(0.0, 255.0) as i32);
+                                w.byte((n2 * 256.0 - 1.0).clamp(0.0, 255.0) as i32);
+                                for x in d {
+                                    w.byte((x * 255.0).clamp(0.0, 255.0) as i32);
+                                }
+                            }
+                            _ => {
+                                w.byte(if number == 428 { 5 } else { 6 });
+                                w.short(e);
+                                w.vector(b, PROTOCOL);
+                                w.vector(c, PROTOCOL);
+                            }
+                        }
+                    });
+                    self.flush_broadcast();
+                }
+            }
             // vectorvectors: v_forward, v_right, v_up from a direction
             // (`VectorVectors`, consistent with makevectors(vectoangles))
             432 => {
@@ -942,7 +1135,15 @@ impl Engine {
             435 | 628 | 629 => vm.set_return_vector([0.0; 3]),
             437 => vm.set_return(0),
             // clientcommand: a client's command run as if it typed it
-            440 => {}
+            440 => {
+                match self.client_slot(vm.parm(0)) {
+                    Some(slot) => {
+                        let text = lossy(vm.parm_string(1));
+                        self.client_command(vm, slot, &text)?;
+                    }
+                    None => self.print("PF_clientcommand: entity is not a client\n".to_string()),
+                }
+            }
             // tokenize, tokenize_console, tokenizebyseparator
             441 | 514 => {
                 let text = lossy(vm.parm_string(0));
@@ -1090,8 +1291,13 @@ impl Engine {
             // dropclient
             453 => {
                 let e = self.edict(vm, 0)?;
-                if (1..=self.max_clients).contains(&e) {
-                    self.clients[e as usize - 1].active = false;
+                match self.client_slot(e as i32) {
+                    Some(slot) => {
+                        let saved = vm.int(g.self_ as usize);
+                        self.drop_client(vm, slot, false)?;
+                        vm.set_int(g.self_ as usize, saved);
+                    }
+                    None => vm.warn("dropclient: not a client".into()),
                 }
             }
             // spawnclient
@@ -1316,8 +1522,20 @@ impl Engine {
                     }
                 }
             }
-            // WritePicture: network
-            501 => {}
+            // WritePicture(dest, name, max size): the picture's name, then
+            // its compressed data; pictures are not compressed yet, so its
+            // size is 0 and the client shows none
+            501 => {
+                let dest = self.write_dest(vm, vm.parm_float(0));
+                let name = vm.parm_string(1).to_vec();
+                if let Some(buffer) = self.dest_buffer(dest) {
+                    crate::net::put(buffer, |w| {
+                        w.bytes(&name);
+                        w.byte(0);
+                        w.short(0);
+                    });
+                }
+            }
             // whichpack
             503 => match self.files.which_pack(&lossy(vm.parm_string(0))) {
                 Some(p) => vm.set_return_string(p.as_bytes()),

@@ -145,14 +145,76 @@ pub const MARK_SETORIGIN_CAUGHT: i8 = -2;
 /// sound and video): a server skips them quietly.
 const CLIENT_COMMANDS: &[&str] = &["bind", "unbind", "unbindall", "in_bind", "in_unbind", "bindlist", "cd", "play", "play2", "playvol", "vid_restart", "r_restart", "snd_restart", "menu_restart", "cl_cmd", "togglemenu", "toggleconsole"];
 
-/// A player's slot (`client_t`): a bot until the network serves people.
+/// A player's slot (`client_t`): a person with a connection or a bot.
 #[derive(Debug, Clone, Default)]
 pub struct Client {
     pub active: bool,
     /// A bot (`spawnclient`): no connection.
     pub bot: bool,
-    /// `setcolor`'s shirt and pants (`colors`).
+    /// A person's connection (`netconnection`); `None` for a bot.
+    pub connection: Option<Box<crate::net::Connection>>,
+    /// The name, and the last one announced (`name`, `old_name`).
+    pub name: String,
+    pub old_name: String,
+    /// Shirt and pants (`colors`), and the last ones announced.
     pub colors: i32,
+    pub old_colors: i32,
+    /// The score, and the last one announced; -666 while joining.
+    pub frags: i32,
+    pub old_frags: i32,
+    /// `playermodel` and `playerskin`, as the client asked.
+    pub player_model: String,
+    pub player_skin: String,
+    /// The sign-on steps done (`prespawned`, `spawned`, `begun`): a bot
+    /// has them all at once.
+    pub prespawned: bool,
+    pub spawned: bool,
+    pub begun: bool,
+    /// `sendsignon`: 1 while the server info is on its way, 2 until
+    /// `prespawn` (no reliable data goes then), 0 after.
+    pub send_signon: u8,
+    /// `ClientConnect` ran: `ClientDisconnect` runs when it leaves.
+    pub client_connect_called: bool,
+    /// `parm1` to `parm16` kept for the client between maps.
+    pub spawn_parms: [f32; crate::net::NUM_SPAWN_PARMS],
+    /// The last move received (`cmd`).
+    pub cmd: crate::net::UserCmd,
+    /// The last predicted move run, and the highest move sequence seen.
+    pub move_sequence: u32,
+    pub movement_highest_seen: u32,
+    /// Moves received per sequence over the last 256, -1 for a lost
+    /// one (`movement_count`).
+    pub movement_count: Vec<i8>,
+    /// Moves run as they come until then, in seconds of frames
+    /// (`clmovement_inputtimeout`); and prediction refused until that
+    /// real time (`clmovement_disabletimeout`).
+    pub clmovement_inputtimeout: f64,
+    pub clmovement_disable_timeout: f64,
+    /// The round trip, seconds.
+    pub ping: f64,
+    /// The latest entity frame the client acknowledged.
+    pub latest_frame: i32,
+    /// The stats sent with the last frame (`stats`), `MAX_CL_STATS`.
+    pub stats: Vec<i32>,
+    /// `rate` and `rate_burstsize`, bytes.
+    pub rate: i32,
+    pub rate_burstsize: i32,
+    /// When the client connected and may next change its name, and when
+    /// the next keep-alive goes during the sign-on, in real seconds.
+    pub connect_time: f64,
+    pub name_time: f64,
+    pub keepalive_time: f64,
+    /// The weapon model shown, and its precache index (`STAT_WEAPON`).
+    pub weapon_model: String,
+    pub weapon_model_index: i32,
+    /// The entity the client sees from (`clientcamera`).
+    pub camera: i32,
+    /// Unreliable data waiting, and where each piece of it ends
+    /// (`unreliablemsg`, `unreliablemsg_splitpoint`).
+    pub unreliable: Vec<u8>,
+    pub split_points: Vec<usize>,
+    /// Its reliable message grew too big: it is dropped.
+    pub overflowed: bool,
     /// The view angles a `fixangle` asked to set, to send to the client.
     pub fixangle: Option<rexuiz_assets::math::Vec3>,
 }
@@ -236,6 +298,21 @@ pub struct Engine {
     pub started: std::time::Instant,
     /// Touches running inside touches (`recursive_call`).
     pub(crate) touch_depth: u32,
+    /// The host's clock, seconds (`realtime`): timeouts and rates.
+    pub realtime: f64,
+    /// The game is paused (`sv.paused`).
+    pub paused: bool,
+    /// The message buffers ([`crate::net`]): `sv.datagram`,
+    /// `sv.reliable_datagram`, `sv.signon`, and the entity update a
+    /// `SendEntity` function writes.
+    pub datagram: Vec<u8>,
+    pub reliable_datagram: Vec<u8>,
+    pub signon: Vec<u8>,
+    pub entity_message: Vec<u8>,
+    /// The client game offered to clients, if found.
+    pub csqc: Option<crate::net::CsqcProgs>,
+    /// Packets to send, and where.
+    pub outbox: Vec<(std::net::SocketAddr, Vec<u8>)>,
 }
 
 impl Engine {
@@ -329,10 +406,17 @@ impl Engine {
         self.edicts[n as usize] = Edict::default();
         if (1..=self.max_clients).contains(&n) {
             let f = self.fields;
+            let c = &self.clients[n as usize - 1];
+            let (colors, name, model, skin) = (c.colors, c.name.clone(), c.player_model.clone(), c.player_skin.clone());
+            let address = c.connection.as_ref().map_or_else(|| "null/botclient".to_string(), |c| c.address.to_string());
             vm.set_field_float(n, f.colormap, n as f32);
-            vm.set_field_float(n, f.team, 1.0);
-            let bot = self.engine_string(vm, b"null/botclient");
-            vm.set_field_int(n, f.netaddress, bot);
+            vm.set_field_float(n, f.team, ((colors & 15) + 1) as f32);
+            // The client's own values, so they are not taken for changes.
+            for (field, text) in [(f.netname, name), (f.playermodel, model), (f.playerskin, skin), (f.netaddress, address)] {
+                let s = self.engine_string(vm, text.as_bytes());
+                vm.set_field_int(n, field, s);
+            }
+            vm.set_field_float(n, f.clientcolors, colors as f32);
         }
     }
 
@@ -488,7 +572,16 @@ impl Engine {
         let model = self.load_model(name).unwrap_or_else(|| Model::with_bounds(name, None, [0.0; 3], [0.0; 3]));
         let model = Model { name: name.into(), ..model };
         self.models.push(model);
-        Ok(self.models.len() - 1)
+        let i = self.models.len() - 1;
+        // Clients already in learn of it.
+        if !self.loading {
+            crate::net::put(&mut self.reliable_datagram, |w| {
+                w.byte(rexuiz_assets::protocol::svc::PRECACHE);
+                w.short(i as i32);
+                w.string(name);
+            });
+        }
+        Ok(i)
     }
 
     /// `SV_SoundIndex`, as [`Engine::model_index`].
@@ -506,7 +599,16 @@ impl Engine {
             self.print(format!("SV_SoundIndex(\"{name}\"): not precached (fix your code), precaching anyway"));
         }
         self.sounds.push(name.into());
-        Ok(self.sounds.len() - 1)
+        let i = self.sounds.len() - 1;
+        // Clients already in learn of it; 32768 marks a sound.
+        if !self.loading {
+            crate::net::put(&mut self.reliable_datagram, |w| {
+                w.byte(rexuiz_assets::protocol::svc::PRECACHE);
+                w.short(i as i32 + 32768);
+                w.string(name);
+            });
+        }
+        Ok(i)
     }
 
     /// Set an entity's model as `setmodel` does: its name, index and
@@ -550,6 +652,8 @@ impl Engine {
 pub struct Server {
     pub vm: Vm,
     pub engine: Engine,
+    /// The connection handshakes in progress.
+    pub handshakes: crate::net::Handshakes,
 }
 
 impl Server {
@@ -596,9 +700,17 @@ impl Server {
             stats: Vec::new(),
             started: std::time::Instant::now(),
             touch_depth: 0,
+            realtime: 0.0,
+            paused: false,
+            datagram: Vec::new(),
+            reliable_datagram: Vec::new(),
+            signon: Vec::new(),
+            entity_message: Vec::new(),
+            csqc: None,
+            outbox: Vec::new(),
         };
         engine.console.add_text("exec quake.rc");
-        let mut server = Self { vm, engine };
+        let mut server = Self { vm, engine, handshakes: Default::default() };
         server.run_console();
         Ok(server)
     }
@@ -606,29 +718,59 @@ impl Server {
     /// Run the console buffer; commands it does not know are printed as
     /// unknown for now. `curl` mounts the packs it asks for that are in
     /// a `dlcache` already ([`curl_cached_pack`]); downloads are not done.
+    /// `sv_cmd` gives its words to the program's `GameCommand`, in order:
+    /// the buffer pauses for it and goes on after.
     pub fn run_console(&mut self) {
-        let Self { vm: _, engine } = self;
-        let files = &engine.files;
-        let read = |name: &str| files.read(name).map(|b| String::from_utf8_lossy(&b).into_owned());
-        let mut unknown = Vec::new();
-        let mut packs = Vec::new();
-        engine.console.execute(&read, &mut |_, words| {
-            if words[0] == "curl" {
-                packs.extend(curl_cached_pack(words));
-            } else if !CLIENT_COMMANDS.contains(&words[0].as_str()) {
-                unknown.push(words.join(" "));
+        loop {
+            let Self { engine, .. } = self;
+            let files = &engine.files;
+            let read = |name: &str| files.read(name).map(|b| String::from_utf8_lossy(&b).into_owned());
+            let mut unknown = Vec::new();
+            let mut packs = Vec::new();
+            let mut game_command = None;
+            engine.console.execute(&read, &mut |console, words| {
+                if words[0] == "curl" {
+                    packs.extend(curl_cached_pack(words));
+                } else if words[0] == "sv_cmd" && game_command.is_none() {
+                    // `Cmd_Args`, quoting the words with spaces.
+                    let args: Vec<String> = words[1..].iter().map(|w| if w.contains(char::is_whitespace) || w.is_empty() { format!("\"{w}\"") } else { w.clone() }).collect();
+                    game_command = Some(args.join(" "));
+                    // Stop the buffer here; it goes on once the program ran.
+                    console.insert_text("wait");
+                } else if !CLIENT_COMMANDS.contains(&words[0].as_str()) {
+                    unknown.push(words.join(" "));
+                }
+            });
+            if !packs.is_empty() {
+                let dirs = engine.files.game_dirs();
+                for pack in packs {
+                    engine.files.mount_cached_pk3(&dirs, &pack);
+                }
+                engine.model_cache.clear();
             }
-        });
-        if !packs.is_empty() {
-            let dirs = engine.files.game_dirs();
-            for pack in packs {
-                engine.files.mount_cached_pk3(&dirs, &pack);
+            for u in unknown {
+                engine.print(format!("Unknown command \"{u}\""));
             }
-            engine.model_cache.clear();
+            let Some(args) = game_command else { break };
+            if let Err(e) = self.game_command(&args) {
+                self.engine.print(format!("sv_cmd: {e:#}\n"));
+            }
         }
-        for u in unknown {
-            engine.print(format!("Unknown command \"{u}\""));
-        }
+    }
+
+    /// `SV_GameCommand_f`: `GameCommand(args)`, if the program has it.
+    pub fn game_command(&mut self, args: &str) -> Result<()> {
+        let Some(f) = self.vm.progs.function("GameCommand") else {
+            self.engine.print("No game command function in the program\n".to_string());
+            return Ok(());
+        };
+        let mark = self.vm.temp_strings_len();
+        let s = self.vm.temp_string(args.as_bytes());
+        self.vm.set_int(crate::progs::OFS_PARM0, s);
+        self.vm.set_float(self.engine.globals.time as usize, self.engine.time as f32);
+        let result = self.vm.execute(f, &mut self.engine);
+        self.vm.truncate_temp_strings(mark);
+        result
     }
 
     /// Run function `name` with `self` set to entity `self_` (if any).
@@ -669,6 +811,12 @@ impl Server {
             e.model_index(&format!("*{i}"), false)?;
         }
         e.sounds = vec![String::new()];
+        e.datagram.clear();
+        e.reliable_datagram.clear();
+        e.signon.clear();
+        // `SV_Prepare_CSQC`: the client game offered with this map.
+        let csqc_name = e.console.cvars.string("csqc_progname").to_string();
+        e.csqc = e.files.read(&csqc_name).filter(|d| !d.is_empty()).map(|data| crate::net::CsqcProgs { crc: rexuiz_assets::text::crc16(&data, false), name: csqc_name, data });
 
         // The world entity and the players' entities.
         e.edicts.clear();
@@ -711,6 +859,13 @@ impl Server {
         vm.set_field_vector(0, f.angles, [0.0; 3]);
         e.loading = false;
         e.time = 1.0001;
+        // The people still connected start their sign-on again.
+        for slot in 0..e.clients.len() {
+            e.clients[slot].client_connect_called = false;
+            if e.clients[slot].active && e.clients[slot].connection.is_some() {
+                e.send_serverinfo(vm, slot);
+            }
+        }
         Ok(counts)
     }
 

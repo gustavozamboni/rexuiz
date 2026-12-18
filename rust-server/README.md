@@ -18,11 +18,13 @@ build (`cmd clientversion rexuiz-rs-bN`).
 2. **World:** the engine's built-in functions (`svvm_cmds.c`,
    `prvm_cmds.c`), entities, traces on `rust-assets`' collision, and
    movement (`sv_phys.c`). A map and its entities spawn and run, with
-   bots. *Started:* the console and the cvars, the built-ins, entities,
-   traces and map loading are done, and a real map spawns (below). Next:
-   frames (`StartFrame`, thinks), movement and bots.
+   bots. *Done* (below).
 3. **Network:** connection and sign-on, entity updates, CSQC entities,
    sounds and stats (`sv_main.c`, `sv_send.c`). The Rust viewer joins.
+   *Started:* the handshake, the sign-on, the clients' commands and
+   moves, and the messages (prints, sounds, effects, `Write*`) are
+   done; the viewer joins and reaches the last stage before entities.
+   Next: entity updates (DP7 frames and CSQC entities) and stats.
 4. **Players:** input and movement (`sv_user.c`). The official client
    joins too.
 5. **Hosting:** the viewer's Create tab starts this server, Rexuiz's own
@@ -74,8 +76,7 @@ They read their arguments with `Vm::parm*` and answer with
   `quake.rc` and what it executes, as Rexuiz's dedicated server does;
   the client-only commands of the configs (key bindings) are skipped.
 - **Built-ins** (`builtins.rs`): the 180 Rexuiz calls, with DarkPlacesRM's
-  results, rounding and warnings. What reaches clients (prints, sounds,
-  effects, network messages) does nothing until step 3. Not done yet,
+  results, rounding and warnings. Not done yet,
   with a stand-in answer: visibility
   (`checkpvs` sees everything, `checkclient` nobody), model surfaces, web requests (`uri_get` does not start), and files written
   by the program (kept in memory, not on disk).
@@ -102,7 +103,10 @@ They read their arguments with `Vm::parm*` and answer with
   The players come first: the program's own movement
   (`SV_PlayerPhysics`), `PlayerPreThink`, `SV_WalkMove` (slide, stairs,
   wall friction, unsticking), then `PlayerPostThink`. Bots
-  (`spawnclient`) play this way. People need the network (step 3).
+  (`spawnclient`) play this way, and people once they have begun. A
+  predicting client's moves run as they come, each for its own length
+  (`SV_Physics_ClientMove`); the frames then only run its thinks, until
+  no move came for `sv_clmovement_inputtimeout` (0.2 s).
 
   The `sv_gameplayfix_*` cvars keep DarkPlacesRM's defaults. `curl --pak`
   mounts a pack already in a `dlcache`, so the DLC the game asks for is
@@ -113,9 +117,56 @@ They read their arguments with `Vm::parm*` and answer with
   through attachments (`tag_entity`) and view models. The tag code is in
   `rust-assets` (`tags.rs`); the viewer's weapon muzzles use it too.
 
+## The network
+
+`net.rs` follows DarkPlacesRM's server side of `netconn.c`, `sv_main.c`,
+`sv_user.c` and `host_cmd.c`, with the protocol DP7 (`sv_protocolname`'s
+default). The channel (`netchan.rs`) and the message reader and writer
+(`protocol.rs`) are `rust-assets`' ones, the same as the viewer's.
+
+- **Handshake:** `getchallenge`, `connect` (protocol `darkplaces 3`,
+  the challenge checked when given), `accept` or `reject`; `getinfo` and
+  `getstatus` answer the server browsers.
+- **Sign-on:** the server info (the client game's name, size and CRC,
+  the packs to download as `curl` commands, the precaches), then
+  `prespawn` (the sign-on buffer: `ambientsound`, `MSG_INIT`), `spawn`
+  (`ClientConnect`, `PutClientInServer`, scores, light styles, view
+  angles) and `begin`. A map change starts it again.
+- **Clients' messages:** commands go to the program's
+  `SV_ParseClientCommand`, which hands the engine's own back
+  (`clientcommand`): `name`, `color`, `rate`, `playermodel`,
+  `playerskin`, `kill`, `ping`, `pings`, `pause`. Moves fill the
+  player's buttons, angles, movement and ping fields. A client silent
+  for `net_messagetimeout` (300 s) is dropped.
+- **Messages to clients:** `sprint`, `bprint`, `centerprint`,
+  `stuffcmd`, `sound`, the `te_*` effects, particles, light styles,
+  late precaches and the `Write*` built-ins, through the engine's
+  buffers (`MSG_BROADCAST`, `MSG_ONE`, `MSG_ALL`, `MSG_INIT`). Each
+  frame a client gets the time, its own data (`svc_clientdata`) and its
+  share of the unreliable messages.
+- **Server console:** `sv_cmd` runs the program's `GameCommand`, in
+  order with the rest of the buffer (Rexuiz's DLC uses it).
+
+Not done yet: entity updates and stats (so a client stays at sign-on
+stage 3), downloads from the server itself (`udp:/`), the engine's
+player movement for programs without `SV_PlayerPhysics`, and
+`WritePicture`'s picture (only its name is sent).
+
+`rexuiz-server` runs a dedicated server:
+
+```sh
+cargo run --release -p rexuiz-server -- --port 26000 --map accident +bot_number 2
+```
+
+`--data DIR` mounts a game directory (the Rexuiz install's by
+default), `--maxplayers N` sets the slots (8), and `+COMMAND ARGS` runs
+console commands before the map starts. The standard input is the
+console; `quit` stops.
+
 Code both the viewer and the server need lives once in `rust-assets`:
 collision, Quake math (`math.rs`), text helpers (`text.rs`: colour codes,
-info strings, CRC-16, patterns) and file searches.
+info strings, CRC-16, patterns), file searches, the network channel and
+the protocol's messages.
 
 ## Tests
 
@@ -137,4 +188,7 @@ them, the doors, platforms and flags are where Rexuiz's own dedicated
 server has them (`prvm_edicts server`), with 705 entities in use against
 704. Once the waypoints are linked, a frame takes about 60 µs. With
 `bot_number 4`, four bots join, spawn and run 1 to 3.5 km in 20 s of
-play, staying on the map.
+play, staying on the map. A client then joins through the server's
+packet handling and the shared channel: challenge, accept, server info,
+`prespawn`, `spawn`, `begin`, and moves whose view angles reach its
+entity.

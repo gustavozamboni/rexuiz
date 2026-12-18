@@ -195,7 +195,7 @@ struct AliasArgs<'a> {
 
 /// The text after a command's first word and the spaces after it
 /// (`Cmd_Args`).
-fn args_text(line: &str) -> &str {
+pub(crate) fn args_text(line: &str) -> &str {
     let s = line.trim_start();
     let rest = if let Some(q) = s.strip_prefix('"') {
         let b = q.as_bytes();

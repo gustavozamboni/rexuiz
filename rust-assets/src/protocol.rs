@@ -108,6 +108,12 @@ impl<'a> Reader<'a> {
     /// `MSG_ReadString`: bytes up to a 0 or the end (a byte read as -1
     /// ends it too), kept as Latin-1 where not UTF-8.
     pub fn string(&mut self) -> String {
+        let bytes = self.string_bytes();
+        String::from_utf8(bytes).unwrap_or_else(|e| e.into_bytes().iter().map(|&b| b as char).collect())
+    }
+
+    /// `MSG_ReadString` as raw bytes.
+    pub fn string_bytes(&mut self) -> Vec<u8> {
         let mut bytes = Vec::new();
         loop {
             let c = self.byte();
@@ -116,7 +122,7 @@ impl<'a> Reader<'a> {
             }
             bytes.push(c as u8);
         }
-        String::from_utf8(bytes).unwrap_or_else(|e| e.into_bytes().iter().map(|&b| b as char).collect())
+        bytes
     }
 
     /// `MSG_ReadCoord`: 1/8 units in 16 bits for Quake, whole units in

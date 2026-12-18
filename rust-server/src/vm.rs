@@ -269,6 +269,19 @@ impl Vm {
         at as i32
     }
 
+    /// How many bytes of temporary strings exist, to drop the ones made
+    /// after with [`Vm::truncate_temp_strings`] (the engine saves and
+    /// restores `tempstringsbuf.cursize` around a call it makes from
+    /// outside a run).
+    pub fn temp_strings_len(&self) -> usize {
+        self.temp.len()
+    }
+
+    /// Drop the temporary strings made since `len` bytes existed.
+    pub fn truncate_temp_strings(&mut self, len: usize) {
+        self.temp.truncate(len);
+    }
+
     /// An engine string that stays until [`Vm::free_string`]
     /// (`PRVM_AllocString`, used by `strzone`).
     pub fn alloc_string(&mut self, s: &[u8]) -> i32 {

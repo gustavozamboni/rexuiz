@@ -21,7 +21,7 @@
 //! physics (`MOVETYPE_PHYSICS` only thinks) and
 //! `sv_gameplayfix_nudgeoutofsolid` (0 by default).
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use rexuiz_assets::collision::{supercontents, trace_box};
 use rexuiz_assets::math::{self, Vec3};
 
@@ -1176,9 +1176,9 @@ impl Engine {
     }
 
     /// `SV_Physics_ClientEntity`: a player's think and move by its
-    /// `movetype`, then its link and touches. Bots move as soon as
-    /// they exist (`begun`); input from the network comes with step 3.
-    fn physics_client(&mut self, vm: &mut Vm, n: u32) -> Result<()> {
+    /// `movetype`, then its link and touches. While the client's moves
+    /// run as they come (`run_moves` false), only the think is done here.
+    fn physics_client(&mut self, vm: &mut Vm, n: u32, run_moves: bool) -> Result<()> {
         let f = self.fields;
         let frame = self.frame_time as f32;
         self.check_velocity(vm, n);
@@ -1193,18 +1193,24 @@ impl Engine {
             }
             movetype::FOLLOW => {
                 self.run_think(vm, n)?;
-                self.physics_follow(vm, n);
+                if run_moves {
+                    self.physics_follow(vm, n);
+                }
             }
             movetype::NOCLIP => {
                 self.run_think(vm, n)?;
-                self.check_water(vm, n)?;
-                let o = math::add(vm.field_vector(n, f.origin), math::scale(vm.field_vector(n, f.velocity), frame));
-                vm.set_field_vector(n, f.origin, o);
-                let a = math::add(vm.field_vector(n, f.angles), math::scale(vm.field_vector(n, f.avelocity), frame));
-                vm.set_field_vector(n, f.angles, a);
+                if run_moves {
+                    self.check_water(vm, n)?;
+                    let o = math::add(vm.field_vector(n, f.origin), math::scale(vm.field_vector(n, f.velocity), frame));
+                    vm.set_field_vector(n, f.origin, o);
+                    let a = math::add(vm.field_vector(n, f.angles), math::scale(vm.field_vector(n, f.avelocity), frame));
+                    vm.set_field_vector(n, f.angles, a);
+                }
             }
             movetype::STEP => {
-                self.physics_step(vm, n)?;
+                if run_moves {
+                    self.physics_step(vm, n)?;
+                }
                 if self.run_think(vm, n)? {
                     let origin = vm.field_vector(n, f.origin);
                     let e = &mut self.edicts[n as usize];
@@ -1217,11 +1223,15 @@ impl Engine {
             }
             movetype::WALK | movetype::FLY | movetype::FLY_WORLDONLY => {
                 self.run_think(vm, n)?;
-                self.walk_move(vm, n)?;
+                if run_moves {
+                    self.walk_move(vm, n)?;
+                }
             }
             movetype::TOSS | movetype::BOUNCE | movetype::BOUNCEMISSILE | movetype::FLYMISSILE => {
                 self.run_think(vm, n)?;
-                self.physics_toss(vm, n)?;
+                if run_moves {
+                    self.physics_toss(vm, n)?;
+                }
             }
             movetype::PHYSICS => {
                 self.run_think(vm, n)?;
@@ -1236,35 +1246,115 @@ impl Engine {
         Ok(())
     }
 
-    /// One player's part of a frame (`SV_Physics_ClientEntity_PreThink`,
-    /// `SV_Physics_ClientEntity`, `_PostThink`, as
-    /// `sv_gameplayfix_consistentplayerprethink` 0 runs them): the
-    /// program's movement (`SV_PlayerPhysics`, when `sv_playerphysicsqc`),
-    /// `PlayerPreThink`, the move, `PlayerPostThink`. A `fixangle` the
-    /// program set is taken for the client.
-    fn player_frame(&mut self, vm: &mut Vm, n: u32) -> Result<()> {
+    /// `SV_Physics_ClientEntity_NoThink`: the move alone, for a move a
+    /// client sent ([`Engine::client_move_physics`]); thinks stay with
+    /// the frames.
+    fn physics_client_no_think(&mut self, vm: &mut Vm, n: u32) -> Result<()> {
         let f = self.fields;
+        let frame = self.frame_time as f32;
+        let mt = vm.field_float(n, f.movetype);
+        match mt {
+            // Pushes rely on thinks and cannot be predicted.
+            movetype::PUSH | movetype::FAKEPUSH => self.print(format!("SV_Physics_ClientEntity_NoThink: bad movetype {}", mt as i32)),
+            movetype::NONE | movetype::PHYSICS => {}
+            movetype::FOLLOW => self.physics_follow(vm, n),
+            movetype::NOCLIP => {
+                let o = math::add(vm.field_vector(n, f.origin), math::scale(vm.field_vector(n, f.velocity), frame));
+                vm.set_field_vector(n, f.origin, o);
+                let a = math::add(vm.field_vector(n, f.angles), math::scale(vm.field_vector(n, f.avelocity), frame));
+                vm.set_field_vector(n, f.angles, a);
+            }
+            movetype::STEP => self.physics_step(vm, n)?,
+            movetype::WALK | movetype::FLY | movetype::FLY_WORLDONLY => self.walk_move(vm, n)?,
+            movetype::TOSS | movetype::BOUNCE | movetype::BOUNCEMISSILE | movetype::FLYMISSILE => self.physics_toss(vm, n)?,
+            _ if (movetype::USER_FIRST..=movetype::USER_LAST).contains(&mt) => {}
+            _ => self.print(format!("SV_Physics_ClientEntity_NoThink: bad movetype {}", mt as i32)),
+        }
+        Ok(())
+    }
+
+    /// `SV_ClientThink`: the client's last move into its entity, then
+    /// the program moves the player (`SV_PlayerPhysics`, when
+    /// `sv_playerphysicsqc`; Rexuiz has it). The engine's own player
+    /// movement, for programs without it, is not ported.
+    fn client_think(&mut self, vm: &mut Vm, n: u32) -> Result<()> {
+        self.apply_client_move(vm, n);
         self.check_velocity(vm, n);
-        // `SV_ClientThink`: the program moves the player.
         if self.flag("sv_playerphysicsqc")
             && let Some(physics) = vm.progs.function("SV_PlayerPhysics")
         {
-            self.run_function(vm, physics as i32, n, 0, self.time, "SV_PlayerPhysics")?;
+            let g = self.globals;
+            vm.set_float(g.time as usize, self.time as f32);
+            vm.set_int(g.self_ as usize, n as i32);
+            vm.execute(physics, self)?;
             self.check_velocity(vm, n);
+        }
+        Ok(())
+    }
+
+    /// Take a `fixangle` the program set, for the client.
+    fn take_fixangle(&mut self, vm: &mut Vm, n: u32) {
+        let f = self.fields;
+        if vm.field_float(n, f.fixangle) != 0.0 {
+            self.clients[n as usize - 1].fixangle = Some(vm.field_vector(n, f.angles));
+            vm.set_field_float(n, f.fixangle, 0.0);
+        }
+    }
+
+    /// `SV_Physics_ClientMove`: one move a predicting client sent, run
+    /// when it comes, for its own length ([`Engine::frame_time`]):
+    /// `SV_ClientThink`, `PlayerPreThink` and `PlayerPostThink` (with
+    /// `frametime` 0), the move between them.
+    pub fn client_move_physics(&mut self, vm: &mut Vm, n: u32) -> Result<()> {
+        let g = self.globals;
+        let frame = self.frame_time as f32;
+        vm.set_float(g.frametime as usize, frame);
+        self.client_think(vm, n)?;
+        for (name, run_move) in [("PlayerPreThink", true), ("PlayerPostThink", false)] {
+            vm.set_float(g.time as usize, self.time as f32);
+            vm.set_float(g.frametime as usize, 0.0);
+            vm.set_int(g.self_ as usize, n as i32);
+            vm.execute(vm.progs.function(name).with_context(|| format!("QC function {name} is missing"))?, self)?;
+            vm.set_float(g.frametime as usize, frame);
+            if run_move {
+                self.check_velocity(vm, n);
+                self.physics_client_no_think(vm, n)?;
+            }
+        }
+        self.take_fixangle(vm, n);
+        Ok(())
+    }
+
+    /// One player's part of a frame (`SV_Physics_ClientEntity_PreThink`,
+    /// `SV_Physics_ClientEntity`, `_PostThink`, as
+    /// `sv_gameplayfix_consistentplayerprethink` 0 runs them): the
+    /// client's move (unless its moves run as they come), `PlayerPreThink`,
+    /// the think and move, `PlayerPostThink`. Nothing for a client still
+    /// joining. A `fixangle` the program set is taken for the client.
+    fn player_frame(&mut self, vm: &mut Vm, n: u32) -> Result<()> {
+        let slot = n as usize - 1;
+        if !self.clients[slot].begun {
+            self.clients[slot].cmd = crate::net::UserCmd::default();
+            return Ok(());
+        }
+        self.check_velocity(vm, n);
+        let run_moves = self.clients[slot].clmovement_inputtimeout <= 0.0;
+        if run_moves {
+            self.client_think(vm, n)?;
+            self.clients[slot].cmd.time += self.frame_time;
         }
         self.check_velocity(vm, n);
         let pre = vm.progs.function("PlayerPreThink").map_or(0, |x| x as i32);
         self.run_function(vm, pre, n, 0, self.time, "PlayerPreThink")?;
         self.check_velocity(vm, n);
-        self.physics_client(vm, n)?;
+        self.physics_client(vm, n, run_moves)?;
         self.check_velocity(vm, n);
         let post = vm.progs.function("PlayerPostThink").map_or(0, |x| x as i32);
         self.run_function(vm, post, n, 0, self.time, "PlayerPostThink")?;
         self.check_velocity(vm, n);
-        if vm.field_float(n, f.fixangle) != 0.0 {
-            self.clients[n as usize - 1].fixangle = Some(vm.field_vector(n, f.angles));
-            vm.set_field_float(n, f.fixangle, 0.0);
-        }
+        self.take_fixangle(vm, n);
+        let c = &mut self.clients[slot];
+        c.clmovement_inputtimeout = if c.clmovement_inputtimeout > self.frame_time { c.clmovement_inputtimeout - self.frame_time } else { 0.0 };
         Ok(())
     }
 
@@ -1349,7 +1439,7 @@ impl Server {
     pub fn frame(&mut self, frame_time: f64) -> Result<()> {
         // `Cbuf_Execute` each host frame: what `localcmd` queued.
         self.run_console();
-        let Self { vm, engine: e } = self;
+        let Self { vm, engine: e, .. } = self;
         let g = e.globals;
         e.frame_time = frame_time;
         vm.set_float(g.frametime as usize, frame_time as f32);
