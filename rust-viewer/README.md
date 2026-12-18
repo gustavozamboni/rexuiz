@@ -842,6 +842,8 @@ keeps polling) but gets no keys or mouse. Leaving a server sends
 `clc_disconnect` three times, as `CL_DisconnectEx` does, then closes the
 connection; when the server closes it, the main menu comes back and says
 so. Escape no longer releases the mouse alone: the menu releases it.
+Joining, a new level and Resume (or Escape) give the game the mouse
+back at once, without a click; only a demo with its player keeps it.
 
 When the server changes map, it sends `reconnect` (`Host_Reconnect_f`:
 wait for the sign-on again), then the new level's `svc_serverinfo`; the

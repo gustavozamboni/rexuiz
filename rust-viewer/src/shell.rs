@@ -2207,12 +2207,7 @@ impl Shell {
                 self.menu_open = false;
                 // Read the slots again at the next menu: F7 saves too.
                 self.menus.saves = None;
-                // A phone: no click to take the input back with.
-                if cfg!(target_os = "android")
-                    && let Some(game) = &mut self.game
-                {
-                    game.set_capture(true);
-                }
+                self.take_mouse();
             }
             Action::Say(team, text) => {
                 self.typing = None;
@@ -2452,6 +2447,19 @@ impl Shell {
     /// Whether the demo player shows (`menu_demo_hud`, "Enable demo
     /// player" in the Demos tab): a demo is played at its speed. It
     /// takes the mouse and Esc, as the game's does.
+    /// Give the game the mouse (hidden, its moves aiming) when nothing
+    /// over it wants it: no menu, chat line, console or demo player.
+    /// Joining, a new level and Resume take it so, without a click; a
+    /// window without focus keeps it free (the next click takes it).
+    fn take_mouse(&mut self) {
+        let free = self.menu_open || self.typing.is_some() || self.console.open || self.demo_hud();
+        if let Some(game) = &mut self.game
+            && !free
+        {
+            game.set_capture(true);
+        }
+    }
+
     fn demo_hud(&self) -> bool {
         self.options.config.game_number("menu_demo_hud", 0.0) != 0.0 && self.game.as_ref().and_then(App::demo_name).is_some()
     }
@@ -2529,6 +2537,7 @@ impl Shell {
                     Ok(()) => {
                         self.game = Some(game);
                         self.menus.error = None;
+                        self.take_mouse();
                     }
                     Err((gpu, e)) => {
                         eprintln!("{e:#}");
@@ -4270,13 +4279,12 @@ impl ApplicationHandler for Shell {
                 if self.menu_open {
                     self.menus.tab = MenuTab::Game;
                 }
-                if let Some(game) = &mut self.game {
-                    if self.menu_open {
+                if self.menu_open {
+                    if let Some(game) = &mut self.game {
                         game.release_input();
-                    } else if cfg!(target_os = "android") {
-                        // A phone: no click to take the input back with.
-                        game.set_capture(true);
                     }
+                } else {
+                    self.take_mouse();
                 }
                 return;
             }
