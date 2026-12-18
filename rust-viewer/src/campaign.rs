@@ -139,6 +139,12 @@ pub const DIFFICULTIES: [(i32, &str); 5] = [(-1, "Easiest"), (0, "Easy"), (1, "M
 /// The progress file the game's server writes in its data folder.
 pub const PROGRESS_FILE: &str = "campaign.cfg";
 
+/// Whether `campaign` was won to its end (`g_campaignNAME_won 1`, saved as
+/// its last level is won) in `progress`.
+pub fn won(campaign: &Campaign, progress: &std::collections::BTreeMap<String, String>) -> bool {
+    progress.get(&format!("g_campaign{}_won", campaign.name)).and_then(|v| v.parse::<f32>().ok()).is_some_and(|v| v != 0.0)
+}
+
 /// Progress saved in [`PROGRESS_FILE`] (`campaign_init`): the `set NAME
 /// VALUE` lines whose NAME starts with `g_campaign` and ends with
 /// `_index` or `_won`, later lines winning.

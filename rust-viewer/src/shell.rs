@@ -1638,6 +1638,12 @@ struct Menus {
     /// again), and the slot selected.
     saves: Option<Vec<crate::saves::Slot>>,
     save_slot: Option<u32>,
+    /// The Credits dialog while open: `rexuiz-credits.txt`'s lines and
+    /// when it opened (it scrolls a line a second until touched).
+    credits: Option<(Vec<String>, std::time::Instant, bool)>,
+    /// The winner dialog while open, with `gfx/winner` once loaded
+    /// (`None` inside: not yet; `Some(None)`: missing).
+    winner: Option<Option<Option<egui::TextureHandle>>>,
     /// The map information dialog: the map it shows (`None` when closed)
     /// and that map's picture, loaded when it opens (`None` inside when
     /// no picture loads).
@@ -1693,6 +1699,11 @@ pub struct Shell {
     joining: Option<Joining>,
     /// The server the player hosts, stopped when the game ends.
     hosted: Option<crate::server::Hosted>,
+    /// The hosted campaign's progress file, watched for its end
+    /// (`menu_cmd campaign_won`, a menu command the server cannot reach
+    /// here): the campaign, the file, when it was last written, and when
+    /// to look again.
+    campaign_watch: Option<(&'static crate::campaign::Campaign, std::path::PathBuf, Option<std::time::SystemTime>, std::time::Instant)>,
     /// A game to build after the next frame (which says it is loading):
     /// the map, or the joined connection and its data.
     load: Option<(Start, Option<(crate::client::Connection, rexuiz_assets::Vfs)>)>,
@@ -1727,6 +1738,7 @@ impl Shell {
             menus: Menus { display: Display { mode }, sort: (3, true), ..Menus::default() },
             joining: None,
             hosted: None,
+            campaign_watch: None,
             load: None,
             load_shown: false,
         };
@@ -2176,6 +2188,7 @@ impl Shell {
             return;
         };
         let name = strip_colours(&c.name);
+        let what_campaign = if let Hosting::Campaign(level) = &what { Some(level.campaign) } else { None };
         let (map, started) = match what {
             Hosting::Map(map) => (map.clone(), crate::server::host(c, &folders, &map, &name)),
             Hosting::Campaign(level) => (level.level().map.to_string(), crate::server::host_campaign(c, &folders, level, &name)),
@@ -2183,6 +2196,14 @@ impl Shell {
         };
         // The progress may change as the levels are won.
         self.menus.campaign_progress = None;
+        self.campaign_watch = match &what_campaign {
+            Some(campaign) => {
+                let path = folders.data().join(crate::campaign::PROGRESS_FILE);
+                let modified = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
+                Some((*campaign, path, modified, std::time::Instant::now()))
+            }
+            None => None,
+        };
         let hosted = match started {
             Ok(h) => h,
             Err(e) => {
@@ -2400,6 +2421,7 @@ impl Shell {
     /// The menus of this frame; returns the actions clicked.
     fn menus(&mut self, ui: &mut egui::Ui) -> Vec<Action> {
         let mut actions = Vec::new();
+        self.watch_campaign();
         let busy = if let Some(j) = &self.joining {
             Some(j.said.clone())
         } else {
@@ -2554,7 +2576,39 @@ impl Shell {
         } else {
             self.main_menu(&ctx, &mut actions);
         }
+        let dirs = self.options.dirs.clone();
+        winner_window(&ctx, &mut self.menus, &dirs);
+        credits_window(&ctx, &mut self.menus);
         actions
+    }
+
+    /// Every two seconds while a hosted campaign runs: its progress file
+    /// written again with `g_campaignNAME_won 1` is its last level won
+    /// (`campaign_won`); the winner dialog shows over the game menu.
+    fn watch_campaign(&mut self) {
+        if self.hosted.is_none() {
+            self.campaign_watch = None;
+        }
+        let Some((campaign, path, modified, next)) = &mut self.campaign_watch else { return };
+        if std::time::Instant::now() < *next {
+            return;
+        }
+        *next = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        let now = std::fs::metadata(&*path).and_then(|m| m.modified()).ok();
+        if now == *modified {
+            return;
+        }
+        *modified = now;
+        let progress = std::fs::read_to_string(&*path).map(|t| crate::campaign::read_progress(&t)).unwrap_or_default();
+        self.menus.campaign_progress = None;
+        if crate::campaign::won(campaign, &progress) {
+            println!("the campaign {} is won", campaign.name);
+            self.menus.winner = Some(None);
+            self.menu_open = true;
+            if let Some(game) = &mut self.game {
+                game.release_input();
+            }
+        }
     }
 
     /// The main menu: join an address, play a local map, quit.
@@ -2623,6 +2677,9 @@ impl Shell {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui.add_sized([90.0, 34.0], egui::Button::new("Quit")).clicked() {
                             actions.push(Action::Quit);
+                        }
+                        if ui.add_sized([90.0, 34.0], egui::Button::new("Credits")).clicked() {
+                            open_credits(menus, &options.dirs);
                         }
                     });
                 });
@@ -3301,6 +3358,84 @@ fn campaign_panel(ui: &mut egui::Ui, menus: &mut Menus, c: &mut crate::config::C
     if ui.add(egui::Button::new(egui::RichText::new("Start game!").size(18.0)).min_size(egui::vec2(200.0, 34.0))).clicked() {
         let difficulty = c.game_number("menu_campaign_skill", 1.0) as i32;
         actions.push(Action::Campaign(campaign::Start { campaign: current, level: selected, difficulty, reached }));
+    }
+}
+
+/// Open the Credits dialog (`dialog_credits.qc`): `rexuiz-credits.txt`
+/// of the game data.
+fn open_credits(menus: &mut Menus, dirs: &[std::path::PathBuf]) {
+    let text = crate::open_vfs(dirs).ok().and_then(|v| v.read("rexuiz-credits.txt")).map(|d| String::from_utf8_lossy(&d).into_owned()).unwrap_or_default();
+    let lines: Vec<String> = text.lines().map(|l| l.trim_end().to_string()).collect();
+    menus.credits = Some((lines, std::time::Instant::now(), true));
+}
+
+/// The Credits dialog: titles (`**`), roles (`*`) and names centred,
+/// scrolling a line a second as the game's (`gui_rexuiz_credits_draw`)
+/// until a wheel or a drag takes over; OK closes it.
+fn credits_window(ctx: &egui::Context, menus: &mut Menus) {
+    let Some((lines, opened, scrolling)) = &mut menus.credits else { return };
+    let mut open = true;
+    let mut close = false;
+    egui::Window::new("Credits").open(&mut open).collapsible(false).resizable(false).default_width(420.0).anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO).show(ctx, |ui| {
+        let row = 22.0;
+        let mut area = egui::ScrollArea::vertical().max_height(360.0).auto_shrink([false, false]);
+        if *scrolling {
+            area = area.vertical_scroll_offset(opened.elapsed().as_secs_f32() * row);
+            ctx.request_repaint();
+        }
+        let out = area.show(ui, |ui| {
+            ui.vertical_centered(|ui| {
+                if lines.is_empty() {
+                    ui.label("rexuiz-credits.txt was not found in the game data.");
+                }
+                for line in lines.iter() {
+                    let text = if let Some(t) = line.strip_prefix("**") {
+                        egui::RichText::new(t).strong().size(18.0).color(egui::Color32::from_rgb(255, 210, 120))
+                    } else if let Some(t) = line.strip_prefix('*') {
+                        egui::RichText::new(t).weak().italics()
+                    } else {
+                        egui::RichText::new(line.as_str())
+                    };
+                    ui.add_sized([ui.available_width(), row - 4.0], egui::Label::new(text));
+                }
+            });
+        });
+        if out.inner_rect.contains(ctx.input(|i| i.pointer.hover_pos()).unwrap_or_default()) && ctx.input(|i| i.smooth_scroll_delta != egui::Vec2::ZERO || i.pointer.any_down()) {
+            *scrolling = false;
+        }
+        if ui.add_sized([ui.available_width(), 30.0], egui::Button::new("OK")).clicked() {
+            close = true;
+        }
+    });
+    if !open || close {
+        menus.credits = None;
+    }
+}
+
+/// The winner dialog (`dialog_winner.qc`): `gfx/winner` and the
+/// campaign's end; OK opens the credits.
+fn winner_window(ctx: &egui::Context, menus: &mut Menus, dirs: &[std::path::PathBuf]) {
+    let Some(picture) = &mut menus.winner else { return };
+    let texture = picture.get_or_insert_with(|| {
+        let image = crate::open_vfs(dirs).ok().and_then(|v| rexuiz_assets::image::load(&v, "gfx/winner"))?;
+        let pixels = egui::ColorImage::from_rgba_unmultiplied([image.width as usize, image.height as usize], &image.rgba);
+        Some(ctx.load_texture("winner", pixels, egui::TextureOptions::LINEAR))
+    });
+    let mut ok = false;
+    egui::Window::new("Congratulations!").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO).show(ctx, |ui| {
+        ui.vertical_centered(|ui| {
+            if let Some(t) = texture {
+                ui.add(egui::Image::new(&*t).max_size(egui::vec2(320.0, 320.0)));
+            }
+            ui.add(egui::Label::new("You have successfully completed the Single Player Campaign!").wrap());
+            if ui.add_sized([200.0, 30.0], egui::Button::new("OK")).clicked() {
+                ok = true;
+            }
+        });
+    });
+    if ok {
+        menus.winner = None;
+        open_credits(menus, dirs);
     }
 }
 
@@ -4091,6 +4226,37 @@ mod tests {
         assert_eq!(menus.campaign_progress.as_ref().and_then(|p| p.get("g_campaignrexuiz_index")).map(String::as_str), Some("2"));
         assert!(actions.is_empty());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_winner_leads_to_the_credits() {
+        let ctx = egui::Context::default();
+        ctx.set_fonts(fonts());
+        let mut menus = Menus { winner: Some(Some(None)), ..Menus::default() };
+        ctx.run_ui(Default::default(), |_| winner_window(&ctx, &mut menus, &[])).textures_delta.clear();
+        assert!(menus.winner.is_some());
+        menus.credits = Some((vec!["**Team".into(), "Someone".into(), "*Programmer".into()], std::time::Instant::now(), true));
+        ctx.run_ui(Default::default(), |_| credits_window(&ctx, &mut menus)).textures_delta.clear();
+        assert!(menus.credits.is_some());
+        let mut progress = std::collections::BTreeMap::new();
+        let camp = crate::campaign::find("rexuiz");
+        assert!(!crate::campaign::won(camp, &progress));
+        progress.insert("g_campaignrexuiz_won".to_string(), "1".to_string());
+        assert!(crate::campaign::won(camp, &progress));
+    }
+
+    #[test]
+    #[ignore = "needs the Rexuiz game data"]
+    fn the_credits_and_winner_picture_are_in_the_game() {
+        let mut menus = Menus::default();
+        open_credits(&mut menus, &rexuiz_assets::default_game_dirs());
+        let lines = &menus.credits.as_ref().unwrap().0;
+        assert!(lines.len() > 20 && lines.iter().any(|l| l.starts_with("**")), "{lines:?}");
+        let mut vfs = rexuiz_assets::Vfs::new();
+        for dir in rexuiz_assets::default_game_dirs() {
+            vfs.mount_game_dir(&dir).unwrap();
+        }
+        assert!(rexuiz_assets::image::load(&vfs, "gfx/winner").is_some());
     }
 
     #[test]

@@ -451,6 +451,20 @@ campaigns other than Arena Training come from the game's DLC packs,
 which the server and the viewer load. Without a window,
 `--campaign NAME:LEVEL` (LEVEL from 1) starts a level as `--host` does.
 
+Winning a campaign's last level makes its server code save
+`g_campaignNAME_won 1` and run `menu_cmd campaign_won`, a command of
+the game's menu that a server alone cannot reach. While a campaign is
+hosted, the viewer looks at `campaign.cfg` every two seconds. When the
+file is written again with that flag, it opens the game menu with the
+winner dialog (`dialog_winner.qc`: `gfx/winner` and "You have
+successfully completed the Single Player Campaign!"), whose OK opens the
+credits. Replaying an earlier level of a won campaign leaves the file
+as it is, so the dialog shows only for the last level.
+
+The main menu's Credits button shows `rexuiz-credits.txt` from the game
+data (`dialog_credits.qc`): titles (`**`), roles (`*`) and names
+centred, scrolling a line a second until a wheel or a click takes over.
+
 ### Saved games
 
 Rexuiz saves single player games with DarkPlaces' `save` and `load`,
