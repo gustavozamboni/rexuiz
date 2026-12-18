@@ -80,14 +80,40 @@ pub struct Track {
 impl Track {
     /// `path` of `vfs` as a track (`.wav` decoded whole, anything else as
     /// Ogg Vorbis), or `None` if it cannot be read.
-    pub fn open(vfs: &Vfs, path: &str, name: &str, looping: bool) -> Option<Self> {
+    /// It starts `start` seconds in (`cd loop N START`, the radio joining
+    /// a track already playing); past its end, a looping track wraps and
+    /// the others have ended.
+    pub fn open(vfs: &Vfs, path: &str, name: &str, looping: bool, start: f32) -> Option<Self> {
         let data = vfs.read(path)?;
         let source = if path.to_ascii_lowercase().ends_with(".wav") {
             Source::Whole(Arc::new(rexuiz_assets::sound::parse_wav(&data)?), false)
         } else {
             Source::Ogg(OggStream::new(Arc::from(data))?)
         };
-        Some(Self { path: path.to_string(), name: name.to_string(), looping, source, buffer: Vec::new(), position: 0.0, ended: false })
+        let mut track = Self { path: path.to_string(), name: name.to_string(), looping, source, buffer: Vec::new(), position: 0.0, ended: false };
+        track.skip(start);
+        Some(track)
+    }
+
+    /// Decode and drop the first `seconds`.
+    fn skip(&mut self, seconds: f32) {
+        let channels = self.source.channels();
+        let mut left = (seconds.max(0.0) as f64 * self.source.rate() as f64) as usize * channels;
+        let mut rewound = false;
+        while left > 0 {
+            match self.source.next() {
+                Some(p) if p.len() <= left => left -= p.len(),
+                Some(p) => {
+                    self.buffer.extend_from_slice(&p[left..]);
+                    left = 0;
+                }
+                None if self.looping && !rewound && self.source.rewind() => rewound = true,
+                None => {
+                    self.ended = true;
+                    return;
+                }
+            }
+        }
     }
 
     /// Whether it has played to its end (never, looping).
@@ -143,8 +169,8 @@ impl Track {
 /// leaves silence, as DarkPlaces does, and says so.
 pub fn command(mixer: &mut crate::audio::Mixer, vfs: &Vfs, cd: Cd) {
     match cd {
-        Cd::Play { name, looping } => {
-            let track = find(vfs, &name, &mixer.music_remap).and_then(|path| Track::open(vfs, &path, &name, looping));
+        Cd::Play { name, looping, start } => {
+            let track = find(vfs, &name, &mixer.music_remap).and_then(|path| Track::open(vfs, &path, &name, looping, start));
             match &track {
                 Some(t) => println!("music: {} ({})", t.path, if looping { "looping" } else { "once" }),
                 None => println!("music: could not load track {name}"),
@@ -206,8 +232,9 @@ pub fn find(vfs: &Vfs, name: &str, remap: &[String]) -> Option<String> {
 /// What a `cd` command (`CD_f`) asks of the music.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Cd {
-    /// `cd play NAME` (once) or `cd loop NAME`.
-    Play { name: String, looping: bool },
+    /// `cd play NAME` (once) or `cd loop NAME`, from `START` seconds in
+    /// (a third word, 0 without).
+    Play { name: String, looping: bool, start: f32 },
     /// `cd stop`.
     Stop,
     /// `cd reset`: stop, and forget the remapping.
@@ -225,12 +252,120 @@ impl Cd {
         }
         let arg = |i: usize| words.get(i).map(|s| s.as_str());
         match arg(1)?.to_ascii_lowercase().as_str() {
-            "play" | "loop" => Some(Cd::Play { name: arg(2)?.to_string(), looping: arg(1)?.eq_ignore_ascii_case("loop") }),
+            "play" | "loop" => Some(Cd::Play {
+                name: arg(2)?.to_string(),
+                looping: arg(1)?.eq_ignore_ascii_case("loop"),
+                start: arg(3).and_then(|s| s.parse().ok()).unwrap_or(0.0),
+            }),
             "stop" => Some(Cd::Stop),
             "reset" => Some(Cd::Reset),
             "remap" if words.len() > 2 => Some(Cd::Remap(words[2..].to_vec())),
             _ => None,
         }
+    }
+}
+
+/// The server's radio (`client/radio.qc`): a track in a package to
+/// download from an address, played once its file is there, looping or
+/// once from where the server is in it. `_radio` (on by default, "Play
+/// next track" in Rexuiz's radio dialog) lets it play; a forced track
+/// turns it on. Packages are fetched in the background, each once.
+#[derive(Default)]
+pub struct Radio {
+    /// Downloads under way: address, and the package once there.
+    fetches: Vec<(String, std::thread::JoinHandle<anyhow::Result<std::path::PathBuf>>)>,
+    /// The addresses fetched (or failed), not fetched again.
+    done: std::collections::HashSet<String>,
+    /// The packages downloaded, to mount in the game's files.
+    pub ready: Vec<std::path::PathBuf>,
+    /// The track waiting for its file: file, looping, the server time it
+    /// started at (0 looping), and when it was asked for.
+    pending: Option<(String, bool, f64, std::time::Instant)>,
+}
+
+/// `radio_think`'s patience: a track whose file is not there 300 s after
+/// it was asked for is dropped.
+const RADIO_WAIT: std::time::Duration = std::time::Duration::from_secs(300);
+
+impl Radio {
+    /// `radio_read`: `url` to preload, or to play `play` (file, looping,
+    /// forced, the server time it started at). `enabled` is `_radio`,
+    /// turned on by a forced track. Returns whether `bgmvolume` 0 should
+    /// be raised for it (`volume` × 0.1, for this run).
+    pub fn event(&mut self, url: &str, play: Option<(String, bool, bool, f32)>, enabled: &mut bool) -> bool {
+        match play {
+            None => {
+                if *enabled {
+                    self.fetch(url, None);
+                }
+                false
+            }
+            Some((file, looping, forced, start)) => {
+                if !*enabled && !forced {
+                    return false;
+                }
+                *enabled = true;
+                self.fetch(url, Some(&file));
+                self.pending = Some((file, looping, if looping { 0.0 } else { start as f64 }, std::time::Instant::now()));
+                true
+            }
+        }
+    }
+
+    /// Download `url` once, in the background, into the DLC cache, as a
+    /// package holding `file` when given.
+    fn fetch(&mut self, url: &str, file: Option<&str>) {
+        if self.done.contains(url) || self.fetches.iter().any(|(u, _)| u == url) {
+            return;
+        }
+        let name = url.rsplit('/').next().unwrap_or_default().split(['?', '#']).next().unwrap_or_default().to_string();
+        let Some(cache) = crate::dlc::cache_dir() else { return };
+        let files: Vec<String> = file.map(str::to_string).into_iter().collect();
+        let address = url.to_string();
+        let task = std::thread::spawn(move || {
+            let existing = cache.join(&name);
+            if existing.is_file() {
+                return Ok(existing);
+            }
+            crate::dlc::fetch_pak(&address, &name, &files, &cache, &crate::dlc::Throttle::new(None))
+        });
+        self.fetches.push((url.to_string(), task));
+    }
+
+    /// The downloads ended since the last call go to [`Radio::ready`]; the
+    /// track waiting plays once `has_file` says its file is there:
+    /// returned as the `cd` command to run (`now` the server time, for
+    /// the start of a track playing once).
+    pub fn poll(&mut self, has_file: &dyn Fn(&str) -> bool, now: f64) -> Option<Cd> {
+        let mut i = 0;
+        while i < self.fetches.len() {
+            if self.fetches[i].1.is_finished() {
+                let (url, task) = self.fetches.remove(i);
+                match task.join() {
+                    Ok(Ok(path)) => {
+                        println!("radio: {}", path.display());
+                        self.ready.push(path);
+                    }
+                    Ok(Err(e)) => eprintln!("radio: {e:#}"),
+                    Err(_) => eprintln!("radio: the download panicked"),
+                }
+                self.done.insert(url);
+            } else {
+                i += 1;
+            }
+        }
+        let (file, looping, started, asked) = self.pending.as_ref()?;
+        if asked.elapsed() > RADIO_WAIT {
+            self.pending = None;
+            return None;
+        }
+        if !self.ready.is_empty() || !has_file(file) {
+            return None;
+        }
+        let start = if *looping { 0.0 } else { (now - started).max(0.0) as f32 };
+        let cd = Cd::Play { name: file.clone(), looping: *looping, start };
+        self.pending = None;
+        Some(cd)
     }
 }
 
@@ -243,9 +378,27 @@ mod tests {
     }
 
     #[test]
+    fn the_radio_waits_for_its_switch_and_file() {
+        let mut radio = Radio::default();
+        let mut enabled = false;
+        // Not forced, the radio off: nothing.
+        assert!(!radio.event("http://x/a.pk3", Some(("sound/a.ogg".into(), false, false, 5.0)), &mut enabled));
+        assert!(radio.pending.is_none() && radio.fetches.is_empty());
+        // Forced: turned on, waiting for its file.
+        radio.done.insert("http://x/a.pk3".into());
+        assert!(radio.event("http://x/a.pk3", Some(("sound/a.ogg".into(), false, true, 5.0)), &mut enabled));
+        assert!(enabled);
+        assert_eq!(radio.poll(&|_| false, 20.0), None);
+        // There: it plays from 15 s in, once.
+        assert_eq!(radio.poll(&|f| f == "sound/a.ogg", 20.0), Some(Cd::Play { name: "sound/a.ogg".into(), looping: false, start: 15.0 }));
+        assert_eq!(radio.poll(&|_| true, 21.0), None);
+    }
+
+    #[test]
     fn cd_commands_parse() {
-        assert_eq!(Cd::parse(&words("cd loop 3")), Some(Cd::Play { name: "3".into(), looping: true }));
-        assert_eq!(Cd::parse(&words("cd play brokenlight")), Some(Cd::Play { name: "brokenlight".into(), looping: false }));
+        assert_eq!(Cd::parse(&words("cd loop 3")), Some(Cd::Play { name: "3".into(), looping: true, start: 0.0 }));
+        assert_eq!(Cd::parse(&words("cd play brokenlight")), Some(Cd::Play { name: "brokenlight".into(), looping: false, start: 0.0 }));
+        assert_eq!(Cd::parse(&words("cd loop 1 12.5")), Some(Cd::Play { name: "1".into(), looping: true, start: 12.5 }));
         assert_eq!(Cd::parse(&words("cd remap a b")), Some(Cd::Remap(vec!["a".into(), "b".into()])));
         assert_eq!(Cd::parse(&words("cd remap")), None);
         assert_eq!(Cd::parse(&words("cd reset")), Some(Cd::Reset));
@@ -270,7 +423,9 @@ mod tests {
         let remap = words("digital-pursuit breakdown-easy brainsukker");
         let path = find(&vfs, "2", &remap).expect("track 2");
         assert_eq!(path, "sound/cdtracks/breakdown-easy.ogg");
-        let mut track = Track::open(&vfs, &path, "2", true).unwrap();
+        let mut track = Track::open(&vfs, &path, "2", true, 0.0).unwrap();
+        // Joined 10 s in, the track is still on.
+        assert!(!Track::open(&vfs, &path, "2", false, 10.0).unwrap().ended());
         let mut out = vec![0.0f32; 48000 * 2];
         track.mix(&mut out, 48000, 1.0);
         assert!(out.iter().any(|s| s.abs() > 0.01), "a second of silence");

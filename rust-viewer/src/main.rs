@@ -526,7 +526,9 @@ struct App {
     /// ([`markers::frame_counts`]).
     sprite_frames: std::collections::HashMap<String, u32>,
     /// The `radar` command's big team radar is up ([`radar`]).
-    radar_shown: bool,
+    pub radar_shown: bool,
+    /// The server's radio ([`music::Radio`]).
+    radio: music::Radio,
     /// The map's overview picture for the radar, if it has one.
     minimap: Option<String>,
     /// Tab held (`+showscores`).
@@ -1157,6 +1159,16 @@ impl App {
     /// what it is bound to.
     /// For the game menu: the GPU and its backend, then the map's
     /// textures not found with the first error, or that all were found.
+    /// A `cd` command typed or run by a menu (the radio's Off).
+    pub fn music(&mut self, cd: music::Cd) {
+        self.sounds.music(cd);
+    }
+
+    /// The server's game menu items: title and commands.
+    pub fn game_menu(&self) -> Vec<(String, String)> {
+        self.net.as_ref().map(|n| n.connection.joined.session.game_menu.clone()).unwrap_or_default()
+    }
+
     pub fn texture_report(&self) -> String {
         let gpu = self.renderer.as_ref().map_or("no GPU yet", |r| r.adapter_name());
         let textures = self.texture_report.clone().unwrap_or_else(|| {
@@ -1818,6 +1830,16 @@ impl App {
                 }
                 // `effect_hit_read`: you hurt someone this frame
                 // (`world_frame_end`), heard alone, `cl_hitsound`.
+                // `radio_read`: the server's radio, if `_radio` lets it.
+                client::Message::CsqcTemp(csqc::TempEvent::Radio { url, play }) => {
+                    let mut enabled = self.config.game_number("_radio", 1.0) != 0.0;
+                    if self.radio.event(&url, play, &mut enabled) {
+                        self.sounds.raise_muted_music();
+                    }
+                    if enabled {
+                        self.config.set_game("_radio", "1".into());
+                    }
+                }
                 client::Message::CsqcTemp(csqc::TempEvent::Hit) => {
                     if self.config.hit_sound {
                         self.sounds.play(audio::WORLD, audio::CHAN_AUTO, "misc/hit.wav", self.camera.position, audio::VOL_BASE, audio::ATTN_NONE);
@@ -1920,6 +1942,14 @@ impl App {
         // intermission's, the radio).
         for cd in std::mem::take(&mut s.music) {
             self.sounds.music(cd);
+        }
+        let server_time = s.state.clock.time;
+        let sounds = &self.sounds;
+        if let Some(cd) = self.radio.poll(&|f| sounds.has_music(f), server_time) {
+            self.sounds.music(cd);
+        }
+        for pak in std::mem::take(&mut self.radio.ready) {
+            self.sounds.mount_pk3(&pak);
         }
         // The server's text: chat lines with their sound, to you alone.
         let now = self.started.elapsed().as_secs_f32();
@@ -3936,6 +3966,7 @@ fn run(arguments: Vec<String>, event_loop: impl FnOnce() -> Result<EventLoop<()>
                 println!("saved slot {slot}: {}", if file.exists() { "written" } else { "missing" });
                 println!("server said:\n{}", h.log.lock().map(|l| l.tail(8)).unwrap_or_default());
             }
+            println!("server game menu: {:?}", net.connection.joined.session.game_menu);
             // Projectiles older than 3 s: a shot stuck where it hit.
             let s = &net.connection.joined.session;
             let now = s.state.clock.time;
@@ -4922,6 +4953,7 @@ fn build_game(o: &Options, mut vfs: Vfs, map_name: Option<String>, connection: O
         scoreboard: scoreboard::Scoreboard::default(),
         sprite_frames: markers::frame_counts(sprite_pictures.iter().map(String::as_str)),
         radar_shown: false,
+        radio: music::Radio::default(),
         minimap: None,
         score_font: vfs
             .read(&format!("{}.width", scoreboard::FONT))

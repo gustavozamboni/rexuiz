@@ -270,6 +270,27 @@ The music follows DarkPlaces' CD emulation (`cd_shared.c`):
   volume is. A `bgmvolume` of 0 pauses it.
 - **Memory:** tracks are decoded as they play, so only their
   compressed bytes stay in memory.
+- **Radio:** the server's radio (`client/radio.qc`) sends a track in a
+  package with its address. The viewer downloads the package into
+  `~/.rexuiz/data/dlcache` in the background and mounts it. It then
+  plays the track from where the server is in it, looping or once, and
+  drops a track whose file is still missing after 300 s. A muted music
+  (`bgmvolume` 0) is raised to a tenth of the effects volume for it,
+  as the game does.
+
+Options › Audio holds the music settings:
+- **Music:** `bgmvolume`.
+- **Menu music:** `viewer_menu_music`, the viewer's own setting
+  (default 1); 0 silences the menus' music at once.
+- **Server radio:** `_radio` (default 1), the radio dialog's "Play next
+  track". A track the server forces turns it back on.
+
+The game menu shows the server's own items (`game_menu_read`), such as
+Hints, Radio, an ability class, a nadget switch or the walkie-talkie.
+Each button runs its commands. "Radio" (`cl_cmd showradio`) opens the
+radio dialog: On (`cmd radiotoggle 1`), Off (`cd reset`) and "Play next
+track". The console also takes `cd play|loop NAME [START]`, `cd stop`,
+`cd reset`, `cd remap NAME...` and `cl_cmd COMMAND`.
 
 ## Interface settings
 

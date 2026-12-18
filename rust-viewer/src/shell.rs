@@ -451,6 +451,12 @@ fn audio_settings(ui: &mut egui::Ui, c: &mut crate::config::Config) {
         // `bgmvolume`: the menu's and the maps' music.
         volume_slider(ui, c, "Music", "bgmvolume", &[], 1.0);
         ui.end_row();
+        // The viewer's: the menus' music (`menu_cdtrack`) on or off.
+        game_check(ui, c, "viewer_menu_music", "Menu music", false);
+        ui.end_row();
+        // `_radio` (the radio dialog's "Play next track").
+        game_check(ui, c, "_radio", "Server radio", false);
+        ui.end_row();
         game_check(ui, c, "snd_perchannelvolumecontrol", "Per-channel volumes", false);
         ui.end_row();
         if c.game_number("snd_perchannelvolumecontrol", 0.0) != 0.0 {
@@ -1685,6 +1691,8 @@ struct Menus {
     /// again), and the slot selected.
     saves: Option<Vec<crate::saves::Slot>>,
     save_slot: Option<u32>,
+    /// The radio dialog is open (`cl_cmd showradio`).
+    radio: bool,
     /// The Credits dialog while open: `rexuiz-credits.txt`'s lines and
     /// when it opened (it scrolls a line a second until touched).
     credits: Option<(Vec<String>, std::time::Instant, bool)>,
@@ -1729,6 +1737,8 @@ pub struct Shell {
     /// The download of the menu music's DLC (`music_intro`), once a run;
     /// when it ends, the music is asked for again.
     music_fetch: Option<std::thread::JoinHandle<()>>,
+    /// `viewer_menu_music` as last seen, to follow its changes.
+    menu_music_wanted: Option<bool>,
     /// The Joy-Con's pointer in the menus (points), and its clicks for
     /// the next frame.
     joy_pointer: Option<egui::Pos2>,
@@ -1781,6 +1791,7 @@ impl Shell {
             menu_open: false,
             menu_music: false,
             music_fetch: None,
+            menu_music_wanted: None,
             joy_pointer: None,
             joy_events: Vec::new(),
             keyboard_lift: None,
@@ -1889,9 +1900,36 @@ impl Shell {
                     game.radar_shown = !game.radar_shown;
                 }
             }
-            // `quickload`: the single player saves are not ported.
             // `quickload`: the last quick save (`quickloadslot`), on the
             // game's own program; `load slotN` and `save slotN` too.
+            // `CD_f`: the music (the radio's Off is `cd reset`).
+            "cd" => match crate::music::Cd::parse(words) {
+                Some(cd) => match &mut self.game {
+                    Some(game) => game.music(cd),
+                    None => {
+                        let mixer = self.mixer();
+                        if let (Some(mixer), Ok(vfs)) = (mixer, crate::open_local(&self.options.dirs, &[MENU_MUSIC_DLC]))
+                            && let Ok(mut m) = mixer.lock()
+                        {
+                            crate::music::command(&mut m, &vfs, cd);
+                        }
+                    }
+                },
+                None => self.console.print("cd: play|loop NAME [START], stop, reset, remap NAME..."),
+            },
+            // `cl_cmd`: the client game code's commands, those of the
+            // server's game menu (`cl_cmd showradio`).
+            "cl_cmd" => match words.get(1).map(String::as_str) {
+                Some("showradio") => {
+                    self.menus.radio = true;
+                    self.menu_open = true;
+                    if let Some(game) = &mut self.game {
+                        game.release_input();
+                    }
+                }
+                Some(_) => self.run_console(&words[1..], event_loop),
+                None => {}
+            },
             "quickload" => {
                 let data = self.menus.host_folders.clone().flatten().or_else(|| server_folders(&self.options)).map(|f| f.data());
                 let config = data.and_then(|d| std::fs::read_to_string(d.join("config.cfg")).ok()).unwrap_or_default();
@@ -2522,6 +2560,8 @@ impl Shell {
         let crosshairs = &mut self.menus.crosshairs;
         let saves = &mut self.menus.saves;
         let save_slot = &mut self.menus.save_slot;
+        let radio_open = &mut self.menus.radio;
+        let server_menu = self.game.as_ref().map(App::game_menu).unwrap_or_default();
         let cvar_editor = &mut self.menus.cvars;
         let options = &mut self.options;
         if let Some(busy) = busy {
@@ -2605,6 +2645,21 @@ impl Shell {
                     if wide_button(ui, "Leave the game").clicked() {
                         actions.push(Action::Leave);
                     }
+                    // The server's own items (`game_menu_read`): the radio,
+                    // an ability class, a nadget, the walkie-talkie...
+                    if !server_menu.is_empty() {
+                        ui.add_space(8.0);
+                        ui.horizontal_wrapped(|ui| {
+                            for (title, command) in &server_menu {
+                                if ui.button(strip_colours(title)).on_hover_text(command).clicked() {
+                                    actions.push(Action::Console(command.clone()));
+                                    if !command.contains("showradio") {
+                                        actions.push(Action::Resume);
+                                    }
+                                }
+                            }
+                        });
+                    }
                     if let Some(demo) = &demo {
                         ui.add_space(8.0);
                         demo_controls(ui, demo, &mut actions);
@@ -2630,6 +2685,7 @@ impl Shell {
                         actions.push(Action::Quit);
                     }
                 });
+                radio_window(&ctx, radio_open, &mut options.config, &mut actions);
             } else if let (true, Some(demo)) = (hud, &demo) {
                 demo_player(&ctx, demo, hud_pics.as_deref().unwrap_or_default(), &mut actions);
             }
@@ -2673,12 +2729,26 @@ impl Shell {
             self.music_fetch = Some(std::thread::spawn(|| {}));
             self.menu_music = false;
         }
+        // `viewer_menu_music 0` silences it at once; back on, it plays.
+        let wanted = self.options.config.game_number("viewer_menu_music", 1.0) != 0.0;
+        if self.menu_music_wanted != Some(wanted) {
+            self.menu_music_wanted = Some(wanted);
+            self.menu_music = false;
+        }
         if self.menu_music {
             return;
         }
         self.menu_music = true;
         let Some(name) = self.options.config.game_cvar("menu_cdtrack").filter(|n| !n.is_empty()) else { return };
         let Some(mixer) = self.mixer() else { return };
+        if !wanted {
+            if let Ok(mut m) = mixer.lock()
+                && m.music_name() == Some(name.as_str())
+            {
+                m.play_music(None);
+            }
+            return;
+        }
         let Ok(vfs) = crate::open_local(&self.options.dirs, &[MENU_MUSIC_DLC]) else { return };
         if crate::music::find(&vfs, &name, &[]).is_none() && self.music_fetch.is_none() {
             let repos: Vec<String> = self.options.config.game_cvar("sv_dlc_repository").unwrap_or_default().split_whitespace().map(str::to_string).collect();
@@ -2697,7 +2767,7 @@ impl Shell {
         if let Ok(mut m) = mixer.lock()
             && m.music_name() != Some(name.as_str())
         {
-            crate::music::command(&mut m, &vfs, crate::music::Cd::Play { name, looping: true });
+            crate::music::command(&mut m, &vfs, crate::music::Cd::Play { name, looping: true, start: 0.0 });
         }
     }
 
@@ -3477,6 +3547,33 @@ fn campaign_panel(ui: &mut egui::Ui, menus: &mut Menus, c: &mut crate::config::C
     if ui.add(egui::Button::new(egui::RichText::new(crate::i18n::tr("Start game!")).size(18.0)).min_size(egui::vec2(200.0, 34.0))).clicked() {
         let difficulty = c.game_number("menu_campaign_skill", 1.0) as i32;
         actions.push(Action::Campaign(campaign::Start { campaign: current, level: selected, difficulty, reached }));
+    }
+}
+
+/// Rexuiz's radio dialog (`dialog_radio.qc`): On asks the server for its
+/// track (`cmd radiotoggle 1`), Off stops it (`cd reset`), and "Play next
+/// track" is `_radio`.
+fn radio_window(ctx: &egui::Context, open: &mut bool, c: &mut crate::config::Config, actions: &mut Vec<Action>) {
+    if !*open {
+        return;
+    }
+    let mut done = false;
+    egui::Window::new(crate::i18n::tr("Radio")).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO).show(ctx, |ui| {
+        ui.horizontal(|ui| {
+            if ui.add_sized([110.0, 30.0], egui::Button::new(egui::RichText::new(crate::i18n::tr("On")).color(egui::Color32::from_rgb(120, 230, 120)))).clicked() {
+                actions.push(Action::Console("cmd radiotoggle 1".into()));
+            }
+            if ui.add_sized([110.0, 30.0], egui::Button::new(egui::RichText::new(crate::i18n::tr("Off")).color(egui::Color32::from_rgb(240, 120, 120)))).clicked() {
+                actions.push(Action::Console("cd reset".into()));
+            }
+        });
+        game_check(ui, c, "_radio", "Play next track", false);
+        if ui.add_sized([ui.available_width(), 30.0], egui::Button::new(crate::i18n::tr("Done"))).clicked() {
+            done = true;
+        }
+    });
+    if done {
+        *open = false;
     }
 }
 

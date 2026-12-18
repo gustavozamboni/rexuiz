@@ -571,6 +571,28 @@ impl Sounds {
         }
     }
 
+    /// Mount a package downloaded during the game (the radio's).
+    pub fn mount_pk3(&mut self, path: &std::path::Path) {
+        if let Err(e) = self.vfs.mount_pk3(path) {
+            eprintln!("cannot mount {}: {e:#}", path.display());
+        }
+    }
+
+    /// Whether the game's files hold `name`, as a track is looked for.
+    pub fn has_music(&self, name: &str) -> bool {
+        crate::music::find(&self.vfs, name, &[]).is_some()
+    }
+
+    /// `radio_read`'s `cvar_clientsettemp("bgmvolume", volume * 0.1)`: a
+    /// muted music made audible for the radio, until the settings change.
+    pub fn raise_muted_music(&mut self) {
+        if let Some(Ok(mut m)) = self.mixer.as_ref().map(|m| m.lock())
+            && m.settings.music_volume <= 0.0
+        {
+            m.settings.music_volume = m.settings.volume * 0.1;
+        }
+    }
+
     /// [`Mixer::stop`].
     pub fn stop(&mut self, entity: u32, channel: i32) {
         if let Some(mixer) = &self.mixer

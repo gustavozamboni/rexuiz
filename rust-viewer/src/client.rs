@@ -1148,6 +1148,9 @@ pub struct Session {
     /// The music asked for (`svc_cdtrack`, stuffed `cd` commands), until
     /// the game plays it ([`crate::music`]).
     pub music: Vec<crate::music::Cd>,
+    /// The server's game menu items (`game_menu_read`): title and the
+    /// commands its button runs ("Radio", `cl_cmd showradio;`).
+    pub game_menu: Vec<(String, String)>,
     /// How many `svc_serverinfo` came: one more at each level the server
     /// starts (a map change), whose map then replaces the last.
     pub levels: u32,
@@ -1427,6 +1430,21 @@ impl Session {
                                     if let (Some(teams), Some(available)) = (int("team_teams"), int("_teams_available")) {
                                         self.teams = Some((teams, available));
                                     }
+                                    // The game menu items, when this update
+                                    // carries them (the list ends at an
+                                    // empty title).
+                                    let text = |name: String| match entity.get(&name) {
+                                        Some(crate::csqc::Value::Text(t)) => Some(t.clone()),
+                                        _ => None,
+                                    };
+                                    if text("game_menu_items[0]".into()).is_some() {
+                                        self.game_menu = (0..16)
+                                            .map_while(|i| {
+                                                let title = text(format!("game_menu_items[{i}]")).filter(|t| !t.is_empty())?;
+                                                Some((title, text(format!("game_menu_commands[{i}]"))?))
+                                            })
+                                            .collect();
+                                    }
                                 }
                                 "SCORES_INFO" => self.score_labels = score_labels(entity),
                                 "DLC_LIST" => {
@@ -1471,7 +1489,7 @@ impl Session {
                 // `CL_ParseServerMessage`: the track loops
                 // (`CDAudio_Play(cl.cdtrack, true)`).
                 Message::CdTrack(track, _) => {
-                    self.music.push(crate::music::Cd::Play { name: (track & 255).to_string(), looping: true });
+                    self.music.push(crate::music::Cd::Play { name: (track & 255).to_string(), looping: true, start: 0.0 });
                 }
                 Message::Print(s) => {
                     self.console.push(s.clone());
