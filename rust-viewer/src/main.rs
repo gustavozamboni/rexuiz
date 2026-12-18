@@ -2054,6 +2054,7 @@ impl App {
         let aim = self.zoom.sensitivity_scale(c.zoom_sensitivity);
         // The phone's turn (Android), while the game has the input; taken
         // either way, so the view does not jump when it gets it back.
+        gyro::set_enabled(self.config.gyro);
         let turn = gyro::take();
         if self.captured && self.config.gyro {
             let sign = if self.config.gyro_invert { -1.0 } else { 1.0 };

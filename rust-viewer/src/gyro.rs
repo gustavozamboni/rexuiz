@@ -56,6 +56,15 @@ struct Shared {
 
 static SHARED: OnceLock<Mutex<Shared>> = OnceLock::new();
 
+/// Whether aiming by turning the phone is on (`viewer_gyro`): off, the
+/// sensor thread turns the sensors off, so they draw no power.
+static ENABLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+/// Turn the sensors on or off ([`ENABLED`]); cheap enough for each frame.
+pub fn set_enabled(on: bool) {
+    ENABLED.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// The turn since the last call, and none until the sensor thread runs
 /// ([`start`]; never off Android).
 pub fn take() -> Turn {
@@ -110,15 +119,36 @@ mod android {
                 let _ = ready.send(false);
                 return;
             }
-            sys::ASensorEventQueue_setEventRate(queue, gyro, PERIOD_US);
-            if !accel.is_null() && sys::ASensorEventQueue_enableSensor(queue, accel) >= 0 {
-                sys::ASensorEventQueue_setEventRate(queue, accel, 50_000);
-            }
+            let enable = |on: bool| {
+                if on {
+                    sys::ASensorEventQueue_enableSensor(queue, gyro);
+                    sys::ASensorEventQueue_setEventRate(queue, gyro, PERIOD_US);
+                    if !accel.is_null() && sys::ASensorEventQueue_enableSensor(queue, accel) >= 0 {
+                        sys::ASensorEventQueue_setEventRate(queue, accel, 50_000);
+                    }
+                } else {
+                    sys::ASensorEventQueue_disableSensor(queue, gyro);
+                    if !accel.is_null() {
+                        sys::ASensorEventQueue_disableSensor(queue, accel);
+                    }
+                }
+            };
+            enable(true);
+            let mut active = true;
             let _ = ready.send(true);
             let mut events: [sys::ASensorEvent; 16] = std::mem::zeroed();
             let mut last_ns: Option<i64> = None;
             loop {
-                sys::ALooper_pollOnce(-1, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut());
+                // Off: the sensors stop, and the thread looks every quarter
+                // of a second whether to start them again.
+                let wanted = ENABLED.load(std::sync::atomic::Ordering::Relaxed);
+                if wanted != active {
+                    enable(wanted);
+                    active = wanted;
+                    last_ns = None;
+                }
+                let timeout = if active { -1 } else { 250 };
+                sys::ALooper_pollOnce(timeout, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut());
                 loop {
                     let n = sys::ASensorEventQueue_getEvents(queue, events.as_mut_ptr(), events.len());
                     if n <= 0 {
