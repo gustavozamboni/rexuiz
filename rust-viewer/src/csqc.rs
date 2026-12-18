@@ -48,8 +48,9 @@ pub enum Race {
 /// One of Rexuiz's temporary entities, as read.
 #[derive(Debug, Clone, PartialEq)]
 pub enum TempEvent {
-    /// 100 `map_vote_picture_read`: vote slot and picture name.
-    MapVotePicture(i32, String),
+    /// 100 `map_vote_picture_read`: vote slot, picture name and its JPEG
+    /// bytes (the server's answer to `cmd mv_getpic SLOT`).
+    MapVotePicture(i32, String, Vec<u8>),
     Race(Race),
     /// 102 `particles_zcurve_read`: effect, start, then segments of end,
     /// end height change and speed (× 16), the last one flagged.
@@ -128,14 +129,12 @@ fn int24(r: &mut Reader) -> i32 {
     r.short() * 256 + r.byte()
 }
 
-/// `net_read_picture`: the name; the JPEG bytes are skipped.
-fn picture(r: &mut Reader) -> String {
+/// `net_read_picture`: the name and the JPEG bytes.
+fn picture(r: &mut Reader) -> (String, Vec<u8>) {
     let name = r.string();
     let size = r.ushort();
-    for _ in 0..size {
-        r.byte();
-    }
-    name
+    let bytes = (0..size).map(|_| r.byte() as u8).collect();
+    (name, bytes)
 }
 
 /// `CSQC_Parse_TempEntity` for a type of 100 to 134 already read.
@@ -144,7 +143,8 @@ pub fn read_temp(kind: i32, r: &mut Reader, p: Protocol) -> Option<TempEvent> {
     Some(match kind {
         100 => {
             let slot = r.byte();
-            TempEvent::MapVotePicture(slot, picture(r))
+            let (name, jpeg) = picture(r);
+            TempEvent::MapVotePicture(slot, name, jpeg)
         }
         101 => TempEvent::Race(match r.byte() {
             0 => hit_qualifying(r),
@@ -299,7 +299,7 @@ pub fn read_temp(kind: i32, r: &mut Reader, p: Protocol) -> Option<TempEvent> {
             let damage = r.short();
             TempEvent::DamageReceived(damage, r.short())
         }
-        130 => TempEvent::GameTypeVotePicture(picture(r)),
+        130 => TempEvent::GameTypeVotePicture(picture(r).0),
         131 => TempEvent::Heal(v(r)),
         132 => {
             let a = r.string();
@@ -1512,13 +1512,13 @@ mod tests {
         let (e, exact) = read(102, &w);
         let Some(TempEvent::ZCurve { segments, .. }) = e else { panic!() };
         assert!(exact && segments.len() == 2 && segments[0].2 == 32.0);
-        // A picture skips its JPEG bytes.
+        // A picture keeps its JPEG bytes.
         let mut w = Writer::default();
         w.byte(3);
         w.string("maps/a");
         w.short(4);
         w.0.extend_from_slice(&[1, 2, 3, 4]);
-        assert_eq!(read(100, &w), (Some(TempEvent::MapVotePicture(3, "maps/a".into())), true));
+        assert_eq!(read(100, &w), (Some(TempEvent::MapVotePicture(3, "maps/a".into(), vec![1, 2, 3, 4])), true));
         // Weapon scores end at a 0 weapon.
         let mut w = Writer::default();
         for (wep, fired, hits) in [(3, 10, 4), (5, 2, 2)] {

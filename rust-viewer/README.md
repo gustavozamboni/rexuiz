@@ -90,6 +90,26 @@ downloaded like any other, or from the folder it names
 is animated, as in Rexuiz. Each flag picture is read the first time a
 player shows it, not with the map.
 
+## Map vote
+
+At a match's end, when the server lets players choose the next map
+(`g_maplist_votable`), the vote shows over the game (`map_vote.qc`):
+the game type, the seconds left, then the maps in up to three columns,
+each its picture and "N. name (votes)", your vote framed in yellow, and
+"Don't care" below when the server offers it. A click on a map, or its
+number key (1 to 9, 0 the tenth), votes with `impulse N`; the vote has
+the mouse until the next map, and Tab shows the scores in its place.
+The pictures are the game data's (`maps/NAME`); for a map the data lacks,
+the server is asked once (`cmd mv_getpic SLOT`) and sends a small JPEG.
+The game's own client also downloads the map's package for its picture;
+the viewer does not, and shows the map's name instead until the server's
+picture comes.
+
+An impulse (a vote, a weapon) waits for a move whose time advanced a
+millisecond: a predicting server drops a move as a repeat when its time
+has not advanced half a millisecond (`moveframetime < 0.0005`), impulse
+and all, which lost votes and weapon switches now and then.
+
 ## Function keys, zoom and screenshots
 
 The function keys are bound as the game binds them (`rexuiz-extra.cfg`);

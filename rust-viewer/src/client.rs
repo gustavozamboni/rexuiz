@@ -981,6 +981,9 @@ pub struct Session {
     pub player_scores: std::collections::BTreeMap<u32, PlayerScores>,
     /// The slot each score entity updates, by entity number.
     pub score_entities: std::collections::BTreeMap<u32, usize>,
+    /// The map vote at the match's end, and its entity's number
+    /// ([`crate::mapvote`]).
+    pub map_vote: Option<(u32, crate::mapvote::MapVote)>,
     /// The players' slots (`cl.scores`), `max_clients` of them.
     pub scores: Vec<Score>,
     /// What the server's physics entity told, for prediction.
@@ -1224,6 +1227,7 @@ impl Session {
                     self.statics.clear();
                     // The client QuakeC's entities go with the level.
                     self.markers = crate::markers::Markers::default();
+                    self.map_vote = None;
                     self.radar = crate::radar::Radar::default();
                     self.own_entity = 0;
                     self.signon = 0;
@@ -1237,6 +1241,13 @@ impl Session {
                     // that 1 may repeat on a reconnect.
                     self.signon = *i;
                     self.signon_reply();
+                }
+                // `map_vote_picture_read`: a vote's picture, asked of the
+                // server.
+                Message::CsqcTemp(crate::csqc::TempEvent::MapVotePicture(slot, _, jpeg)) => {
+                    if let (Some((_, vote)), Ok(slot)) = (&mut self.map_vote, usize::try_from(*slot)) {
+                        vote.jpegs.insert(slot, jpeg.clone());
+                    }
                 }
                 Message::Sound(_)
                 | Message::StopSound(_)
@@ -1289,6 +1300,9 @@ impl Session {
                     for m in list {
                         if let crate::csqc::EntityMessage::Remove(number) = m {
                             self.remove_score_entity(*number);
+                            if self.map_vote.as_ref().is_some_and(|(n, _)| n == number) {
+                                self.map_vote = None;
+                            }
                             self.projectiles.remove(*number);
                             self.zappers.remove(*number);
                             self.markers.remove(*number);
@@ -1356,6 +1370,11 @@ impl Session {
                                 "ENTCS" => self.radar.absorb_player(*number, *new, entity),
                                 "RADARLINK" => self.radar.absorb_link(*number, *new, entity),
                                 "SCORES" => self.absorb_scores(*number, entity),
+                                "MAPVOTE" => {
+                                    let (_, vote) = self.map_vote.get_or_insert_with(|| (*number, crate::mapvote::MapVote::default()));
+                                    vote.absorb(entity);
+                                    self.map_vote.as_mut().expect("set above").0 = *number;
+                                }
                                 _ => {}
                             }
                             *self.csqc_updates.entry(entity.kind_name()).or_default() += 1;
@@ -1436,7 +1455,12 @@ impl Session {
             cmd.buttons = 0;
             cmd.impulse = 0;
         }
+        let carried = time - self.movecmds[1].time >= 0.001;
+        if !carried {
+            cmd.impulse = 0;
+        }
         self.movecmds[0] = cmd;
+        carried
     }
 
     /// The input packet of `CL_SendMove` for DP7: the last commands, oldest
@@ -1455,12 +1479,7 @@ impl Session {
             }
             w.byte(clc::MOVE);
             w.long(if cmd.predicted { cmd.sequence as i32 } else { 0 });
-        let carried = time - self.movecmds[1].time >= 0.001;
-        if !carried {
-            cmd.impulse = 0;
-        }
             w.float(cmd.time as f32);
-        carried
             for a in cmd.angles {
                 w.angle16(a);
             }
@@ -1972,6 +1991,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn an_impulse_waits_for_a_move_whose_time_advanced() {
+        let mut s = Session { move_sequence: 10, ..Session::default() };
+        assert!(s.build_move(5.0, [0.0; 3], [0.0; 3], 0, 1));
+        s.sent_move();
+        // The same time: a predicting server would drop the move.
+        assert!(!s.build_move(5.0, [0.0; 3], [0.0; 3], 0, 1));
+        assert_eq!(s.movecmds[0].impulse, 0);
+        assert!(s.build_move(5.002, [0.0; 3], [0.0; 3], 0, 1));
+        assert_eq!(s.movecmds[0].impulse, 1);
+    }
+
+    #[test]
     fn two_score_entities_of_one_slot_make_one_row() {
         let scores = |slot: i32, fields: &[(usize, i32)]| crate::csqc::Entity {
             kind: 3,
@@ -1990,18 +2021,6 @@ mod tests {
         // The row stays while one of its entities does.
         s.remove_score_entity(40);
         assert_eq!(s.player_scores.len(), 2);
-    #[test]
-    fn an_impulse_waits_for_a_move_whose_time_advanced() {
-        let mut s = Session { move_sequence: 10, ..Session::default() };
-        assert!(s.build_move(5.0, [0.0; 3], [0.0; 3], 0, 1));
-        s.sent_move();
-        // The same time: a predicting server would drop the move.
-        assert!(!s.build_move(5.0, [0.0; 3], [0.0; 3], 0, 1));
-        assert_eq!(s.movecmds[0].impulse, 0);
-        assert!(s.build_move(5.002, [0.0; 3], [0.0; 3], 0, 1));
-        assert_eq!(s.movecmds[0].impulse, 1);
-    }
-
         s.remove_score_entity(41);
         assert_eq!(s.player_scores.keys().copied().collect::<Vec<_>>(), [7]);
         // An entity that moves to another slot leaves the old one.

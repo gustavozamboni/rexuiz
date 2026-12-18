@@ -76,6 +76,7 @@ mod config;
 mod csqc;
 use rexuiz_assets::entframe;
 mod lerp;
+mod mapvote;
 mod markers;
 mod radar;
 mod saves;
@@ -1223,6 +1224,32 @@ impl App {
     pub fn take_console_requests(&mut self) -> Vec<String> {
         std::mem::take(&mut self.console_requests)
     }
+    /// The map vote shown, with the server's time now; none while Tab
+    /// shows the scores (`map_vote_draw` gives way to them).
+    pub fn map_vote(&self) -> Option<(&mapvote::MapVote, f64)> {
+        let s = &self.net.as_ref()?.connection.joined.session;
+        let (_, vote) = s.map_vote.as_ref().filter(|_| !self.show_scores)?;
+        Some((vote, s.state.clock.time))
+    }
+
+    /// Ask the server for the picture of the vote's `slot`, once
+    /// (`cmd mv_getpic SLOT`): it comes in a picture message.
+    pub fn ask_map_vote_picture(&mut self, slot: usize) {
+        let Some(net) = &mut self.net else { return };
+        let s = &mut net.connection.joined.session;
+        if let Some((_, vote)) = &mut s.map_vote
+            && !vote.asked.contains(&slot)
+        {
+            vote.asked.push(slot);
+            s.command(&format!("mv_getpic {slot}"));
+        }
+    }
+
+    /// Vote for the vote's `slot` (`impulse SLOT + 1`).
+    pub fn vote_map(&mut self, slot: usize) {
+        self.command(&mapvote::MapVote::vote_command(slot), true, false);
+    }
+
 
     /// The server's teams (`main_init_read`): how many, and a bit per
     /// team the player may join (red 1, blue 2, yellow 4, pink 8).
@@ -4026,6 +4053,43 @@ fn run(arguments: Vec<String>, event_loop: impl FnOnce() -> Result<EventLoop<()>
                 println!("saved slot {slot}: {}", if file.exists() { "written" } else { "missing" });
                 println!("server said:\n{}", h.log.lock().map(|l| l.tail(8)).unwrap_or_default());
             }
+            // The map vote, when the match ended (`--server-command
+            // endmatch`): its choices; a picture asked of the server, and
+            // a vote for the first map, a second each. The vote comes
+            // `sv_mapchange_delay` (5 s) after the match's end.
+            if server_command.as_deref().is_some_and(|c| c.contains("endmatch")) {
+                let until = Instant::now() + std::time::Duration::from_secs(15);
+                while Instant::now() < until && net.connection.joined.session.map_vote.is_none() {
+                    net.connection.poll()?;
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+            }
+            if let Some((_, vote)) = net.connection.joined.session.map_vote.clone() {
+                let now = net.connection.joined.session.state.clock.time;
+                let choices: Vec<String> = vote.choices().iter().map(|c| format!("{}. {} ({:?})", c.slot + 1, c.name, c.picture)).collect();
+                println!("map vote ({}), {} s left: {choices:?}", vote.game_type, vote.seconds_left(now));
+                // A second for the picture, then the vote: the only human
+                // voting ends it (`map_vote_tick`), and its entity goes.
+                let wait = |game: &mut App, seconds: u64| -> Result<()> {
+                    let until = Instant::now() + std::time::Duration::from_secs(seconds);
+                    while Instant::now() < until {
+                        game.net.as_mut().context("no connection")?.connection.poll()?;
+                        std::thread::sleep(std::time::Duration::from_millis(5));
+                    }
+                    Ok(())
+                };
+                game.ask_map_vote_picture(0);
+                wait(&mut game, 1)?;
+                let picture = game.map_vote().and_then(|(v, _)| v.jpegs.get(&0)).map(|j| rexuiz_assets::image::decode(j, "jpg").map_or("not a JPEG".to_string(), |i| format!("{}x{}", i.width, i.height)));
+                println!("map vote: picture of slot 1 from the server: {picture:?}");
+                game.vote_map(0);
+                wait(&mut game, 2)?;
+                match game.map_vote() {
+                    Some((vote, _)) => println!("map vote after voting: still open, own vote {}, votes {:?}", vote.own + 1, vote.votes),
+                    None => println!("map vote after voting: over"),
+                }
+            }
+            let net = game.net.as_mut().context("no connection")?;
             println!("server game menu: {:?}", net.connection.joined.session.game_menu);
             let s = &net.connection.joined.session;
             let board = nethud::scoreboard(&s.score_labels, &s.flag_subpath, &s.player_scores, &s.scores, (s.view_entity as usize).wrapping_sub(1));

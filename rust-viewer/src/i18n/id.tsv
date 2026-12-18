@@ -431,3 +431,7 @@ the Rust server, in the viewer	server Rust, di dalam penampil
 Build {}, released {}	Build {}, dirilis {}
 Build {}	Build {}
 Development build	Build pengembangan
+Vote for a map ({})	Pilih peta ({})
+{} seconds left	Sisa {} detik
+Click a map or press its number	Klik peta atau tekan nomornya
+Don't care	Terserah

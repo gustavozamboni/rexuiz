@@ -431,3 +431,7 @@ the Rust server, in the viewer	Rust 서버 (뷰어 안)
 Build {}, released {}	빌드 {} ({} 출시)
 Build {}	빌드 {}
 Development build	개발 빌드
+Vote for a map ({})	맵 투표 ({})
+{} seconds left	{}초 남음
+Click a map or press its number	맵을 클릭하거나 번호를 누르세요
+Don't care	상관없음

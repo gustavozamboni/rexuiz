@@ -431,3 +431,7 @@ the Rust server, in the viewer	Rust sunucusu, görüntüleyicide
 Build {}, released {}	Sürüm {}, {} tarihinde yayımlandı
 Build {}	Sürüm {}
 Development build	Geliştirme sürümü
+Vote for a map ({})	Bir harita için oy ver ({})
+{} seconds left	{} saniye kaldı
+Click a map or press its number	Bir haritaya tıklayın ya da numarasına basın
+Don't care	Fark etmez

@@ -431,3 +431,7 @@ the Rust server, in the viewer	Rust サーバー (ビューアー内)
 Build {}, released {}	ビルド {}（{} リリース）
 Build {}	ビルド {}
 Development build	開発ビルド
+Vote for a map ({})	マップに投票（{}）
+{} seconds left	残り {} 秒
+Click a map or press its number	マップをクリックするか番号キーを押す
+Don't care	どれでもいい

@@ -431,3 +431,7 @@ the Rust server, in the viewer	il server Rust, nel visualizzatore
 Build {}, released {}	Build {}, pubblicata il {}
 Build {}	Build {}
 Development build	Build di sviluppo
+Vote for a map ({})	Vota una mappa ({})
+{} seconds left	{} secondi rimasti
+Click a map or press its number	Fai clic su una mappa o premi il suo numero
+Don't care	Non importa

@@ -1538,6 +1538,8 @@ struct Joining {
 /// What a click in a menu asks for, done once the frame is drawn.
 enum Action {
     Resume,
+    /// Vote for a map vote's slot ([`crate::mapvote`]).
+    VoteMap(usize),
     /// Leave the game for the main menu.
     Leave,
     Quit,
@@ -1768,6 +1770,9 @@ struct Menus {
     /// The demo player's pictures: [`DEMO_HUD_BUTTONS`]' then
     /// `gfx/demo_play` (`None` for one not found).
     demo_hud_pics: Option<Vec<Option<egui::TextureHandle>>>,
+    /// The map vote's pictures by name (`jpeg SLOT NAME` for the
+    /// server's), `None` when not found; emptied after a vote.
+    vote_pictures: std::collections::HashMap<String, Option<egui::TextureHandle>>,
 }
 
 pub struct Shell {
@@ -2203,6 +2208,11 @@ impl Shell {
     /// Begin `action` (menus' clicks, the command line's start).
     fn act(&mut self, action: Action, event_loop: &ActiveEventLoop) {
         match action {
+            Action::VoteMap(slot) => {
+                if let Some(game) = &mut self.game {
+                    game.vote_map(slot);
+                }
+            }
             Action::Resume => {
                 self.menu_open = false;
                 // Read the slots again at the next menu: F7 saves too.
@@ -2452,12 +2462,18 @@ impl Shell {
     /// Joining, a new level and Resume take it so, without a click; a
     /// window without focus keeps it free (the next click takes it).
     fn take_mouse(&mut self) {
-        let free = self.menu_open || self.typing.is_some() || self.console.open || self.demo_hud();
+        let free = self.menu_open || self.typing.is_some() || self.console.open || self.demo_hud() || self.voting();
         if let Some(game) = &mut self.game
             && !free
         {
             game.set_capture(true);
         }
+    }
+
+    /// The map vote shows (over the game, no menu open): it has the
+    /// mouse and the number keys.
+    fn voting(&self) -> bool {
+        !self.menu_open && self.game.as_ref().and_then(App::map_vote).is_some()
     }
 
     fn demo_hud(&self) -> bool {
@@ -2619,6 +2635,8 @@ impl Shell {
         }
         let hud_pics = &self.menus.demo_hud_pics;
         let mut full_menu = false;
+        let mut vote_asks = Vec::new();
+        let mut vote_shown = false;
         if let Some(busy) = busy {
             card(&ctx, "busy", |ui| {
                 ui.horizontal(|ui| {
@@ -2646,6 +2664,42 @@ impl Shell {
                         }
                     });
                 });
+            }
+            // The map vote, over the game; the pictures the game data has,
+            // else the server's (asked once).
+            if let (false, Some((vote, now))) = (self.menu_open, game.map_vote()) {
+                let pictures = &mut self.menus.vote_pictures;
+                let dirs = &self.options.dirs;
+                let mut vfs = None;
+                let mut picture = |c: &crate::mapvote::Choice| -> Option<egui::TextureHandle> {
+                    if c.picture.is_empty() {
+                        return None;
+                    }
+                    let local = pictures
+                        .entry(c.picture.clone())
+                        .or_insert_with(|| {
+                            let vfs = vfs.get_or_insert_with(|| crate::open_vfs(dirs).ok()).as_ref()?;
+                            let image = rexuiz_assets::image::load(vfs, &c.picture)?;
+                            Some(vote_texture(&ctx, &c.picture, &image))
+                        })
+                        .clone();
+                    if local.is_some() {
+                        return local;
+                    }
+                    let Some(jpeg) = vote.jpegs.get(&c.slot) else {
+                        vote_asks.push(c.slot);
+                        return None;
+                    };
+                    let key = format!("jpeg {} {}", c.slot, c.picture);
+                    pictures
+                        .entry(key.clone())
+                        .or_insert_with(|| rexuiz_assets::image::decode(jpeg, "jpg").map(|image| vote_texture(&ctx, &key, &image)))
+                        .clone()
+                };
+                if let Some(slot) = map_vote_window(&ctx, vote, now, &mut picture) {
+                    actions.push(Action::VoteMap(slot));
+                }
+                vote_shown = true;
             }
             if self.menu_open && self.menus.team_select {
                 // `dialog_teamselect`: the best team, the teams the server
@@ -2692,6 +2746,18 @@ impl Shell {
             }
         } else {
             full_menu = true;
+        }
+        // The vote has the mouse (`mouse_enable`); its pictures go with it.
+        if let Some(game) = &mut self.game {
+            for slot in vote_asks {
+                game.ask_map_vote_picture(slot);
+            }
+            if vote_shown && game.captured() {
+                game.release_input();
+            }
+        }
+        if !vote_shown && !self.menu_open {
+            self.menus.vote_pictures.clear();
         }
         if full_menu {
             self.main_menu(&ctx, &mut actions, demo.as_ref(), save_data.as_deref());
@@ -4292,7 +4358,19 @@ impl ApplicationHandler for Shell {
         }
         // The menus take the input while they show; the game the rest.
         let hud = self.demo_hud();
-        let menus_shown = self.game.is_none() || self.menu_open || self.typing.is_some() || self.console.open || hud;
+        let voting = self.voting() && self.typing.is_none() && !self.console.open;
+        let menus_shown = self.game.is_none() || self.menu_open || self.typing.is_some() || self.console.open || hud || voting;
+        // `map_vote_input_event`: 1 to 9 and 0 (the tenth) vote.
+        if voting
+            && let WindowEvent::KeyboardInput { event: key, .. } = &event
+            && key.state == ElementState::Pressed
+            && !key.repeat
+            && let PhysicalKey::Code(code) = key.physical_key
+            && let Some(slot) = vote_key(code)
+        {
+            self.act(Action::VoteMap(slot), event_loop);
+            return;
+        }
         // `Key_Event`: F1 to F12 run their binds whatever shows (menus,
         // console, chat line), as in the game; only Controls waiting for
         // a key (handled above) takes them.
@@ -4324,7 +4402,7 @@ impl ApplicationHandler for Shell {
             let _ = ui.state.on_window_event(window, &event);
         }
         if let Some(game) = &mut self.game
-            && ((!self.menu_open && self.typing.is_none() && !self.console.open && !hud) || matches!(event, WindowEvent::Resized(_)))
+            && ((!self.menu_open && self.typing.is_none() && !self.console.open && !hud && !vote_click) || matches!(event, WindowEvent::Resized(_)))
         {
             game.window_event(event_loop, event, &mut |_, _, _| {});
         }
@@ -4336,6 +4414,8 @@ impl ApplicationHandler for Shell {
         {
             game.device_event(event);
         }
+        // The vote's clicks are its own: the game would take the mouse.
+        let vote_click = voting && matches!(event, WindowEvent::MouseInput { .. } | WindowEvent::MouseWheel { .. });
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
@@ -4403,6 +4483,96 @@ const FUNCTION_KEYS: [KeyCode; 12] = [
     KeyCode::F9,
     KeyCode::F10,
     KeyCode::F11,
+/// The vote slot of a number key (`map_vote_input_event`): 1 to 9 the
+/// first nine, 0 the tenth.
+fn vote_key(code: KeyCode) -> Option<usize> {
+    let digit = match code {
+        KeyCode::Digit1 | KeyCode::Numpad1 => 1,
+        KeyCode::Digit2 | KeyCode::Numpad2 => 2,
+        KeyCode::Digit3 | KeyCode::Numpad3 => 3,
+        KeyCode::Digit4 | KeyCode::Numpad4 => 4,
+        KeyCode::Digit5 | KeyCode::Numpad5 => 5,
+        KeyCode::Digit6 | KeyCode::Numpad6 => 6,
+        KeyCode::Digit7 | KeyCode::Numpad7 => 7,
+        KeyCode::Digit8 | KeyCode::Numpad8 => 8,
+        KeyCode::Digit9 | KeyCode::Numpad9 => 9,
+        KeyCode::Digit0 | KeyCode::Numpad0 => 10,
+        _ => return None,
+    };
+    Some(digit - 1)
+}
+
+/// The map vote (`map_vote_draw`): the title and the seconds left, then
+/// the maps in up to 3 columns, each its picture and "N. name (votes)",
+/// your vote framed in yellow, and "Don't care" below. `picture` gives
+/// a texture for a choice (loading it the first time). Returns the
+/// clicked slot.
+fn map_vote_window(ctx: &egui::Context, vote: &crate::mapvote::MapVote, now: f64, picture: &mut dyn FnMut(&crate::mapvote::Choice) -> Option<egui::TextureHandle>) -> Option<usize> {
+    let choices = vote.choices();
+    let (dont_care, maps): (Vec<_>, Vec<_>) = choices.into_iter().partition(|c| c.picture.is_empty() && vote.abstain && c.slot + 1 == vote.maps.len());
+    let mut clicked = None;
+    let screen = ctx.content_rect().size();
+    let width = (screen.x * 0.9).min(1100.0);
+    let columns = maps.len().clamp(1, 3);
+    let rows = maps.len().div_ceil(columns).max(1);
+    // Pictures 4:3, as tall as the rows leave room for.
+    let cell = width / columns as f32 - 16.0;
+    let picture_height = ((screen.y - 220.0) / rows as f32 - 40.0).min(cell * 0.75).max(40.0);
+    let picture_size = egui::vec2(picture_height / 0.75, picture_height);
+    let label = |c: &crate::mapvote::Choice, name: &str| {
+        let votes = c.votes.map_or(String::new(), |n| format!(" ({n})"));
+        let text = egui::RichText::new(format!("{}. {}{votes}", c.slot + 1, name)).size(16.0);
+        if c.own { text.color(egui::Color32::YELLOW).strong() } else { text }
+    };
+    egui::Area::new(egui::Id::unique("map vote")).anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO).show(ctx, |ui| {
+        egui::Frame::window(ui.style()).inner_margin(16.0).show(ui, |ui| {
+            ui.set_width(width);
+            ui.vertical_centered(|ui| {
+                ui.heading(egui::RichText::new(crate::i18n::trf("Vote for a map ({})", &[&vote.game_type])).size(24.0));
+                ui.label(egui::RichText::new(crate::i18n::trf("{} seconds left", &[&vote.seconds_left(now)])).color(egui::Color32::GREEN));
+                ui.small(crate::i18n::tr("Click a map or press its number"));
+            });
+            ui.add_space(8.0);
+            egui::Grid::new("map vote grid").num_columns(columns).spacing([16.0, 12.0]).show(ui, |ui| {
+                for (n, c) in maps.iter().enumerate() {
+                    ui.vertical_centered(|ui| {
+                        ui.set_width(cell);
+                        let stroke = if c.own { egui::Stroke::new(3.0, egui::Color32::YELLOW) } else { egui::Stroke::new(1.0, egui::Color32::BLACK) };
+                        let button = match picture(c) {
+                            Some(texture) => egui::Button::image(egui::Image::new((texture.id(), picture_size))).stroke(stroke),
+                            None => egui::Button::new(strip_colours(&c.name)).min_size(picture_size).stroke(stroke),
+                        };
+                        if ui.add(button).clicked() {
+                            clicked = Some(c.slot);
+                        }
+                        if ui.add(egui::Label::new(label(c, &strip_colours(&c.name))).sense(egui::Sense::click())).clicked() {
+                            clicked = Some(c.slot);
+                        }
+                    });
+                    if (n + 1) % columns == 0 {
+                        ui.end_row();
+                    }
+                }
+            });
+            for c in &dont_care {
+                ui.add_space(8.0);
+                ui.vertical_centered(|ui| {
+                    if ui.add(egui::Button::new(label(c, crate::i18n::tr("Don't care"))).min_size(egui::vec2(220.0, 30.0))).clicked() {
+                        clicked = Some(c.slot);
+                    }
+                });
+            }
+        });
+    });
+    clicked
+}
+
+/// A map vote's picture as an egui texture.
+fn vote_texture(ctx: &egui::Context, name: &str, image: &rexuiz_assets::image::Image) -> egui::TextureHandle {
+    let pixels = egui::ColorImage::from_rgba_unmultiplied([image.width as usize, image.height as usize], &image.rgba);
+    ctx.load_texture(format!("map vote {name}"), pixels, egui::TextureOptions::LINEAR)
+}
+
     KeyCode::F12,
 ];
 

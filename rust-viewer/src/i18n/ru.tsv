@@ -431,3 +431,7 @@ the Rust server, in the viewer	сервер на Rust, внутри просмо
 Build {}, released {}	Сборка {}, выпущена {}
 Build {}	Сборка {}
 Development build	Сборка для разработки
+Vote for a map ({})	Голосование за карту ({})
+{} seconds left	Осталось {} с
+Click a map or press its number	Нажмите на карту или её номер
+Don't care	Всё равно

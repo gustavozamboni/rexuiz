@@ -431,3 +431,7 @@ the Rust server, in the viewer	máy chủ Rust, trong trình xem
 Build {}, released {}	Bản dựng {}, phát hành {}
 Build {}	Bản dựng {}
 Development build	Bản dựng phát triển
+Vote for a map ({})	Bình chọn bản đồ ({})
+{} seconds left	Còn {} giây
+Click a map or press its number	Nhấp vào bản đồ hoặc nhấn số của nó
+Don't care	Sao cũng được
