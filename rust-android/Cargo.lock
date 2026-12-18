@@ -2443,6 +2443,7 @@ dependencies = [
  "ndk-sys",
  "pollster",
  "rexuiz-assets",
+ "rexuiz-server",
  "rsa",
  "sha2",
  "tracing",
@@ -2459,6 +2460,14 @@ dependencies = [
  "image",
  "lewton",
  "zip",
+]
+
+[[package]]
+name = "rexuiz-server"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "rexuiz-assets",
 ]
 
 [[package]]
