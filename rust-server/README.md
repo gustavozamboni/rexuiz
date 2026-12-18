@@ -26,8 +26,9 @@ build (`cmd clientversion rexuiz-rs-bN`).
    updates (DP7 frames and CSQC entities), stats and map changes are
    done. The viewer and Rexuiz's own client join, play and follow map
    changes, and download the client game from it. *Done.*
-4. **Players:** input and movement (`sv_user.c`). The official client
-   joins too.
+4. **Players:** input and movement (`sv_user.c`): moves, prediction,
+   and the engine's own walk for programs without `SV_PlayerPhysics`.
+   The official client joins and plays. *Done.*
 5. **Hosting:** the viewer's Create tab starts this server, Rexuiz's own
    kept as a fallback.
 6. **Rust client and server together:** extras for clients named
@@ -102,7 +103,11 @@ They read their arguments with `Vm::parm*` and answer with
   - `EndFrame`.
 
   The players come first: the program's own movement
-  (`SV_PlayerPhysics`), `PlayerPreThink`, `SV_WalkMove` (slide, stairs,
+  (`SV_PlayerPhysics`), or the engine's when it has none or
+  `sv_playerphysicsqc` is 0 (the view kick decays, then a third of the
+  pitch and a roll from the side speed, and a walk with friction, a
+  stronger one over ledges (`edgefriction`), `sv_accelerate`,
+  `sv_airaccelerate` up to `sv_maxairspeed`, or swimming), `PlayerPreThink`, `SV_WalkMove` (slide, stairs,
   wall friction, unsticking), then `PlayerPostThink`. Bots
   (`spawnclient`) play this way, and people once they have begun. A
   predicting client's moves run as they come, each for its own length
@@ -206,9 +211,7 @@ Differences from the engine: the packet logs are sorted by number where
 the engine's `qsort` call is mistaken; skeletons (`skeletonindex`) are
 not sent; frame-group ages are not shortened for looping animations.
 
-Not done yet: the engine's
-player movement for programs without `SV_PlayerPhysics`, and
-`WritePicture`'s picture (only its name is sent).
+Not done yet: `WritePicture`'s picture (only its name is sent).
 
 `rexuiz-server` runs a dedicated server:
 

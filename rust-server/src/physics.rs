@@ -1288,8 +1288,170 @@ impl Engine {
             vm.set_int(g.self_ as usize, n as i32);
             vm.execute(physics, self)?;
             self.check_velocity(vm, n);
+            return Ok(());
         }
+        self.engine_player_move(vm, n);
         Ok(())
+    }
+
+    /// `SV_ClientThink`'s own movement, for programs without
+    /// `SV_PlayerPhysics` (or with `sv_playerphysicsqc 0`): the view
+    /// kick decays, then a live player turns with its view (a third of
+    /// the pitch, a roll from its side speed) and walks, flies or swims
+    /// with the last move's speeds.
+    fn engine_player_move(&mut self, vm: &mut Vm, n: u32) {
+        let f = self.fields;
+        let move_type = vm.field_float(n, f.movetype);
+        if move_type == movetype::NONE {
+            return;
+        }
+        let on_ground = self.flags(vm, n) & FL_ONGROUND != 0;
+        let frame = self.frame_time as f32;
+        // `DropPunchAngle`: 10 degrees and 20 units a second.
+        for (field, rate) in [(f.punchangle, 10.0), (f.punchvector, 20.0)] {
+            let v = vm.field_vector(n, field);
+            let len = math::length(v);
+            if len > 0.0 {
+                let scale = (len - rate * frame).max(0.0) / len;
+                vm.set_field_vector(n, field, v.map(|x| x * scale));
+            }
+        }
+        if vm.field_float(n, f.health) <= 0.0 {
+            return;
+        }
+        let cmd = self.clients[n as usize - 1].cmd.movement;
+        let view = math::add(vm.field_vector(n, f.v_angle), vm.field_vector(n, f.punchangle));
+        let mut angles = vm.field_vector(n, f.angles);
+        angles[2] = self.calc_roll(angles, vm.field_vector(n, f.velocity)) * 4.0;
+        if vm.field_float(n, f.fixangle) == 0.0 {
+            angles[0] = -view[0] / 3.0;
+            angles[1] = view[1];
+        }
+        vm.set_field_vector(n, f.angles, angles);
+        if self.flags(vm, n) & FL_WATERJUMP != 0 {
+            // `SV_WaterJump`: pushed along `movedir` until it ends.
+            if self.time > f64::from(vm.field_float(n, f.teleport_time)) || vm.field_float(n, f.waterlevel) == 0.0 {
+                let flags = self.flags(vm, n) & !FL_WATERJUMP;
+                self.set_flags(vm, n, flags);
+                vm.set_field_float(n, f.teleport_time, 0.0);
+            }
+            let (dir, mut v) = (vm.field_vector(n, f.movedir), vm.field_vector(n, f.velocity));
+            v[0] = dir[0];
+            v[1] = dir[1];
+            vm.set_field_vector(n, f.velocity, v);
+        } else if vm.field_float(n, f.waterlevel) >= 2.0 && move_type != movetype::NOCLIP {
+            self.water_move(vm, n, view, cmd);
+        } else {
+            self.air_move(vm, n, cmd, on_ground);
+        }
+        self.check_velocity(vm, n);
+    }
+
+    /// `V_CalcRoll`: the lean, degrees, of a body moving sideways:
+    /// `cl_rollangle` reached at `cl_rollspeed` units a second.
+    fn calc_roll(&self, angles: Vec3, velocity: Vec3) -> f32 {
+        let side = math::dot(velocity, math::angle_vectors(angles)[1]);
+        let (most, speed) = (self.console.cvars.number("cl_rollangle"), self.console.cvars.number("cl_rollspeed"));
+        let roll = if side.abs() < speed { side.abs() * most / speed } else { most };
+        if side < 0.0 { -roll } else { roll }
+    }
+
+    /// `SV_WaterMove`: swimming along the view, sinking slowly without
+    /// input, at 70 % of `sv_maxspeed`, against `sv_waterfriction`
+    /// (`sv_friction` when negative).
+    fn water_move(&mut self, vm: &mut Vm, n: u32, view: Vec3, cmd: Vec3) {
+        let f = self.fields;
+        let cvar = |name: &str| self.console.cvars.number(name);
+        let [forward, right, _] = math::angle_vectors(view);
+        let mut wish: Vec3 = std::array::from_fn(|i| forward[i] * cmd[0] + right[i] * cmd[1]);
+        wish[2] += if cmd == [0.0; 3] { -60.0 } else { cmd[2] };
+        let mut wish_speed = math::length(wish);
+        let max_speed = cvar("sv_maxspeed");
+        if wish_speed > max_speed {
+            wish = wish.map(|x| x * max_speed / wish_speed);
+            wish_speed = max_speed;
+        }
+        wish_speed *= 0.7;
+        let mut velocity = vm.field_vector(n, f.velocity);
+        let speed = math::length(velocity);
+        let mut new_speed = 0.0;
+        if speed != 0.0 {
+            let friction = if cvar("sv_waterfriction") < 0.0 { cvar("sv_friction") } else { cvar("sv_waterfriction") };
+            new_speed = (speed - self.frame_time as f32 * speed * friction).max(0.0);
+            velocity = velocity.map(|x| x * new_speed / speed);
+        }
+        let add = wish_speed - new_speed;
+        if wish_speed != 0.0 && add > 0.0 {
+            let rate = if cvar("sv_wateraccelerate") < 0.0 { cvar("sv_accelerate") } else { cvar("sv_wateraccelerate") };
+            let accel = (rate * wish_speed * self.frame_time as f32).min(add);
+            let dir = math::normalize(wish);
+            velocity = std::array::from_fn(|i| velocity[i] + accel * dir[i]);
+        }
+        vm.set_field_vector(n, f.velocity, velocity);
+    }
+
+    /// `SV_AirMove`: walking along the yaw only (Quake's slower walk
+    /// while looking up or down is not kept), at most `sv_maxspeed`; no
+    /// backing into a teleporter just left. Noclip takes the wished
+    /// speed; on the ground, friction then `sv_accelerate`; in the air,
+    /// `sv_airaccelerate` up to `sv_maxairspeed`.
+    fn air_move(&mut self, vm: &mut Vm, n: u32, cmd: Vec3, on_ground: bool) {
+        let f = self.fields;
+        let cvar = |name: &str| self.console.cvars.number(name);
+        let [forward, right, _] = math::angle_vectors([0.0, vm.field_vector(n, f.angles)[1], 0.0]);
+        let mut forward_move = cmd[0];
+        if self.time < f64::from(vm.field_float(n, f.teleport_time)) && forward_move < 0.0 {
+            forward_move = 0.0;
+        }
+        let mut wish: Vec3 = std::array::from_fn(|i| forward[i] * forward_move + right[i] * cmd[1]);
+        let move_type = vm.field_float(n, f.movetype);
+        if move_type != movetype::WALK {
+            wish[2] += cmd[2];
+        }
+        let dir = math::normalize(wish);
+        let mut wish_speed = math::length(wish);
+        let max_speed = cvar("sv_maxspeed");
+        if wish_speed > max_speed {
+            wish = wish.map(|x| x * max_speed / wish_speed);
+            wish_speed = max_speed;
+        }
+        let frame = self.frame_time as f32;
+        let mut velocity = vm.field_vector(n, f.velocity);
+        if move_type == movetype::NOCLIP {
+            velocity = wish;
+        } else if on_ground {
+            // `SV_UserFriction`: stronger over a ledge (`edgefriction`).
+            let speed = velocity[0].hypot(velocity[1]);
+            if speed != 0.0 {
+                let origin = vm.field_vector(n, f.origin);
+                let start = [origin[0] + velocity[0] / speed * 16.0, origin[1] + velocity[1] / speed * 16.0, origin[2] + vm.field_vector(n, f.mins)[2]];
+                let stop = [start[0], start[1], start[2] - 34.0];
+                let mask = self.hit_mask(vm, n);
+                let over_edge = self.trace(vm, start, [0.0; 3], [0.0; 3], stop, kind::NOMONSTERS, n, mask).trace.fraction == 1.0;
+                let friction = cvar("sv_friction") * if over_edge { cvar("edgefriction") } else { 1.0 };
+                let control = speed.max(cvar("sv_stopspeed"));
+                let new_speed = (speed - frame * control * friction).max(0.0) / speed;
+                velocity = velocity.map(|x| x * new_speed);
+            }
+            // `SV_Accelerate`.
+            let add = wish_speed - math::dot(velocity, dir);
+            if add > 0.0 {
+                let accel = (cvar("sv_accelerate") * frame * wish_speed).min(add);
+                velocity = std::array::from_fn(|i| velocity[i] + accel * dir[i]);
+            }
+        } else {
+            // `SV_AirAccelerate`.
+            let air_dir = math::normalize(wish);
+            let air_speed = math::length(wish).min(cvar("sv_maxairspeed"));
+            let add = air_speed - math::dot(velocity, air_dir);
+            if add > 0.0 {
+                let rate = if cvar("sv_airaccelerate") < 0.0 { cvar("sv_accelerate") } else { cvar("sv_airaccelerate") };
+                let speed = if cvar("sv_gameplayfix_q2airaccelerate") != 0.0 { air_speed } else { wish_speed };
+                let accel = (rate * speed * frame).min(add);
+                velocity = std::array::from_fn(|i| velocity[i] + accel * air_dir[i]);
+            }
+        }
+        vm.set_field_vector(n, f.velocity, velocity);
     }
 
     /// Take a `fixangle` the program set, for the client.

@@ -1367,6 +1367,50 @@ mod real {
         }
     }
 
+    /// With `sv_playerphysicsqc 0` the engine moves the players itself
+    /// (`SV_ClientThink`'s walk). A bot's own `movement` does not reach
+    /// it, as in the engine, so the test gives the player a move command,
+    /// as a client would: forward at 400 for a second, then nothing.
+    #[test]
+    #[ignore = "needs Rexuiz's data in ~/Rexuiz/data"]
+    fn the_engine_moves_players() {
+        let mut server = Server::new(game_files(), 8).unwrap();
+        server.engine.console.add_text("bot_join_empty 1; bot_number 1; sv_playerphysicsqc 0");
+        server.run_console();
+        server.spawn("accident").unwrap();
+        let f = server.engine.fields;
+        let speed = |s: &Server| {
+            let v = s.vm.field_vector(1, f.velocity);
+            v[0].hypot(v[1])
+        };
+        for _ in 0..300 {
+            server.frame(1.0 / 60.0).unwrap();
+        }
+        // Rexuiz walks its players itself (a `MOVETYPE_USER_FIRST`
+        // movetype its `SV_PlayerPhysics` handles): the engine's walk here.
+        server.vm.set_field_float(1, f.movetype, movetype::WALK);
+        let start = server.vm.field_vector(1, f.origin);
+        let mut top = 0.0f32;
+        for i in 0..120 {
+            let cmd = &mut server.engine.clients[0].cmd;
+            cmd.receive_time = server.engine.time.max(0.001);
+            cmd.view_angles = [0.0, 90.0, 0.0];
+            cmd.movement = if i < 60 { [400.0, 0.0, 0.0] } else { [0.0; 3] };
+            server.frame(1.0 / 60.0).unwrap();
+            if i < 60 {
+                top = top.max(speed(&server));
+            }
+        }
+        let end = server.vm.field_vector(1, f.origin);
+        let travelled = math::length(math::sub(end, start));
+        eprintln!("from {start:?} to {end:?}: {travelled:.0} units, top speed {top:.0}, last {:.0}", speed(&server));
+        assert!(end[2] > -2000.0, "fell out of the map");
+        // `sv_maxspeed` is the cap; friction stops the player after.
+        let max_speed = server.engine.console.cvars.number("sv_maxspeed");
+        assert!(top > 100.0 && top <= max_speed + 1.0, "{top} of {max_speed}");
+        assert!(travelled > 50.0 && speed(&server) < 1.0);
+    }
+
     #[test]
     #[ignore = "needs Rexuiz's data in ~/Rexuiz/data"]
     fn bots_play_a_real_map() {
