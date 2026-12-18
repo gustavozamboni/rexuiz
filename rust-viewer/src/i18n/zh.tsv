@@ -428,3 +428,6 @@ Voice: flag seen	语音：看到旗帜
 Voice: need help	语音：需要支援
 Voice: stop shooting me	语音：别打我
 the Rust server, in the viewer	Rust 服务器（在查看器中）
+Build {}, released {}	版本 {}，发布于 {}
+Build {}	版本 {}
+Development build	开发版本

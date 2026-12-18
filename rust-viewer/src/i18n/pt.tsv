@@ -428,3 +428,6 @@ Voice: flag seen	Voz: bandeira avistada
 Voice: need help	Voz: preciso de ajuda
 Voice: stop shooting me	Voz: pare de atirar em mim
 the Rust server, in the viewer	o servidor Rust, no visualizador
+Build {}, released {}	Build {}, lançada em {}
+Build {}	Build {}
+Development build	Build de desenvolvimento

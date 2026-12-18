@@ -25,7 +25,9 @@ JAVAC=${JAVAC:-javac}
 # REXUIZ_BUILD is given. It is the APK's versionCode too, which Android
 # needs to grow from one installed APK to the next.
 : "${REXUIZ_BUILD:=$(git rev-list --count HEAD)}"
-export REXUIZ_BUILD
+# The build's day (UTC), shown in the main menu, unless given.
+: "${REXUIZ_BUILD_DATE:=$(date -u +%Y-%m-%d)}"
+export REXUIZ_BUILD REXUIZ_BUILD_DATE
 # Without javac the APK has no Java code: everything but the Joy-Cons and
 # the updates.
 HASCODE=true

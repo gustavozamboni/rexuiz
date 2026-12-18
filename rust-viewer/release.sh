@@ -32,7 +32,9 @@ if [ -z "${DRY_RUN:-}" ]; then
 fi
 
 REXUIZ_BUILD=$(git rev-list --count HEAD)
-export REXUIZ_BUILD
+# The release day, shown in the main menu with the build number.
+REXUIZ_BUILD_DATE=$(date -u +%Y-%m-%d)
+export REXUIZ_BUILD REXUIZ_BUILD_DATE
 TAG="viewer-b$REXUIZ_BUILD"
 OUT=target/viewer-release
 rm -rf "$OUT" && mkdir -p "$OUT"

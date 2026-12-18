@@ -428,3 +428,6 @@ Voice: flag seen	Stem: vlag gezien
 Voice: need help	Stem: hulp nodig
 Voice: stop shooting me	Stem: stop met op mij schieten
 the Rust server, in the viewer	de Rust-server, in de viewer
+Build {}, released {}	Build {}, uitgebracht op {}
+Build {}	Build {}
+Development build	Ontwikkelversie

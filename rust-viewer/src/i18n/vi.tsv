@@ -428,3 +428,6 @@ Voice: flag seen	Giọng: thấy cờ
 Voice: need help	Giọng: cần giúp đỡ
 Voice: stop shooting me	Giọng: đừng bắn tôi
 the Rust server, in the viewer	máy chủ Rust, trong trình xem
+Build {}, released {}	Bản dựng {}, phát hành {}
+Build {}	Bản dựng {}
+Development build	Bản dựng phát triển

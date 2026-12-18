@@ -2865,6 +2865,7 @@ impl Shell {
                         }
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.label(egui::RichText::new(crate::update::build_line()).small().weak());
                         if ui.add_sized([90.0, 34.0], egui::Button::new(crate::i18n::tr("Quit"))).clicked() {
                             actions.push(Action::Quit);
                         }

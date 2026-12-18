@@ -428,3 +428,6 @@ Voice: flag seen	음성: 깃발 발견
 Voice: need help	음성: 도움 필요
 Voice: stop shooting me	음성: 나 쏘지 마
 the Rust server, in the viewer	Rust 서버 (뷰어 안)
+Build {}, released {}	빌드 {} ({} 출시)
+Build {}	빌드 {}
+Development build	개발 빌드

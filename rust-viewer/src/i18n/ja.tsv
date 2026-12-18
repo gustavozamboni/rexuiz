@@ -428,3 +428,6 @@ Voice: flag seen	ボイス: 旗を発見
 Voice: need help	ボイス: 援護求む
 Voice: stop shooting me	ボイス: 撃つな
 the Rust server, in the viewer	Rust サーバー (ビューアー内)
+Build {}, released {}	ビルド {}（{} リリース）
+Build {}	ビルド {}
+Development build	開発ビルド

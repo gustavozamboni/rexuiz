@@ -428,3 +428,6 @@ Voice: flag seen	Голос: вижу флаг
 Voice: need help	Голос: нужна помощь
 Voice: stop shooting me	Голос: не стреляй в меня
 the Rust server, in the viewer	сервер на Rust, внутри просмотрщика
+Build {}, released {}	Сборка {}, выпущена {}
+Build {}	Сборка {}
+Development build	Сборка для разработки

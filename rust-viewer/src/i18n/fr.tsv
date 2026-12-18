@@ -428,3 +428,6 @@ Voice: flag seen	Voix : drapeau repéré
 Voice: need help	Voix : besoin d'aide
 Voice: stop shooting me	Voix : arrête de me tirer dessus
 the Rust server, in the viewer	le serveur Rust, dans le visualiseur
+Build {}, released {}	Version {}, publiée le {}
+Build {}	Version {}
+Development build	Version de développement

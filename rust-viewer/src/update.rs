@@ -23,7 +23,8 @@
 //!   APK to the system's package installer, which asks the player.
 //!
 //! The build number is the branch's commit count, set at build time in
-//! `REXUIZ_BUILD` (the release script and `rust-android/build-apk.sh` do;
+//! `REXUIZ_BUILD` (the release script and `rust-android/build-apk.sh` do,
+//! with the day in `REXUIZ_BUILD_DATE`, shown in the main menu;
 //! the APK's `versionCode` is the same number). A build without it, a
 //! development one, never checks. `viewer_update_check 0` turns the check
 //! off; other systems than Linux x86_64 and Android have no release file
@@ -39,6 +40,20 @@ use std::time::Duration;
 /// This build's number, `REXUIZ_BUILD` at build time; `None` for a
 /// development build.
 pub const BUILD: Option<&str> = option_env!("REXUIZ_BUILD");
+
+/// The day this build was released (`REXUIZ_BUILD_DATE`, `YYYY-MM-DD`
+/// in UTC, set by the same scripts); `None` without it.
+pub const BUILD_DATE: Option<&str> = option_env!("REXUIZ_BUILD_DATE");
+
+/// The main menu's line for this build: its number and release day, or
+/// a development build.
+pub fn build_line() -> String {
+    match (build(), BUILD_DATE.map(str::trim).filter(|d| !d.is_empty())) {
+        (Some(n), Some(date)) => crate::i18n::trf("Build {}, released {}", &[&n, &date]),
+        (Some(n), None) => crate::i18n::trf("Build {}", &[&n]),
+        (None, _) => crate::i18n::tr("Development build").to_string(),
+    }
+}
 
 /// [`BUILD`] as a number.
 pub fn build() -> Option<u32> {
