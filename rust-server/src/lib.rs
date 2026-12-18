@@ -27,4 +27,5 @@ pub mod savegame;
 pub mod server;
 pub mod tags;
 pub mod vm;
+pub mod web;
 pub mod world;

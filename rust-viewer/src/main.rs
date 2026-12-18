@@ -47,7 +47,7 @@
 //! factor, L shows the lighting alone, V turns visibility culling off and on.
 
 mod debris;
-mod dlc;
+use rexuiz_assets::dlc;
 mod decals;
 mod announcer;
 mod audio;

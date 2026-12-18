@@ -1568,7 +1568,8 @@ The server names its DLC packages (`dlc_read`); `--play` waits up to
 3 s after the join for that list. A package already mounted (its
 `rexdlc_<name>.serverpackage` found) is kept; one in a `dlcache`
 (`zzz-rexdlc_<name>.pk3`) is mounted, as `curl --pak` loads a pack
-downloaded before; the others are downloaded (`dlc.rs`) from the first
+downloaded before; the others are downloaded
+([`dlc.rs`](../rust-assets/src/dlc.rs), shared with the Rust server) from the first
 repository the server names whose `dlc_list.txt` answers, into
 `~/.rexuiz/data/dlcache`, while the connection keeps going. A download
 is kept only when it is an archive holding its `serverpackage` marker;

@@ -10,6 +10,10 @@
 //! from the server: a name is a plain file name part, a repository an
 //! `http` or `https` URL. Each request has [`TIMEOUT`], each package at
 //! most [`MAX_SIZE`] bytes.
+//!
+//! The viewer fetches what the servers it joins need; the Rust server
+//! fetches what its game code asks for (`curl --pak`, `uri_get`, [`get`]),
+//! into its user game folder's `dlcache`.
 
 use anyhow::{bail, Context, Result};
 use std::io::Read;
@@ -178,6 +182,27 @@ pub fn find_repo(repos: &[String]) -> Option<String> {
     })
 }
 
+/// `uri_get`'s request (`VM_uri_get`): a GET of `url`, answered as the
+/// engine's callback gets it: the status (0 for success, the HTTP status
+/// of an error answer, -1 for a failure such as no connection or an
+/// address that is not `http(s)`) and the first `keep` bytes of the body
+/// (the engine keeps `MAX_INPUTLINE` - 1, 16383). Blocks until the
+/// answer or [`TIMEOUT`]: call it from a thread of its own.
+pub fn get(url: &str, keep: usize) -> (i32, Vec<u8>) {
+    if !valid_repo(url) {
+        return (-1, Vec::new());
+    }
+    let mut body = Vec::new();
+    match agent().get(url).call() {
+        Ok(response) => {
+            let read = response.into_body().into_reader().take(keep as u64).read_to_end(&mut body);
+            (if read.is_ok() { 0 } else { -1 }, body)
+        }
+        Err(ureq::Error::StatusCode(code)) => (i32::from(code), body),
+        Err(_) => (-1, body),
+    }
+}
+
 /// Fetch package `name` from `repo` into `dir`, check it, and return
 /// where it now is.
 pub fn fetch(repo: &str, name: &str, dir: &Path, throttle: &Throttle) -> Result<PathBuf> {
@@ -228,7 +253,7 @@ pub fn fetch_pak(url: &str, name: &str, files: &[String], dir: &Path, throttle: 
     std::fs::create_dir_all(dir).with_context(|| format!("cannot create {}", dir.display()))?;
     let part = dir.join(format!("{name}.part"));
     std::fs::write(&part, &body).with_context(|| format!("cannot write {}", part.display()))?;
-    let mut vfs = rexuiz_assets::Vfs::new();
+    let mut vfs = crate::Vfs::new();
     let holds = vfs.mount_pk3(&part).is_ok() && files.iter().all(|f| vfs.exists(f));
     if !holds {
         let _ = std::fs::remove_file(&part);
@@ -241,7 +266,7 @@ pub fn fetch_pak(url: &str, name: &str, files: &[String], dir: &Path, throttle: 
 
 /// Whether `path` is an archive holding package `name`'s marker.
 pub fn check(path: &Path, name: &str) -> Result<()> {
-    let mut vfs = rexuiz_assets::Vfs::new();
+    let mut vfs = crate::Vfs::new();
     vfs.mount_pk3(path).context("not a readable package")?;
     if !vfs.exists(&marker(name)) {
         bail!("the package has no {}", marker(name));

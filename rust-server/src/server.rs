@@ -267,6 +267,11 @@ pub struct Engine {
     /// A saved game was loaded and waits for its players
     /// (`sv.loadgame`); the game is paused until they are back.
     pub loadgame: bool,
+    /// Web requests and downloads running ([`crate::web`]).
+    pub web: crate::web::Web,
+    /// How many times the program was loaded afresh: a `uri_get` answer
+    /// goes only to the program load that asked.
+    pub program: u64,
     /// `sv.model_precache` and `sv.sound_precache`: index 0 is "".
     pub models: Vec<Model>,
     pub sounds: Vec<String>,
@@ -827,6 +832,8 @@ impl Server {
             outbox: Vec::new(),
             server_flags: 0.0,
             loadgame: false,
+            web: Default::default(),
+            program: 0,
             last_check: 0,
             last_check_time: 0.0,
             check_pvs: Vec::new(),
@@ -838,8 +845,10 @@ impl Server {
     }
 
     /// Run the console buffer; commands it does not know are printed as
-    /// unknown for now. `curl` mounts the packs it asks for that are in
-    /// a `dlcache` already ([`curl_cached_pack`]); downloads are not done.
+    /// unknown for now. `curl --pak` mounts the pack it asks for from a
+    /// `dlcache` ([`curl_cached_pack`]), or downloads it into the user
+    /// game folder's when it is given as an `http(s)` address
+    /// ([`Engine::web_frame`] mounts it once there).
     /// `sv_cmd` gives its words to the program's `GameCommand`, in order:
     /// the buffer pauses for it and goes on after.
     pub fn run_console(&mut self) {
@@ -894,7 +903,8 @@ impl Server {
                 if words[0] == "saveconfig" {
                     configs.push(words.get(1).cloned().unwrap_or_else(|| "config.cfg".into()));
                 } else if words[0] == "curl" {
-                    packs.extend(curl_cached_pack(words));
+                    let url = words.iter().skip(1).rfind(|w| !w.starts_with("--")).cloned();
+                    packs.extend(curl_cached_pack(words).map(|name| (name, url)));
                 } else if words[0] == "sv_cmd" && game_command.is_none() {
                     // `Cmd_Args`, quoting the words with spaces.
                     let args: Vec<String> = words[1..].iter().map(|w| if w.contains(char::is_whitespace) || w.is_empty() { format!("\"{w}\"") } else { w.clone() }).collect();
@@ -910,8 +920,17 @@ impl Server {
             }
             if !packs.is_empty() {
                 let dirs = engine.files.game_dirs();
-                for pack in packs {
-                    engine.files.mount_cached_pk3(&dirs, &pack);
+                for (pack, url) in packs {
+                    if engine.files.mount_cached_pk3(&dirs, &pack).is_some() {
+                        continue;
+                    }
+                    // Not there yet: from the web, into the user game
+                    // folder's `dlcache`, as the engine's `Curl_Begin`.
+                    if let (Some(url), Some(dir)) = (url, dirs.last())
+                        && engine.web.pak(&url, &pack, &dir.join("dlcache"))
+                    {
+                        engine.print(format!("Downloading {url} -> dlcache/{pack}\n"));
+                    }
                 }
                 engine.model_cache.clear();
             }
@@ -1036,6 +1055,7 @@ impl Server {
         let progs = Progs::parse(&data).context("cannot read progs.dat")?;
         self.vm = Vm::new(progs, offsets::ENGINE_FIELDS, offsets::ENGINE_GLOBALS, EDICTS_START);
         let e = &mut self.engine;
+        e.program += 1;
         e.engine_strings.clear();
         e.buffers.clear();
         e.open_files = vec![None; 256];
@@ -1043,6 +1063,40 @@ impl Server {
         e.tokens.clear();
         e.stats.clear();
         e.touch_depth = 0;
+        Ok(())
+    }
+
+    /// `Curl_Run`'s ends: mount the packs downloaded (`FS_AddPack`), and
+    /// give each `uri_get` answer to `URI_Get_Callback(id, status,
+    /// data)` when the program that asked is still the one loaded and has
+    /// it. Run each frame, before the console.
+    pub fn web_frame(&mut self) -> Result<()> {
+        for done in self.engine.web.finished() {
+            match done {
+                crate::web::Done::Pak { name, result: Ok(_) } => {
+                    let dirs = self.engine.files.game_dirs();
+                    if self.engine.files.mount_cached_pk3(&dirs, &name).is_some() {
+                        self.engine.model_cache.clear();
+                        self.engine.print(format!("dlcache/{name} downloaded successfully\n"));
+                    }
+                }
+                crate::web::Done::Pak { name, result: Err(e) } => {
+                    self.engine.print(format!("dlcache/{name} download failed: {e}\n"));
+                }
+                crate::web::Done::Uri { id, status, data, program } => {
+                    let Some(f) = self.vm.progs.function("URI_Get_Callback").filter(|_| program == self.engine.program) else { continue };
+                    let mark = self.vm.temp_strings_len();
+                    let data = self.vm.temp_string(&data);
+                    self.vm.set_float(crate::progs::OFS_PARM0, id);
+                    self.vm.set_float(crate::progs::OFS_PARM0 + 3, status as f32);
+                    self.vm.set_int(crate::progs::OFS_PARM0 + 6, data);
+                    self.vm.set_float(self.engine.globals.time as usize, self.engine.time as f32);
+                    let result = self.vm.execute(f, &mut self.engine);
+                    self.vm.truncate_temp_strings(mark);
+                    result?;
+                }
+            }
+        }
         Ok(())
     }
 

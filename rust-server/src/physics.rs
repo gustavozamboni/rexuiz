@@ -1601,7 +1601,11 @@ impl Server {
     pub fn frame(&mut self, frame_time: f64) -> Result<()> {
         // `Cbuf_Execute` each host frame: what `localcmd` queued. A map
         // change it runs starts the new map's first frame. A paused game
-        // (or one loaded, waiting for its players) does not move.
+        // (or one loaded, waiting for its players) does not move. Web
+        // answers and downloads come first, as the engine's `Curl_Run`.
+        if let Err(e) = self.web_frame() {
+            self.engine.print(format!("URI_Get_Callback: {e:#}\n"));
+        }
         self.run_console();
         if self.engine.paused {
             return Ok(());

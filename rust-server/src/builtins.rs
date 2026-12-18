@@ -1602,8 +1602,15 @@ impl Engine {
                 let s = text::uri_unescape(&var_string(vm, 0));
                 vm.set_return_string(&s);
             }
-            // uri_get, uri_post: no web requests yet; 0 = not started
-            513 => vm.set_return_float(0.0),
+            // uri_get(url, id[, content_type, delim, buffer, key]): a GET
+            // on a thread ([`crate::web`]); 1 when started. POST (a content
+            // type and separator given) is not done: 0, not started.
+            513 => {
+                let post = vm.argc >= 4 && !vm.parm_string(2).is_empty();
+                let url = lossy(vm.parm_string(0));
+                let started = !post && self.web.uri_get(&url, vm.parm_float(1), self.program);
+                vm.set_return_float(if started { 1.0 } else { 0.0 });
+            }
             // buf_cvarlist(buffer, pattern, antipattern)
             517 => {
                 let (pattern, anti) = (vm.parm_string(1).to_vec(), vm.parm_string(2).to_vec());

@@ -84,7 +84,7 @@ They read their arguments with `Vm::parm*` and answer with
 - **Built-ins** (`builtins.rs`): the 180 Rexuiz calls, with DarkPlacesRM's
   results, rounding and warnings. `checkpvs` (the bots' sight) and
   `checkclient` use the map's PVS. Not done yet, with a stand-in
-  answer: model surfaces, web requests (`uri_get` does not start), and
+  answer: model surfaces, `uri_get` with POST data (not started), and
   files written by the program (kept in memory, not on disk).
 - **Entities** (`server.rs`): allocation and reuse as `PRVM_ED_Alloc`,
   linking with the item and brush model boxes of `SV_LinkEdict`, model
@@ -118,9 +118,8 @@ They read their arguments with `Vm::parm*` and answer with
   (`SV_Physics_ClientMove`); the frames then only run its thinks, until
   no move came for `sv_clmovement_inputtimeout` (0.2 s).
 
-  The `sv_gameplayfix_*` cvars keep DarkPlacesRM's defaults. `curl --pak`
-  mounts a pack already in a `dlcache`, so the DLC the game asks for is
-  ready; downloads are not done yet. Not done yet either: the sounds
+  The `sv_gameplayfix_*` cvars keep DarkPlacesRM's defaults. Not done
+  yet: the sounds
   sent for a landing or a splash, and ODE physics.
 - **Tags** (`tags.rs`): `gettagindex` and `gettaginfo`, with the
   models' bones (DPM, ZYM) or MD3 tags at the entity's blended frames,
@@ -166,6 +165,20 @@ default). The channel (`netchan.rs`) and the message reader and writer
   half of it at most while downloading); a gap in the acknowledgements
   sends again from the first missing byte, and the last block brings
   `cl_downloadfinished` with the size and CRC.
+- **Web requests** ([`web.rs`](src/web.rs), the viewer's shared
+  [`dlc`](../rust-assets/src/dlc.rs) requests): as the engine's curl,
+  each on a thread, their ends taken back at the start of a frame.
+  `uri_get(url, id)` makes a GET and calls `URI_Get_Callback(id,
+  status, data)` (status 0, an HTTP status, or -1; the first 16383
+  bytes), unless the map changed since (a new program load). `curl --pak`
+  mounts a pack from a `dlcache`, or, given an `http(s)` address,
+  downloads it into the user game folder's `dlcache` (the last `--data`)
+  and mounts it once it is there and can be read. So a fresh install
+  gets the DLC Rexuiz's code asks for: it finds a working repository
+  with `uri_get` (`dlc_list.txt`) and waits for its packs before the
+  first map. Rexuiz's code also uses `uri_get` for player countries,
+  ban lists and ranks, as on DarkPlacesRM. Only `http` and `https`
+  addresses, 120 s a request, 1 GiB a pack.
 - **Saved games** (`save NAME`, `load NAME`, [`savegame.rs`](src/savegame.rs)):
   DarkPlaces' version 5 text format, written to the user's game folder:
   the first player's spawn parameters, skill, map, time and light

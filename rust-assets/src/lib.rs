@@ -5,6 +5,7 @@
 pub mod bsp;
 pub mod collision;
 pub mod colormap;
+pub mod dlc;
 pub mod entframe;
 pub mod entities;
 pub mod image;
