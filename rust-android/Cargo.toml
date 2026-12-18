@@ -26,6 +26,7 @@ cpal = { version = "0.18.2", optional = true }
 glam = "0.34.3"
 pollster = "1.0.3"
 rexuiz-assets = { version = "0.1.0", path = "../rust-assets" }
+rexuiz-server = { version = "0.1.0", path = "../rust-server" }
 ureq = "3"
 # The `showtime` and `showdate` lines: local time.
 chrono = { version = "0.4.46", default-features = false, features = ["clock"] }
