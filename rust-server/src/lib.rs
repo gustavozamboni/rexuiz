@@ -21,5 +21,6 @@ pub mod offsets;
 pub mod physics;
 pub mod progs;
 pub mod server;
+pub mod tags;
 pub mod vm;
 pub mod world;

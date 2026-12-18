@@ -5074,12 +5074,15 @@ fn shell_tag(vfs: &Vfs, weapon: &str) -> Vec3 {
 fn weapon_tag(vfs: &Vfs, weapon: &str, name: &str) -> Vec3 {
     let model_name = rexuiz_assets::items::weapon_model_name(weapon).unwrap_or(weapon);
     let path = format!("models/weapons/h_{model_name}.dpm");
-    let Some(model) = vfs.read(&path).and_then(|d| rexuiz_assets::skeletal::SkeletalModel::parse(&d).ok()) else {
+    let Some(tags) = vfs.read(&path).and_then(|d| rexuiz_assets::tags::TagModel::parse(&d, None)) else {
         return Vec3::ZERO;
     };
-    let Some(bone) = model.bone(name).or_else(|| model.bone(&format!("tag_{name}"))) else { return Vec3::ZERO };
-    let m = model.bone_matrices(0, 0, 0.0)[bone];
-    Vec3::new(m[3], m[7], m[11])
+    let index = match tags.index(name) {
+        0 => tags.index(&format!("tag_{name}")),
+        i => i,
+    };
+    let Some(m) = index.checked_sub(1).and_then(|i| tags.matrix(i, &[(0, 1.0)])) else { return Vec3::ZERO };
+    Vec3::from(rexuiz_assets::tags::vectors(&m)[3])
 }
 
 /// The DLCs the weapons placed on `map` need, each once, in the order met.

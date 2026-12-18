@@ -80,6 +80,11 @@ pub struct Model {
     pub normal: (Vec3, Vec3),
     pub yaw: (Vec3, Vec3),
     pub rotated: (Vec3, Vec3),
+    /// A Quake, MD3 or skeletal model (`mod_alias`): its pitch is turned
+    /// the other way ([`Engine::pitch_sign`]).
+    pub alias: bool,
+    /// Its tags or bones, for `gettagindex` and `gettaginfo`.
+    pub tags: Option<std::sync::Arc<rexuiz_assets::tags::TagModel>>,
 }
 
 impl Model {
@@ -97,7 +102,7 @@ impl Model {
                 }
             }
         }
-        Self { name: name.into(), brush, normal: (mins, maxs), yaw: ([-r2, -r2, mins[2]], [r2, r2, maxs[2]]), rotated: ([-r3; 3], [r3; 3]) }
+        Self { name: name.into(), brush, normal: (mins, maxs), yaw: ([-r2, -r2, mins[2]], [r2, r2, maxs[2]]), rotated: ([-r3; 3], [r3; 3]), alias: false, tags: None }
     }
 }
 
@@ -148,6 +153,8 @@ pub struct Client {
     pub bot: bool,
     /// `setcolor`'s shirt and pants (`colors`).
     pub colors: i32,
+    /// The view angles a `fixangle` asked to set, to send to the client.
+    pub fixangle: Option<rexuiz_assets::math::Vec3>,
 }
 
 /// A string buffer's strings (`prvm_stringbuffer_t`), `None` for a hole.
@@ -456,7 +463,10 @@ impl Engine {
         } else {
             return None;
         };
-        Some(Model::with_bounds(name, None, mins, maxs))
+        let alias = !lower.ends_with(".bsp") && !lower.ends_with(".spr") && !lower.ends_with(".spr32");
+        let framegroups = self.files.read(&format!("{name}.framegroups")).map(|b| String::from_utf8_lossy(&b).into_owned());
+        let tags = rexuiz_assets::tags::TagModel::parse(&data, framegroups.as_deref()).map(std::sync::Arc::new);
+        Some(Model { alias, tags, ..Model::with_bounds(name, None, mins, maxs) })
     }
 
     /// `SV_ModelIndex`: the precache index of `name`, added if new; 0 for
@@ -910,6 +920,61 @@ mod real {
         let (spawned, dropped) = result.unwrap();
         eprintln!("{spawned} spawned, {dropped} dropped, {} entities, {} models, {} sounds, in {:?}", server.engine.num_edicts, server.engine.models.len(), server.engine.sounds.len(), started.elapsed());
         assert!(spawned > 50);
+    }
+
+    /// Four bots play `accident` for 20 s: they join, spawn and move,
+    /// on the ground or in the air, never into the void.
+    #[test]
+    #[ignore = "needs Rexuiz's data in ~/Rexuiz/data"]
+    fn bots_play_a_real_map() {
+        let mut server = Server::new(game_files(), 8).unwrap();
+        server.engine.console.add_text("bot_join_empty 1; bot_number 4");
+        server.run_console();
+        server.spawn("accident").unwrap();
+        server.engine.prints.clear();
+        let mut starts = Vec::new();
+        let mut result = Ok(());
+        let started = std::time::Instant::now();
+        for i in 0..1200 {
+            result = server.frame(1.0 / 60.0);
+            if result.is_err() {
+                break;
+            }
+            if i == 300 {
+                starts = (1..=8).map(|n| server.vm.field_vector(n, server.engine.fields.origin)).collect();
+            }
+        }
+        let elapsed = started.elapsed();
+        for line in server.engine.prints.iter().filter(|l| !l.starts_with("Unknown command")).take(40) {
+            eprint!("print: {line}");
+            if !line.ends_with('\n') {
+                eprintln!();
+            }
+        }
+        for w in server.vm.warnings.iter().take(20) {
+            eprintln!("warning: {w}");
+        }
+        result.unwrap();
+        let e = &server.engine;
+        let f = e.fields;
+        let mut moved = 0;
+        for n in 1..=8u32 {
+            if !e.clients[n as usize - 1].active {
+                continue;
+            }
+            let o = server.vm.field_vector(n, f.origin);
+            let name = String::from_utf8_lossy(server.vm.string(server.vm.field_int(n, f.netname))).into_owned();
+            let class = String::from_utf8_lossy(server.vm.string(server.vm.field_int(n, f.classname))).into_owned();
+            let travelled = math::length(math::sub(o, starts[n as usize - 1]));
+            eprintln!("{n} {name} {class} at {o:?} health {} flags {} travelled {travelled:.0}", server.vm.field_float(n, f.health), server.vm.field_float(n, f.flags));
+            assert!(o[2] > -2000.0, "fell out of the map");
+            if travelled > 100.0 {
+                moved += 1;
+            }
+        }
+        eprintln!("1200 frames in {elapsed:?}");
+        assert_eq!(e.clients.iter().filter(|c| c.active).count(), 4);
+        assert!(moved >= 2, "the bots stood still");
     }
 
     /// Ten seconds of a real map's frames of 1/60 s; counts the entities

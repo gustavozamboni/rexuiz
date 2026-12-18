@@ -77,8 +77,7 @@ They read their arguments with `Vm::parm*` and answer with
   results, rounding and warnings. What reaches clients (prints, sounds,
   effects, network messages) does nothing until step 3. Not done yet,
   with a stand-in answer: `tracetoss` (needs the physics), visibility
-  (`checkpvs` sees everything, `checkclient` nobody), model tags and
-  surfaces, web requests (`uri_get` does not start), and files written
+  (`checkpvs` sees everything, `checkclient` nobody), model surfaces, web requests (`uri_get` does not start), and files written
   by the program (kept in memory, not on disk).
 - **Entities** (`server.rs`): allocation and reuse as `PRVM_ED_Alloc`,
   linking with the item and brush model boxes of `SV_LinkEdict`, model
@@ -100,11 +99,19 @@ They read their arguments with `Vm::parm*` and answer with
   - the touches of triggers and of what was hit;
   - `EndFrame`.
 
+  The players come first: the program's own movement
+  (`SV_PlayerPhysics`), `PlayerPreThink`, `SV_WalkMove` (slide, stairs,
+  wall friction, unsticking), then `PlayerPostThink`. Bots
+  (`spawnclient`) play this way. People need the network (step 3).
+
   The `sv_gameplayfix_*` cvars keep DarkPlacesRM's defaults. `curl --pak`
   mounts a pack already in a `dlcache`, so the DLC the game asks for is
-  ready; downloads are not done yet. Not done yet either: the players'
-  own walk (`SV_WalkMove`, step 4), the sounds sent for a landing or a
-  splash, and ODE physics.
+  ready; downloads are not done yet. Not done yet either: the sounds
+  sent for a landing or a splash, and ODE physics.
+- **Tags** (`tags.rs`): `gettagindex` and `gettaginfo`, with the
+  models' bones (DPM, ZYM) or MD3 tags at the entity's blended frames,
+  through attachments (`tag_entity`) and view models. The tag code is in
+  `rust-assets` (`tags.rs`); the viewer's weapon muzzles use it too.
 
 Code both the viewer and the server need lives once in `rust-assets`:
 collision, Quake math (`math.rs`), text helpers (`text.rs`: colour codes,
@@ -128,4 +135,6 @@ prints what Rexuiz's own dedicated server prints for that map (the
 fallback to Capture The Flag, the player model). It then runs 10 s of frames: after
 them, the doors, platforms and flags are where Rexuiz's own dedicated
 server has them (`prvm_edicts server`), with 705 entities in use against
-704. Once the waypoints are linked, a frame takes about 60 µs.
+704. Once the waypoints are linked, a frame takes about 60 µs. With
+`bot_number 4`, four bots join, spawn and run 1 to 3.5 km in 20 s of
+play, staying on the map.

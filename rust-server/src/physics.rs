@@ -16,7 +16,7 @@
 //!   (`sv_gameplayfix_grenadebouncedownslopes` 1).
 //! - Touches nest at most 8 deep ("Too much recursive touches!").
 //!
-//! Not yet: the players' own movement (`SV_WalkMove`, step 4), sounds
+//! Not yet: the network players' input (`SV_ApplyClientMove`), sounds
 //! sent to clients (`sv_sound_land`, `sv_sound_watersplash`), ODE
 //! physics (`MOVETYPE_PHYSICS` only thinks) and
 //! `sv_gameplayfix_nudgeoutofsolid` (0 by default).
@@ -33,6 +33,7 @@ use crate::world::{TraceResult, kind};
 const FL_FLY: i32 = 1;
 const FL_SWIM: i32 = 2;
 const FL_ONGROUND: i32 = 512;
+const FL_WATERJUMP: i32 = 2048;
 
 /// `MAX_CLIP_PLANES`: bumps of one move.
 const MAX_CLIP_PLANES: usize = 5;
@@ -348,15 +349,17 @@ impl Engine {
         g * self.console.cvars.number("sv_gravity") * self.frame_time as f32
     }
 
-    /// `SV_FlyMove` without the step-up (`stepheight` 0) the monsters'
-    /// fall needs: move for `time` seconds, sliding along up to
-    /// [`MAX_CLIP_PLANES`] planes. Returns the blocked flags: 1 floor,
-    /// 2 wall, 4 dead stop, 8 moved by a touch.
-    fn fly_move(&mut self, vm: &mut Vm, n: u32, time: f32, apply_gravity: bool) -> Result<i32> {
+    /// `SV_FlyMove` without its step-up (`stepheight` 0, as
+    /// `sv_gameplayfix_stepmultipletimes` 0 asks): move for `time`
+    /// seconds, sliding along up to [`MAX_CLIP_PLANES`] planes. Returns
+    /// the blocked flags (1 floor, 2 wall, 4 dead stop, 8 moved by a
+    /// touch) and the normal of the last wall hit, if any.
+    fn fly_move(&mut self, vm: &mut Vm, n: u32, time: f32, apply_gravity: bool) -> Result<(i32, Option<Vec3>)> {
         let f = self.fields;
         if time <= 0.0 {
-            return Ok(0);
+            return Ok((0, None));
         }
+        let mut step_normal = None;
         let restore = vm.field_vector(n, f.velocity);
         let on_ground_rule = |e: &Engine, vm: &Vm| !e.flag("sv_gameplayfix_nogravityonground") || e.flags(vm, n) & FL_ONGROUND == 0;
         let half = self.flag("sv_gameplayfix_gravityunaffectedbyticrate");
@@ -386,7 +389,7 @@ impl Engine {
             }
             if t.world_start_solid && t.trace.all_solid {
                 vm.set_field_vector(n, f.velocity, restore);
-                return Ok(3);
+                return Ok((3, step_normal));
             }
             if t.trace.fraction == 1.0 {
                 break;
@@ -400,6 +403,7 @@ impl Engine {
                 }
             } else {
                 blocked |= 2;
+                step_normal = Some(normal);
             }
             if t.trace.fraction >= 0.001 {
                 original = vm.field_vector(n, f.velocity);
@@ -441,7 +445,7 @@ impl Engine {
             v[2] -= gravity * 0.5;
             vm.set_field_vector(n, f.velocity, v);
         }
-        Ok(blocked)
+        Ok((blocked, step_normal))
     }
 
     /// `SV_TestEntityPosition`: whether entity `n` moved by `offset` is
@@ -981,6 +985,252 @@ impl Engine {
         Ok(())
     }
 
+    /// `SV_CheckStuck`: a player in solid is moved out
+    /// ([`Engine::unstick`]), else back to `oldorigin`; out of solid,
+    /// `oldorigin` follows it.
+    fn check_stuck(&mut self, vm: &mut Vm, n: u32) {
+        let f = self.fields;
+        if !self.test_position(vm, n, [0.0; 3]) {
+            vm.set_field_vector(n, f.oldorigin, vm.field_vector(n, f.origin));
+            return;
+        }
+        if self.unstick(vm, n) {
+            return;
+        }
+        let back = math::sub(vm.field_vector(n, f.oldorigin), vm.field_vector(n, f.origin));
+        if !self.test_position(vm, n, back) {
+            vm.set_field_vector(n, f.origin, math::add(vm.field_vector(n, f.origin), back));
+            self.link(vm, n);
+        }
+    }
+
+    /// `SV_WallFriction`: running into a wall (`normal`) head-on slows
+    /// the slide along it.
+    fn wall_friction(&self, vm: &mut Vm, n: u32, normal: Vec3) {
+        let f = self.fields;
+        let [forward, _, _] = math::angle_vectors(vm.field_vector(n, f.v_angle));
+        let d = math::dot(normal, forward) + 0.5;
+        if d < 0.0 {
+            let v = vm.field_vector(n, f.velocity);
+            let side = math::sub(v, math::scale(normal, math::dot(normal, v)));
+            vm.set_field_vector(n, f.velocity, [side[0] * (1.0 + d), side[1] * (1.0 + d), v[2]]);
+        }
+    }
+
+    /// The origin, velocity, flags and ground of entity `n`, to undo a
+    /// step that did not help.
+    fn save_move(&self, vm: &Vm, n: u32) -> (Vec3, Vec3, f32, i32) {
+        let f = self.fields;
+        (vm.field_vector(n, f.origin), vm.field_vector(n, f.velocity), vm.field_float(n, f.flags), vm.field_int(n, f.groundentity))
+    }
+
+    fn restore_move(&self, vm: &mut Vm, n: u32, saved: (Vec3, Vec3, f32, i32)) {
+        let f = self.fields;
+        vm.set_field_vector(n, f.origin, saved.0);
+        vm.set_field_vector(n, f.velocity, saved.1);
+        vm.set_field_float(n, f.flags, saved.2);
+        vm.set_field_int(n, f.groundentity, saved.3);
+    }
+
+    /// `SV_WalkMove`: a player's (or a flyer's) move for this frame with
+    /// the velocity the program gave it: gravity unless swimming, the
+    /// slide, the ground below, then, when a wall stopped it, the same
+    /// move `sv_stepheight` higher (climbing stairs), kept only when it
+    /// went further. `sv_gameplayfix_stepdown` (0) would also follow
+    /// stairs down.
+    pub fn walk_move(&mut self, vm: &mut Vm, n: u32) -> Result<()> {
+        let f = self.fields;
+        if self.frame_time <= 0.0 {
+            return Ok(());
+        }
+        let frame = self.frame_time as f32;
+        if self.flag("sv_gameplayfix_unstickplayers") {
+            self.check_stuck(vm, n);
+        }
+        let swimming = self.check_water(vm, n)?;
+        let apply_gravity = !swimming && vm.field_float(n, f.movetype) == movetype::WALK && self.flags(vm, n) & FL_WATERJUMP == 0;
+        self.check_velocity(vm, n);
+        let old_on_ground = self.flags(vm, n) & FL_ONGROUND != 0;
+        let (start_origin, start_velocity) = (vm.field_vector(n, f.origin), vm.field_vector(n, f.velocity));
+        let (mut clip, _) = self.fly_move(vm, n, frame, apply_gravity)?;
+        // A floor just below counts as one (`downtracesupportsongroundflag`).
+        if clip & 1 == 0 && self.flag("sv_gameplayfix_downtracesupportsongroundflag") {
+            let o = vm.field_vector(n, f.origin);
+            let mask = self.hit_mask(vm, n);
+            let t = self.trace(vm, [o[0], o[1], o[2] + 1.0], vm.field_vector(n, f.mins), vm.field_vector(n, f.maxs), [o[0], o[1], o[2] - 1.0], self.move_kind(vm, n), n, mask);
+            if t.trace.fraction < 1.0 && t.trace.normal[2] > 0.7 {
+                clip |= 1;
+            }
+        }
+        if clip & 1 == 0 {
+            self.set_flags(vm, n, self.flags(vm, n) & !FL_ONGROUND);
+        }
+        self.check_velocity(vm, n);
+        self.edicts[n as usize].mark = MARK_WAIT_FOR_SETORIGIN;
+        self.link(vm, n);
+        self.touch_triggers(vm, n)?;
+        if self.edicts[n as usize].mark == MARK_SETORIGIN_CAUGHT {
+            clip |= 8;
+        }
+        self.edicts[n as usize].mark = 0;
+        if clip & 8 != 0 || self.flags(vm, n) & FL_WATERJUMP != 0 || self.flag("sv_nostep") || self.is_free(n) {
+            return Ok(());
+        }
+        let original = self.save_move(vm, n);
+        let step = self.console.cvars.number("sv_stepheight");
+        let mt = vm.field_float(n, f.movetype);
+        if clip & 2 != 0 {
+            // Blocked by a wall: try the move again from a step higher.
+            if start_velocity[0].abs() < 0.03125 && start_velocity[1].abs() < 0.03125 {
+                return Ok(());
+            }
+            if mt != movetype::FLY {
+                if mt != movetype::WALK {
+                    return Ok(());
+                }
+                if !self.flag("sv_jumpstep") && !old_on_ground && vm.field_float(n, f.waterlevel) == 0.0 {
+                    return Ok(());
+                }
+            }
+            vm.set_field_vector(n, f.origin, start_origin);
+            vm.set_field_vector(n, f.velocity, start_velocity);
+            if !self.push_entity(vm, n, [0.0, 0.0, step], true)?.1 {
+                return Ok(());
+            }
+            let mut v = vm.field_vector(n, f.velocity);
+            v[2] = 0.0;
+            vm.set_field_vector(n, f.velocity, v);
+            let (clip2, wall) = self.fly_move(vm, n, frame, apply_gravity)?;
+            let mut v = vm.field_vector(n, f.velocity);
+            v[2] += start_velocity[2];
+            vm.set_field_vector(n, f.velocity, v);
+            if clip2 & 8 != 0 {
+                return Ok(());
+            }
+            self.check_velocity(vm, n);
+            self.link(vm, n);
+            self.touch_triggers(vm, n)?;
+            let o = vm.field_vector(n, f.origin);
+            // Not further sideways: the first move stands.
+            if clip2 != 0 && (original.0[1] - o[1]).abs() < 0.03125 && (original.0[0] - o[0]).abs() < 0.03125 {
+                self.restore_move(vm, n, original);
+                return Ok(());
+            }
+            if clip2 & 2 != 0
+                && self.flag("sv_wallfriction")
+                && let Some(normal) = wall
+            {
+                self.wall_friction(vm, n, normal);
+            }
+        } else if !self.flag("sv_gameplayfix_stepdown") || vm.field_float(n, f.waterlevel) >= 3.0 || start_velocity[2] >= 1.0 / 32.0 || !old_on_ground || self.flags(vm, n) & FL_ONGROUND != 0 {
+            return Ok(());
+        }
+        // Back down the step: on a floor, or the first move stands.
+        let (down, stayed) = self.push_entity(vm, n, [0.0, 0.0, -step + start_velocity[2] * frame], true)?;
+        if !stayed {
+            return Ok(());
+        }
+        if !(down.trace.fraction < 1.0 && down.trace.normal[2] > 0.7) {
+            self.restore_move(vm, n, original);
+        }
+        self.check_velocity(vm, n);
+        self.link(vm, n);
+        self.touch_triggers(vm, n)
+    }
+
+    /// `SV_Physics_ClientEntity`: a player's think and move by its
+    /// `movetype`, then its link and touches. Bots move as soon as
+    /// they exist (`begun`); input from the network comes with step 3.
+    fn physics_client(&mut self, vm: &mut Vm, n: u32) -> Result<()> {
+        let f = self.fields;
+        let frame = self.frame_time as f32;
+        self.check_velocity(vm, n);
+        let mt = vm.field_float(n, f.movetype);
+        match mt {
+            movetype::PUSH | movetype::FAKEPUSH => self.physics_pusher(vm, n)?,
+            movetype::NONE => {
+                let next = f64::from(vm.field_float(n, f.nextthink));
+                if next > 0.0 && next <= self.time + self.frame_time {
+                    self.run_think(vm, n)?;
+                }
+            }
+            movetype::FOLLOW => {
+                self.run_think(vm, n)?;
+                self.physics_follow(vm, n);
+            }
+            movetype::NOCLIP => {
+                self.run_think(vm, n)?;
+                self.check_water(vm, n)?;
+                let o = math::add(vm.field_vector(n, f.origin), math::scale(vm.field_vector(n, f.velocity), frame));
+                vm.set_field_vector(n, f.origin, o);
+                let a = math::add(vm.field_vector(n, f.angles), math::scale(vm.field_vector(n, f.avelocity), frame));
+                vm.set_field_vector(n, f.angles, a);
+            }
+            movetype::STEP => {
+                self.physics_step(vm, n)?;
+                if self.run_think(vm, n)? {
+                    let origin = vm.field_vector(n, f.origin);
+                    let e = &mut self.edicts[n as usize];
+                    if e.water_force_update || e.water_position != origin {
+                        e.water_force_update = false;
+                        e.water_position = origin;
+                        self.check_water_transition(vm, n)?;
+                    }
+                }
+            }
+            movetype::WALK | movetype::FLY | movetype::FLY_WORLDONLY => {
+                self.run_think(vm, n)?;
+                self.walk_move(vm, n)?;
+            }
+            movetype::TOSS | movetype::BOUNCE | movetype::BOUNCEMISSILE | movetype::FLYMISSILE => {
+                self.run_think(vm, n)?;
+                self.physics_toss(vm, n)?;
+            }
+            movetype::PHYSICS => {
+                self.run_think(vm, n)?;
+            }
+            _ if (movetype::USER_FIRST..=movetype::USER_LAST).contains(&mt) => {}
+            _ => self.print(format!("SV_Physics_ClientEntity: bad movetype {}", mt as i32)),
+        }
+        self.check_velocity(vm, n);
+        self.link(vm, n);
+        self.touch_triggers(vm, n)?;
+        self.check_velocity(vm, n);
+        Ok(())
+    }
+
+    /// One player's part of a frame (`SV_Physics_ClientEntity_PreThink`,
+    /// `SV_Physics_ClientEntity`, `_PostThink`, as
+    /// `sv_gameplayfix_consistentplayerprethink` 0 runs them): the
+    /// program's movement (`SV_PlayerPhysics`, when `sv_playerphysicsqc`),
+    /// `PlayerPreThink`, the move, `PlayerPostThink`. A `fixangle` the
+    /// program set is taken for the client.
+    fn player_frame(&mut self, vm: &mut Vm, n: u32) -> Result<()> {
+        let f = self.fields;
+        self.check_velocity(vm, n);
+        // `SV_ClientThink`: the program moves the player.
+        if self.flag("sv_playerphysicsqc")
+            && let Some(physics) = vm.progs.function("SV_PlayerPhysics")
+        {
+            self.run_function(vm, physics as i32, n, 0, self.time, "SV_PlayerPhysics")?;
+            self.check_velocity(vm, n);
+        }
+        self.check_velocity(vm, n);
+        let pre = vm.progs.function("PlayerPreThink").map_or(0, |x| x as i32);
+        self.run_function(vm, pre, n, 0, self.time, "PlayerPreThink")?;
+        self.check_velocity(vm, n);
+        self.physics_client(vm, n)?;
+        self.check_velocity(vm, n);
+        let post = vm.progs.function("PlayerPostThink").map_or(0, |x| x as i32);
+        self.run_function(vm, post, n, 0, self.time, "PlayerPostThink")?;
+        self.check_velocity(vm, n);
+        if vm.field_float(n, f.fixangle) != 0.0 {
+            self.clients[n as usize - 1].fixangle = Some(vm.field_vector(n, f.angles));
+            vm.set_field_float(n, f.fixangle, 0.0);
+        }
+        Ok(())
+    }
+
     /// `SV_Physics_Entity`: think and move a non-player entity by its
     /// `movetype`.
     pub fn physics_entity(&mut self, vm: &mut Vm, n: u32) -> Result<()> {
@@ -1028,10 +1278,10 @@ impl Engine {
                     }
                 }
             }
-            // The players' walk; a non-player walker only thinks until
-            // `SV_WalkMove` comes.
             movetype::WALK => {
-                self.run_think(vm, n)?;
+                if self.run_think(vm, n)? {
+                    self.walk_move(vm, n)?;
+                }
             }
             movetype::TOSS | movetype::BOUNCE | movetype::BOUNCEMISSILE | movetype::FLYMISSILE | movetype::FLY | movetype::FLY_WORLDONLY => {
                 if self.run_think(vm, n)? {
@@ -1054,8 +1304,9 @@ impl Engine {
 impl Server {
     /// `SV_Physics`: run one frame of `frame_time` seconds: the console
     /// buffer, `StartFrame`,
-    /// the retouches `force_retouch` asks for, the players' thinks (once
-    /// they play; not yet), every other entity's think and move,
+    /// the retouches `force_retouch` asks for, the players' thinks and
+    /// moves (the bots'; people's with step 3), every other entity's
+    /// think and move,
     /// `EndFrame`, then the time moves on. An error is the program's
     /// (`Host_Error`): the map should end.
     pub fn frame(&mut self, frame_time: f64) -> Result<()> {
@@ -1075,6 +1326,11 @@ impl Server {
                 if !e.is_free(n) {
                     e.touch_triggers(vm, n)?;
                 }
+            }
+        }
+        for n in 1..=e.max_clients {
+            if e.clients.get(n as usize - 1).is_some_and(|c| c.active) && !e.is_free(n) {
+                e.player_frame(vm, n)?;
             }
         }
         if !e.flag("sv_freezenonclients") {

@@ -256,7 +256,7 @@ impl Engine {
     /// entity cleared after `SetNewParms`; the world when all are taken.
     fn spawn_client(&mut self, vm: &mut Vm) -> Result<i32> {
         let Some(slot) = self.clients.iter().position(|c| !c.active) else { return Ok(0) };
-        self.clients[slot] = crate::server::Client { active: true, bot: true, colors: 0 };
+        self.clients[slot] = crate::server::Client { active: true, bot: true, ..Default::default() };
         let e = slot as u32 + 1;
         vm.set_float(self.globals.time as usize, self.time as f32);
         vm.set_int(self.globals.self_ as usize, 0);
@@ -1032,15 +1032,46 @@ impl Engine {
                 let e = self.find_chain(vm, 2, |vm, e| vm.field_float(e, field) as i32 & wanted != 0)?;
                 vm.set_return(e);
             }
-            // gettagindex, gettaginfo: no model tags yet
-            451 => vm.set_return_float(0.0),
+            // gettagindex: the tag's number from 1, 0 when missing
+            451 => {
+                let e = vm.parm(0).max(0) as u32;
+                if e == 0 {
+                    vm.warn(format!("VM_SV_gettagindex(entity #{e}): can't affect world entity"));
+                } else if self.is_free(e) {
+                    vm.warn(format!("VM_SV_gettagindex(entity #{e}): can't affect free entity"));
+                } else {
+                    let name = lossy(vm.parm_string(1));
+                    let index = if self.has_model(vm, e) { self.tag_index(vm, e, &name) } else { 0 };
+                    vm.set_return_float(index as f32);
+                    return Ok(true);
+                }
+                vm.set_return_float(0.0);
+            }
+            // gettaginfo: the tag's place in the world (`v_forward`,
+            // `v_right`, `v_up` its axes) and the `gettaginfo_*` globals
             452 => {
-                let e = self.edict(vm, 0)?;
-                let [fw, r, u] = math::angle_vectors(vm.field_vector(e, f.angles));
-                vm.set_vector(g.v_forward as usize, fw);
-                vm.set_vector(g.v_right as usize, r);
-                vm.set_vector(g.v_up as usize, u);
-                vm.set_return_vector(vm.field_vector(e, f.origin));
+                let e = vm.parm(0).max(0) as u32;
+                let tag = vm.parm_float(1) as i32;
+                let (m, code) = self.tag_matrix(vm, e, tag);
+                let [forward, left, up, origin] = rexuiz_assets::tags::vectors(&m);
+                vm.set_vector(g.v_forward as usize, forward);
+                vm.set_vector(g.v_right as usize, left.map(|x| -x));
+                vm.set_vector(g.v_up as usize, up);
+                vm.set_return_vector(origin);
+                let (parent, name, local) = if self.is_free(e) { (0, None, rexuiz_assets::tags::IDENTITY) } else { self.tag_info(vm, e, tag) };
+                let [forward, left, up, origin] = rexuiz_assets::tags::vectors(&local);
+                vm.set_float(g.gettaginfo_parent as usize, parent as f32);
+                let name = name.map_or(0, |n| vm.temp_string(n.as_bytes()));
+                vm.set_int(g.gettaginfo_name as usize, name);
+                vm.set_vector(g.gettaginfo_forward as usize, forward);
+                vm.set_vector(g.gettaginfo_right as usize, left.map(|x| -x));
+                vm.set_vector(g.gettaginfo_up as usize, up);
+                vm.set_vector(g.gettaginfo_offset as usize, origin);
+                match code {
+                    crate::tags::code::WORLD => vm.warn("gettagindex: can't affect world entity".into()),
+                    crate::tags::code::FREE => vm.warn("gettagindex: can't affect free entity".into()),
+                    _ => {}
+                }
             }
             _ => return Ok(false),
         }

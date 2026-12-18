@@ -15,6 +15,7 @@ pub mod md3;
 pub mod mdl;
 pub mod shader;
 pub mod skeletal;
+pub mod tags;
 pub mod sound;
 pub mod sprite;
 pub mod text;
