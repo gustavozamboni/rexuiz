@@ -2732,6 +2732,9 @@ impl App {
                     .collect();
                 renderer.mark_view_model(&view_copies);
                 renderer.load_pictures(&self.hud_pictures);
+                if let Some(net) = &mut self.net {
+                    net.models.renderer_rebuilt();
+                }
                 self.renderer = Some(renderer);
             }
             Err((gpu, e)) => return Err((gpu, e.context("cannot start the renderer"))),

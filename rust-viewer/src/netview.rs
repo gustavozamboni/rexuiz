@@ -355,6 +355,18 @@ pub fn axes(angles: [f32; 3]) -> [[f32; 3]; 3] {
 }
 
 impl NetModels {
+    /// A new renderer (the graphics applied, a new GPU surface) starts
+    /// every copy in the default look, as [`NetModels::load`] built it:
+    /// forget the looks given since, so the next frame gives them again
+    /// (players dark in the default skin and no colours otherwise).
+    pub fn renderer_rebuilt(&mut self) {
+        for model in self.models.iter_mut().flatten() {
+            for variant in &mut model.variants {
+                variant.look = Look::default();
+            }
+        }
+    }
+
     /// Load each model of `names` (the server's model list; index 1 is
     /// `names[0]`, the map), adding a pool of copies of it to `models`
     /// after the copies already there. Brush models and models that fail
@@ -872,6 +884,12 @@ mod tests {
         // The next frame keeps them, in any order.
         let (copies, retextures) = models.assign(&entities, &[5, 4, 3], &scores);
         assert_eq!((copies, retextures.len()), (vec![(1, 0, 0), (1, 1, 0), (1, 0, 1)], 0));
+        // A new renderer (graphics applied) starts in the default look:
+        // the same sets are given their looks again.
+        models.renderer_rebuilt();
+        let (copies, retextures) = models.assign(&entities, &[3, 4, 5], &scores);
+        assert_eq!(copies, [(1, 0, 0), (1, 1, 0), (1, 0, 1)]);
+        assert_eq!(retextures.iter().map(|r| (r.0, r.1)).collect::<Vec<_>>(), [(100, 0), (101, 0)]);
         // Past every set, an entity takes any room left.
         let many: Entities = (0..VARIANTS as u32 + 1).map(|n| (n + 10, NetEntity { flags: RENDER_COLORMAPPED, colormap: n as i32, ..entity(0) })).collect();
         let numbers: Vec<u32> = (10..VARIANTS as u32 + 11).collect();
