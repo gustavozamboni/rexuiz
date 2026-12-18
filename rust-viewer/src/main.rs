@@ -1813,6 +1813,10 @@ impl App {
             match event {
                 client::Message::Sound(snd) => {
                     if let Some(n) = name(snd.sound) {
+                        // Your own landing or splash, as offline.
+                        if snd.entity == s.own_entity && s.own_entity != 0 {
+                            haptics::sound(n, self.config.vibrate);
+                        }
                         let at = s.state.placed(snd.entity).map_or(Vec3::from(snd.origin), |(o, _)| Vec3::from(o));
                         let at = if snd.entity == 0 { Vec3::from(snd.origin) } else { at };
                         let e = if snd.entity == 0 { audio::WORLD } else { entity(snd.entity) };
@@ -2189,6 +2193,7 @@ impl App {
                 let rng = &mut self.rng;
                 for sound in self.move_sounds.frame(&frame, &self.move_sound_settings, &mut || random(rng)) {
                     if let Some(file) = sound.file(&self.voices, random(&mut self.rng)) {
+                        haptics::sound(&file, self.config.vibrate);
                         self.sounds.play(audio::VIEW_ENTITY, audio::CHAN_PLAYER, &file, player.eye(), audio::VOL_BASE, audio::ATTN_NORM);
                     }
                 }

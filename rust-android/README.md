@@ -127,13 +127,17 @@ buttons.
   The rates are read at 200 Hz in a thread of their own, summed, and
   applied each frame while the game has the input. With `viewer_gyro`
   at 0 the sensors are turned off, to save the battery.
-- Vibration when hit (`rust-viewer/src/haptics.rs`, `Haptics.java`): a
-  short pulse, from a 40 ms tap for 10 damage to a full 150 ms jolt for
-  100, and one pulse for hits closer than 0.12 s (pellets, bullets).
-  The same hits as the red flash: the server's `svc_damage` online, the
-  armour and health lost offline. `viewer_vibrate` (1, "Vibrate when
-  hit" in Player) at 0 turns it off. It needs the `VIBRATE` permission,
-  given at install.
+- Vibration (`rust-viewer/src/haptics.rs`, `Haptics.java`), one pulse
+  at most every 0.12 s (pellets, bullets):
+  - when hit: from a 40 ms tap for 10 damage to a full 150 ms jolt for
+    100. The same hits as the red flash: the server's `svc_damage`
+    online, the armour and health lost offline;
+  - on a hard landing and on a jump into water: a short pulse, on the
+    game's own sounds for them (`misc/hitground*`, `misc/outwater.wav`),
+    which the server sends online and the viewer plays offline.
+
+  `viewer_vibrate` (1, "Vibrate when hit" in Player) at 0 turns it all
+  off. It needs the `VIBRATE` permission, given at install.
 
 ## Switch 2 Joy-Cons
 
