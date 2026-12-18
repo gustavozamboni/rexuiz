@@ -17,6 +17,7 @@ pub mod shader;
 pub mod skeletal;
 pub mod sound;
 pub mod sprite;
+pub mod text;
 pub mod vfs;
 
 pub use map::{attach, load_animated_model, load_animated_model_skin, load_model, load_model_skin, load_vertex_model_skin, skin_count, AnimatedModel, AnimatedPart, EntityModel, Map, Material, ModelPart, VertexModel};

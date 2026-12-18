@@ -310,6 +310,61 @@ impl Vfs {
         names.into_values().collect()
     }
 
+    /// `FS_Search`: the files and folders matching `pattern`
+    /// ([`crate::text::match_pattern`]), sorted, each once. `None` for a
+    /// pattern starting with `.`, `/`, `\\` or `:`.
+    pub fn search(&self, pattern: &str, case_insensitive: bool) -> Option<Vec<String>> {
+        if pattern.starts_with(['.', '/', '\\', ':']) {
+            return None;
+        }
+        let depth = pattern.matches('/').count() + 1;
+        let mut names = std::collections::BTreeSet::new();
+        let mut consider = |name: &str| {
+            // The name and each folder above it, as the engine lists them.
+            let mut part = name;
+            while !part.is_empty() {
+                if crate::text::match_pattern(part.as_bytes(), pattern.as_bytes(), case_insensitive) {
+                    names.insert(part.to_string());
+                }
+                part = part.rfind(['/', '\\', ':']).map_or("", |i| &part[..i]);
+            }
+        };
+        for source in &self.sources {
+            match source {
+                Source::Pk3 { index, .. } => index.values().for_each(|(_, name)| consider(name)),
+                Source::Dir(root) => {
+                    let mut stack = vec![(String::new(), 0)];
+                    while let Some((dir, level)) = stack.pop() {
+                        let Ok(entries) = std::fs::read_dir(root.join(&dir)) else { continue };
+                        for entry in entries.flatten() {
+                            let name = format!("{dir}{}", entry.file_name().to_string_lossy());
+                            consider(&name);
+                            if level + 1 < depth && entry.path().is_dir() {
+                                stack.push((format!("{name}/"), level + 1));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Some(names.into_iter().collect())
+    }
+
+    /// `FS_WhichPack`: the file name of the archive `name` is read from,
+    /// or `None` when it is loose or missing.
+    pub fn which_pack(&self, name: &str) -> Option<String> {
+        let name = name.trim_start_matches('/');
+        let lower = name.to_ascii_lowercase();
+        for source in self.sources.iter().rev() {
+            match source {
+                Source::Dir(dir) if find_loose(dir, name).is_some() => return None,
+                Source::Pk3 { index, path, .. } if index.contains_key(&lower) => return path.file_name().map(|f| f.to_string_lossy().into_owned()),
+                _ => {}
+            }
+        }
+        None
+    }
+
     /// Number of mounted archives, for diagnostics.
     pub fn archive_count(&self) -> usize {
         self.sources.iter().filter(|s| matches!(s, Source::Pk3 { .. })).count()

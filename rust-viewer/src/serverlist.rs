@@ -112,22 +112,8 @@ pub fn parse_dp_list(mut data: &[u8], extended: bool) -> Vec<SocketAddr> {
 /// such pair wins, and the parse stops at the first byte that is not a
 /// `\` where a pair should begin.
 pub fn info_value<'a>(info: &'a str, key: &str) -> Option<&'a str> {
-    if key.is_empty() || key.contains('\\') || key.contains('"') {
-        return None;
-    }
-    let mut rest = info;
-    while let Some(pair) = rest.strip_prefix('\\') {
-        let (k, after) = pair.split_once('\\').unwrap_or((pair, ""));
-        let (value, next) = match after.find('\\') {
-            Some(i) => (&after[..i], &after[i..]),
-            None => (after, ""),
-        };
-        if k.starts_with(key) {
-            return Some(value);
-        }
-        rest = next;
-    }
-    None
+    // The value lies between `\` bytes of valid UTF-8, so it is valid too.
+    rexuiz_assets::text::info_value(info.as_bytes(), key.as_bytes()).and_then(|v| std::str::from_utf8(v).ok())
 }
 
 /// What a server says about itself (`serverlist_info_t`).

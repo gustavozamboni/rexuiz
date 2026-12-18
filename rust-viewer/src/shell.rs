@@ -4004,35 +4004,7 @@ fn server_table(ui: &mut egui::Ui, servers: &[serverlist::Entry], max_height: f3
 
 /// A name without its colour codes: `^0`..`^9` and `^xRGB`; `^^` is `^`.
 pub(crate) fn strip_colours(text: &str) -> String {
-    let mut out = String::new();
-    let mut chars = text.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c != '^' {
-            out.push(c);
-            continue;
-        }
-        match chars.peek() {
-            Some('^') => {
-                chars.next();
-                out.push('^');
-            }
-            Some(d) if d.is_ascii_digit() => {
-                chars.next();
-            }
-            Some('x') => {
-                let rest: String = chars.clone().skip(1).take(3).collect();
-                if rest.len() == 3 && rest.chars().all(|h| h.is_ascii_hexdigit()) {
-                    for _ in 0..4 {
-                        chars.next();
-                    }
-                } else {
-                    out.push('^');
-                }
-            }
-            _ => out.push('^'),
-        }
-    }
-    out
+    String::from_utf8_lossy(&rexuiz_assets::text::decolorize(text.as_bytes(), false)).into_owned()
 }
 
 /// A centred panel for a menu.
