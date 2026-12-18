@@ -192,8 +192,22 @@ pub fn get(url: &str, keep: usize) -> (i32, Vec<u8>) {
     if !valid_repo(url) {
         return (-1, Vec::new());
     }
+    answer(agent().get(url).call(), keep)
+}
+
+/// `uri_post`'s request: a POST of `data` as `content_type` to `url`,
+/// answered as [`get`].
+pub fn post(url: &str, content_type: &str, data: &[u8], keep: usize) -> (i32, Vec<u8>) {
+    if !valid_repo(url) || content_type.chars().any(char::is_control) {
+        return (-1, Vec::new());
+    }
+    answer(agent().post(url).header("Content-Type", content_type).send(data), keep)
+}
+
+/// A request's answer as `uri_get`'s callback gets it ([`get`]).
+fn answer(result: Result<ureq::http::Response<ureq::Body>, ureq::Error>, keep: usize) -> (i32, Vec<u8>) {
     let mut body = Vec::new();
-    match agent().get(url).call() {
+    match result {
         Ok(response) => {
             let read = response.into_body().into_reader().take(keep as u64).read_to_end(&mut body);
             (if read.is_ok() { 0 } else { -1 }, body)
@@ -305,6 +319,58 @@ mod tests {
         std::fs::write(dir.join("junk.pk3"), b"<html>not found</html>").unwrap();
         assert!(check(&dir.join("junk.pk3"), "junk").is_err());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// One request on a loopback server: what it received, and its
+    /// answer to `get` or `post`.
+    fn one_request(status: &str, body: &str, ask: impl FnOnce(&str) -> (i32, Vec<u8>)) -> (String, (i32, Vec<u8>)) {
+        use std::io::Write;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/x?q=1", listener.local_addr().unwrap());
+        let (status, body) = (status.to_string(), body.to_string());
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream.set_read_timeout(Some(Duration::from_millis(500))).unwrap();
+            let mut got = Vec::new();
+            let mut chunk = [0u8; 4096];
+            // Headers, then a body as long as its Content-Length.
+            while let Ok(n) = stream.read(&mut chunk) {
+                if n == 0 {
+                    break;
+                }
+                got.extend_from_slice(&chunk[..n]);
+                let text = String::from_utf8_lossy(&got).to_ascii_lowercase();
+                if let Some(end) = text.find("\r\n\r\n") {
+                    let length = text.lines().find_map(|l| l.strip_prefix("content-length:").map(|v| v.trim().parse::<usize>().unwrap_or(0))).unwrap_or(0);
+                    if got.len() >= end + 4 + length {
+                        break;
+                    }
+                }
+            }
+            write!(stream, "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+            String::from_utf8_lossy(&got).into_owned()
+        });
+        let answer = ask(&url);
+        (server.join().unwrap(), answer)
+    }
+
+    /// `uri_get`'s answers: the body (cut to what is kept) and 0, an
+    /// error's HTTP status; `uri_post` sends its type and data.
+    #[test]
+    fn web_requests_answer_as_the_engine_callback() {
+        let (asked, answer) = one_request("200 OK", "hello there", |url| get(url, 5));
+        assert!(asked.starts_with("GET /x?q=1 HTTP/1.1"), "{asked}");
+        assert_eq!(answer, (0, b"hello".to_vec()));
+        let (_, answer) = one_request("404 Not Found", "", |url| get(url, 100));
+        assert_eq!(answer.0, 404);
+        let (asked, answer) = one_request("200 OK", "ok", |url| post(url, "application/json", b"{\"a\":1}", 100));
+        assert!(asked.starts_with("POST /x?q=1 HTTP/1.1"), "{asked}");
+        assert!(asked.to_ascii_lowercase().contains("content-type: application/json") && asked.ends_with("{\"a\":1}"), "{asked}");
+        assert_eq!(answer, (0, b"ok".to_vec()));
+        assert_eq!(get("file:///etc/passwd", 10).0, -1);
+        // Nothing listening: a failure.
+        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        assert_eq!(get(&format!("http://127.0.0.1:{port}/"), 10).0, -1);
     }
 
     #[test]

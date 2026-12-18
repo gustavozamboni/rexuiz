@@ -84,7 +84,7 @@ They read their arguments with `Vm::parm*` and answer with
 - **Built-ins** (`builtins.rs`): the 180 Rexuiz calls, with DarkPlacesRM's
   results, rounding and warnings. `checkpvs` (the bots' sight) and
   `checkclient` use the map's PVS. Not done yet, with a stand-in
-  answer: model surfaces and `uri_get` with POST data (not started).
+  answer: model surfaces.
   Files the program writes (`fopen` to append or write) go to `data/NAME`
   in the user game folder (the last `--data`), as `FS_OpenRealFile`:
   bots' waypoint caches, for example, last from one start to the next.
@@ -172,7 +172,11 @@ default). The channel (`netchan.rs`) and the message reader and writer
   each on a thread, their ends taken back at the start of a frame.
   `uri_get(url, id)` makes a GET and calls `URI_Get_Callback(id,
   status, data)` (status 0, an HTTP status, or -1; the first 16383
-  bytes), unless the map changed since (a new program load). `curl --pak`
+  bytes), unless the map changed since (a new program load). With a
+  content type and a separator it POSTs (`uri_post`, Rexuiz's match
+  statistics to `sv_stat_url`): the separator, or a string buffer's
+  strings joined by it. A signing key is left out (no d0_blind_id): the
+  engine also sends unsigned when it cannot sign. `curl --pak`
   mounts a pack from a `dlcache`, or, given an `http(s)` address,
   downloads it into the user game folder's `dlcache` (the last `--data`)
   and mounts it once it is there and can be read. So a fresh install

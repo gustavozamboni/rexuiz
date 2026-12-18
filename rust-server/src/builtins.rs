@@ -1621,13 +1621,32 @@ impl Engine {
                 let s = text::uri_unescape(&var_string(vm, 0));
                 vm.set_return_string(&s);
             }
-            // uri_get(url, id[, content_type, delim, buffer, key]): a GET
-            // on a thread ([`crate::web`]); 1 when started. POST (a content
-            // type and separator given) is not done: 0, not started.
+            // uri_get(url, id[, content_type, delim, buffer, key]), on a
+            // thread ([`crate::web`]); 1 when started. With a content type
+            // and a separator, a POST (`uri_post`) of the separator, or of
+            // buffer's strings joined by it. A key to sign with
+            // (d0_blind_id) is left: the engine sends unsigned when it
+            // cannot sign.
             513 => {
-                let post = vm.argc >= 4 && !vm.parm_string(2).is_empty();
-                let url = lossy(vm.parm_string(0));
-                let started = !post && self.web.uri_get(&url, vm.parm_float(1), self.program);
+                let kind = if vm.argc >= 3 { lossy(vm.parm_string(2)) } else { String::new() };
+                let post = (vm.argc >= 4 && !kind.is_empty()).then(|| {
+                    let separator = vm.parm_string(3).to_vec();
+                    let buffer = if vm.argc >= 5 { vm.parm_float(4) as i32 } else { -1 };
+                    let body = match usize::try_from(buffer).ok().map(|b| self.buffers.get(b).and_then(Option::as_ref)) {
+                        None => Some(separator),
+                        Some(Some(strings)) => Some(strings.iter().map(|s| s.clone().unwrap_or_default()).collect::<Vec<_>>().join(&separator[..])),
+                        Some(None) => None,
+                    };
+                    body.map(|b| (kind, b))
+                });
+                let started = match post {
+                    Some(None) => {
+                        vm.warn(format!("uri_get: invalid buffer {}", vm.parm_float(4)));
+                        false
+                    }
+                    Some(Some(post)) => self.web.uri_get(&lossy(vm.parm_string(0)), vm.parm_float(1), self.program, Some(post)),
+                    None => self.web.uri_get(&lossy(vm.parm_string(0)), vm.parm_float(1), self.program, None),
+                };
                 vm.set_return_float(if started { 1.0 } else { 0.0 });
             }
             // buf_cvarlist(buffer, pattern, antipattern)

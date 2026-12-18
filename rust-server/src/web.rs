@@ -46,15 +46,19 @@ impl Default for Web {
 }
 
 impl Web {
-    /// `uri_get(url, id)`: start a GET; false (nothing started) when the
-    /// address is not `http(s)`.
-    pub fn uri_get(&self, url: &str, id: f32, program: u64) -> bool {
+    /// `uri_get(url, id)`: start a GET, or with `post` (content type and
+    /// data) a POST; false (nothing started) when the address is not
+    /// `http(s)`.
+    pub fn uri_get(&self, url: &str, id: f32, program: u64, post: Option<(String, Vec<u8>)>) -> bool {
         if !dlc::valid_repo(url) {
             return false;
         }
         let (url, sender) = (url.to_string(), self.sender.clone());
         std::thread::spawn(move || {
-            let (status, data) = dlc::get(&url, URI_KEEP);
+            let (status, data) = match post {
+                Some((kind, body)) => dlc::post(&url, &kind, &body, URI_KEEP),
+                None => dlc::get(&url, URI_KEEP),
+            };
             let _ = sender.send(Done::Uri { id, status, data, program });
         });
         true
@@ -102,7 +106,7 @@ mod tests {
     #[test]
     fn only_web_addresses_start_and_packs_come_once() {
         let mut web = Web::default();
-        assert!(!web.uri_get("file:///etc/passwd", 1.0, 0));
+        assert!(!web.uri_get("file:///etc/passwd", 1.0, 0, None));
         assert!(!web.pak("ftp://host/x.pk3", "x.pk3", Path::new("/nonexistent")));
         assert!(!web.pak("https://host/../x", "../x", Path::new("/nonexistent")));
         // An address nothing answers (a reserved name): it fails, once.
