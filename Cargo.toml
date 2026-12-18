@@ -1,5 +1,5 @@
 [workspace]
-members = ["rust-assets","rust-engine", "rust-game", "rust-viewer"]
+members = ["rust-assets","rust-engine", "rust-game", "rust-server", "rust-viewer"]
 resolver = "2"
 
 # Native modules must never unwind through their C callers.

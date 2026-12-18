@@ -1,0 +1,821 @@
+//! The QuakeC virtual machine (`PRVM_ExecuteProgram` in `prvm_exec.c`
+//! and `prvm_execprogram.h`), with DarkPlacesRM's rules:
+//!
+//! - **Values:** every slot is 32 bits ([`u32`]); floats are read with
+//!   [`f32::from_bits`]. An entity is its number, a field its offset in
+//!   an entity, a function its index, a string an offset ([`Vm::string`]).
+//! - **Truth:** a value is true when its bits other than the sign are
+//!   not all zero (`FLOAT_IS_TRUE_FOR_INT`), so `-0.0` is false.
+//! - **Calls:** a call saves the callee's locals on a stack and copies
+//!   the arguments from `OFS_PARM0` (3 slots each) into them; the return
+//!   value goes to `OFS_RETURN`, always 3 slots.
+//! - **Pointers:** `ADDRESS` gives `entity * entity_fields + field`;
+//!   `STOREP_*` writes there. Writing into the world (entity 0) is
+//!   allowed with a warning, as DarkPlacesRM allows it.
+//! - **Division by zero** gives 0.
+//! - **Runaway loops:** 10,000,000 jumps in one run are an error
+//!   (`prvm_runawaycheck 1`).
+//! - **Errors** (`Host_Error`) stop the run and come back as an
+//!   [`anyhow::Error`] with the QuakeC call stack in its message. The VM
+//!   then is back at depth 0 and can run again.
+
+use anyhow::{Result, bail};
+
+use crate::progs::{self, OFS_PARM0, OFS_RETURN, Progs, Type, op};
+
+/// `PRVM_MAX_STACK_DEPTH`: calls deep.
+pub const MAX_STACK_DEPTH: usize = 1024;
+/// `PRVM_LOCALSTACK_SIZE`: slots of saved locals.
+pub const LOCALSTACK_SIZE: usize = 16384;
+/// Jumps in one run before it is stopped as a runaway loop.
+pub const RUNAWAY_JUMPS: u32 = 10_000_000;
+/// `PRVM_KNOWNSTRINGBASE`: the first value of an engine string
+/// ([`Vm::alloc_string`]).
+pub const KNOWN_STRING_BASE: i32 = 0x4000_0000;
+/// Room for temporary strings: their values follow the constant strings,
+/// up to this many bytes (`tempstringsbuf.maxsize`).
+pub const TEMP_STRINGS_SIZE: usize = 1 << 20;
+
+/// The engine's built-in functions, called by number (`#N` in the
+/// QuakeC). They read their arguments with [`Vm::parm`] and its kin and
+/// set [`Vm::set_return`]; [`Vm::argc`] says how many were passed.
+pub trait Builtins {
+    /// Run built-in `number`; an error stops the QuakeC run.
+    fn call(&mut self, vm: &mut Vm, number: u32) -> Result<()>;
+}
+
+/// A call in progress: the calling statement and function.
+#[derive(Debug, Clone, Copy)]
+struct Frame {
+    statement: usize,
+    function: usize,
+}
+
+/// A program's state: its globals, its entities' fields and its strings.
+pub struct Vm {
+    pub progs: Progs,
+    /// The global slots, with 2 more for `RETURN` reading a vector at the
+    /// last ones, and the engine's own globals after.
+    pub globals: Vec<u32>,
+    /// All entities' fields, `entity_fields` slots each.
+    pub fields: Vec<u32>,
+    /// Slots per entity: the program's fields, then the engine's own.
+    pub entity_fields: u32,
+    /// How many entities the fields have room for.
+    pub max_edicts: u32,
+    /// Arguments of the built-in being called.
+    pub argc: usize,
+    temp: Vec<u8>,
+    known: Vec<Option<Vec<u8>>>,
+    free_known: Vec<usize>,
+    stack: Vec<Frame>,
+    locals: Vec<u32>,
+    function: usize,
+    statement: usize,
+    /// Offsets `OP_STATE` uses: globals `self` and `time`, fields
+    /// `nextthink`, `frame` and `think`.
+    state: Option<[u32; 5]>,
+    /// The last warnings (world writes, bad strings), newest last, at
+    /// most 64.
+    pub warnings: Vec<String>,
+}
+
+impl Vm {
+    /// Ready `progs` with room for `max_edicts` entities. `engine_fields`
+    /// and `engine_globals` are the ones the engine needs; those the
+    /// program lacks are added after its own (`PRVM_Prog_Load`'s required
+    /// fields and globals).
+    pub fn new(progs: Progs, engine_fields: &[(&str, Type)], engine_globals: &[(&str, Type)], max_edicts: u32) -> Self {
+        let mut progs = progs;
+        let mut globals = progs.initial_globals.clone();
+        globals.extend([0, 0]);
+        let mut entity_fields = progs.entity_fields;
+        let add_name = |progs: &mut Progs, name: &str| {
+            let at = progs.strings.len() as i32;
+            progs.strings.extend_from_slice(name.as_bytes());
+            progs.strings.push(0);
+            at
+        };
+        for &(name, kind) in engine_fields {
+            if progs.field(name).is_none() {
+                let name = add_name(&mut progs, name);
+                progs.fields.push(progs::Def { kind, saved: false, ofs: entity_fields, name });
+                entity_fields += kind.size();
+            }
+        }
+        for &(name, kind) in engine_globals {
+            if progs.global(name).is_none() {
+                let name = add_name(&mut progs, name);
+                let ofs = globals.len() as u32;
+                progs.globals.push(progs::Def { kind, saved: false, ofs, name });
+                globals.extend(std::iter::repeat_n(0, kind.size() as usize));
+            }
+        }
+        let offset = |d: Option<&progs::Def>| d.map(|d| d.ofs);
+        let state = (|| Some([offset(progs.global("self"))?, offset(progs.global("time"))?, offset(progs.field("nextthink"))?, offset(progs.field("frame"))?, offset(progs.field("think"))?]))();
+        Self {
+            fields: vec![0; (entity_fields * max_edicts) as usize],
+            progs,
+            globals,
+            entity_fields,
+            max_edicts,
+            argc: 0,
+            temp: Vec::new(),
+            known: Vec::new(),
+            free_known: Vec::new(),
+            stack: Vec::new(),
+            locals: Vec::new(),
+            function: 0,
+            statement: 0,
+            state,
+            warnings: Vec::new(),
+        }
+    }
+
+    fn warn(&mut self, text: String) {
+        if self.warnings.len() == 64 {
+            self.warnings.remove(0);
+        }
+        self.warnings.push(text);
+    }
+
+    // ---- globals and fields ------------------------------------------
+
+    pub fn int(&self, slot: usize) -> i32 {
+        self.globals.get(slot).map_or(0, |&v| v as i32)
+    }
+    pub fn float(&self, slot: usize) -> f32 {
+        f32::from_bits(self.globals.get(slot).copied().unwrap_or(0))
+    }
+    pub fn vector(&self, slot: usize) -> [f32; 3] {
+        [self.float(slot), self.float(slot + 1), self.float(slot + 2)]
+    }
+    pub fn set_int(&mut self, slot: usize, v: i32) {
+        if let Some(g) = self.globals.get_mut(slot) {
+            *g = v as u32;
+        }
+    }
+    pub fn set_float(&mut self, slot: usize, v: f32) {
+        self.set_int(slot, v.to_bits() as i32);
+    }
+    pub fn set_vector(&mut self, slot: usize, v: [f32; 3]) {
+        for (i, c) in v.into_iter().enumerate() {
+            self.set_float(slot + i, c);
+        }
+    }
+
+    /// Argument `n` (0 to 7) of a built-in, as an integer.
+    pub fn parm(&self, n: usize) -> i32 {
+        self.int(OFS_PARM0 + n * 3)
+    }
+    pub fn parm_float(&self, n: usize) -> f32 {
+        self.float(OFS_PARM0 + n * 3)
+    }
+    pub fn parm_vector(&self, n: usize) -> [f32; 3] {
+        self.vector(OFS_PARM0 + n * 3)
+    }
+    /// Argument `n` as a string's bytes.
+    pub fn parm_string(&self, n: usize) -> &[u8] {
+        self.string(self.parm(n))
+    }
+    pub fn set_return(&mut self, v: i32) {
+        self.set_int(OFS_RETURN, v);
+    }
+    pub fn set_return_float(&mut self, v: f32) {
+        self.set_float(OFS_RETURN, v);
+    }
+    pub fn set_return_vector(&mut self, v: [f32; 3]) {
+        self.set_vector(OFS_RETURN, v);
+    }
+    /// Return a new temporary string.
+    pub fn set_return_string(&mut self, s: &[u8]) {
+        let v = self.temp_string(s);
+        self.set_return(v);
+    }
+
+    /// The slot of field `ofs` of entity `entity`, if both are in range.
+    fn field_slot(&self, entity: u32, ofs: u32) -> Option<usize> {
+        (entity < self.max_edicts && ofs < self.entity_fields).then(|| (entity * self.entity_fields + ofs) as usize)
+    }
+    pub fn field_int(&self, entity: u32, ofs: u32) -> i32 {
+        self.field_slot(entity, ofs).map_or(0, |s| self.fields[s] as i32)
+    }
+    pub fn field_float(&self, entity: u32, ofs: u32) -> f32 {
+        f32::from_bits(self.field_int(entity, ofs) as u32)
+    }
+    pub fn field_vector(&self, entity: u32, ofs: u32) -> [f32; 3] {
+        [0, 1, 2].map(|i| self.field_float(entity, ofs + i))
+    }
+    pub fn set_field_int(&mut self, entity: u32, ofs: u32, v: i32) {
+        if let Some(s) = self.field_slot(entity, ofs) {
+            self.fields[s] = v as u32;
+        }
+    }
+    pub fn set_field_float(&mut self, entity: u32, ofs: u32, v: f32) {
+        self.set_field_int(entity, ofs, v.to_bits() as i32);
+    }
+    pub fn set_field_vector(&mut self, entity: u32, ofs: u32, v: [f32; 3]) {
+        for (i, c) in v.into_iter().enumerate() {
+            self.set_field_float(entity, ofs + i as u32, c);
+        }
+    }
+    /// Clear an entity's fields (`PRVM_ED_ClearEdict`).
+    pub fn clear_entity(&mut self, entity: u32) {
+        if let Some(s) = self.field_slot(entity, 0) {
+            self.fields[s..s + self.entity_fields as usize].fill(0);
+        }
+    }
+
+    // ---- strings ------------------------------------------------------
+
+    /// The bytes of string value `v` (`PRVM_GetString`): a constant, a
+    /// temporary or an engine string. A bad value reads as empty.
+    pub fn string(&self, v: i32) -> &[u8] {
+        let constants = self.progs.strings.len();
+        let Ok(n) = usize::try_from(v) else { return b"" };
+        if n < constants {
+            return self.progs.string(v);
+        }
+        if v & KNOWN_STRING_BASE != 0 {
+            let i = (v - KNOWN_STRING_BASE) as usize;
+            return self.known.get(i).and_then(|s| s.as_deref()).unwrap_or(b"");
+        }
+        let Some(rest) = self.temp.get(n - constants..) else { return b"" };
+        &rest[..rest.iter().position(|&b| b == 0).unwrap_or(rest.len())]
+    }
+
+    /// A temporary string (`PRVM_SetTempString`): valid until the
+    /// outermost run that made it returns to the engine.
+    pub fn temp_string(&mut self, s: &[u8]) -> i32 {
+        if self.temp.len() + s.len() + 1 > TEMP_STRINGS_SIZE {
+            // DarkPlacesRM errors here; a long run keeps going with an
+            // empty string instead, with a warning.
+            self.warn("temporary strings full".into());
+            return 0;
+        }
+        let at = self.progs.strings.len() + self.temp.len();
+        self.temp.extend_from_slice(s);
+        self.temp.push(0);
+        at as i32
+    }
+
+    /// An engine string that stays until [`Vm::free_string`]
+    /// (`PRVM_AllocString`, used by `strzone`).
+    pub fn alloc_string(&mut self, s: &[u8]) -> i32 {
+        let i = match self.free_known.pop() {
+            Some(i) => {
+                self.known[i] = Some(s.to_vec());
+                i
+            }
+            None => {
+                self.known.push(Some(s.to_vec()));
+                self.known.len() - 1
+            }
+        };
+        KNOWN_STRING_BASE + i as i32
+    }
+
+    /// Free an engine string (`PRVM_FreeString`). Only engine strings can
+    /// be freed; another value is a warning.
+    pub fn free_string(&mut self, v: i32) {
+        let i = (v & !KNOWN_STRING_BASE) as usize;
+        if v & KNOWN_STRING_BASE == 0 || !self.known.get(i).is_some_and(Option::is_some) {
+            self.warn(format!("free of a string that is not allocated ({v})"));
+            return;
+        }
+        self.known[i] = None;
+        self.free_known.push(i);
+    }
+
+    // ---- running ------------------------------------------------------
+
+    /// The QuakeC call stack, innermost first, for an error.
+    pub fn stack_trace(&self) -> String {
+        let name = |f: usize| self.progs.functions.get(f).map_or("?".into(), |f| String::from_utf8_lossy(self.progs.string(f.name)).into_owned());
+        let mut lines = vec![format!("{} (statement {})", name(self.function), self.statement)];
+        lines.extend(self.stack.iter().rev().map(|f| format!("{} (statement {})", name(f.function), f.statement)));
+        lines.join(" <- ")
+    }
+
+    fn enter(&mut self, function: usize) -> Result<usize> {
+        if self.stack.len() >= MAX_STACK_DEPTH {
+            bail!("stack overflow");
+        }
+        let f = &self.progs.functions[function];
+        let (start, count) = (f.parm_start as usize, f.locals as usize);
+        if self.locals.len() + count > LOCALSTACK_SIZE {
+            bail!("locals stack overflow");
+        }
+        self.stack.push(Frame { statement: self.statement, function: self.function });
+        self.locals.extend_from_slice(&self.globals[start..start + count]);
+        let mut o = start;
+        for i in 0..f.num_parms as usize {
+            for j in 0..f.parm_size[i] as usize {
+                self.globals[o] = self.globals[OFS_PARM0 + i * 3 + j];
+                o += 1;
+            }
+        }
+        self.function = function;
+        Ok(f.first_statement as usize)
+    }
+
+    /// Back to the caller: its locals restored, its statement returned.
+    fn leave(&mut self) -> Result<usize> {
+        let f = &self.progs.functions[self.function];
+        let (start, count) = (f.parm_start as usize, f.locals as usize);
+        let Some(at) = self.locals.len().checked_sub(count) else { bail!("locals stack underflow") };
+        self.globals[start..start + count].copy_from_slice(&self.locals[at..]);
+        self.locals.truncate(at);
+        let Some(frame) = self.stack.pop() else { bail!("stack underflow") };
+        self.function = frame.function;
+        Ok(frame.statement)
+    }
+
+    /// Run function `function` to its end (`PRVM_ExecuteProgram`): a
+    /// built-in directly. The arguments are in the `OFS_PARM` slots, the
+    /// result in `OFS_RETURN`. Temporary strings made during the run are
+    /// dropped at the end of the outermost one.
+    pub fn execute(&mut self, function: usize, builtins: &mut dyn Builtins) -> Result<()> {
+        let Some(f) = self.progs.functions.get(function) else { bail!("function {function} is not in the program") };
+        if function == 0 {
+            bail!("call of the null function");
+        }
+        if f.first_statement < 0 {
+            return builtins.call(self, (-f.first_statement) as u32);
+        }
+        let (depth, temp, saved) = (self.stack.len(), self.temp.len(), (self.function, self.statement));
+        let result = self.run(function, depth, builtins);
+        if let Err(e) = result {
+            let trace = self.stack_trace();
+            // Back to where this run started, as `PRVM_Crash` resets.
+            while self.stack.len() > depth {
+                if self.leave().is_err() {
+                    self.stack.truncate(depth);
+                    break;
+                }
+            }
+            (self.function, self.statement) = saved;
+            if depth == 0 {
+                self.temp.truncate(temp);
+            }
+            return Err(e.context(format!("QuakeC error in {trace}")));
+        }
+        (self.function, self.statement) = saved;
+        if depth == 0 {
+            self.temp.truncate(temp);
+        }
+        Ok(())
+    }
+
+    fn truth(v: u32) -> bool {
+        v & 0x7fff_ffff != 0
+    }
+
+    fn run(&mut self, function: usize, exit_depth: usize, builtins: &mut dyn Builtins) -> Result<()> {
+        let mut pc = self.enter(function)?;
+        let mut jumps = 0u32;
+        let b = |v: bool| if v { 1.0f32.to_bits() } else { 0 };
+        loop {
+            self.statement = pc;
+            let st = self.progs.statements[pc];
+            let (a, bb, c) = (st.a as usize, st.b as usize, st.c as usize);
+            let g = &mut self.globals;
+            let f = |g: &Vec<u32>, i: usize| f32::from_bits(g[i]);
+            let v = |g: &Vec<u32>, i: usize| [f(g, i), f(g, i + 1), f(g, i + 2)];
+            macro_rules! set_f {
+                ($x:expr) => {{
+                    let x: f32 = $x;
+                    g[c] = x.to_bits();
+                }};
+            }
+            match st.op {
+                op::ADD_F => set_f!(f(g, a) + f(g, bb)),
+                op::SUB_F => set_f!(f(g, a) - f(g, bb)),
+                op::MUL_F => set_f!(f(g, a) * f(g, bb)),
+                op::DIV_F => {
+                    let d = f(g, bb);
+                    set_f!(if d != 0.0 { f(g, a) / d } else { 0.0 })
+                }
+                op::ADD_V | op::SUB_V => {
+                    let (x, y) = (v(g, a), v(g, bb));
+                    for i in 0..3 {
+                        g[c + i] = if st.op == op::ADD_V { x[i] + y[i] } else { x[i] - y[i] }.to_bits();
+                    }
+                }
+                op::MUL_V => {
+                    let (x, y) = (v(g, a), v(g, bb));
+                    set_f!(x[0] * y[0] + x[1] * y[1] + x[2] * y[2])
+                }
+                op::MUL_FV | op::MUL_VF => {
+                    let (s, x) = if st.op == op::MUL_FV { (f(g, a), v(g, bb)) } else { (f(g, bb), v(g, a)) };
+                    for i in 0..3 {
+                        g[c + i] = (s * x[i]).to_bits();
+                    }
+                }
+                op::BITAND => set_f!(((f(g, a) as i32) & (f(g, bb) as i32)) as f32),
+                op::BITOR => set_f!(((f(g, a) as i32) | (f(g, bb) as i32)) as f32),
+                op::GE => g[c] = b(f(g, a) >= f(g, bb)),
+                op::LE => g[c] = b(f(g, a) <= f(g, bb)),
+                op::GT => g[c] = b(f(g, a) > f(g, bb)),
+                op::LT => g[c] = b(f(g, a) < f(g, bb)),
+                op::AND => g[c] = b(Self::truth(g[a]) && Self::truth(g[bb])),
+                op::OR => g[c] = b(Self::truth(g[a]) || Self::truth(g[bb])),
+                op::NOT_F => g[c] = b(!Self::truth(g[a])),
+                op::NOT_V => g[c] = b(f(g, a) == 0.0 && f(g, a + 1) == 0.0 && f(g, a + 2) == 0.0),
+                op::NOT_FNC | op::NOT_ENT => g[c] = b(g[a] == 0),
+                op::EQ_F => g[c] = b(f(g, a) == f(g, bb)),
+                op::NE_F => g[c] = b(f(g, a) != f(g, bb)),
+                op::EQ_V => g[c] = b(v(g, a) == v(g, bb)),
+                op::NE_V => g[c] = b(v(g, a) != v(g, bb)),
+                op::EQ_E | op::EQ_FNC => g[c] = b(g[a] == g[bb]),
+                op::NE_E | op::NE_FNC => g[c] = b(g[a] != g[bb]),
+                op::NOT_S | op::EQ_S | op::NE_S => {
+                    let (x, y) = (g[a] as i32, g[bb] as i32);
+                    let r = match st.op {
+                        op::NOT_S => x == 0 || self.string(x).is_empty(),
+                        op::EQ_S => self.string(x) == self.string(y),
+                        _ => self.string(x) != self.string(y),
+                    };
+                    self.globals[c] = b(r);
+                }
+                op::STORE_F | op::STORE_ENT | op::STORE_FLD | op::STORE_S | op::STORE_FNC => g[bb] = g[a],
+                op::STORE_V => {
+                    for i in 0..3 {
+                        g[bb + i] = g[a + i];
+                    }
+                }
+                op::STOREP_F | op::STOREP_ENT | op::STOREP_FLD | op::STOREP_S | op::STOREP_FNC | op::STOREP_V => {
+                    let width = if st.op == op::STOREP_V { 3 } else { 1 };
+                    let ptr = g[bb] as usize;
+                    if ptr + width > self.fields.len() {
+                        bail!("write to an out of bounds edict ({ptr})");
+                    }
+                    if ptr < self.entity_fields as usize {
+                        let name = self.progs.fields.iter().find(|d| d.ofs as usize == ptr).map(|d| String::from_utf8_lossy(self.progs.string(d.name)).into_owned());
+                        self.warn(format!("assignment to world.{} (field {ptr})", name.unwrap_or_default()));
+                    }
+                    for i in 0..width {
+                        self.fields[ptr + i] = self.globals[a + i];
+                    }
+                }
+                op::ADDRESS => {
+                    let (e, fld) = (g[a], g[bb]);
+                    if e >= self.max_edicts {
+                        bail!("address of an out of bounds edict number ({e})");
+                    }
+                    if fld >= self.entity_fields {
+                        bail!("address of an invalid field ({fld}) in an edict");
+                    }
+                    g[c] = e * self.entity_fields + fld;
+                }
+                op::LOAD_F | op::LOAD_FLD | op::LOAD_ENT | op::LOAD_S | op::LOAD_FNC | op::LOAD_V => {
+                    let (e, fld) = (g[a], g[bb]);
+                    let width = if st.op == op::LOAD_V { 3 } else { 1 };
+                    if e >= self.max_edicts {
+                        bail!("read of an out of bounds edict number ({e})");
+                    }
+                    if fld + width > self.entity_fields {
+                        bail!("read of an invalid field ({fld}) in an edict");
+                    }
+                    let at = (e * self.entity_fields + fld) as usize;
+                    for i in 0..width as usize {
+                        self.globals[c + i] = self.fields[at + i];
+                    }
+                }
+                op::IF | op::IFNOT | op::GOTO => {
+                    let taken = match st.op {
+                        op::IF => Self::truth(g[a]),
+                        op::IFNOT => !Self::truth(g[a]),
+                        _ => true,
+                    };
+                    if taken {
+                        jumps += 1;
+                        if jumps == RUNAWAY_JUMPS {
+                            bail!("runaway loop counter hit limit of {RUNAWAY_JUMPS} jumps");
+                        }
+                        pc = st.jump as usize;
+                        continue;
+                    }
+                }
+                op::CALL0..=op::CALL8 => {
+                    self.argc = usize::from(st.op - op::CALL0);
+                    let callee = g[a] as usize;
+                    if callee == 0 {
+                        bail!("NULL function");
+                    }
+                    let Some(target) = self.progs.functions.get(callee) else { bail!("CALL outside the program") };
+                    if target.first_statement < 0 {
+                        let n = (-target.first_statement) as u32;
+                        builtins.call(self, n).map_err(|e| e.context(format!("in built-in #{n}")))?;
+                    } else {
+                        pc = self.enter(callee)?;
+                        continue;
+                    }
+                }
+                op::DONE | op::RETURN => {
+                    for i in 0..3 {
+                        g[OFS_RETURN + i] = g.get(a + i).copied().unwrap_or(0);
+                    }
+                    pc = self.leave()?;
+                    if self.stack.len() <= exit_depth {
+                        return Ok(());
+                    }
+                }
+                op::STATE => {
+                    let Some([self_g, time_g, nextthink, frame, think]) = self.state else { bail!("OP_STATE without self, time, nextthink, frame and think") };
+                    let (frame_v, think_v) = (g[a], g[bb]);
+                    let (ent, time) = (g[self_g as usize], f(g, time_g as usize));
+                    self.set_field_float(ent, nextthink, time + 0.1);
+                    self.set_field_int(ent, frame, frame_v as i32);
+                    self.set_field_int(ent, think, think_v as i32);
+                }
+                other => bail!("opcode {other} is not run"),
+            }
+            pc += 1;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::progs::{Def, Function, Statement};
+
+    /// A hand-made program: `statements` and `functions` (index 0 is the
+    /// null function), `globals` initial values from slot 0, fields
+    /// `nextthink`, `frame` and `think` at 0, 1, 2 and `origin` at 3.
+    fn program(statements: Vec<Statement>, functions: Vec<Function>, globals: Vec<u32>, strings: &[u8]) -> Progs {
+        let mut s = b"\0nextthink\0frame\0think\0origin\0self\0time\0".to_vec();
+        let base = s.len() as i32;
+        s.extend_from_slice(strings);
+        let def = |kind, ofs, name| Def { kind, saved: false, ofs, name };
+        Progs {
+            crc: 0,
+            statements,
+            globals: vec![def(Type::Entity, 28, 30), def(Type::Float, 29, 35)],
+            fields: vec![def(Type::Float, 0, 1), def(Type::Float, 1, 11), def(Type::Function, 2, 17), def(Type::Vector, 3, 23)],
+            functions,
+            strings: {
+                let _ = base;
+                s
+            },
+            initial_globals: {
+                let mut g = globals;
+                g.resize(64, 0);
+                g
+            },
+            entity_fields: 6,
+        }
+    }
+
+    fn st(op: u16, a: u16, b: u16, c: u16) -> Statement {
+        Statement { op, a, b, c, jump: 0 }
+    }
+    fn jump(op: u16, a: u16, to: u32) -> Statement {
+        Statement { op, a, b: 0, c: 0, jump: to }
+    }
+    fn func(first: i32, parm_start: u32, locals: u32, parms: &[u8]) -> Function {
+        let mut parm_size = [0; 8];
+        parm_size[..parms.len()].copy_from_slice(parms);
+        Function { first_statement: first, parm_start, locals, name: 0, file: 0, num_parms: parms.len() as u32, parm_size }
+    }
+    fn fl(x: f32) -> u32 {
+        x.to_bits()
+    }
+
+    /// Built-ins for the tests: #1 returns its first argument plus the
+    /// argument count; #2 returns the temporary string "hi"; #3 records
+    /// its string argument.
+    #[derive(Default)]
+    struct Test {
+        seen: Vec<Vec<u8>>,
+    }
+    impl Builtins for Test {
+        fn call(&mut self, vm: &mut Vm, number: u32) -> Result<()> {
+            match number {
+                1 => vm.set_return_float(vm.parm_float(0) + vm.argc as f32),
+                2 => vm.set_return_string(b"hi"),
+                3 => self.seen.push(vm.parm_string(0).to_vec()),
+                n => bail!("no built-in #{n}"),
+            }
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn recursion_keeps_each_calls_locals() {
+        // fact(n) at function 1, its parameter in slot 40, a temporary
+        // in 41: if (n <= 1) return 1; return n * fact(n - 1).
+        let code = vec![
+            st(op::DONE, 0, 0, 0),
+            st(op::LE, 40, 30, 41),       // 1: t = n <= 1
+            jump(op::IFNOT, 41, 4),       // 2
+            st(op::RETURN, 30, 0, 0),     // 3: return 1
+            st(op::SUB_F, 40, 30, 4),     // 4: parm0 = n - 1
+            st(op::CALL0 + 1, 31, 0, 0),      // 5: fact(parm0)
+            st(op::MUL_F, 40, 1, 42),     // 6: n * return
+            st(op::RETURN, 42, 0, 0),     // 7
+        ];
+        let mut g = vec![0; 32];
+        g[30] = fl(1.0);
+        g[31] = 1; // the function fact
+        let progs = program(code, vec![func(0, 0, 0, &[]), func(1, 40, 3, &[1])], g, b"");
+        let mut vm = Vm::new(progs, &[], &[], 4);
+        vm.set_float(OFS_PARM0, 6.0);
+        vm.execute(1, &mut Test::default()).unwrap();
+        assert_eq!(vm.float(OFS_RETURN), 720.0);
+    }
+
+    #[test]
+    fn builtins_get_their_arguments_and_strings() {
+        let code = vec![
+            st(op::DONE, 0, 0, 0),
+            st(op::STORE_F, 30, OFS_PARM0 as u16, 0), // 1: parm0 = 5
+            st(op::CALL0 + 2, 31, 0, 0),                  // 2: #1(5, x): 5 + 2
+            st(op::STORE_F, 1, 40, 0),                // 3
+            st(op::CALL0, 32, 0, 0),                  // 4: #2: "hi"
+            st(op::EQ_S, 1, 33, 50),                  // 5: == "hi" (constant)
+            st(op::STORE_S, 1, OFS_PARM0 as u16, 0),  // 6
+            st(op::CALL0 + 1, 34, 0, 0),                  // 7: #3("hi")
+            st(op::NOT_S, 35, 0, 51),                 // 8: !"" is true
+            st(op::RETURN, 40, 0, 0),                 // 9
+        ];
+        let strings_at = b"\0nextthink\0frame\0think\0origin\0self\0time\0".len() as u32; // after the test program's own names
+        let mut g = vec![0; 36];
+        g[30] = fl(5.0);
+        g[31] = 2;
+        g[32] = 3;
+        g[33] = strings_at;
+        g[34] = 4;
+        g[35] = strings_at + 3; // ""
+        let functions = vec![func(0, 0, 0, &[]), func(1, 40, 3, &[]), func(-1, 0, 0, &[]), func(-2, 0, 0, &[]), func(-3, 0, 0, &[])];
+        let progs = program(code, functions, g, b"hi\0\0");
+        assert_eq!(progs.string(strings_at as i32), b"hi");
+        let mut vm = Vm::new(progs, &[], &[], 4);
+        let mut b = Test::default();
+        vm.execute(1, &mut b).unwrap();
+        assert_eq!(vm.float(OFS_RETURN), 7.0);
+        assert_eq!((vm.float(50), vm.float(51)), (1.0, 1.0));
+        assert_eq!(b.seen, [b"hi".to_vec()]);
+        // The temporary string ended with the run.
+        assert!(vm.temp.is_empty());
+    }
+
+    #[test]
+    fn fields_are_read_and_written_through_addresses() {
+        let code = vec![
+            st(op::DONE, 0, 0, 0),
+            st(op::ADDRESS, 30, 31, 40),  // 1: &ent1.origin
+            st(op::STOREP_V, 32, 40, 0),  // 2: = (1 2 3)
+            st(op::LOAD_V, 30, 31, 43),   // 3
+            st(op::ADDRESS, 35, 36, 46),  // 4: &world.frame
+            st(op::STOREP_F, 37, 46, 0),  // 5: a warning, as DarkPlacesRM
+            st(op::RETURN, 43, 0, 0),     // 6
+        ];
+        let mut g = vec![0; 38];
+        g[30] = 1;
+        g[31] = 3;
+        g[32..35].copy_from_slice(&[fl(1.0), fl(2.0), fl(3.0)]);
+        g[35] = 0;
+        g[36] = 1;
+        g[37] = fl(9.0);
+        let progs = program(code, vec![func(0, 0, 0, &[]), func(1, 40, 6, &[])], g, b"");
+        let mut vm = Vm::new(progs, &[("health", Type::Float)], &[("frametime", Type::Float)], 4);
+        assert_eq!((vm.entity_fields, vm.progs.field("health").map(|d| d.ofs)), (7, Some(6)));
+        assert!(vm.progs.global("frametime").is_some());
+        vm.execute(1, &mut Test::default()).unwrap();
+        assert_eq!(vm.vector(OFS_RETURN), [1.0, 2.0, 3.0]);
+        assert_eq!(vm.field_vector(1, 3), [1.0, 2.0, 3.0]);
+        assert_eq!(vm.field_float(0, 1), 9.0);
+        assert_eq!(vm.warnings, ["assignment to world.frame (field 1)"]);
+    }
+
+    #[test]
+    fn errors_unwind_and_the_vm_runs_again() {
+        // 1: an endless loop; 2: a read of entity 99; 3: a null call;
+        // 4: division by zero is 0 and -0 is false.
+        let code = vec![
+            st(op::DONE, 0, 0, 0),
+            jump(op::GOTO, 0, 1),
+            st(op::LOAD_F, 30, 31, 40),
+            st(op::CALL0, 31, 0, 0),
+            st(op::DIV_F, 32, 31, 40),
+            jump(op::IF, 33, 7),
+            st(op::RETURN, 40, 0, 0),
+            st(op::RETURN, 32, 0, 0),
+        ];
+        let mut g = vec![0; 34];
+        g[30] = 99;
+        g[32] = fl(3.0);
+        g[33] = fl(-0.0);
+        let f = |first| func(first, 40, 2, &[]);
+        let progs = program(code, vec![func(0, 0, 0, &[]), f(1), f(2), f(3), f(4)], g, b"");
+        let mut vm = Vm::new(progs, &[], &[], 4);
+        let mut b = Test::default();
+        let e = vm.execute(1, &mut b).unwrap_err();
+        assert!(format!("{e:#}").contains("runaway loop"), "{e:#}");
+        assert!(format!("{:#}", vm.execute(2, &mut b).unwrap_err()).contains("out of bounds edict"));
+        assert!(format!("{:#}", vm.execute(3, &mut b).unwrap_err()).contains("NULL function"));
+        assert!(vm.stack.is_empty() && vm.locals.is_empty());
+        vm.execute(4, &mut b).unwrap();
+        assert_eq!(vm.float(OFS_RETURN), 0.0);
+    }
+
+    #[test]
+    fn op_state_sets_the_think() {
+        let code = vec![st(op::DONE, 0, 0, 0), st(op::STATE, 30, 31, 0), st(op::RETURN, 0, 0, 0)];
+        let mut g = vec![0; 32];
+        g[28] = 2; // self
+        g[29] = fl(10.0); // time
+        g[30] = fl(4.0);
+        g[31] = 1;
+        let progs = program(code, vec![func(0, 0, 0, &[]), func(1, 40, 0, &[])], g, b"");
+        let mut vm = Vm::new(progs, &[], &[], 4);
+        vm.execute(1, &mut Test::default()).unwrap();
+        assert_eq!((vm.field_float(2, 0), vm.field_float(2, 1), vm.field_int(2, 2)), (10.1, 4.0, 1));
+    }
+
+    #[test]
+    fn engine_strings_live_until_freed() {
+        let progs = program(vec![st(op::DONE, 0, 0, 0)], vec![func(0, 0, 0, &[])], vec![], b"");
+        let mut vm = Vm::new(progs, &[], &[], 1);
+        let a = vm.alloc_string(b"zone");
+        assert_eq!((a & KNOWN_STRING_BASE != 0, vm.string(a)), (true, &b"zone"[..]));
+        vm.free_string(a);
+        assert_eq!(vm.string(a), b"");
+        assert_eq!(vm.alloc_string(b"again"), a);
+        vm.free_string(5);
+        assert_eq!(vm.warnings.len(), 1);
+    }
+}
+
+/// Rexuiz's own `progs.dat`, from the game data in `~/Rexuiz/data`.
+#[cfg(test)]
+mod real {
+    use super::*;
+
+    /// Built-ins that refuse every call: a run that needs one stops.
+    struct None_;
+    impl Builtins for None_ {
+        fn call(&mut self, _: &mut Vm, number: u32) -> Result<()> {
+            bail!("built-in #{number} is not there yet")
+        }
+    }
+
+    #[test]
+    #[ignore = "needs Rexuiz's data in ~/Rexuiz/data"]
+    fn rexuiz_progs_load_and_run() {
+        let home = std::env::var("HOME").unwrap();
+        let mut vfs = rexuiz_assets::vfs::Vfs::new();
+        vfs.mount_game_dir(std::path::Path::new(&format!("{home}/Rexuiz/data"))).unwrap();
+        let data = vfs.read("progs.dat").expect("progs.dat");
+        let progs = Progs::parse(&data).unwrap();
+        assert_eq!(progs.crc, 5927);
+        // The functions the engine calls (`PRVM_ED_FindFunction` in
+        // `SV_VM_Setup`).
+        for name in ["main", "StartFrame", "PlayerPreThink", "PlayerPostThink", "ClientKill", "ClientConnect", "PutClientInServer", "ClientDisconnect", "SetNewParms", "SetChangeParms", "spawnfunc_worldspawn"] {
+            assert!(progs.function(name).is_some(), "{name}");
+        }
+        let builtins = progs.functions.iter().filter(|f| f.first_statement < 0).count();
+        println!("{} statements, {} functions ({builtins} built-ins), {} fields", progs.statements.len(), progs.functions.len(), progs.entity_fields);
+
+        // Every function that calls nothing, with zero arguments: the
+        // VM must run each to its end or stop on a QuakeC error.
+        let calls_nothing: Vec<usize> = (1..progs.functions.len())
+            .filter(|&i| {
+                let f = &progs.functions[i];
+                f.first_statement > 0 && {
+                    let mut s = f.first_statement as usize;
+                    let mut ok = true;
+                    while s < progs.statements.len() {
+                        let op = progs.statements[s].op;
+                        if (op::CALL0..=op::CALL8).contains(&op) {
+                            ok = false;
+                            break;
+                        }
+                        if op == op::DONE || (s > f.first_statement as usize && progs.functions.iter().any(|g| g.first_statement == s as i32)) {
+                            break;
+                        }
+                        s += 1;
+                    }
+                    ok
+                }
+            })
+            .collect();
+        let mut vm = Vm::new(progs, &[], &[], 64);
+        let start = std::time::Instant::now();
+        let (mut ran, mut stopped) = (0, Vec::new());
+        for &f in &calls_nothing {
+            match vm.execute(f, &mut None_) {
+                Ok(()) => ran += 1,
+                Err(e) => stopped.push(format!("{e:#}")),
+            }
+        }
+        println!("{} call-free functions: {ran} ran, {} stopped, in {:?}", calls_nothing.len(), stopped.len(), start.elapsed());
+        for s in stopped.iter().take(5) {
+            println!("  {s}");
+        }
+        assert!(ran > 100);
+        assert!(vm.stack.is_empty() && vm.locals.is_empty());
+    }
+}

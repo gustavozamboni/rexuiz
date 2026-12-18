@@ -2576,6 +2576,14 @@ name = "rexuiz-game"
 version = "0.1.0"
 
 [[package]]
+name = "rexuiz-server"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "rexuiz-assets",
+]
+
+[[package]]
 name = "rexuiz-viewer"
 version = "0.1.0"
 dependencies = [

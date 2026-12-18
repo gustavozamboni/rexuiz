@@ -1,0 +1,10 @@
+[package]
+name = "rexuiz-server"
+version = "0.1.0"
+edition = "2024"
+description = "A Rexuiz server in Rust that runs the game's own QuakeC (progs.dat)"
+
+[dependencies]
+anyhow = "1.0.105"
+[dev-dependencies]
+rexuiz-assets = { version = "0.1.0", path = "../rust-assets" }
