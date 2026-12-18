@@ -250,6 +250,27 @@ Bengali and Urdu, also among the most spoken, need letters joined or
 reordered, which the menus' toolkit (egui) does not do yet, so they are
 not offered.
 
+## Music
+
+The music follows DarkPlaces' CD emulation (`cd_shared.c`):
+- **Menu:** the menus play `menu_cdtrack` while no game runs. In Rexuiz
+  that is `music/rexuiz_intro.ogg`, from the `music_intro` DLC. When
+  that DLC is not in a `dlcache`, it is downloaded once per run from
+  `sv_dlc_repository`, as the game's menu does.
+- **Games:** a game plays what its server asks for. That can be the
+  map's track (`svc_cdtrack`; 0 means none), the intermission's
+  (`sv_intermission_cdtrack`), or the radio's `cd` commands. A track
+  number becomes a name through `cd remap $g_cdtracks_remaplist`. The
+  name is looked for as DarkPlaces looks for it, in
+  `sound/cdtracks/NAME.ogg` and the other usual places. Current
+  Rexuiz maps rarely set a track, so a game is mostly silent, as in
+  Rexuiz itself.
+- **Volume:** the music plays at `bgmvolume` × `mastervolume`
+  (Options › Audio › Music; Rexuiz sets 0.4), whatever the effects
+  volume is. A `bgmvolume` of 0 pauses it.
+- **Memory:** tracks are decoded as they play, so only their
+  compressed bytes stay in memory.
+
 ## Interface settings
 
 Options has the game's Interface tab, also in the in-game menu:
@@ -491,6 +512,8 @@ as it is, so the dialog shows only for the last level.
 The main menu's Credits button shows `rexuiz-credits.txt` from the game
 data (`dialog_credits.qc`): titles (`**`), roles (`*`) and names
 centred, scrolling a line a second until a wheel or a click takes over.
+The Rust client's own credits come first. The menu music's attribution
+(`music_intro_credits.txt`, CC-BY) comes last.
 
 ### Saved games
 

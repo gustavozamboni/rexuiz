@@ -158,6 +158,52 @@ pub fn parse_ogg(data: &[u8]) -> Option<Sound> {
     Some(Sound { rate, channels, samples, loop_start: loop_start.filter(|&s| s < frames) })
 }
 
+/// An Ogg Vorbis file decoded a packet at a time, as DarkPlaces streams
+/// its music (`OGG_FetchSound`): a track of minutes holds its compressed
+/// bytes only, not tens of megabytes of samples.
+pub struct OggStream {
+    data: std::sync::Arc<[u8]>,
+    reader: lewton::inside_ogg::OggStreamReader<Cursor<std::sync::Arc<[u8]>>>,
+    /// Samples per second.
+    pub rate: u32,
+    /// 1 or 2; the packets are interleaved.
+    pub channels: u16,
+}
+
+impl OggStream {
+    /// The stream of `data`, `None` if it is not Ogg Vorbis of one or two
+    /// channels.
+    pub fn new(data: std::sync::Arc<[u8]>) -> Option<Self> {
+        let reader = lewton::inside_ogg::OggStreamReader::new(Cursor::new(data.clone())).ok()?;
+        let channels = reader.ident_hdr.audio_channels as u16;
+        let rate = reader.ident_hdr.audio_sample_rate;
+        (1..=2).contains(&channels).then_some(Self { data, reader, rate, channels })
+    }
+
+    /// The next interleaved samples, empty packets skipped; `None` at the
+    /// end or on a decoding error.
+    pub fn next_packet(&mut self) -> Option<Vec<i16>> {
+        loop {
+            match self.reader.read_dec_packet_itl() {
+                Ok(Some(p)) if p.is_empty() => continue,
+                Ok(Some(p)) => return Some(p),
+                _ => return None,
+            }
+        }
+    }
+
+    /// Back to the first sample (a looping track ends).
+    pub fn rewind(&mut self) -> bool {
+        match Self::new(self.data.clone()) {
+            Some(again) => {
+                *self = again;
+                true
+            }
+            None => false,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

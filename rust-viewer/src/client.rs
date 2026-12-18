@@ -1145,6 +1145,9 @@ pub struct Session {
     /// The packages the server asked to download (`curl --pak`), since
     /// its last `curl --clear_autodownload`.
     pub paks: Vec<PakRequest>,
+    /// The music asked for (`svc_cdtrack`, stuffed `cd` commands), until
+    /// the game plays it ([`crate::music`]).
+    pub music: Vec<crate::music::Cd>,
     /// How many `svc_serverinfo` came: one more at each level the server
     /// starts (a map change), whose map then replaces the last.
     pub levels: u32,
@@ -1246,6 +1249,11 @@ impl Session {
                 name if words.len() >= 2 && self.cvars.contains_key(name) => {
                     self.cvars.insert(words[0].clone(), words[1].clone());
                 }
+                // `CD_f`: the music (intermission, `netmusic` radio).
+                "cd" => match crate::music::Cd::parse(&words) {
+                    Some(cd) => self.music.push(cd),
+                    None => self.ignored.push(words.join(" ")),
+                },
                 // `Curl_Curl_f`: the packages the server's map needs.
                 "curl" => match PakRequest::parse(&words) {
                     Some(Ok(request)) => self.paks.push(request),
@@ -1459,6 +1467,11 @@ impl Session {
                             *self.csqc_updates.entry(entity.kind_name()).or_default() += 1;
                         }
                     }
+                }
+                // `CL_ParseServerMessage`: the track loops
+                // (`CDAudio_Play(cl.cdtrack, true)`).
+                Message::CdTrack(track, _) => {
+                    self.music.push(crate::music::Cd::Play { name: (track & 255).to_string(), looping: true });
                 }
                 Message::Print(s) => {
                     self.console.push(s.clone());

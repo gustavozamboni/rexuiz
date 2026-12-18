@@ -41,6 +41,9 @@ pub struct Settings {
     /// the other entities' (`snd_worldchannelNvolume`,
     /// `snd_playerchannelNvolume`, `snd_entchannelNvolume`).
     pub channel_volumes: Option<[[f32; 8]; 3]>,
+    /// `bgmvolume` (engine 1, Rexuiz 0.4): the music's volume, which
+    /// `volume` leaves alone; 0 pauses the music ([`crate::music`]).
+    pub music_volume: f32,
 }
 
 /// `snd_spatialization_min` 0.7 and `_max` 0.95, between
@@ -66,6 +69,7 @@ impl Default for Settings {
             mono: false,
             headphones: false,
             channel_volumes: None,
+            music_volume: 1.0,
         }
     }
 }
@@ -161,12 +165,17 @@ pub struct Mixer {
     /// `cl.maxclients` on a server: entities `NET + 1` to `NET +
     /// max_clients` are players for [`Settings::channel_volumes`].
     pub max_clients: u32,
+    /// The background music playing ([`crate::music`]), apart from the
+    /// game's sounds: a new map's [`Mixer::clear`] leaves it.
+    music: Option<crate::music::Track>,
+    /// `cd remap`'s names: track N plays the Nth.
+    pub music_remap: Vec<String>,
 }
 
 impl Mixer {
     #[cfg_attr(not(any(test, feature = "sound")), allow(dead_code))]
     pub fn new(rate: u32, settings: Settings) -> Self {
-        Self { settings, rate, dynamic: Vec::new(), statics: Vec::new(), listener: Listener { origin: Vec3::ZERO, right: Vec3::NEG_Y }, max_clients: 0 }
+        Self { settings, rate, dynamic: Vec::new(), statics: Vec::new(), listener: Listener { origin: Vec3::ZERO, right: Vec3::NEG_Y }, max_clients: 0, music: None, music_remap: Vec::new() }
     }
 
     /// `S_StartSound`: `sound` from `entity` on `channel`, at `origin`,
@@ -217,6 +226,16 @@ impl Mixer {
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn stop(&mut self, entity: u32, channel: i32) {
         self.dynamic.retain(|c| !(c.entity == entity && c.channel == channel));
+    }
+
+    /// Play `track` as the music in place of any other (`None`: stop).
+    pub fn play_music(&mut self, track: Option<crate::music::Track>) {
+        self.music = track;
+    }
+
+    /// The name the music playing was asked by.
+    pub fn music_name(&self) -> Option<&str> {
+        self.music.as_ref().map(|t| t.name.as_str())
     }
 
     /// `S_StopAllSounds`, statics included, as on a new map.
@@ -392,6 +411,14 @@ impl Mixer {
                 self.statics.remove(i - dynamic);
             }
         }
+        // The music, at `bgmvolume` × `mastervolume`; paused at 0.
+        let gain = self.settings.music_volume * self.settings.master_volume;
+        if let (Some(track), true) = (&mut self.music, gain > 0.0) {
+            track.mix(out, self.rate, gain);
+            if track.ended() {
+                self.music = None;
+            }
+        }
         if self.settings.mono || self.settings.swap_stereo {
             for pair in out.chunks_exact_mut(2) {
                 if self.settings.mono {
@@ -433,6 +460,8 @@ pub struct Sounds {
     vfs: rexuiz_assets::vfs::Vfs,
     cache: SoundCache,
     mixer: Option<SharedMixer>,
+    /// `cd remap` without a mixer (the mixer keeps its own).
+    music_remap: Vec<String>,
 }
 
 impl Drop for Sounds {
@@ -464,7 +493,9 @@ impl Sounds {
         if let Some(Ok(mut m)) = mixer.as_ref().map(|m| m.lock()) {
             m.clear();
         }
-        let mut sounds = Self { vfs, cache: SoundCache::default(), mixer };
+        // The game's `cd remap $g_cdtracks_remaplist` (`default.cfg`).
+        let music_remap = crate::cvars::default("g_cdtracks_remaplist").map(|l| l.split_whitespace().map(str::to_string).collect()).unwrap_or_default();
+        let mut sounds = Self { vfs, cache: SoundCache::default(), mixer, music_remap };
         if sounds.mixer.is_some() {
             let missing: Vec<&str> = precache.iter().copied().filter(|name| sounds.cache.get(&sounds.vfs, name).is_none()).collect();
             if !missing.is_empty() {
@@ -512,6 +543,31 @@ impl Sounds {
     pub fn set_max_clients(&mut self, max_clients: u32) {
         if let Some(Ok(mut m)) = self.mixer.as_ref().map(|m| m.lock()) {
             m.max_clients = max_clients;
+        }
+    }
+
+    /// A `cd` command for the music ([`crate::music::command`]), its
+    /// tracks found in the game's files.
+    /// Without a device the track is only looked for and named, which a
+    /// headless run reports.
+    pub fn music(&mut self, cd: crate::music::Cd) {
+        match &self.mixer {
+            Some(mixer) => {
+                if let Ok(mut m) = mixer.lock() {
+                    crate::music::command(&mut m, &self.vfs, cd);
+                }
+            }
+            None => {
+                if let crate::music::Cd::Remap(names) = &cd {
+                    self.music_remap.clone_from(names);
+                }
+                if let crate::music::Cd::Play { name, .. } = &cd {
+                    match crate::music::find(&self.vfs, name, &self.music_remap) {
+                        Some(path) => println!("music: {path} (no sound device)"),
+                        None => println!("music: could not load track {name}"),
+                    }
+                }
+            }
         }
     }
 

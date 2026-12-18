@@ -884,6 +884,7 @@ impl Config {
             mono: n("snd_channels", 2.0) == 1.0,
             headphones: n("snd_spatialization_control", 0.0) != 0.0,
             channel_volumes: (n("snd_perchannelvolumecontrol", 0.0) != 0.0).then(|| [channels("world"), channels("player"), channels("ent")]),
+            music_volume: n("bgmvolume", 1.0).max(0.0),
             ..crate::audio::Settings::default()
         }
     }

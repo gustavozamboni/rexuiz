@@ -448,6 +448,9 @@ fn audio_settings(ui: &mut egui::Ui, c: &mut crate::config::Config) {
         ui.end_row();
         volume_slider(ui, c, "Ambient", "snd_staticvolume", &[], 1.0);
         ui.end_row();
+        // `bgmvolume`: the menu's and the maps' music.
+        volume_slider(ui, c, "Music", "bgmvolume", &[], 1.0);
+        ui.end_row();
         game_check(ui, c, "snd_perchannelvolumecontrol", "Per-channel volumes", false);
         ui.end_row();
         if c.game_number("snd_perchannelvolumecontrol", 0.0) != 0.0 {
@@ -1720,6 +1723,12 @@ pub struct Shell {
     audio: Option<Option<(crate::audio::SharedMixer, crate::audio_out::Output)>>,
     /// The game menu is open over the game.
     menu_open: bool,
+    /// The menu's music (`menu_cdtrack`) was asked for since the last
+    /// game: asked once each time the menus are back.
+    menu_music: bool,
+    /// The download of the menu music's DLC (`music_intro`), once a run;
+    /// when it ends, the music is asked for again.
+    music_fetch: Option<std::thread::JoinHandle<()>>,
     /// The Joy-Con's pointer in the menus (points), and its clicks for
     /// the next frame.
     joy_pointer: Option<egui::Pos2>,
@@ -1770,6 +1779,8 @@ impl Shell {
             game: None,
             audio: None,
             menu_open: false,
+            menu_music: false,
+            music_fetch: None,
             joy_pointer: None,
             joy_events: Vec::new(),
             keyboard_lift: None,
@@ -2407,7 +2418,11 @@ impl Shell {
     /// Build the game asked for and give it the GPU.
     fn build(&mut self) {
         let Some((what, joined)) = self.load.take() else { return };
-        let mixer = self.audio.get_or_insert_with(|| crate::audio_out::open(self.options.config.sound_settings())).as_ref().map(|(m, _)| m.clone());
+        let mixer = self.mixer();
+        // The map's music follows from its server (`svc_cdtrack`).
+        if let Some(Ok(mut m)) = mixer.as_ref().map(|m| m.lock()) {
+            m.play_music(None);
+        }
         let built = match (what, joined) {
             (Start::Join(_) | Start::Demo(_), Some((connection, vfs))) => crate::build_game(&self.options, vfs, None, Some(connection), mixer),
             (Start::Map(map), _) => crate::open_local(&self.options.dirs, &self.options.config.client_dlcs()).and_then(|vfs| crate::build_game(&self.options, vfs, Some(map), None, mixer)),
@@ -2465,6 +2480,7 @@ impl Shell {
     /// The menus of this frame; returns the actions clicked.
     fn menus(&mut self, ui: &mut egui::Ui) -> Vec<Action> {
         let mut actions = Vec::new();
+        self.menu_music();
         self.watch_campaign();
         let busy = if let Some(j) = &self.joining {
             Some(j.said.clone())
@@ -2624,6 +2640,65 @@ impl Shell {
         winner_window(&ctx, &mut self.menus, &dirs);
         credits_window(&ctx, &mut self.menus);
         actions
+    }
+
+    /// The output device's mixer, opened at its first use (`None`
+    /// without a device), its `cd remap` the game's
+    /// (`g_cdtracks_remaplist`, once the game's settings are loaded).
+    fn mixer(&mut self) -> Option<crate::audio::SharedMixer> {
+        let config = &self.options.config;
+        let mixer = self.audio.get_or_insert_with(|| crate::audio_out::open(config.sound_settings())).as_ref().map(|(m, _)| m.clone())?;
+        if let Ok(mut m) = mixer.lock()
+            && m.music_remap.is_empty()
+        {
+            m.music_remap = config.game_cvar("g_cdtracks_remaplist").map(|l| l.split_whitespace().map(str::to_string).collect()).unwrap_or_default();
+        }
+        Some(mixer)
+    }
+
+    /// The menu's music while no game runs (`menu.qc`'s `cd loop
+    /// $menu_cdtrack`): Rexuiz's `music/rexuiz_intro.ogg`, from the
+    /// `music_intro` DLC, downloaded from `sv_dlc_repository` when
+    /// missing, as the game's menu does (`dlc_reload`).
+    fn menu_music(&mut self) {
+        if self.game.is_some() || self.load.is_some() || self.joining.is_some() {
+            self.menu_music = false;
+            return;
+        }
+        if self.music_fetch.as_ref().is_some_and(|f| f.is_finished()) {
+            if let Some(f) = self.music_fetch.take() {
+                let _ = f.join();
+            }
+            // Tried once a run: no further download.
+            self.music_fetch = Some(std::thread::spawn(|| {}));
+            self.menu_music = false;
+        }
+        if self.menu_music {
+            return;
+        }
+        self.menu_music = true;
+        let Some(name) = self.options.config.game_cvar("menu_cdtrack").filter(|n| !n.is_empty()) else { return };
+        let Some(mixer) = self.mixer() else { return };
+        let Ok(vfs) = crate::open_local(&self.options.dirs, &[MENU_MUSIC_DLC]) else { return };
+        if crate::music::find(&vfs, &name, &[]).is_none() && self.music_fetch.is_none() {
+            let repos: Vec<String> = self.options.config.game_cvar("sv_dlc_repository").unwrap_or_default().split_whitespace().map(str::to_string).collect();
+            if let Some(cache) = crate::dlc::cache_dir() {
+                self.music_fetch = Some(std::thread::spawn(move || {
+                    let throttle = crate::dlc::Throttle::new(None);
+                    match crate::dlc::find_repo(&repos).map(|repo| crate::dlc::fetch(&repo, MENU_MUSIC_DLC, &cache, &throttle)) {
+                        Some(Ok(path)) => println!("DLC {MENU_MUSIC_DLC}: downloaded to {}", path.display()),
+                        Some(Err(e)) => eprintln!("DLC {MENU_MUSIC_DLC}: {e:#}"),
+                        None => eprintln!("DLC {MENU_MUSIC_DLC}: no repository answered"),
+                    }
+                }));
+            }
+            return;
+        }
+        if let Ok(mut m) = mixer.lock()
+            && m.music_name() != Some(name.as_str())
+        {
+            crate::music::command(&mut m, &vfs, crate::music::Cd::Play { name, looping: true });
+        }
     }
 
     /// Every two seconds while a hosted campaign runs: its progress file
@@ -3405,13 +3480,28 @@ fn campaign_panel(ui: &mut egui::Ui, menus: &mut Menus, c: &mut crate::config::C
     }
 }
 
+/// The DLC holding the menu's music (`menu_dlc_extra`'s `music_intro`).
+const MENU_MUSIC_DLC: &str = "music_intro";
+
 /// Open the Credits dialog (`dialog_credits.qc`): `rexuiz-credits.txt`
 /// of the game data.
 fn open_credits(menus: &mut Menus, dirs: &[std::path::PathBuf]) {
-    let text = crate::open_vfs(dirs).ok().and_then(|v| v.read("rexuiz-credits.txt")).map(|d| String::from_utf8_lossy(&d).into_owned()).unwrap_or_default();
-    let lines: Vec<String> = text.lines().map(|l| l.trim_end().to_string()).collect();
+    let vfs = crate::open_local(dirs, &[MENU_MUSIC_DLC]).ok();
+    let read = |name: &str| vfs.as_ref().and_then(|v| v.read(name)).map(|d| String::from_utf8_lossy(&d).into_owned());
+    let text = read("rexuiz-credits.txt").unwrap_or_default();
+    let mut lines: Vec<String> = RUST_CLIENT_CREDITS.iter().map(|l| l.to_string()).collect();
+    lines.extend(text.lines().map(|l| l.trim_end().to_string()));
+    // The menu music's attribution (CC-BY), from its DLC.
+    if let Some(music) = read("music_intro_credits.txt") {
+        lines.extend(["".to_string(), "**Menu music".to_string()]);
+        lines.extend(music.lines().map(|l| l.trim_end().to_string()).filter(|l| !l.is_empty()));
+    }
     menus.credits = Some((lines, std::time::Instant::now(), true));
 }
+
+/// The credits of this client, before the game's (`**` a title, `*` a
+/// role, as `rexuiz-credits.txt`).
+const RUST_CLIENT_CREDITS: [&str; 7] = ["**Rexuiz Rust client", "", "Gustavo Zamboni (https://github.com/gustavozamboni)", "*Project lead", "", "Claude (Anthropic)", "*Programming assistant"];
 
 /// The Credits dialog: titles (`**`), roles (`*`) and names centred,
 /// scrolling a line a second as the game's (`gui_rexuiz_credits_draw`)
@@ -3429,7 +3519,7 @@ fn credits_window(ctx: &egui::Context, menus: &mut Menus) {
         }
         let out = area.show(ui, |ui| {
             ui.vertical_centered(|ui| {
-                if lines.is_empty() {
+                if lines.len() <= RUST_CLIENT_CREDITS.len() {
                     ui.label(crate::i18n::tr("rexuiz-credits.txt was not found in the game data."));
                 }
                 for line in lines.iter() {
@@ -4324,6 +4414,7 @@ mod tests {
         open_credits(&mut menus, &rexuiz_assets::default_game_dirs());
         let lines = &menus.credits.as_ref().unwrap().0;
         assert!(lines.len() > 20 && lines.iter().any(|l| l.starts_with("**")), "{lines:?}");
+        assert_eq!(lines[0], "**Rexuiz Rust client");
         let mut vfs = rexuiz_assets::Vfs::new();
         for dir in rexuiz_assets::default_game_dirs() {
             vfs.mount_game_dir(&dir).unwrap();

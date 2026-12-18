@@ -79,6 +79,7 @@ mod markers;
 mod radar;
 mod saves;
 mod i18n;
+mod music;
 mod fire;
 mod health;
 mod hud;
@@ -1914,6 +1915,11 @@ impl App {
             if let Some(sound) = netproj::look(p.cnt).and_then(|l| l.sound) {
                 self.sounds.play(audio::PROJECTILES + number, netproj::CHANNEL, sound, p.origin, audio::VOL_BASE, audio::ATTN_NORM);
             }
+        }
+        // The music the server asks for (the map's track, the
+        // intermission's, the radio).
+        for cd in std::mem::take(&mut s.music) {
+            self.sounds.music(cd);
         }
         // The server's text: chat lines with their sound, to you alone.
         let now = self.started.elapsed().as_secs_f32();
@@ -3890,6 +3896,10 @@ fn run(arguments: Vec<String>, event_loop: impl FnOnce() -> Result<EventLoop<()>
                         *kinds.entry(format!("CsqcTemp {}", variant.split(['(', ' ', '{']).next().unwrap_or_default())).or_default() += 1;
                     }
                 }
+                // The music asked for, as the game would play it.
+                for cd in std::mem::take(&mut net.connection.joined.session.music) {
+                    game.sounds.music(cd);
+                }
                 std::thread::sleep(std::time::Duration::from_millis(5));
             }
             println!("events: {kinds:?}");
@@ -3907,7 +3917,15 @@ fn run(arguments: Vec<String>, event_loop: impl FnOnce() -> Result<EventLoop<()>
             if let (Some(command), Some(hosted)) = (&server_command, _hosted.as_mut()) {
                 let h: &mut server::Hosted = hosted;
                 h.command(command);
-                std::thread::sleep(std::time::Duration::from_secs(2));
+                // Two seconds of the server's answer, its music played.
+                let until = Instant::now() + std::time::Duration::from_secs(2);
+                while Instant::now() < until {
+                    net.connection.poll()?;
+                    for cd in std::mem::take(&mut net.connection.joined.session.music) {
+                        game.sounds.music(cd);
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
                 println!("ran on the server: {command}");
             }
             if let (Some(slot), Some(hosted)) = (save_slot, _hosted.as_mut()) {
