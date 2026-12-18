@@ -414,6 +414,16 @@ struct App {
     /// third the strength powerup adds (`g_powerup_strength_akimbo`,
     /// centred).
     left_weapons: Vec<Vec<(usize, Option<usize>)>>,
+    /// The parts of the first-person weapons' copies with colour masks
+    /// (`_shirt`, `_pants`): the renderer's model, the part, its image
+    /// and masks. They wear the colours of the player in view, as the
+    /// game's view models do (`colormap` of `viewmodelforclient`).
+    view_masks: Vec<(usize, usize, rexuiz_assets::image::Image, Option<rexuiz_assets::image::Image>, Option<rexuiz_assets::image::Image>)>,
+    /// The players' colours (`gfx/colormap_palette.lmp`), for them.
+    view_palette: Option<rexuiz_assets::colormap::Colormap>,
+    /// The colours the weapons should wear (shirt × 16 + pants), and
+    /// those they wear (`None` before any).
+    view_colors: (u8, Option<u8>),
     /// One copy of each flash model in each of its frames: the kind, the
     /// frame, the copy and its parts.
     flash_copies: Vec<(weapons::FlashModel, usize, usize, Vec<ModelPart>)>,
@@ -657,6 +667,26 @@ fn show_view_weapon(
     }
 }
 
+/// The first-person weapons' masked parts in colours `colors.0`, when
+/// they wear others (`colors.1`): the base image with each mask's
+/// colour added ([`rexuiz_assets::colormap::apply`]).
+fn recolor_view_weapons(
+    masks: &[(usize, usize, rexuiz_assets::image::Image, Option<rexuiz_assets::image::Image>, Option<rexuiz_assets::image::Image>)],
+    palette: Option<&rexuiz_assets::colormap::Colormap>,
+    colors: &mut (u8, Option<u8>),
+    renderer: &mut Renderer,
+) {
+    let Some(palette) = palette else { return };
+    if colors.1 == Some(colors.0) {
+        return;
+    }
+    colors.1 = Some(colors.0);
+    let (shirt, pants) = palette.colors(colors.0);
+    for (model, part, image, shirt_mask, pants_mask) in masks {
+        renderer.set_part_image(*model, *part, &rexuiz_assets::colormap::apply(image, shirt_mask.as_ref(), pants_mask.as_ref(), shirt, pants));
+    }
+}
+
 /// The weapons in view besides the first, at most: akimbo's second and
 /// the strength powerup's third (`akimbo_active` 2 and 3).
 const EXTRA_HANDS: usize = 2;
@@ -707,6 +737,19 @@ impl App {
                 // Right (negative left) first, then the centre and the
                 // left: akimbo's pair, and the strength's third.
                 origins.sort_by(|a, b| a.1.y.total_cmp(&b.1.y).then(a.0.cmp(&b.0)));
+                // The colours of the player in view, as the weapon's
+                // entity has them (`CL_UpdateNetworkEntity`): its own
+                // with `RENDER_COLORMAPPED`, else its player slot's.
+                if let Some(e) = origins.first().and_then(|(n, _, _)| s.state.entities.get(n)) {
+                    let colors = if e.flags & netview::RENDER_COLORMAPPED != 0 {
+                        Some((e.colormap & 255) as u8)
+                    } else {
+                        usize::try_from(e.colormap).ok().filter(|&c| c > 0).and_then(|c| s.scores.get(c - 1)).map(|p| p.colors)
+                    };
+                    if let Some(c) = colors {
+                        self.view_colors.0 = c;
+                    }
+                }
                 hands = origins.iter().take(1 + EXTRA_HANDS).map(|(_, o, a)| (*o, *a)).collect();
                 let n = nethud::status(&s.stats.0, &s.weapon_list, s.state.clock.time as f32);
                 let shown = matches!(nethud::view_mode(&s.stats.0, s.own_entity), nethud::ViewMode::Playing | nethud::ViewMode::Following(_));
@@ -718,6 +761,8 @@ impl App {
                 (true, speed)
             }
             (Some(player), None) => {
+                // Single player: your own colours.
+                self.view_colors.0 = (self.config.color & 255) as u8;
                 if self.third_person || self.health.is_dead() {
                     return Vec::new();
                 }
@@ -2770,6 +2815,8 @@ impl App {
                 if let Some(net) = &mut self.net {
                     net.models.renderer_rebuilt();
                 }
+                // The weapons start in their own images too.
+                self.view_colors.1 = None;
                 self.renderer = Some(renderer);
             }
             Err((gpu, e)) => return Err((gpu, e.context("cannot start the renderer"))),
@@ -3162,6 +3209,7 @@ impl App {
                         place_particles(self.particles.as_ref(), shots::View::looking(self.camera.forward()), self.settings.overbright, renderer, &mut instances);
                         place_beams(&self.beam_copies, &beam_list, self.camera.position, self.settings.overbright, renderer, &mut instances);
                         place_decals(self.decals.as_mut(), renderer, &mut instances);
+                        recolor_view_weapons(&self.view_masks, self.view_palette.as_ref(), &mut self.view_colors, renderer);
                         show_view_weapon(&self.view_weapons, &self.left_weapons, &self.flash_copies, &view_weapon, renderer, &mut instances);
                         renderer.set_visible(Some(&faces), Some(&instances));
                         animate(&mut self.figures, &self.map, self.player_model.as_ref(), self.player_weapon.as_ref(), renderer, clock, &instances);
@@ -3186,6 +3234,7 @@ impl App {
                         place_particles(self.particles.as_ref(), shots::View::looking(self.camera.forward()), self.settings.overbright, renderer, &mut instances);
                         place_beams(&self.beam_copies, &beam_list, self.camera.position, self.settings.overbright, renderer, &mut instances);
                         place_decals(self.decals.as_mut(), renderer, &mut instances);
+                        recolor_view_weapons(&self.view_masks, self.view_palette.as_ref(), &mut self.view_colors, renderer);
                         show_view_weapon(&self.view_weapons, &self.left_weapons, &self.flash_copies, &view_weapon, renderer, &mut instances);
                         renderer.set_visible(None, Some(&instances));
                         animate(&mut self.figures, &self.map, self.player_model.as_ref(), self.player_weapon.as_ref(), renderer, clock, &instances);
@@ -4876,6 +4925,7 @@ fn build_game(o: &Options, mut vfs: Vfs, map_name: Option<String>, connection: O
     }
     // The first-person weapons, one copy each, posed every frame.
     let mut view_weapons = Vec::new();
+    let mut view_masks = Vec::new();
     let mut left_weapons = Vec::new();
     // On a server, the server's weapon in hand ([`App::pose_view_weapon`]).
     if (show_players || on_server) && !benchmark {
@@ -4883,26 +4933,60 @@ fn build_game(o: &Options, mut vfs: Vfs, map_name: Option<String>, connection: O
             let Some(model) = viewmodel::WeaponModel::load(&vfs, &shaders, name) else { continue };
             let still = weapons::WeaponView { weapon: name.to_string(), scene: weapons::ViewScene::Idle, seconds: 0.0, lowered: 0.0 };
             let (hand, gun) = model.pose(&still);
-            let mut copy = |parts: Vec<ModelPart>, vertices: Vec<Vec<rexuiz_assets::bsp::Vertex>>| {
+            let copy = |models: &mut Vec<PlacedModel>, parts: Vec<ModelPart>, vertices: Vec<Vec<rexuiz_assets::bsp::Vertex>>| {
                 let instance = models.iter().map(|m| m.instances.len()).sum::<usize>();
                 models.push(PlacedModel { parts, instances: vec![Instance { origin: [0.0; 3], spins: false, parts: vertices }] });
                 instance
             };
             let hand_parts =
                 model.hand.parts.iter().zip(&hand).map(|(p, v)| ModelPart { material: p.material.clone(), vertices: v.clone(), indices: p.indices.clone() }).collect();
-            if on_server {
-                let extra = (0..EXTRA_HANDS)
-                    .map(|_| {
-                        let hand_parts: Vec<ModelPart> = model.hand.parts.iter().zip(&hand).map(|(p, v)| ModelPart { material: p.material.clone(), vertices: v.clone(), indices: p.indices.clone() }).collect();
-                        let extra_hand = copy(hand_parts, hand.clone());
-                        let extra_gun = model.gun.as_ref().map(|(parts, _)| copy(parts.clone(), gun.clone()));
-                        (extra_hand, extra_gun)
+            // Each part's image and colour masks, where it has a mask.
+            type Masked = Vec<(usize, rexuiz_assets::image::Image, Option<rexuiz_assets::image::Image>, Option<rexuiz_assets::image::Image>)>;
+            let masked = |parts: Vec<(Option<rexuiz_assets::image::Image>, Option<rexuiz_assets::image::Image>, Option<rexuiz_assets::image::Image>)>| -> Masked {
+                parts.into_iter().enumerate().filter_map(|(i, (image, shirt, pants))| (shirt.is_some() || pants.is_some()).then_some((i, image?, shirt, pants))).collect()
+            };
+            let hand_masked = masked(model.hand.parts.iter().map(|p| (p.material.image.clone(), p.shirt.clone(), p.pants.clone())).collect());
+            let gun_masked = masked(
+                model
+                    .gun
+                    .as_ref()
+                    .map(|(parts, _)| {
+                        parts
+                            .iter()
+                            .map(|p| {
+                                let (shirt, pants) = rexuiz_assets::colormap::load_masks(&vfs, &p.material.name);
+                                (p.material.image.clone(), shirt, pants)
+                            })
+                            .collect()
                     })
-                    .collect();
+                    .unwrap_or_default(),
+            );
+            // The renderer's model of the copy just made.
+            let mut note = |models: &Vec<PlacedModel>, masked: &Masked| {
+                for (part, image, shirt, pants) in masked {
+                    view_masks.push((models.len() - 1, *part, image.clone(), shirt.clone(), pants.clone()));
+                }
+            };
+            if on_server {
+                let mut extra = Vec::new();
+                for _ in 0..EXTRA_HANDS {
+                    let hand_parts: Vec<ModelPart> = model.hand.parts.iter().zip(&hand).map(|(p, v)| ModelPart { material: p.material.clone(), vertices: v.clone(), indices: p.indices.clone() }).collect();
+                    let extra_hand = copy(&mut models, hand_parts, hand.clone());
+                    note(&models, &hand_masked);
+                    let extra_gun = model.gun.as_ref().map(|(parts, _)| copy(&mut models, parts.clone(), gun.clone()));
+                    if extra_gun.is_some() {
+                        note(&models, &gun_masked);
+                    }
+                    extra.push((extra_hand, extra_gun));
+                }
                 left_weapons.push(extra);
             }
-            let hand_copy = copy(hand_parts, hand);
-            let gun_copy = model.gun.as_ref().map(|(parts, _)| copy(parts.clone(), gun));
+            let hand_copy = copy(&mut models, hand_parts, hand);
+            note(&models, &hand_masked);
+            let gun_copy = model.gun.as_ref().map(|(parts, _)| copy(&mut models, parts.clone(), gun));
+            if gun_copy.is_some() {
+                note(&models, &gun_masked);
+            }
             view_weapons.push((model, hand_copy, gun_copy));
         }
     }
@@ -5078,6 +5162,9 @@ fn build_game(o: &Options, mut vfs: Vfs, map_name: Option<String>, connection: O
         muzzle_flash: None,
         gun_bob: viewmodel::GunBob::default(),
         left_weapons,
+        view_palette: rexuiz_assets::colormap::Colormap::load(&vfs),
+        view_masks,
+        view_colors: (0, None),
         beam_seed: 0x2545_f491,
         arcs: Vec::new(),
         decals,

@@ -98,6 +98,14 @@ left, and with the strength powerup's extra one
 (`g_powerup_strength_akimbo`) a third in the centre. The viewer keeps
 two more copies of each weapon for them (`EXTRA_HANDS`).
 
+## Weapon colours
+
+First-person weapons whose textures have colour masks (`<texture>_shirt`,
+`<texture>_pants`, as the laser and the Super Shotgun) wear the colours
+of the player in view, as in the game: the server's weapon entity gives
+them (`colormap`), or your own `color` in single player. Without them
+those parts would show black.
+
 ## Map vote
 
 At a match's end, when the server lets players choose the next map

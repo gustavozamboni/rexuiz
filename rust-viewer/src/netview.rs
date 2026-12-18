@@ -31,7 +31,7 @@ const MAX_POOL: usize = 64;
 const EF_NODRAW: u32 = 16;
 /// `RENDER_COLORMAPPED`: the entity's `colormap` holds the colours
 /// themselves (shirt × 16 + pants), not a player slot.
-const RENDER_COLORMAPPED: i32 = 32;
+pub const RENDER_COLORMAPPED: i32 = 32;
 
 /// `RENDER_VIEWMODEL`, `RENDER_EXTERIORMODEL`.
 pub const RENDER_VIEWMODEL: i32 = 4;
