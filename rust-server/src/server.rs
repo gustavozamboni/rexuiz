@@ -1,0 +1,833 @@
+//! The server: the QuakeC program and the engine state its built-ins
+//! work on (`sv_main.c`, `prvm_edict.c`).
+//!
+//! [`Server`] holds the [`Vm`] and an [`Engine`]; the engine answers the
+//! program's built-in calls ([`crate::builtins`]). A map starts as
+//! `SV_SpawnServer` starts it ([`Server::spawn`]): the world model and its
+//! submodels are precached, the world entity is set up, and each entity of
+//! the map is read and given to its spawn function.
+
+use std::collections::HashMap;
+
+use anyhow::{Context, Result, bail};
+use rexuiz_assets::bsp::Bsp;
+use rexuiz_assets::collision::Collision;
+use rexuiz_assets::vfs::Vfs;
+
+use crate::console::{Console, Cvars};
+use rexuiz_assets::math::{self, Vec3};
+use crate::offsets::{self, Fields, Globals};
+use crate::progs::Progs;
+use crate::vm::Vm;
+
+/// `MAX_EDICTS`.
+pub const MAX_EDICTS: u32 = 32768;
+/// `MAX_MODELS` and `MAX_SOUNDS`.
+pub const MAX_MODELS: usize = 8192;
+pub const MAX_SOUNDS: usize = 4096;
+/// The entity count the fields start with, and how they grow
+/// (`PRVM_MEM_IncreaseEdicts`).
+const EDICTS_START: u32 = 512;
+const EDICTS_STEP: u32 = 256;
+
+/// `SOLID_*`.
+pub mod solid {
+    pub const NOT: f32 = 0.0;
+    pub const TRIGGER: f32 = 1.0;
+    pub const BBOX: f32 = 2.0;
+    pub const SLIDEBOX: f32 = 3.0;
+    pub const BSP: f32 = 4.0;
+    pub const CORPSE: f32 = 5.0;
+}
+
+/// `MOVETYPE_*`.
+pub mod movetype {
+    pub const NONE: f32 = 0.0;
+    pub const PUSH: f32 = 7.0;
+    pub const PHYSICS: f32 = 32.0;
+}
+
+/// `FL_ITEM`.
+pub const FL_ITEM: i32 = 256;
+/// `SPAWNFLAG_NOT_*`, read when `sv_use_default_spawnflags` is on.
+pub const SPAWNFLAG_NOT_EASY: i32 = 256;
+pub const SPAWNFLAG_NOT_MEDIUM: i32 = 512;
+pub const SPAWNFLAG_NOT_HARD: i32 = 1024;
+pub const SPAWNFLAG_NOT_DEATHMATCH: i32 = 2048;
+
+/// What the engine knows of a precached model.
+#[derive(Debug, Clone)]
+pub struct Model {
+    pub name: String,
+    /// A brush model: the world (0) or a submodel (`*N`).
+    pub brush: Option<usize>,
+    /// Bounds without rotation, with a yaw, and with any rotation
+    /// (`normalmins`, `yawmins`, `rotatedmins`).
+    pub normal: (Vec3, Vec3),
+    pub yaw: (Vec3, Vec3),
+    pub rotated: (Vec3, Vec3),
+}
+
+impl Model {
+    fn with_bounds(name: &str, brush: Option<usize>, mins: Vec3, maxs: Vec3) -> Self {
+        // `Mod_Alias_CalculateBoundingBox`: the yaw bounds use the radius
+        // in the plane, the rotated ones the radius in space.
+        let corners = [mins, maxs];
+        let (mut r2, mut r3) = (0f32, 0f32);
+        for x in corners {
+            for y in corners {
+                for z in corners {
+                    let p = [x[0], y[1], z[2]];
+                    r2 = r2.max((p[0] * p[0] + p[1] * p[1]).sqrt());
+                    r3 = r3.max(math::length(p));
+                }
+            }
+        }
+        Self { name: name.into(), brush, normal: (mins, maxs), yaw: ([-r2, -r2, mins[2]], [r2, r2, maxs[2]]), rotated: ([-r3; 3], [r3; 3]) }
+    }
+}
+
+/// An entity's engine-side state (`edict_engineprivate_t`).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Edict {
+    pub free: bool,
+    /// When it was freed, in server seconds.
+    pub free_time: f64,
+    /// Linked into the world (`World_LinkEdict`): traces see it.
+    pub linked: bool,
+    /// Its absolute box when linked.
+    pub absmin: Vec3,
+    pub absmax: Vec3,
+}
+
+/// Commands of a game's configs that only a client has (key bindings,
+/// sound and video): a server skips them quietly.
+const CLIENT_COMMANDS: &[&str] = &["bind", "unbind", "unbindall", "in_bind", "in_unbind", "bindlist", "cd", "play", "play2", "playvol", "vid_restart", "r_restart", "snd_restart", "menu_restart", "cl_cmd", "togglemenu", "toggleconsole"];
+
+/// A player's slot (`client_t`): a bot until the network serves people.
+#[derive(Debug, Clone, Default)]
+pub struct Client {
+    pub active: bool,
+    /// A bot (`spawnclient`): no connection.
+    pub bot: bool,
+    /// `setcolor`'s shirt and pants (`colors`).
+    pub colors: i32,
+}
+
+/// A string buffer's strings (`prvm_stringbuffer_t`), `None` for a hole.
+pub type StringBuffer = Vec<Option<Vec<u8>>>;
+
+/// A file a program opened (`fopen`).
+#[derive(Debug, Clone)]
+pub enum OpenFile {
+    /// Read from its start, `at` bytes in.
+    Read { data: Vec<u8>, at: usize },
+    /// Written: kept in [`Engine::written`] under its name when closed.
+    Write { name: String, data: Vec<u8> },
+}
+
+/// The loaded map.
+pub struct World {
+    pub name: String,
+    pub bsp: Bsp,
+    /// The world model's brushes and curved surfaces.
+    pub collision: Collision,
+    /// Each submodel's brushes (`*1`...), index 0 unused.
+    pub submodels: Vec<Collision>,
+}
+
+/// The engine state the built-ins use.
+pub struct Engine {
+    pub console: Console,
+    pub files: Vfs,
+    /// Server time in seconds (`sv.time`).
+    pub time: f64,
+    /// When the map started, for entity reuse (`prog->starttime`).
+    pub start_time: f64,
+    pub max_clients: u32,
+    pub edicts: Vec<Edict>,
+    /// Entities in use or freed, world included (`num_edicts`).
+    pub num_edicts: u32,
+    pub fields: Fields,
+    pub globals: Globals,
+    /// `sv.model_precache` and `sv.sound_precache`: index 0 is "".
+    pub models: Vec<Model>,
+    pub sounds: Vec<String>,
+    pub world: Option<World>,
+    /// Loading a map: precaches may be added without a warning
+    /// (`ss_loading`).
+    pub loading: bool,
+    /// Reuse freed entities at once (while a map loads,
+    /// `prvm_reuseedicts_always_allow`).
+    pub reuse_always: bool,
+    /// What was printed, oldest first.
+    pub prints: Vec<String>,
+    pub(crate) rng: u64,
+    /// `tokenize`'s words and where each starts and ends in its text.
+    pub(crate) tokens: Vec<(String, usize, usize)>,
+    pub(crate) model_cache: HashMap<String, Option<Model>>,
+    /// Engine strings that stay for the whole run (`PRVM_SetEngineString`),
+    /// one per text.
+    engine_strings: HashMap<Vec<u8>, i32>,
+    /// The player slots, `max_clients` of them; entity `n` is slot `n - 1`.
+    pub clients: Vec<Client>,
+    /// String buffers (`buf_create`), `None` once deleted.
+    pub buffers: Vec<Option<StringBuffer>>,
+    /// Files the program opened, by handle (`PRVM_MAX_OPENFILES` 256).
+    pub open_files: Vec<Option<OpenFile>>,
+    /// File searches, by handle (`PRVM_MAX_OPENSEARCHES` 128).
+    pub searches: Vec<Option<Vec<String>>>,
+    /// Files the program wrote (under `data/`), by name: read back by
+    /// later `fopen`s. Nothing is written to disk yet.
+    pub written: HashMap<String, Vec<u8>>,
+    /// `lightstyle`s, by style.
+    pub light_styles: Vec<Vec<u8>>,
+    /// Particle effect names (`particleeffectnum`); an effect's number is
+    /// its index, 0 for none.
+    pub particle_effects: Vec<String>,
+    /// `addstat`: stat number, type and field.
+    pub stats: Vec<(i32, i32, u32)>,
+    /// When the server started, for `gettime`.
+    pub started: std::time::Instant,
+}
+
+impl Engine {
+    pub fn print(&mut self, text: impl Into<String>) {
+        let text = text.into();
+        if self.prints.len() >= 4096 {
+            self.prints.drain(..1024);
+        }
+        self.prints.push(text);
+    }
+
+    /// The text of a game file (`exec`, `fopen` for reading).
+    pub fn read_text(&self, name: &str) -> Option<String> {
+        self.files.read(name).map(|b| String::from_utf8_lossy(&b).into_owned())
+    }
+
+    /// A string that stays (a model's or map's name), made once per text.
+    pub fn engine_string(&mut self, vm: &mut Vm, text: &[u8]) -> i32 {
+        if let Some(&s) = self.engine_strings.get(text) {
+            return s;
+        }
+        let s = vm.alloc_string(text);
+        self.engine_strings.insert(text.to_vec(), s);
+        s
+    }
+
+    /// Whether entity `n` is free.
+    pub fn is_free(&self, n: u32) -> bool {
+        self.edicts.get(n as usize).is_none_or(|e| e.free)
+    }
+
+    /// `PRVM_ED_CanAlloc`.
+    fn can_alloc(&self, e: &Edict, never_in_same_frame: bool, startup: f64) -> bool {
+        if !e.free {
+            return false;
+        }
+        if self.reuse_always {
+            return true;
+        }
+        if self.time <= e.free_time + 0.1 && never_in_same_frame {
+            return false;
+        }
+        e.free_time < self.start_time + startup || self.time > e.free_time + 1.0
+    }
+
+    /// `PRVM_ED_Alloc`: a free entity past the players', else a new one.
+    pub fn alloc(&mut self, vm: &mut Vm) -> Result<u32> {
+        let never = self.console.cvars.number("prvm_reuseedicts_neverinsameframe") != 0.0;
+        let startup = f64::from(self.console.cvars.number("prvm_reuseedicts_startuptime"));
+        let first = self.max_clients + 1;
+        for n in first..self.num_edicts {
+            if self.can_alloc(&self.edicts[n as usize], never, startup) {
+                self.clear(vm, n);
+                return Ok(n);
+            }
+        }
+        let n = self.num_edicts.max(first);
+        if n >= MAX_EDICTS {
+            bail!("PRVM_ED_Alloc: no free edicts");
+        }
+        self.num_edicts = n + 1;
+        self.grow(vm, n + 1);
+        self.clear(vm, n);
+        Ok(n)
+    }
+
+    /// Room for `count` entities (`PRVM_MEM_IncreaseEdicts`).
+    pub fn grow(&mut self, vm: &mut Vm, count: u32) {
+        if count > vm.max_edicts {
+            let max = count.div_ceil(EDICTS_STEP) * EDICTS_STEP;
+            vm.fields.resize((max * vm.entity_fields) as usize, 0);
+            vm.max_edicts = max;
+        }
+        if self.edicts.len() < count as usize {
+            self.edicts.resize(count as usize, Edict { free: true, ..Edict::default() });
+        }
+    }
+
+    /// `PRVM_ED_ClearEdict`: zeroed, in use, with a player's own values
+    /// for the players' entities (`SVVM_init_edict`).
+    pub fn clear(&mut self, vm: &mut Vm, n: u32) {
+        vm.clear_entity(n);
+        self.edicts[n as usize] = Edict::default();
+        if (1..=self.max_clients).contains(&n) {
+            let f = self.fields;
+            vm.set_field_float(n, f.colormap, n as f32);
+            vm.set_field_float(n, f.team, 1.0);
+            let bot = self.engine_string(vm, b"null/botclient");
+            vm.set_field_int(n, f.netaddress, bot);
+        }
+    }
+
+    /// `PRVM_ED_Free` with `SVVM_free_edict`. The world and the players'
+    /// entities are never freed.
+    pub fn free(&mut self, vm: &mut Vm, n: u32) {
+        if n <= self.max_clients || self.is_free(n) {
+            return;
+        }
+        let f = self.fields;
+        self.unlink(n);
+        for ofs in [f.model, f.takedamage, f.modelindex, f.colormap, f.skin, f.frame, f.solid] {
+            vm.set_field_int(n, ofs, 0);
+        }
+        vm.set_field_vector(n, f.origin, [0.0; 3]);
+        vm.set_field_vector(n, f.angles, [0.0; 3]);
+        vm.set_field_float(n, f.nextthink, -1.0);
+        let e = &mut self.edicts[n as usize];
+        e.free = true;
+        e.free_time = self.time;
+    }
+
+    pub fn unlink(&mut self, n: u32) {
+        if let Some(e) = self.edicts.get_mut(n as usize) {
+            e.linked = false;
+        }
+    }
+
+    /// `SV_LinkEdict`: the absolute box (`absmin`, `absmax`), widened by
+    /// 15 sideways for items and by 1 for the rest, then linked so traces
+    /// see it.
+    pub fn link(&mut self, vm: &mut Vm, n: u32) {
+        if n == 0 || self.is_free(n) {
+            return;
+        }
+        let f = self.fields;
+        let origin = vm.field_vector(n, f.origin);
+        let model = self.models.get(vm.field_float(n, f.modelindex).max(0.0) as usize).cloned();
+        let (mut mins, mut maxs) = (vm.field_vector(n, f.mins), vm.field_vector(n, f.maxs));
+        if vm.field_float(n, f.solid) == solid::BSP
+            && let Some(m) = model.filter(|m| m.brush.is_some())
+        {
+            let angles = vm.field_vector(n, f.angles);
+            let avel = vm.field_vector(n, f.avelocity);
+            let scale = match vm.field_float(n, f.scale) {
+                0.0 => 1.0,
+                s => s,
+            };
+            let (a, b) = if angles[0] != 0.0 || angles[2] != 0.0 || avel[0] != 0.0 || avel[2] != 0.0 {
+                m.rotated
+            } else if angles[1] != 0.0 || avel[1] != 0.0 {
+                m.yaw
+            } else {
+                m.normal
+            };
+            (mins, maxs) = (math::scale(a, scale), math::scale(b, scale));
+        }
+        let pad = if (vm.field_float(n, f.flags) as i32) & FL_ITEM != 0 { [15.0, 15.0, 1.0] } else { [1.0; 3] };
+        let absmin = math::sub(math::add(origin, mins), pad);
+        let absmax = math::add(math::add(origin, maxs), pad);
+        vm.set_field_vector(n, f.absmin, absmin);
+        vm.set_field_vector(n, f.absmax, absmax);
+        let e = &mut self.edicts[n as usize];
+        e.absmin = absmin;
+        e.absmax = absmax;
+        e.linked = true;
+    }
+
+    /// A model's bounds, loaded once (`Mod_ForName`); `None` when the
+    /// file is missing or not a model.
+    fn load_model(&mut self, name: &str) -> Option<Model> {
+        if let Some(m) = self.model_cache.get(name) {
+            return m.clone();
+        }
+        let model = self.read_model(name);
+        self.model_cache.insert(name.into(), model.clone());
+        model
+    }
+
+    fn read_model(&self, name: &str) -> Option<Model> {
+        if let Some(i) = name.strip_prefix('*').and_then(|i| i.parse::<usize>().ok()) {
+            let m = self.world.as_ref()?.bsp.models.get(i)?;
+            return Some(Model::with_bounds(name, Some(i), m.mins, m.maxs));
+        }
+        let data = self.files.read(name)?;
+        let bounds = |points: &mut dyn Iterator<Item = [f32; 3]>| {
+            let mut b: Option<(Vec3, Vec3)> = None;
+            for p in points {
+                let (lo, hi) = b.get_or_insert((p, p));
+                for i in 0..3 {
+                    lo[i] = lo[i].min(p[i]);
+                    hi[i] = hi[i].max(p[i]);
+                }
+            }
+            b.unwrap_or(([0.0; 3], [0.0; 3]))
+        };
+        let lower = name.to_ascii_lowercase();
+        let (mins, maxs) = if lower.ends_with(".bsp") {
+            let bsp = Bsp::parse(&data).ok()?;
+            let m = bsp.models.first()?;
+            (m.mins, m.maxs)
+        } else if rexuiz_assets::mdl::is_mdl(&data) {
+            let m = rexuiz_assets::mdl::Mdl::parse(&data).ok()?;
+            bounds(&mut m.poses.iter().flatten().map(|(p, _)| *p))
+        } else if rexuiz_assets::iqm::is_iqm(&data) {
+            let m = rexuiz_assets::iqm::parse(&data).ok()?;
+            bounds(&mut m.surfaces.iter().flat_map(|s| s.positions.iter().flatten().copied()))
+        } else if data.starts_with(b"IDP3") {
+            let m = rexuiz_assets::md3::Md3::parse(&data).ok()?;
+            bounds(&mut m.surfaces.iter().flat_map(|s| s.positions.iter().flatten().copied()))
+        } else if data.starts_with(b"DARKPLACESMODEL") || data.starts_with(b"ZYMOTICMODEL") {
+            let m = rexuiz_assets::skeletal::SkeletalModel::parse(&data).ok()?;
+            bounds(&mut (0..m.pose_count).flat_map(|p| m.pose_vertices(p, p, 0.0)))
+        } else if lower.ends_with(".spr") || lower.ends_with(".spr32") {
+            // `Mod_Sprite_SharedSetup`: a sphere around the largest frame.
+            let s = rexuiz_assets::sprite::parse(&data, &[[0; 3]; 256])?;
+            let r = s
+                .scenes
+                .iter()
+                .flat_map(|sc| &sc.frames)
+                .map(|f| {
+                    let (x, y) = (f.origin[0] as f32, f.origin[1] as f32);
+                    let (w, h) = (f.image.width as f32, f.image.height as f32);
+                    [x * x + y * y, (x + w).powi(2) + y * y, x * x + (y - h).powi(2), (x + w).powi(2) + (y - h).powi(2)].into_iter().fold(0.0f32, f32::max).sqrt()
+                })
+                .fold(0.0f32, f32::max);
+            ([-r; 3], [r; 3])
+        } else {
+            return None;
+        };
+        Some(Model::with_bounds(name, None, mins, maxs))
+    }
+
+    /// `SV_ModelIndex`: the precache index of `name`, added if new; 0 for
+    /// "". `warn` (mode 1, `setmodel`) prints that it was not precached
+    /// when the map already runs.
+    pub fn model_index(&mut self, name: &str, warn: bool) -> Result<usize> {
+        if name.is_empty() {
+            return Ok(0);
+        }
+        if let Some(i) = self.models.iter().position(|m| m.name == name) {
+            return Ok(i);
+        }
+        if self.models.len() >= MAX_MODELS {
+            bail!("SV_ModelIndex({name}): too many models");
+        }
+        if warn && !self.loading {
+            self.print(format!("SV_ModelIndex(\"{name}\"): not precached (fix your code), precaching anyway"));
+        }
+        let model = self.load_model(name).unwrap_or_else(|| Model::with_bounds(name, None, [0.0; 3], [0.0; 3]));
+        let model = Model { name: name.into(), ..model };
+        self.models.push(model);
+        Ok(self.models.len() - 1)
+    }
+
+    /// `SV_SoundIndex`, as [`Engine::model_index`].
+    pub fn sound_index(&mut self, name: &str, warn: bool) -> Result<usize> {
+        if name.is_empty() {
+            return Ok(0);
+        }
+        if let Some(i) = self.sounds.iter().position(|s| s == name) {
+            return Ok(i);
+        }
+        if self.sounds.len() >= MAX_SOUNDS {
+            bail!("SV_SoundIndex({name}): too many sounds");
+        }
+        if warn && !self.loading {
+            self.print(format!("SV_SoundIndex(\"{name}\"): not precached (fix your code), precaching anyway"));
+        }
+        self.sounds.push(name.into());
+        Ok(self.sounds.len() - 1)
+    }
+
+    /// Set an entity's model as `setmodel` does: its name, index and
+    /// size (`sv_gameplayfix_setmodelrealbox`: the model's own bounds).
+    pub fn set_model(&mut self, vm: &mut Vm, n: u32, name: &[u8]) -> Result<()> {
+        let name = String::from_utf8_lossy(name).into_owned();
+        let i = self.model_index(&name, true)?;
+        let f = self.fields;
+        let s = self.engine_string(vm, name.as_bytes());
+        vm.set_field_int(n, f.model, s);
+        vm.set_field_float(n, f.modelindex, i as f32);
+        let (mins, maxs) = if i == 0 { ([0.0; 3], [0.0; 3]) } else { self.models[i].normal };
+        self.set_size(vm, n, mins, maxs)
+    }
+
+    /// `SetMinMaxSize`, then a link.
+    pub fn set_size(&mut self, vm: &mut Vm, n: u32, mins: Vec3, maxs: Vec3) -> Result<()> {
+        if (0..3).any(|i| mins[i] > maxs[i]) {
+            bail!("SetMinMaxSize: backwards mins/maxs");
+        }
+        let f = self.fields;
+        vm.set_field_vector(n, f.mins, mins);
+        vm.set_field_vector(n, f.maxs, maxs);
+        vm.set_field_vector(n, f.size, math::sub(maxs, mins));
+        self.link(vm, n);
+        Ok(())
+    }
+
+    /// A pseudo-random number in [0, 1) (`lhrandom`).
+    pub fn random(&mut self) -> f32 {
+        // xorshift64*: the engine's `rand()` sequence is not reproduced.
+        self.rng ^= self.rng >> 12;
+        self.rng ^= self.rng << 25;
+        self.rng ^= self.rng >> 27;
+        let x = self.rng.wrapping_mul(0x2545_f491_4f6c_dd1d);
+        (x >> 40) as f32 / (1u64 << 24) as f32
+    }
+}
+
+/// A running server.
+pub struct Server {
+    pub vm: Vm,
+    pub engine: Engine,
+}
+
+impl Server {
+    /// Load `progs.dat` from `files`, read the game's configs
+    /// (`quake.rc` and what it runs) and run them, ready for a map.
+    pub fn new(files: Vfs, max_clients: u32) -> Result<Self> {
+        let data = files.read("progs.dat").context("no progs.dat in the game data")?;
+        let progs = Progs::parse(&data).context("cannot read progs.dat")?;
+        let vm = Vm::new(progs, offsets::ENGINE_FIELDS, offsets::ENGINE_GLOBALS, EDICTS_START);
+        let fields = Fields::find(&vm.progs);
+        let globals = Globals::find(&vm.progs);
+        let mut cvars = Cvars::engine();
+        cvars.set("maxplayers", &max_clients.to_string());
+        // `Host_Maxplayers_f`: more than one player is a deathmatch.
+        cvars.set("deathmatch", if max_clients > 1 { "1" } else { "0" });
+        let mut engine = Engine {
+            console: Console::new(cvars),
+            files,
+            time: 0.0,
+            start_time: 0.0,
+            max_clients: max_clients.max(1),
+            edicts: Vec::new(),
+            num_edicts: 0,
+            fields,
+            globals,
+            models: Vec::new(),
+            sounds: Vec::new(),
+            world: None,
+            loading: false,
+            reuse_always: false,
+            prints: Vec::new(),
+            rng: 0x9e37_79b9_7f4a_7c15,
+            tokens: Vec::new(),
+            model_cache: HashMap::new(),
+            engine_strings: HashMap::new(),
+            clients: vec![Client::default(); max_clients.max(1) as usize],
+            buffers: Vec::new(),
+            open_files: vec![None; 256],
+            searches: vec![None; 128],
+            written: HashMap::new(),
+            light_styles: vec![Vec::new(); 256],
+            particle_effects: vec![String::new()],
+            stats: Vec::new(),
+            started: std::time::Instant::now(),
+        };
+        engine.console.add_text("exec quake.rc");
+        let mut server = Self { vm, engine };
+        server.run_console();
+        Ok(server)
+    }
+
+    /// Run the console buffer; commands it does not know are printed as
+    /// unknown for now.
+    pub fn run_console(&mut self) {
+        let Self { vm: _, engine } = self;
+        let files = &engine.files;
+        let read = |name: &str| files.read(name).map(|b| String::from_utf8_lossy(&b).into_owned());
+        let mut unknown = Vec::new();
+        engine.console.execute(&read, &mut |_, words| {
+            if !CLIENT_COMMANDS.contains(&words[0].as_str()) {
+                unknown.push(words.join(" "));
+            }
+        });
+        for u in unknown {
+            engine.print(format!("Unknown command \"{u}\""));
+        }
+    }
+
+    /// Run function `name` with `self` set to entity `self_` (if any).
+    pub fn call(&mut self, function: usize, self_: Option<u32>) -> Result<()> {
+        let g = self.engine.globals;
+        self.vm.set_float(g.time as usize, self.engine.time as f32);
+        if let Some(e) = self_ {
+            self.vm.set_int(g.self_ as usize, e as i32);
+        }
+        self.vm.execute(function, &mut self.engine)
+    }
+
+    /// `SV_SpawnServer`: load map `name` (`maps/NAME.bsp`), set the world
+    /// entity up and spawn the map's entities. Returns how many were
+    /// spawned and how many were dropped.
+    pub fn spawn(&mut self, name: &str) -> Result<(usize, usize)> {
+        let path = format!("maps/{name}.bsp");
+        let data = self.engine.files.read(&path).with_context(|| format!("no {path}"))?;
+        let bsp = Bsp::parse(&data).with_context(|| format!("cannot read {path}"))?;
+        let world_geometry = rexuiz_assets::bsp::World::build(&bsp);
+        let collision = Collision::new(&bsp, &world_geometry);
+        let submodels = (0..bsp.models.len()).map(|i| if i == 0 { Collision::default() } else { Collision::model(&bsp, i) }).collect();
+        let entities = bsp.entities.clone();
+        let world_bounds = bsp.models.first().map_or(([0.0; 3], [0.0; 3]), |m| (m.mins, m.maxs));
+        let e = &mut self.engine;
+        e.world = Some(World { name: name.into(), bsp, collision, submodels });
+        e.time = 1.0;
+        e.start_time = 1.0;
+        e.loading = true;
+        e.console.cvars.set("sv_worldname", &path);
+        e.console.cvars.set("sv_worldnamenoextension", &format!("maps/{name}"));
+        e.console.cvars.set("sv_worldbasename", name);
+        e.console.cvars.set("sv_mapformat_is_quake3", "1");
+        // The precaches: "", the world, then each submodel.
+        e.models = vec![Model::with_bounds("", None, [0.0; 3], [0.0; 3]), Model::with_bounds(&path, Some(0), world_bounds.0, world_bounds.1)];
+        let submodel_count = e.world.as_ref().map_or(0, |w| w.bsp.models.len());
+        for i in 1..submodel_count {
+            e.model_index(&format!("*{i}"), false)?;
+        }
+        e.sounds = vec![String::new()];
+
+        // The world entity and the players' entities.
+        e.edicts.clear();
+        e.num_edicts = e.max_clients + 1;
+        let vm = &mut self.vm;
+        vm.fields.fill(0);
+        e.grow(vm, e.num_edicts);
+        for n in 0..e.num_edicts {
+            e.edicts[n as usize] = Edict::default();
+        }
+        let f = e.fields;
+        let world_name = e.engine_string(vm, path.as_bytes());
+        vm.set_field_int(0, f.model, world_name);
+        vm.set_field_float(0, f.modelindex, 1.0);
+        vm.set_field_float(0, f.solid, solid::BSP);
+        vm.set_field_float(0, f.movetype, movetype::PUSH);
+        vm.set_field_vector(0, f.mins, world_bounds.0);
+        vm.set_field_vector(0, f.maxs, world_bounds.1);
+        vm.set_field_vector(0, f.absmin, world_bounds.0);
+        vm.set_field_vector(0, f.absmax, world_bounds.1);
+        let g = e.globals;
+        let cvars = &e.console.cvars;
+        if cvars.number("coop") != 0.0 {
+            vm.set_float(g.coop as usize, cvars.number("coop"));
+        } else {
+            vm.set_float(g.deathmatch as usize, cvars.number("deathmatch"));
+        }
+        let map_name = e.engine_string(vm, name.as_bytes());
+        vm.set_int(g.mapname as usize, map_name);
+        for n in 1..=e.max_clients {
+            e.clear(vm, n);
+        }
+
+        self.vm.allow_world_writes = true;
+        let counts = self.load_entities(&entities);
+        self.vm.allow_world_writes = false;
+        let counts = counts?;
+        let e = &mut self.engine;
+        let vm = &mut self.vm;
+        vm.set_field_vector(0, f.angles, [0.0; 3]);
+        e.loading = false;
+        e.time = 1.0001;
+        Ok(counts)
+    }
+
+    /// `PRVM_ED_LoadFromFile`: each `{ }` block of `text` becomes an
+    /// entity (the first is the world), dropped by the default spawn
+    /// flags or given to `spawnfunc_CLASSNAME`.
+    fn load_entities(&mut self, text: &str) -> Result<(usize, usize)> {
+        let blocks = rexuiz_assets::entities::parse_pairs(text);
+        let pre = self.vm.progs.function("SV_OnEntityPreSpawnFunction");
+        let post = self.vm.progs.function("SV_OnEntityPostSpawnFunction");
+        let no_func = self.vm.progs.function("SV_OnEntityNoSpawnFunction");
+        let (mut spawned, mut dropped) = (0, 0);
+        self.engine.reuse_always = true;
+        for (i, pairs) in blocks.iter().enumerate() {
+            let n = if i == 0 { 0 } else { self.engine.alloc(&mut self.vm)? };
+            if n != 0 {
+                self.vm.clear_entity(n);
+            }
+            self.parse_edict(n, pairs);
+            let f = self.engine.fields;
+            if !self.load_edict(n) {
+                self.engine.free(&mut self.vm, n);
+                dropped += 1;
+                continue;
+            }
+            if let Some(func) = pre {
+                self.call(func, Some(n))?;
+            }
+            if self.engine.is_free(n) && n != 0 {
+                dropped += 1;
+                continue;
+            }
+            let class = self.vm.field_int(n, f.classname);
+            if class == 0 {
+                self.engine.print("No classname for an entity".to_string());
+                continue;
+            }
+            let class = String::from_utf8_lossy(self.vm.string(class)).into_owned();
+            let require_prefix = self.engine.globals.require_spawnfunc_prefix;
+            let func = self.vm.progs.function(&format!("spawnfunc_{class}")).or_else(|| (self.vm.float(require_prefix as usize) == 0.0).then(|| self.vm.progs.function(&class)).flatten());
+            match func {
+                Some(func) => self.call(func, Some(n)).with_context(|| format!("spawning a {class}"))?,
+                None => match no_func {
+                    Some(func) => self.call(func, Some(n))?,
+                    None => {
+                        self.engine.free(&mut self.vm, n);
+                        continue;
+                    }
+                },
+            }
+            if !self.engine.is_free(n)
+                && let Some(func) = post
+            {
+                self.call(func, Some(n))?;
+            }
+            spawned += 1;
+        }
+        self.engine.reuse_always = false;
+        Ok((spawned, dropped))
+    }
+
+    /// `SVVM_load_edict`: drop what the default spawn flags exclude.
+    fn load_edict(&self, n: u32) -> bool {
+        let cvars = &self.engine.console.cvars;
+        if cvars.number("sv_use_default_spawnflags") == 0.0 {
+            return true;
+        }
+        let flags = self.vm.field_float(n, self.engine.fields.spawnflags) as i32;
+        if cvars.number("deathmatch") != 0.0 {
+            return flags & SPAWNFLAG_NOT_DEATHMATCH == 0;
+        }
+        let skill = cvars.number("skill");
+        !((skill <= 0.0 && flags & SPAWNFLAG_NOT_EASY != 0) || (skill == 1.0 && flags & SPAWNFLAG_NOT_MEDIUM != 0) || (skill >= 2.0 && flags & SPAWNFLAG_NOT_HARD != 0))
+    }
+
+    /// `PRVM_ED_ParseEdict`: set the fields of entity `n` from its keys.
+    fn parse_edict(&mut self, n: u32, pairs: &[(String, String)]) {
+        for (key, value) in pairs {
+            let mut key = key.trim_end_matches(' ').to_string();
+            let mut value = value.clone();
+            // QuakeEd writes one angle as "angle".
+            if key == "angle" {
+                key = "angles".into();
+                value = format!("0 {value} 0");
+            }
+            if key == "light" {
+                key = "light_lev".into();
+            }
+            if key.is_empty() || key.starts_with('_') {
+                continue;
+            }
+            let Some(def) = self.vm.progs.field(&key).cloned() else { continue };
+            parse_epair(&mut self.vm, n, &def, &value, key != "wad");
+            if def.kind == crate::progs::Type::Float
+                && let Some(s) = self.vm.progs.field(&format!("{key}_str")).cloned()
+                && s.kind == crate::progs::Type::String
+            {
+                parse_epair(&mut self.vm, n, &s, &value, true);
+            }
+        }
+    }
+}
+
+/// `PRVM_ED_ParseEpair`: set field `def` of entity `n` from its text
+/// (`escapes`: `\n` and `\\` in strings). False for a function or field
+/// name the program does not have.
+pub fn parse_epair(vm: &mut Vm, n: u32, def: &crate::progs::Def, value: &str, escapes: bool) -> bool {
+    use crate::progs::Type;
+    match def.kind {
+        Type::String => {
+            let text = if escapes { new_string(value) } else { value.as_bytes().to_vec() };
+            let s = vm.alloc_string(&text);
+            vm.set_field_int(n, def.ofs, s);
+        }
+        Type::Float => vm.set_field_float(n, def.ofs, math::atof(value)),
+        Type::Vector => {
+            // `sscanf`-like: up to three numbers, the rest 0.
+            let mut v = [0.0; 3];
+            for (i, w) in value.split_whitespace().take(3).enumerate() {
+                v[i] = math::atof(w);
+            }
+            vm.set_field_vector(n, def.ofs, v);
+        }
+        Type::Entity => vm.set_field_int(n, def.ofs, value.trim().parse().unwrap_or(0)),
+        Type::Field => match vm.progs.field(value) {
+            Some(d) => {
+                let ofs = d.ofs as i32;
+                vm.set_field_int(n, def.ofs, ofs);
+            }
+            None => return false,
+        },
+        Type::Function => match vm.progs.function(value) {
+            Some(f) => vm.set_field_int(n, def.ofs, f as i32),
+            None => return false,
+        },
+        _ => {}
+    }
+    true
+}
+
+/// `PRVM_ED_NewString`: `\n` becomes a line break, `\\` a backslash.
+fn new_string(text: &str) -> Vec<u8> {
+    let b = text.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'\\' && i + 1 < b.len() {
+            match b[i + 1] {
+                b'n' => out.push(b'\n'),
+                b'r' => out.push(b'\r'),
+                c => out.push(c),
+            }
+            i += 2;
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod real {
+    use super::*;
+
+    /// The game data of a Rexuiz install, as the viewer mounts it.
+    fn game_files() -> Vfs {
+        let mut vfs = Vfs::new();
+        for dir in rexuiz_assets::default_game_dirs() {
+            vfs.mount_game_dir(&dir).unwrap();
+        }
+        vfs
+    }
+
+    #[test]
+    #[ignore = "needs Rexuiz's data in ~/Rexuiz/data"]
+    fn a_real_map_spawns() {
+        let mut server = Server::new(game_files(), 8).unwrap();
+        let started = std::time::Instant::now();
+        let result = server.spawn("accident");
+        for line in server.engine.prints.iter().filter(|l| !l.starts_with("Unknown command")) {
+            eprintln!("print: {line}");
+        }
+        for w in &server.vm.warnings {
+            eprintln!("warning: {w}");
+        }
+        let (spawned, dropped) = result.unwrap();
+        eprintln!("{spawned} spawned, {dropped} dropped, {} entities, {} models, {} sounds, in {:?}", server.engine.num_edicts, server.engine.models.len(), server.engine.sounds.len(), started.elapsed());
+        assert!(spawned > 50);
+    }
+}

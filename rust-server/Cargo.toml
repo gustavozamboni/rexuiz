@@ -6,5 +6,4 @@ description = "A Rexuiz server in Rust that runs the game's own QuakeC (progs.da
 
 [dependencies]
 anyhow = "1.0.105"
-[dev-dependencies]
 rexuiz-assets = { version = "0.1.0", path = "../rust-assets" }

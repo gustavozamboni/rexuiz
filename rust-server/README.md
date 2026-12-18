@@ -18,7 +18,9 @@ build (`cmd clientversion rexuiz-rs-bN`).
 2. **World:** the engine's built-in functions (`svvm_cmds.c`,
    `prvm_cmds.c`), entities, traces on `rust-assets`' collision, and
    movement (`sv_phys.c`). A map and its entities spawn and run, with
-   bots.
+   bots. *Started:* the console and the cvars, the built-ins, entities,
+   traces and map loading are done, and a real map spawns (below). Next:
+   frames (`StartFrame`, thinks), movement and bots.
 3. **Network:** connection and sign-on, entity updates, CSQC entities,
    sounds and stats (`sv_main.c`, `sv_send.c`). The Rust viewer joins.
 4. **Players:** input and movement (`sv_user.c`). The official client
@@ -64,6 +66,36 @@ Built-in functions are a `Builtins` implementation, called by number.
 They read their arguments with `Vm::parm*` and answer with
 `Vm::set_return*`.
 
+## The world
+
+- **Console** (`console.rs`): the cvars, with the engine's own 444 at
+  their defaults (`engine_cvars.rs`, from DarkPlacesRM's server sources),
+  aliases, `$` expansion, `exec` and `wait`. `Server::new` runs
+  `quake.rc` and what it executes, as Rexuiz's dedicated server does;
+  the client-only commands of the configs (key bindings) are skipped.
+- **Built-ins** (`builtins.rs`): the 180 Rexuiz calls, with DarkPlacesRM's
+  results, rounding and warnings. What reaches clients (prints, sounds,
+  effects, network messages) does nothing until step 3. Not done yet,
+  with a stand-in answer: `tracetoss` (needs the physics), visibility
+  (`checkpvs` sees everything, `checkclient` nobody), model tags and
+  surfaces, web requests (`uri_get` does not start), and files written
+  by the program (kept in memory, not on disk).
+- **Entities** (`server.rs`): allocation and reuse as `PRVM_ED_Alloc`,
+  linking with the item and brush model boxes of `SV_LinkEdict`, model
+  bounds from the files, precaches, and `SV_SpawnServer`'s map loading:
+  the world entity, then each entity of the map through
+  `SV_OnEntityPreSpawnFunction`, `spawnfunc_CLASSNAME` and
+  `SV_OnEntityPostSpawnFunction`, with the default spawn flags.
+- **Traces** (`world.rs`): `SV_TraceBox` through the map, the brush
+  entities (turned with their angles) and the entity boxes, with
+  DarkPlaces' contents masks and skips (owner, clip group,
+  `existsonlyfor`). The geometry code is `rust-assets`' collision, the
+  same as the viewer's.
+
+Code both the viewer and the server need lives once in `rust-assets`:
+collision, Quake math (`math.rs`), text helpers (`text.rs`: colour codes,
+info strings, CRC-16, patterns) and file searches.
+
 ## Tests
 
 `cargo test -p rexuiz-server` runs hand-assembled programs:
@@ -76,4 +108,7 @@ They read their arguments with `Vm::parm*` and answer with
 
 `cargo test -p rexuiz-server -- --ignored` also loads Rexuiz's
 `progs.dat` from `~/Rexuiz/data`. It checks the functions the engine
-calls, then runs every function that calls no other one.
+calls, then runs every function that calls no other one. It then spawns
+the map `accident`: 272 entities in 0.3 s in a release build. The game
+prints what Rexuiz's own dedicated server prints for that map (the
+fallback to Capture The Flag, the player model).

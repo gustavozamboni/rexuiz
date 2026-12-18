@@ -13,5 +13,12 @@
 //! 3. The network: sign-on, entity updates, CSQC entities (`sv_main.c`).
 //! 4. Players: input and movement (`sv_user.c`).
 
+pub mod builtins;
+pub mod console;
+pub mod engine_cvars;
+pub mod extensions;
+pub mod offsets;
 pub mod progs;
+pub mod server;
 pub mod vm;
+pub mod world;

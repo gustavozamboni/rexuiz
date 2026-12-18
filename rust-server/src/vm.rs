@@ -78,6 +78,9 @@ pub struct Vm {
     /// The last warnings (world writes, bad strings), newest last, at
     /// most 64.
     pub warnings: Vec<String>,
+    /// Writes to the world entity are expected (`allowworldwrites`, while
+    /// a map loads): no warning.
+    pub allow_world_writes: bool,
 }
 
 impl Vm {
@@ -129,14 +132,21 @@ impl Vm {
             statement: 0,
             state,
             warnings: Vec::new(),
+            allow_world_writes: false,
         }
     }
 
-    fn warn(&mut self, text: String) {
+    /// Note a warning (`VM_Warning`): the last 64 are kept.
+    pub fn warn(&mut self, text: String) {
         if self.warnings.len() == 64 {
             self.warnings.remove(0);
         }
         self.warnings.push(text);
+    }
+
+    /// The name of the function running, for messages.
+    pub fn function_name(&self) -> String {
+        self.progs.functions.get(self.function).map_or_else(String::new, |f| String::from_utf8_lossy(self.progs.string(f.name)).into_owned())
     }
 
     // ---- globals and fields ------------------------------------------
@@ -450,7 +460,7 @@ impl Vm {
                     if ptr + width > self.fields.len() {
                         bail!("write to an out of bounds edict ({ptr})");
                     }
-                    if ptr < self.entity_fields as usize {
+                    if ptr < self.entity_fields as usize && !self.allow_world_writes {
                         let name = self.progs.fields.iter().find(|d| d.ofs as usize == ptr).map(|d| String::from_utf8_lossy(self.progs.string(d.name)).into_owned());
                         self.warn(format!("assignment to world.{} (field {ptr})", name.unwrap_or_default()));
                     }
