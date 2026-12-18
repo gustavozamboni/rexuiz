@@ -67,10 +67,11 @@ voice". The server limits how often a voice plays
 ## Client name and country flags
 
 At the last sign-on stage the viewer tells the server its name:
-`cmd clientversion rexuiz-rs` (`CLIENT_NAME` in `client.rs`). Rexuiz's
+`cmd clientversion rexuiz-rs-bN`, N being the build number (`rexuiz-rs`
+alone for a build without one; `client_version` in `client.rs`). Rexuiz's
 own client game does the same with `newrexuiz`, `rexuiz`, `nexuiz` or
 `oldnexuiz`. The server logs the name ("Game client for PLAYER:
-rexuiz-rs") and keeps it in the `cv` score field. That field knows only
+rexuiz-rs-b798") and keeps it in the `cv` score field. That field knows only
 Rexuiz's names, so the scoreboard shows our players as U (unknown) for
 now. Items lose their glow colour for a client it doesn't know
 (`item_glow_customize`), as they did before the name was sent. A

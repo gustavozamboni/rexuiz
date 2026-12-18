@@ -1071,6 +1071,18 @@ pub fn commands(text: &str) -> Vec<Vec<String>> {
 /// they did before the client sent a name.
 pub const CLIENT_NAME: &str = "rexuiz-rs";
 
+/// The name sent: [`CLIENT_NAME`] and the build number of `build`
+/// ([`crate::update::BUILD`]), as `rexuiz-rs-b798`; the bare name for a
+/// build without a number. One word, as the server's command takes
+/// exactly one (`tokens == 2`): a number with spaces or quotes is left
+/// out.
+pub fn client_version(build: Option<&str>) -> String {
+    match build.map(str::trim).filter(|b| !b.is_empty() && b.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'.' || c == b'-')) {
+        Some(b) => format!("{CLIENT_NAME}-b{b}"),
+        None => CLIENT_NAME.to_string(),
+    }
+}
+
 /// `SIGNONS`: the stage of a client in the game.
 pub const SIGNONS: i32 = 4;
 
@@ -1341,7 +1353,7 @@ impl Session {
             // (`CSQC_Init`); the server keeps it until the player's scores
             // exist (`client_version_set_delayed`).
             3 => {
-                self.command(&format!("clientversion {CLIENT_NAME}"));
+                self.command(&format!("clientversion {}", client_version(crate::update::BUILD)));
                 self.command("begin");
             }
             _ => {}
@@ -2244,6 +2256,13 @@ mod tests {
     }
 
     #[test]
+    fn the_client_name_carries_the_build_number() {
+        assert_eq!(client_version(Some("798")), "rexuiz-rs-b798");
+        assert_eq!(client_version(Some(" 798\n")), "rexuiz-rs-b798");
+        assert_eq!((client_version(None), client_version(Some("")), client_version(Some("7 9"))), ("rexuiz-rs".into(), "rexuiz-rs".into(), "rexuiz-rs".into()));
+    }
+
+    #[test]
     fn server_info_and_the_sign_on_stages_get_their_replies() {
         let mut s = Session::new(PlayerInfo::default());
         let messages = s.receive(&server_info_message());
@@ -2264,7 +2283,7 @@ mod tests {
         s.reliable.0.clear();
         s.receive(&[svc::SIGNONNUM as u8, 2]);
         s.receive(&[svc::SIGNONNUM as u8, 3]);
-        assert_eq!(s.reliable.0, format!("\x04spawn\0\x04clientversion {CLIENT_NAME}\0\x04begin\0").as_bytes());
+        assert_eq!(s.reliable.0, format!("\x04spawn\0\x04clientversion {}\0\x04begin\0", client_version(crate::update::BUILD)).as_bytes());
         // The first entity frame (number 9, move sequence 0, no entity)
         // ends the sign-on.
         s.move_sequence = 5;
