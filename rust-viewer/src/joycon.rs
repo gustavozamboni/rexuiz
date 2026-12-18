@@ -672,6 +672,34 @@ pub mod android {
         }
     }
 
+    /// `Haptics.vibrate(activity, ms, amplitude)` ([`crate::haptics`]),
+    /// from the app's thread. Nothing when the Java code did not load.
+    pub fn vibrate(ms: i32, amplitude: i32) {
+        static HAPTICS: OnceLock<usize> = OnceLock::new();
+        let Some(java) = JAVA.get() else { return };
+        // SAFETY: from the app's thread, attached for good like the
+        // Joy-Con calls; the references are global, each call checked.
+        unsafe {
+            let Some(env) = attach(java.vm as *mut JavaVM) else { return };
+            let class = match HAPTICS.get() {
+                Some(&c) => c as jclass,
+                None => {
+                    let Some(local) = load_class(env, java.activity as jobject, "org.rexuiz.viewer.Haptics") else { return };
+                    let global = ((**env).v1_1.NewGlobalRef)(env, local);
+                    let _ = HAPTICS.set(global as usize);
+                    global as jclass
+                }
+            };
+            let method = ((**env).v1_1.GetStaticMethodID)(env, class, c"vibrate".as_ptr(), c"(Landroid/app/Activity;II)V".as_ptr());
+            if check(env) || method.is_null() {
+                return;
+            }
+            let args = [jvalue { l: java.activity as jobject }, jvalue { i: ms }, jvalue { i: amplitude }];
+            ((**env).v1_1.CallStaticVoidMethodA)(env, class, method, args.as_ptr());
+            check(env);
+        }
+    }
+
     /// `Joycon2.send(slot, bytes, delayMs)` on the calling thread's `env`.
     unsafe fn send(env: *mut JNIEnv, slot: jint, bytes: &[u8], delay_ms: u32) {
         let Some(java) = JAVA.get() else { return };

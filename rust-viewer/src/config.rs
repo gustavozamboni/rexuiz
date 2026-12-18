@@ -73,6 +73,9 @@ pub struct Config {
     pub gyro: bool,
     pub gyro_sensitivity: f32,
     pub gyro_invert: bool,
+    /// `viewer_vibrate` (1): the phone vibrates when you are hit
+    /// ([`crate::haptics`]; Android only). 0 turns it off.
+    pub vibrate: bool,
     /// `viewer_joycon_sensitivity` (1: the view turns as much as the
     /// Joy-Con, [`crate::joycon`]), `viewer_joycon_invert` (0: lifting
     /// the tip looks up) and `viewer_joycon_axis` ("1 0 0": the body axis
@@ -150,6 +153,7 @@ impl Default for Config {
             gyro: true,
             gyro_sensitivity: 1.0,
             gyro_invert: false,
+            vibrate: true,
             joycon_sensitivity: 1.0,
             joycon_invert: false,
             joycon_axis: [1.0, 0.0, 0.0],
@@ -568,6 +572,7 @@ impl Config {
             "viewer_gyro" => self.gyro = flag(value).unwrap_or(self.gyro),
             "viewer_gyro_sensitivity" => self.gyro_sensitivity = number::<f32>(value).map_or(self.gyro_sensitivity, |n| n.clamp(0.1, 10.0)),
             "viewer_gyro_invert" => self.gyro_invert = flag(value).unwrap_or(self.gyro_invert),
+            "viewer_vibrate" => self.vibrate = flag(value).unwrap_or(self.vibrate),
             "viewer_joycon_sensitivity" => self.joycon_sensitivity = number::<f32>(value).map_or(self.joycon_sensitivity, |n| n.clamp(0.1, 10.0)),
             "viewer_update_check" => self.update_check = flag(value).unwrap_or(self.update_check),
             "viewer_update_url" => self.update_url = value.to_string(),
@@ -782,6 +787,7 @@ impl Config {
             ("viewer_gyro", u8::from(self.gyro).to_string()),
             ("viewer_gyro_sensitivity", self.gyro_sensitivity.to_string()),
             ("viewer_gyro_invert", u8::from(self.gyro_invert).to_string()),
+            ("viewer_vibrate", u8::from(self.vibrate).to_string()),
             ("viewer_joycon_sensitivity", self.joycon_sensitivity.to_string()),
             ("viewer_joycon_pointer", self.joycon_pointer.to_string()),
             ("viewer_update_check", u8::from(self.update_check).to_string()),

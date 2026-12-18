@@ -324,6 +324,9 @@ fn player_settings(ui: &mut egui::Ui, c: &mut crate::config::Config) {
             ui.label("");
             ui.checkbox(&mut c.gyro_invert, crate::i18n::tr("Invert gyro pitch"));
             ui.end_row();
+            ui.label(crate::i18n::tr("Vibration"));
+            ui.checkbox(&mut c.vibrate, crate::i18n::tr("Vibrate when hit"));
+            ui.end_row();
             joycon_settings(ui, c);
         }
         // The game's Input tab's touch options (`vid_touchscreen_*`).

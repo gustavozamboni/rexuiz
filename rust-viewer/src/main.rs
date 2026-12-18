@@ -64,6 +64,7 @@ mod blend;
 mod chat;
 mod gamedata;
 mod gyro;
+mod haptics;
 mod joycon;
 mod update;
 mod upscale;
@@ -502,6 +503,9 @@ struct App {
     touch_pics: Vec<hud::Pic>,
     /// The view's tint: damage, liquids, powerups (`gl_polyblend`).
     blend: blend::ViewBlend,
+    /// Offline, the armour and health of the last frame: what they lost
+    /// since is a hit, felt as a server's `svc_damage` reports it online.
+    felt: (f32, f32),
     /// The motion and damage blur's state, and when it last ran.
     motion_blur: (motionblur::MotionBlur, Instant),
     /// `showfps`'s counter.
@@ -1698,6 +1702,15 @@ impl App {
         }
     }
 
+    /// You were hit (`svc_damage` online, a loss offline): the red flash
+    /// (`V_ParseDamage`) and the phone's vibration ([`haptics`]).
+    /// A function of the parts it changes, so the network loop can call it
+    /// while it holds the connection.
+    fn took_damage(blend: &mut blend::ViewBlend, vibrate: bool, armor: i32, blood: i32) {
+        blend.damage(armor, blood);
+        haptics::hit((armor + blood) as f32, vibrate);
+    }
+
     /// A frame of `dt` seconds of a game on a server: move the client
     /// clock on, read what came, send the input, put the view at your
     /// entity's eyes (`V_CalcRefdef`, without bobbing) and the brush models
@@ -1807,7 +1820,7 @@ impl App {
                     }
                 }
                 client::Message::StopSound(v) => self.sounds.stop(entity(v >> 3), (v & 7) as i32),
-                client::Message::Damage(armor, blood, _) => self.blend.damage(armor, blood),
+                client::Message::Damage(armor, blood, _) => Self::took_damage(&mut self.blend, self.config.vibrate, armor, blood),
                 // `CL_ParsePointParticles`: the effect `count` times, its
                 // decals and flashes; `CL_ParseTrailParticles`: a trail.
                 client::Message::PointParticles(effect, origin, velocity, count) => {
@@ -2098,6 +2111,14 @@ impl App {
             self.flashes.retain_mut(|f| f.update(dt));
             self.update_net(dt);
             return;
+        }
+        // Offline, what armour and health were lost since the last frame
+        // is a hit, as online.
+        let now = (self.health.armor.max(0.0), self.health.health.max(0.0));
+        let (armor, blood) = (self.felt.0 - now.0, self.felt.1 - now.1);
+        self.felt = now;
+        if armor.max(0.0) + blood.max(0.0) >= 1.0 {
+            Self::took_damage(&mut self.blend, self.config.vibrate, armor.max(0.0).round() as i32, blood.max(0.0).round() as i32);
         }
         // The standing players regenerate, die and come back.
         self.update_figures(dt);
@@ -4976,6 +4997,7 @@ fn build_game(o: &Options, mut vfs: Vfs, map_name: Option<String>, connection: O
         touch_moves: glam::Vec2::ZERO,
         touch_pics: Vec::new(),
         blend: blend::ViewBlend::default(),
+        felt: (0.0, 0.0),
         motion_blur: (motionblur::MotionBlur::default(), Instant::now()),
         fps: infobar::FpsCounter::default(),
         acceleration: (0.0, 0.0, 0.0),

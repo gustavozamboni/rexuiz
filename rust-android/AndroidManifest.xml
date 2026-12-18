@@ -18,6 +18,8 @@
     android:versionName="0.1.0">
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35" />
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- A short vibration when the player is hit (viewer_vibrate). -->
+    <uses-permission android:name="android.permission.VIBRATE" />
     <!-- The viewer's own updates (Updater.java), installed once the player
          allows it. -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
