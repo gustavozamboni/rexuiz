@@ -41,6 +41,29 @@ shown, and Update is offered again. A development build (no
 | `viewer_update_check` | 1 | 0: never ask for a newer release |
 | `viewer_update_url` | `https://github.com/gustavozamboni/rexuiz/releases/latest/download/` | where the release's files are; trials point it at a local server |
 
+## Voice messages on the keypad
+
+The keypad's digits play the game's voice messages (`cmd voice NAME`).
+Older binds get them on the keypad keys still free
+(`viewer_binds_version 6`). Options › Controls can move each one.
+
+| key | command | heard by |
+| --- | --- | --- |
+| 1 | `cmd voice taunt` | everyone (with the taunt animation; `sv_taunt`) |
+| 2 | `cmd voice attack` | your team |
+| 3 | `cmd voice attackinfive` | your team |
+| 4 | `cmd voice meet` | your team |
+| 5 | `cmd voice seenflag` | your team |
+| 6 | `cmd voice needhelp` | your team |
+| 7 | `cmd voice teamshoot` | the teammate who last shot you |
+
+These are the names the game code accepts (`PLAYER_SOUND_VOICE_ALL`).
+Rexuiz's own keypad sends team messages instead (`+userbind`). One of
+them asks for `incoming`, which the server answers with "Invalid
+voice". The server limits how often a voice plays
+(`g_voice_flood_spv`). Each player model has its own voice.
+`cl_voice_directional` and `cl_autotaunt` are in Options › Audio.
+
 ## Function keys, zoom and screenshots
 
 The function keys are bound as the game binds them (`rexuiz-extra.cfg`);

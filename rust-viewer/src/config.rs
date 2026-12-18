@@ -108,7 +108,23 @@ pub struct Config {
 /// The default binds' version: 2 added chat (`t` `messagemode`, `y` and
 /// `z` `messagemode2`) and moved the third person from `t` to `h`; 5
 /// added the game's `m` `radar` (the big team radar).
-pub const BINDS_VERSION: u32 = 5;
+pub const BINDS_VERSION: u32 = 6;
+
+/// The voice messages (`cmd voice NAME`, `player_sound_voice_message`)
+/// on the keypad's digits 1 to 7: the taunt, heard by everyone (and its
+/// animation), the team's calls, and `teamshoot`, heard by the teammate
+/// who last shot you. These are the names the game code accepts
+/// (`PLAYER_SOUND_VOICE_ALL`); others answer "Invalid voice". Version 6
+/// of the binds.
+pub const VOICE_BINDS: [(&str, &str); 7] = [
+    ("KP_END", "cmd voice taunt"),
+    ("KP_DOWNARROW", "cmd voice attack"),
+    ("KP_PGDN", "cmd voice attackinfive"),
+    ("KP_LEFTARROW", "cmd voice meet"),
+    ("KP_5", "cmd voice seenflag"),
+    ("KP_RIGHTARROW", "cmd voice needhelp"),
+    ("KP_HOME", "cmd voice teamshoot"),
+];
 
 impl Default for Config {
     fn default() -> Self {
@@ -196,6 +212,7 @@ pub fn default_binds() -> BTreeMap<String, String> {
         b.extend(JOYCON_BINDS);
     }
     b.extend(FUNCTION_KEY_BINDS);
+    b.extend(VOICE_BINDS);
     let digits: Vec<(String, String)> = (1..=9).map(|n| (n.to_string(), format!("impulse {n}"))).collect();
     let mut out: BTreeMap<String, String> = b.drain(..).map(|(k, c)| (k.to_string(), c.to_string())).collect();
     out.extend(digits);
@@ -274,7 +291,7 @@ pub fn alias(name: &str) -> Option<&'static [&'static str]> {
 }
 
 /// The commands the menus offer to bind, with what they do.
-pub const BINDABLE: [(&str, &str); 41] = [
+pub const BINDABLE: [(&str, &str); 48] = [
     ("+forward", "Move forward"),
     ("+back", "Move back"),
     ("+moveleft", "Strafe left"),
@@ -303,6 +320,13 @@ pub const BINDABLE: [(&str, &str); 41] = [
     ("impulse 9", "Weapon 9"),
     ("+showscores", "Scores"),
     ("radar", "Big radar"),
+    ("cmd voice taunt", "Taunt"),
+    ("cmd voice attack", "Voice: attack"),
+    ("cmd voice attackinfive", "Voice: attack in five"),
+    ("cmd voice meet", "Voice: meet here"),
+    ("cmd voice seenflag", "Voice: flag seen"),
+    ("cmd voice needhelp", "Voice: need help"),
+    ("cmd voice teamshoot", "Voice: stop shooting me"),
     ("messagemode", "Chat"),
     ("messagemode2", "Team chat"),
     ("vyes", "Vote yes"),
@@ -668,6 +692,12 @@ impl Config {
         // 5: the big radar on `m`, where free.
         if self.binds_version < 5 {
             self.binds.entry("m".into()).or_insert_with(|| "radar".into());
+        }
+        // 6: the voice messages on the keypad, where free.
+        if self.binds_version < 6 {
+            for (key, command) in VOICE_BINDS {
+                self.binds.entry(key.into()).or_insert_with(|| command.into());
+            }
         }
         self.binds_version = BINDS_VERSION;
     }
@@ -1044,6 +1074,16 @@ mod tests {
         assert_eq!(old.binds["F11"], "disconnect");
         assert_eq!(old.binds["m"], "radar");
         assert_eq!(old.binds_version, BINDS_VERSION);
+        // 6: the voices on the free keypad digits, the player's kept.
+        let old = Config::parse("viewer_binds_version 5\nbind KP_5 \"say hi\"\n");
+        assert_eq!(old.binds["KP_END"], "cmd voice taunt");
+        assert_eq!(old.binds["KP_HOME"], "cmd voice teamshoot");
+        assert_eq!(old.binds["KP_5"], "say hi");
+        assert_eq!(default_binds()["KP_5"], "cmd voice seenflag");
+        // Each voice bind is offered in the Controls list.
+        for (_, command) in VOICE_BINDS {
+            assert!(BINDABLE.iter().any(|(c, _)| *c == command), "{command}");
+        }
         assert_eq!(alias("team_auto"), Some(&["selectteam auto", "join"][..]));
         assert_eq!(alias("vyes"), Some(&["vote yes"][..]));
         assert_eq!(alias("screenshot"), None);
