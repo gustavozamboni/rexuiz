@@ -973,8 +973,14 @@ pub struct Session {
     pub radar: crate::radar::Radar,
     /// The score labels of `score_info_read`, by field (empty: unused).
     pub score_labels: Vec<String>,
-    /// The players' scores (`score_player_read`), by client QuakeC entity.
+    /// The players' scores (`score_player_read`), by slot (`sv_entnum`),
+    /// as the game's `player_slots` keep them: every score entity of a
+    /// slot updates the same row, so a player shows once even when the
+    /// server sends two (DarkPlaces may move a score entity to a new
+    /// number before removing the old one).
     pub player_scores: std::collections::BTreeMap<u32, PlayerScores>,
+    /// The slot each score entity updates, by entity number.
+    pub score_entities: std::collections::BTreeMap<u32, usize>,
     /// The players' slots (`cl.scores`), `max_clients` of them.
     pub scores: Vec<Score>,
     /// What the server's physics entity told, for prediction.
@@ -1142,6 +1148,34 @@ impl Session {
         self.reliable.byte(clc::STRINGCMD);
         self.reliable.string(text);
     }
+    /// `score_player_read`: score entity `number`'s update goes to the
+    /// row of the slot it names (or named before, when this update leaves
+    /// it out). Fields it leaves out keep their values.
+    fn absorb_scores(&mut self, number: u32, entity: &crate::csqc::Entity) {
+        let sent = match entity.get("sv_entnum") {
+            Some(crate::csqc::Value::Int(n)) => usize::try_from(*n - 1).ok(),
+            _ => None,
+        };
+        let Some(slot) = sent.or_else(|| self.score_entities.get(&number).copied()) else { return };
+        // An entity moved to another slot leaves its old one.
+        if self.score_entities.get(&number).is_some_and(|&old| old != slot) {
+            self.remove_score_entity(number);
+        }
+        self.score_entities.insert(number, slot);
+        let row = self.player_scores.entry(slot as u32).or_default();
+        row.absorb(entity);
+        row.slot = Some(slot);
+    }
+
+    /// `score_player_remove`: the slot's scores go with its last score
+    /// entity.
+    fn remove_score_entity(&mut self, number: u32) {
+        let Some(slot) = self.score_entities.remove(&number) else { return };
+        if !self.score_entities.values().any(|&s| s == slot) {
+            self.player_scores.remove(&(slot as u32));
+        }
+    }
+
 
     /// `CL_SignonReply` for a new `signon` stage. Stage 1 sends the player
     /// settings, then `prespawn` (the engine first runs
@@ -1254,7 +1288,7 @@ impl Session {
                 Message::CsqcEntities(list) => {
                     for m in list {
                         if let crate::csqc::EntityMessage::Remove(number) = m {
-                            self.player_scores.remove(number);
+                            self.remove_score_entity(*number);
                             self.projectiles.remove(*number);
                             self.zappers.remove(*number);
                             self.markers.remove(*number);
@@ -1321,13 +1355,7 @@ impl Session {
                                 }
                                 "ENTCS" => self.radar.absorb_player(*number, *new, entity),
                                 "RADARLINK" => self.radar.absorb_link(*number, *new, entity),
-                                "SCORES" => {
-                                    let row = self.player_scores.entry(*number).or_default();
-                                    if *new {
-                                        *row = PlayerScores::default();
-                                    }
-                                    row.absorb(entity);
-                                }
+                                "SCORES" => self.absorb_scores(*number, entity),
                                 _ => {}
                             }
                             *self.csqc_updates.entry(entity.kind_name()).or_default() += 1;
@@ -1931,6 +1959,32 @@ impl Connection {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn two_score_entities_of_one_slot_make_one_row() {
+        let scores = |slot: i32, fields: &[(usize, i32)]| crate::csqc::Entity {
+            kind: 3,
+            fields: std::iter::once(("sv_entnum".to_string(), crate::csqc::Value::Int(slot + 1)))
+                .chain(fields.iter().map(|&(i, v)| (format!("scores[{i}]"), crate::csqc::Value::Int(v))))
+                .collect(),
+        };
+        let mut s = Session::default();
+        s.absorb_scores(40, &scores(5, &[(0, 12), (1, 3)]));
+        // DarkPlaces' second entity for the same player: it updates the
+        // same row, keeping the fields it leaves out.
+        s.absorb_scores(41, &scores(5, &[(0, 13)]));
+        s.absorb_scores(42, &scores(7, &[(0, 1)]));
+        let rows: Vec<_> = s.player_scores.values().map(|r| (r.slot, r.fields.clone())).collect();
+        assert_eq!(rows, [(Some(5), [(0, 13), (1, 3)].into()), (Some(7), [(0, 1)].into())]);
+        // The row stays while one of its entities does.
+        s.remove_score_entity(40);
+        assert_eq!(s.player_scores.len(), 2);
+        s.remove_score_entity(41);
+        assert_eq!(s.player_scores.keys().copied().collect::<Vec<_>>(), [7]);
+        // An entity that moves to another slot leaves the old one.
+        s.absorb_scores(42, &scores(2, &[(0, 4)]));
+        assert_eq!(s.player_scores.keys().copied().collect::<Vec<_>>(), [2]);
+    }
 
     /// A `udp:/` download: `cl_downloadbegin` asks for the blocks, each is
     /// acknowledged in the next input packet, and the end is checked by
