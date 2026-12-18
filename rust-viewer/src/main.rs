@@ -488,6 +488,9 @@ struct App {
     sounds: audio::Sounds,
     /// The HUD's pictures, decoded, until the renderer takes them.
     hud_pictures: Vec<(String, rexuiz_assets::image::Image)>,
+    /// The pictures looked for once the game had started (the flags),
+    /// found or not: each is read at most once.
+    late_pictures: std::collections::HashSet<String>,
     /// The touch controls' layout (`dptouchscreen.cfg`), empty when they
     /// are off ([`config::Config::touch_enabled`]).
     touch_areas: Vec<touch::Area>,
@@ -880,7 +883,26 @@ impl App {
                 net.pinged = time;
             }
             let s = &net.connection.joined.session;
-            let scores = nethud::scoreboard(&s.score_labels, &s.player_scores, &s.scores, (s.view_entity as usize).wrapping_sub(1));
+            let scores = nethud::scoreboard(&s.score_labels, &s.flag_subpath, &s.player_scores, &s.scores, (s.view_entity as usize).wrapping_sub(1));
+            // The flags shown, read when first needed: the flag package
+            // (`flagicons_v2`, ~400 pictures) comes with the server.
+            if let Some(folder) = &scores.flags {
+                let wanted = std::iter::once(String::new())
+                    .chain(scores.players.iter().map(|p| p.country.clone()).filter(|c| !c.is_empty()))
+                    .map(|c| scoreboard::flag_picture(folder, &c, time));
+                for name in wanted {
+                    if self.hud_pictures.iter().any(|(p, _)| *p == name) || !self.late_pictures.insert(name.clone()) {
+                        continue;
+                    }
+                    if let Some(image) = rexuiz_assets::image::load(self.sounds.files(), &name) {
+                        let picture = (name, image);
+                        if let Some(r) = &mut self.renderer {
+                            r.load_pictures(std::slice::from_ref(&picture));
+                        }
+                        self.hud_pictures.push(picture);
+                    }
+                }
+            }
             let pictures = &self.hud_pictures;
             let size = |name: &str| pictures.iter().find(|(p, _)| p == name).map(|(_, i)| glam::Vec2::new(i.width as f32, i.height as f32));
             let view = scoreboard::View {
@@ -3671,14 +3693,16 @@ fn run(arguments: Vec<String>, event_loop: impl FnOnce() -> Result<EventLoop<()>
                 let sprites: Vec<&String> = model_names.iter().filter(|m| m.to_ascii_lowercase().contains(".spr")).collect();
                 println!("sprite models: {sprites:?}");
                 println!("score labels: {:?}", s.score_labels.iter().filter(|l| !l.is_empty()).collect::<Vec<_>>());
-                let board = nethud::scoreboard(&s.score_labels, &s.player_scores, &s.scores, (s.view_entity as usize).wrapping_sub(1));
+                let board = nethud::scoreboard(&s.score_labels, &s.flag_subpath, &s.player_scores, &s.scores, (s.view_entity as usize).wrapping_sub(1));
                 for (i, p) in board.players.iter().enumerate() {
                     println!(
-                        "scoreboard #{}{}: {} bot {} kills {} deaths {} suicides {} score {} ping {:?} pl {}{}",
+                        "scoreboard #{}{}: {} bot {} cv {:?} cn {:?} kills {} deaths {} suicides {} score {} ping {:?} pl {}{}",
                         board.numbers[i],
                         if i == board.own { " (you)" } else { "" },
                         p.name,
                         p.bot,
+                        p.version,
+                        p.country,
                         p.score.kills,
                         p.score.deaths,
                         p.score.suicides,
@@ -3967,6 +3991,14 @@ fn run(arguments: Vec<String>, event_loop: impl FnOnce() -> Result<EventLoop<()>
                 println!("server said:\n{}", h.log.lock().map(|l| l.tail(8)).unwrap_or_default());
             }
             println!("server game menu: {:?}", net.connection.joined.session.game_menu);
+            let s = &net.connection.joined.session;
+            let board = nethud::scoreboard(&s.score_labels, &s.flag_subpath, &s.player_scores, &s.scores, (s.view_entity as usize).wrapping_sub(1));
+            let rows: Vec<String> = board.players.iter().map(|p| format!("{} cv {:?} cn {:?}", p.name, p.version, p.country)).collect();
+            println!("scoreboard: flags {:?}, cv column {}: {rows:?}", board.flags, !board.hide_version);
+            if let Some(h) = _hosted.as_ref() {
+                let said: Vec<String> = h.log.lock().map(|l| l.lines.iter().filter(|l| l.contains("Game client for")).cloned().collect()).unwrap_or_default();
+                println!("server log: {said:?}");
+            }
             // Projectiles older than 3 s: a shot stuck where it hit.
             let s = &net.connection.joined.session;
             let now = s.state.clock.time;
@@ -4937,6 +4969,7 @@ fn build_game(o: &Options, mut vfs: Vfs, map_name: Option<String>, connection: O
             .chain(touch::Touch::pictures(&touch_areas))
             .filter_map(|n| Some((n.clone(), rexuiz_assets::image::load(&vfs, &n).or_else(|| hud::embedded(&n))?)))
             .collect(),
+        late_pictures: std::collections::HashSet::new(),
         touch_areas,
         touch: touch::Touch::default(),
         touch_moves: glam::Vec2::ZERO,

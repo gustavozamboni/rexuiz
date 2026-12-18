@@ -212,6 +212,17 @@ pub fn status(stats: &[i32], weapon_list: &[(u32, String)], time: f32) -> NetSta
     }
 }
 
+/// The `country` score field's two characters, the first in the low
+/// byte (`IP2C_SetCountry_Internal`); empty if either is missing, as
+/// `sbar_field_get` shows it.
+pub fn country_code(field: i32) -> String {
+    let (a, b) = ((field & 0xff) as u8, ((field >> 8) & 0xff) as u8);
+    if a == 0 || b == 0 || !a.is_ascii_graphic() || !b.is_ascii_graphic() || a == b'/' || b == b'/' {
+        return String::new();
+    }
+    [a as char, b as char].iter().collect()
+}
+
 /// `CLIENT_VERSION_BOT` in the `cv` score field.
 const CLIENT_VERSION_BOT: i32 = 7;
 
@@ -219,9 +230,12 @@ const CLIENT_VERSION_BOT: i32 = 7;
 /// labelled by `score_info_read`), the slots' names and colours, and your
 /// slot (`player_localentnum - 1`): the players with a slot, in slot
 /// order; a bot is one whose `cv` field says so. Accuracy is not sent to
-/// other players: the best weapon column stays empty.
+/// other players: the best weapon column stays empty. The `cv` and `cn`
+/// columns are there when the server sends their fields; the flags are
+/// in `gfx/flagicons/FLAG_SUBPATH` (`sv_ip2country_subpath`).
 pub fn scoreboard(
     labels: &[String],
+    flag_subpath: &str,
     rows: &std::collections::BTreeMap<u32, crate::client::PlayerScores>,
     slots: &[crate::client::Score],
     own_slot: usize,
@@ -236,7 +250,13 @@ pub fn scoreboard(
     }
     players.sort_by_key(|(slot, _)| *slot);
     // Nobody highlighted until your row is found (connecting).
-    let mut scores = crate::scoreboard::Scores { own: usize::MAX, ..crate::scoreboard::Scores::default() };
+    let has = |label: &str| labels.iter().any(|l| l == label);
+    let mut scores = crate::scoreboard::Scores {
+        own: usize::MAX,
+        hide_version: !has("cv"),
+        flags: has("country").then(|| crate::scoreboard::flag_folder(flag_subpath)),
+        ..crate::scoreboard::Scores::default()
+    };
     let empty = crate::client::PlayerScores::default();
     for (slot, row) in players {
         let info = slots.get(slot);
@@ -251,6 +271,8 @@ pub fn scoreboard(
             name: info.map_or_else(String::new, |i| i.name.clone()),
             colors: info.map_or(0, |i| i.colors),
             bot: r.get(labels, "cv") == CLIENT_VERSION_BOT,
+            version: Some(r.get(labels, "cv")),
+            country: country_code(r.get(labels, "country")),
             score: crate::scoreboard::Score {
                 kills: r.get(labels, "kills"),
                 deaths: r.get(labels, "deaths"),
@@ -306,13 +328,34 @@ mod tests {
         let row = |slot: usize, fields: &[(usize, i32)]| PlayerScores { slot: Some(slot), fields: fields.iter().copied().collect() };
         let rows = [(300, row(2, &[(1, 4), (2, 1), (4, 3), (5, 7)])), (301, row(0, &[(4, -1)])), (302, PlayerScores::default())].into_iter().collect();
         let slots = vec![Score { name: "You".into(), colors: 0x11, ..Score::default() }, Score::default(), Score { name: "[BOT]Eve".into(), colors: 0x22, ..Score::default() }];
-        let s = scoreboard(&labels, &rows, &slots, 0);
+        let s = scoreboard(&labels, "", &rows, &slots, 0);
         assert_eq!((s.players.len(), s.own, s.numbers.clone()), (2, 0, vec![1, 3]));
         let eve = &s.players[1];
         assert_eq!((eve.name.as_str(), eve.colors, eve.bot), ("[BOT]Eve", 0x22, true));
         assert_eq!((eve.score.kills, eve.score.deaths, eve.score.suicides, eve.score.score), (4, 1, 0, 3));
         assert!(!s.players[0].bot);
-        assert_eq!(scoreboard(&labels, &rows, &slots, 5).own, usize::MAX);
+        assert_eq!(scoreboard(&labels, "", &rows, &slots, 5).own, usize::MAX);
+    }
+
+    #[test]
+    fn versions_and_countries_come_from_their_fields() {
+        use crate::client::{PlayerScores, Score};
+        // "fr" and "17" as `IP2C_SetCountry_Internal` packs them.
+        let code = |c: &str| i32::from(c.as_bytes()[0]) | (i32::from(c.as_bytes()[1]) << 8);
+        assert_eq!((country_code(code("fr")), country_code(code("17"))), ("fr".into(), "17".into()));
+        assert_eq!((country_code(0), country_code(i32::from(b'f'))), (String::new(), String::new()));
+        let labels: Vec<String> = ["score", "cv", "country"].map(String::from).into();
+        let rows = [(300, PlayerScores { slot: Some(0), fields: [(1, 3), (2, code("br"))].into_iter().collect() })].into_iter().collect();
+        let slots = vec![Score { name: "A".into(), ..Score::default() }];
+        let s = scoreboard(&labels, "v2", &rows, &slots, 0);
+        assert_eq!((s.players[0].version, s.players[0].country.as_str()), (Some(3), "br"));
+        assert_eq!((s.hide_version, s.flags.as_deref()), (false, Some("gfx/flagicons/v2")));
+        // `sv_clientversion_hidden 1` and `sv_ip2country 0`: no columns.
+        let labels: Vec<String> = ["score", "cvhidden"].map(String::from).into();
+        let s = scoreboard(&labels, "", &rows, &slots, 0);
+        assert_eq!((s.hide_version, s.flags), (true, None));
+        assert_eq!(crate::scoreboard::flag_picture("gfx/flagicons", "17", 1.0), "gfx/flagicons/17-18");
+        assert_eq!(crate::scoreboard::flag_picture("gfx/flagicons", "", 0.0), "gfx/flagicons/xx");
     }
 
     #[test]
@@ -325,7 +368,7 @@ mod tests {
         let rows = [(300, row(0, &[(2, 5)])), (301, row(1, &[(0, -1)]))].into_iter().collect();
         let named = |name: &str, ping: i32, loss: i32| Score { name: name.into(), ping, packet_loss: loss, ..Score::default() };
         let slots = vec![named("A", 42, 3), named("B", 0, 0), named("C", 99, 0), Score::default()];
-        let s = scoreboard(&labels, &rows, &slots, 2);
+        let s = scoreboard(&labels, "", &rows, &slots, 2);
         let got: Vec<(&str, Option<i32>, i32, bool)> = s.players.iter().map(|p| (p.name.as_str(), p.ping, p.packet_loss, p.spectator)).collect();
         assert_eq!(got, [("A", Some(42), 3, false), ("B", Some(0), 0, true), ("C", None, 0, true)]);
         assert_eq!((s.own, s.numbers.clone()), (2, vec![1, 2, 3]));

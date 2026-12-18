@@ -578,6 +578,11 @@ impl Sounds {
         }
     }
 
+    /// The game's files, the downloaded packages included.
+    pub fn files(&self) -> &rexuiz_assets::vfs::Vfs {
+        &self.vfs
+    }
+
     /// Whether the game's files hold `name`, as a track is looked for.
     pub fn has_music(&self, name: &str) -> bool {
         crate::music::find(&self.vfs, name, &[]).is_some()

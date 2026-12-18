@@ -120,8 +120,15 @@ pub struct Player {
     pub name: String,
     /// `colors`: shirt in the high nibble, pants in the low one.
     pub colors: u8,
-    /// Shown as a bot in the `cv` column, else as a Rexuiz client.
+    /// Shown as a bot in the `cv` column, else as a Rexuiz client, when
+    /// `version` is unknown.
     pub bot: bool,
+    /// The server's `cv` score (`CLIENT_VERSION_*`); `None` in a local
+    /// game.
+    pub version: Option<i32>,
+    /// The server's `country` score: two lowercase letters or digits
+    /// (`IP2C_SetCountry_Internal`), empty when unknown.
+    pub country: String,
     pub score: Score,
     pub accuracy: Accuracy,
     /// Ping in milliseconds, 0 unknown (`N/A`); `None` for a player
@@ -137,7 +144,18 @@ pub struct Player {
 impl Player {
     /// A player of a local game: no ping, no loss, playing.
     pub fn local(name: String, colors: u8, bot: bool) -> Self {
-        Self { name, colors, bot, score: Score::default(), accuracy: Accuracy::default(), ping: Some(0), packet_loss: 0, spectator: false }
+        Self {
+            name,
+            colors,
+            bot,
+            version: None,
+            country: String::new(),
+            score: Score::default(),
+            accuracy: Accuracy::default(),
+            ping: Some(0),
+            packet_loss: 0,
+            spectator: false,
+        }
     }
 }
 
@@ -150,6 +168,34 @@ pub struct Scores {
     /// The number after each player's name (`#N`, the entity); empty: the
     /// row's place plus one.
     pub numbers: Vec<usize>,
+    /// No `cv` column: the server hides the client versions
+    /// (`sv_clientversion_hidden`, its field then named `cvhidden`).
+    pub hide_version: bool,
+    /// The `cn` column's flag pictures' folder (`gfx/flagicons`, or a
+    /// folder in it, `sv_ip2country_subpath`); `None`: no column, the
+    /// server has no `country` field (`sv_ip2country 0`).
+    pub flags: Option<String>,
+}
+
+/// `flag_animate`: the frame of an animated flag at `time`, if `country`
+/// has one. "17" turns through 35 frames at 18 per second.
+fn flag_frame(country: &str, time: f32) -> Option<u32> {
+    (country == "17").then(|| ((time * 18.0).floor() as i64).rem_euclid(35) as u32)
+}
+
+/// The picture `flag_icon` asks for: `FOLDER/CC`, or `FOLDER/CC-FRAME`
+/// for an animated flag, `FOLDER/xx` for no country.
+pub fn flag_picture(folder: &str, country: &str, time: f32) -> String {
+    match (country, flag_frame(country, time)) {
+        ("", _) => format!("{folder}/xx"),
+        (c, Some(frame)) => format!("{folder}/{c}-{frame}"),
+        (c, None) => format!("{folder}/{c}"),
+    }
+}
+
+/// `flag_icon`'s folder: `gfx/flagicons`, or `subpath` in it.
+pub fn flag_folder(subpath: &str) -> String {
+    if subpath.is_empty() { "gfx/flagicons".into() } else { format!("gfx/flagicons/{subpath}") }
 }
 
 impl Scores {
@@ -327,6 +373,7 @@ enum Field {
     Ping,
     PacketLoss,
     Version,
+    Country,
     Name,
     Separator,
     Kills,
@@ -336,11 +383,14 @@ enum Field {
     Score,
 }
 
-/// The default layout's columns in a deathmatch, with their titles.
-const COLUMNS: [(&str, Field); 10] = [
+/// The default layout's columns in a deathmatch, with their titles:
+/// `ping pl ?cv ?cn name | ...`, the `?` columns there only when the
+/// server has their fields ([`Scores::hide_version`], [`Scores::flags`]).
+const COLUMNS: [(&str, Field); 11] = [
     ("ping", Field::Ping),
     ("pl", Field::PacketLoss),
     ("cv", Field::Version),
+    ("cn", Field::Country),
     ("name", Field::Name),
     ("|", Field::Separator),
     ("kills", Field::Kills),
@@ -358,6 +408,19 @@ struct Cell {
     icons: Vec<(&'static str, Vec3)>,
     /// The best weapon's icon, "named|numbered" as the HUD draws it.
     weapon: Option<String>,
+}
+
+/// `sbar_field_get`'s `SP_CLIENTVERSION`: the letter and colour of a
+/// `CLIENT_VERSION_*` value (`client-server/client.qh`).
+fn version_cell(version: i32) -> (&'static str, Vec3) {
+    match version {
+        4 => ("R+", Vec3::new(0.25, 1.0, 0.25)),
+        3 => ("R", Vec3::new(0.75, 0.75, 0.25)),
+        2 => ("N+", Vec3::new(0.75, 0.5, 0.25)),
+        1 => ("N", Vec3::new(1.0, 0.25, 0.25)),
+        7 => ("B", Vec3::new(0.5, 0.5, 1.0)),
+        _ => ("U", Vec3::splat(0.5)),
+    }
 }
 
 fn cell(field: Field, player: &Player, number: usize, time: f32) -> Cell {
@@ -385,8 +448,13 @@ fn cell(field: Field, player: &Player, number: usize, time: f32) -> Cell {
                 plain(loss.to_string(), Vec3::new(1.0, 0.5, 0.5) - Vec3::new(0.0, 0.5, 0.5) * t)
             }
         },
-        Field::Version if player.bot => plain("B".into(), Vec3::new(0.5, 0.5, 1.0)),
-        Field::Version => plain("R+".into(), Vec3::new(0.25, 1.0, 0.25)),
+        Field::Version => {
+            // A local game's players: bots, and you as a Rexuiz client.
+            let (text, color) = version_cell(player.version.unwrap_or(if player.bot { 7 } else { 4 }));
+            plain(text.into(), color)
+        }
+        // Drawn as a picture; the text is the country code.
+        Field::Country => plain(player.country.clone(), Vec3::ONE),
         Field::Name => Cell {
             text: format!("{}^0#{number}", player.name),
             color: Vec3::ONE,
@@ -419,6 +487,10 @@ fn cell(field: Field, player: &Player, number: usize, time: f32) -> Cell {
 /// before (`sbar_width_wanted`), and players keep their order on a tie.
 #[derive(Debug, Clone)]
 pub struct Scoreboard {
+    /// This frame's columns: [`COLUMNS`] but the server's missing ones.
+    columns: Vec<(&'static str, Field)>,
+    /// This frame's [`Scores::flags`].
+    flags: Option<String>,
     sizes: Vec<f32>,
     width_wanted: f32,
     order: Vec<usize>,
@@ -508,7 +580,7 @@ impl Pen<'_> {
 impl Default for Scoreboard {
     fn default() -> Self {
         // `sbar_field_set`: each column starts as wide as its title.
-        Self { sizes: Vec::new(), width_wanted: 0.0, order: Vec::new() }
+        Self { columns: Vec::new(), flags: None, sizes: Vec::new(), width_wanted: 0.0, order: Vec::new() }
     }
 }
 
@@ -517,9 +589,20 @@ impl Scoreboard {
     pub fn draw(&mut self, scores: &Scores, v: &View) -> Vec<Pic> {
         let font = v.font;
         let fs = FONT_SIZE;
-        if self.sizes.len() != COLUMNS.len() {
-            self.sizes = COLUMNS.iter().map(|(title, _)| font.width(title, false)).collect();
+        let columns: Vec<(&'static str, Field)> = COLUMNS
+            .iter()
+            .copied()
+            .filter(|(_, f)| match f {
+                Field::Version => !scores.hide_version,
+                Field::Country => scores.flags.is_some(),
+                _ => true,
+            })
+            .collect();
+        if self.columns != columns {
+            self.sizes = columns.iter().map(|(title, _)| font.width(title, false)).collect();
+            self.columns = columns;
         }
+        self.flags.clone_from(&scores.flags);
         // `sbar_scores_players_compare`: the higher score first; a tie
         // keeps the order of the frame before.
         self.order.retain(|&i| i < scores.players.len());
@@ -588,23 +671,24 @@ impl Scoreboard {
         // The titles, with every other column shaded
         // (`sbar_scoreboard_highlight 1`).
         let column_height = row + BORDER + body;
-        let separator = COLUMNS.iter().position(|(_, f)| *f == Field::Separator).unwrap_or(COLUMNS.len());
+        let columns = self.columns.clone();
+        let separator = columns.iter().position(|(_, f)| *f == Field::Separator).unwrap_or(columns.len());
         for i in 0..separator {
             let column = Vec2::new(fs.x * self.sizes[i] + fs.x, column_height);
             if i % 2 == 1 {
                 pen.fill(pos - Vec2::new(fs.x / 2.0, 1.0), column, Vec3::ZERO, ALPHA_BG * 0.2);
             }
-            pen.text(pos, COLUMNS[i].0, rgb, 1.0, false);
+            pen.text(pos, columns[i].0, rgb, 1.0, false);
             pos.x += column.x;
         }
         pos.x = xmax;
-        for i in (separator + 1..COLUMNS.len()).rev() {
+        for i in (separator + 1..columns.len()).rev() {
             pos.x -= self.sizes[i] * fs.x;
             if i % 2 == 0 {
-                let w = if i == COLUMNS.len() - 1 { fs.x * self.sizes[i] + fs.x / 2.0 + 1.0 } else { fs.x * self.sizes[i] + fs.x };
+                let w = if i == columns.len() - 1 { fs.x * self.sizes[i] + fs.x / 2.0 + 1.0 } else { fs.x * self.sizes[i] + fs.x };
                 pen.fill(pos - Vec2::new(fs.x / 2.0, 1.0), Vec2::new(w, column_height), Vec3::ZERO, ALPHA_BG * 0.2);
             }
-            let title = COLUMNS[i].0;
+            let title = columns[i].0;
             pen.text(pos + Vec2::new((self.sizes[i] - pen.font.width(title, false)) * fs.x, 0.0), title, rgb, 1.0, false);
             pos.x -= fs.x;
         }
@@ -636,7 +720,7 @@ impl Scoreboard {
             * fs.y
             / fs.x;
         let margin = if icon != 0.0 { font.width(" ", false) } else { 0.0 };
-        let (text, len) = match COLUMNS[i].1 {
+        let (text, len) = match self.columns[i].1 {
             Field::Name => {
                 // The name takes the room the other columns leave; the
                 // separator counts too, as in Rexuiz.
@@ -656,6 +740,7 @@ impl Scoreboard {
                 (text, len)
             }
             Field::BestWeapon => (cell.text.clone(), font.width("XXXXXX", false)),
+            Field::Country => (cell.text.clone(), font.width("XX", false)),
             _ => (cell.text.clone(), font.width(&cell.text, false)),
         };
         let needed = len + margin + icon;
@@ -677,10 +762,11 @@ impl Scoreboard {
             pen.fill(pos - Vec2::ONE, band, Vec3::ONE, 0.09);
         }
         let mut wanted = 0.0;
-        let separator = COLUMNS.iter().position(|(_, f)| *f == Field::Separator).unwrap_or(COLUMNS.len());
+        let columns = self.columns.clone();
+        let separator = columns.iter().position(|(_, f)| *f == Field::Separator).unwrap_or(columns.len());
         let draw = |board: &mut Self, pen: &mut Pen, i: usize, pos: Vec2, right: bool, wanted: &mut f32| {
-            let field = COLUMNS[i].1;
-            let title_width = pen.font.width(COLUMNS[i].0, false) + 1.0;
+            let field = columns[i].1;
+            let title_width = pen.font.width(columns[i].0, false) + 1.0;
             let size = board.sizes[i];
             let c = cell(field, player, number, v.time);
             let (text, len, icon, margin) = board.fit(i, &c, v, width);
@@ -688,9 +774,9 @@ impl Scoreboard {
             // Left columns: `pos` is past the column; right ones: at its
             // right edge.
             let lead = if right { 0.0 } else { fs.x };
-            // A spectator shows only its name, ping and client version
-            // (on the right of the separator, name and ping).
-            let shown = matches!(field, Field::Name | Field::Ping) || (!right && field == Field::Version);
+            // A spectator shows only its name, ping, client version and
+            // flag (on the right of the separator, name and ping).
+            let shown = matches!(field, Field::Name | Field::Ping) || (!right && matches!(field, Field::Version | Field::Country));
             if player.spectator && !shown {
                 return size;
             }
@@ -701,6 +787,17 @@ impl Scoreboard {
                     let x = fs.x * board.sizes[i] + lead;
                     for (name, color) in &c.icons {
                         pen.pic(name, pos - Vec2::new(x, 0.0), Vec2::new(fs.x * icon, fs.y), *color, 1.0, Region::Whole);
+                    }
+                }
+                // The flag, 1.5 by 1 cells; its folder's `xx` when the
+                // country's picture is missing (`flag_icon`).
+                Field::Country => {
+                    if let Some(folder) = &board.flags {
+                        let mut name = flag_picture(folder, &c.text, v.time);
+                        if (v.picture_size)(&name).is_none() {
+                            name = flag_picture(folder, "", v.time);
+                        }
+                        pen.pic(&name, pos - Vec2::new(len * fs.x + lead, 0.0), Vec2::new(1.5, 1.0) * fs.x, Vec3::ONE, 1.0, Region::Whole);
                     }
                 }
                 // The icon 2 by 1 cells, then the figure 2 cells on.
@@ -720,7 +817,7 @@ impl Scoreboard {
             draw(self, pen, i, pos, false, &mut wanted);
         }
         pos.x = xmax;
-        for i in (separator + 1..COLUMNS.len()).rev() {
+        for i in (separator + 1..columns.len()).rev() {
             let size = draw(self, pen, i, pos, true, &mut wanted);
             pos.x -= fs.x * size + fs.x;
         }
@@ -756,6 +853,7 @@ mod tests {
             own: 0,
             numbers: Vec::new(),
             players: (0..n).map(|i| Player::local(["Ann", "Bob", "Cid"][i].into(), 102, i > 0)).collect(),
+            ..Scores::default()
         }
     }
 

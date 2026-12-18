@@ -64,6 +64,31 @@ voice". The server limits how often a voice plays
 (`g_voice_flood_spv`). Each player model has its own voice.
 `cl_voice_directional` and `cl_autotaunt` are in Options › Audio.
 
+## Client name and country flags
+
+At the last sign-on stage the viewer tells the server its name:
+`cmd clientversion rexuiz-rs` (`CLIENT_NAME` in `client.rs`). Rexuiz's
+own client game does the same with `newrexuiz`, `rexuiz`, `nexuiz` or
+`oldnexuiz`. The server logs the name ("Game client for PLAYER:
+rexuiz-rs") and keeps it in the `cv` score field. That field knows only
+Rexuiz's names, so the scoreboard shows our players as U (unknown) for
+now. Items lose their glow colour for a client it doesn't know
+(`item_glow_customize`), as they did before the name was sent. A
+letter of our own needs one of the two spare values of
+`client-server/client.qh` upstream.
+
+The scoreboard's `cv` column shows each player's letter as Rexuiz
+draws it: R+ (green), R, N+, N (red), B for bots and U. The column goes
+away when the server hides it (`sv_clientversion_hidden 1`).
+
+With `sv_ip2country 1` the server sends each player's country, and a
+`cn` column shows its flag between `cv` and the name. Spectators show it
+too. The flags come from the server's `flagicons_v2` package, which is
+downloaded like any other, or from the folder it names
+(`sv_ip2country_subpath`). A missing or unknown flag shows `xx`. "17"
+is animated, as in Rexuiz. Each flag picture is read the first time a
+player shows it, not with the map.
+
 ## Function keys, zoom and screenshots
 
 The function keys are bound as the game binds them (`rexuiz-extra.cfg`);

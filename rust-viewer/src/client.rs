@@ -1062,6 +1062,15 @@ pub fn commands(text: &str) -> Vec<Vec<String>> {
     out
 }
 
+/// What this client calls itself to the server (`cmd clientversion
+/// NAME`, `client_version_cmd_client_handle`). The server logs it ("Game
+/// client for PLAYER: NAME") and scores it in the `cv` field: the names
+/// it knows are `newrexuiz` (R+), `rexuiz` (R), `nexuiz` (N+) and
+/// `oldnexuiz` (N). Any other, this one included, counts as unknown (U),
+/// and items lose their glow colour for it (`item_glow_customize`), as
+/// they did before the client sent a name.
+pub const CLIENT_NAME: &str = "rexuiz-rs";
+
 /// `SIGNONS`: the stage of a client in the game.
 pub const SIGNONS: i32 = 4;
 
@@ -1151,6 +1160,9 @@ pub struct Session {
     /// The server's game menu items (`game_menu_read`): title and the
     /// commands its button runs ("Radio", `cl_cmd showradio;`).
     pub game_menu: Vec<(String, String)>,
+    /// `sv_ip2country_subpath`: the folder of the flag pictures under
+    /// `gfx/flagicons`, empty for that folder itself.
+    pub flag_subpath: String,
     /// How many `svc_serverinfo` came: one more at each level the server
     /// starts (a map change), whose map then replaces the last.
     pub levels: u32,
@@ -1325,7 +1337,13 @@ impl Session {
                 self.command("prespawn");
             }
             2 => self.command("spawn"),
-            3 => self.command("begin"),
+            // Rexuiz's client game sends its name when it starts
+            // (`CSQC_Init`); the server keeps it until the player's scores
+            // exist (`client_version_set_delayed`).
+            3 => {
+                self.command(&format!("clientversion {CLIENT_NAME}"));
+                self.command("begin");
+            }
             _ => {}
         }
     }
@@ -1426,6 +1444,9 @@ impl Session {
                                     };
                                     if let Some(flags) = int("flags") {
                                         self.init_flags = Some(flags);
+                                    }
+                                    if let Some(crate::csqc::Value::Text(t)) = entity.get("sv_ip2country_subpath") {
+                                        self.flag_subpath = t.clone();
                                     }
                                     if let (Some(teams), Some(available)) = (int("team_teams"), int("_teams_available")) {
                                         self.teams = Some((teams, available));
@@ -2243,7 +2264,7 @@ mod tests {
         s.reliable.0.clear();
         s.receive(&[svc::SIGNONNUM as u8, 2]);
         s.receive(&[svc::SIGNONNUM as u8, 3]);
-        assert_eq!(s.reliable.0, b"\x04spawn\0\x04begin\0");
+        assert_eq!(s.reliable.0, format!("\x04spawn\0\x04clientversion {CLIENT_NAME}\0\x04begin\0").as_bytes());
         // The first entity frame (number 9, move sequence 0, no entity)
         // ends the sign-on.
         s.move_sequence = 5;
