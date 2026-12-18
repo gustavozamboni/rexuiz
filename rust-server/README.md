@@ -84,8 +84,10 @@ They read their arguments with `Vm::parm*` and answer with
 - **Built-ins** (`builtins.rs`): the 180 Rexuiz calls, with DarkPlacesRM's
   results, rounding and warnings. `checkpvs` (the bots' sight) and
   `checkclient` use the map's PVS. Not done yet, with a stand-in
-  answer: model surfaces, `uri_get` with POST data (not started), and
-  files written by the program (kept in memory, not on disk).
+  answer: model surfaces and `uri_get` with POST data (not started).
+  Files the program writes (`fopen` to append or write) go to `data/NAME`
+  in the user game folder (the last `--data`), as `FS_OpenRealFile`:
+  bots' waypoint caches, for example, last from one start to the next.
 - **Entities** (`server.rs`): allocation and reuse as `PRVM_ED_Alloc`,
   linking with the item and brush model boxes of `SV_LinkEdict`, model
   bounds from the files, precaches, and `SV_SpawnServer`'s map loading:

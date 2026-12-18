@@ -230,12 +230,14 @@ pub struct Client {
 pub type StringBuffer = Vec<Option<Vec<u8>>>;
 
 /// A file a program opened (`fopen`).
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub enum OpenFile {
     /// Read from its start, `at` bytes in.
     Read { data: Vec<u8>, at: usize },
-    /// Written: kept in [`Engine::written`] under its name when closed.
-    Write { name: String, data: Vec<u8> },
+    /// Written, on disk: `data/NAME` in the user game folder (the last
+    /// mounted), as `FS_OpenRealFile`. Buffered; written out at `fclose`,
+    /// or when the handle is dropped (a new map's program).
+    Write(std::io::BufWriter<std::fs::File>),
 }
 
 /// The loaded map.
@@ -299,9 +301,6 @@ pub struct Engine {
     pub open_files: Vec<Option<OpenFile>>,
     /// File searches, by handle (`PRVM_MAX_OPENSEARCHES` 128).
     pub searches: Vec<Option<Vec<String>>>,
-    /// Files the program wrote (under `data/`), by name: read back by
-    /// later `fopen`s. Nothing is written to disk yet.
-    pub written: HashMap<String, Vec<u8>>,
     /// `lightstyle`s, by style.
     pub light_styles: Vec<Vec<u8>>,
     /// Particle effect names (`particleeffectnum`); an effect's number is
@@ -813,9 +812,8 @@ impl Server {
             engine_strings: HashMap::new(),
             clients: vec![Client::default(); max_clients.max(1) as usize],
             buffers: Vec::new(),
-            open_files: vec![None; 256],
+            open_files: (0..256).map(|_| None).collect(),
             searches: vec![None; 128],
-            written: HashMap::new(),
             light_styles: vec![Vec::new(); 256],
             particle_effects: vec![String::new()],
             stats: Vec::new(),
@@ -1058,7 +1056,7 @@ impl Server {
         e.program += 1;
         e.engine_strings.clear();
         e.buffers.clear();
-        e.open_files = vec![None; 256];
+        e.open_files = (0..256).map(|_| None).collect();
         e.searches = vec![None; 128];
         e.tokens.clear();
         e.stats.clear();
@@ -1530,6 +1528,39 @@ mod real {
     /// A game with two bots is saved, loaded and saved again: the second
     /// save matches the first, the time and entities are back, and the
     /// game waits paused for its players.
+    /// `fopen` for writing: `data/NAME` in the user game folder, on
+    /// disk, appended to or written afresh, and read back; names that
+    /// could leave the folder are refused.
+    #[test]
+    #[ignore = "needs the Rexuiz data"]
+    fn programs_write_files_to_disk() {
+        let dir = std::env::temp_dir().join(format!("rexuiz-files-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut files = game_files();
+        files.mount_game_dir(&dir).unwrap();
+        let mut server = Server::new(files, 4).unwrap();
+        let e = &mut server.engine;
+        let write = |e: &mut Engine, mode: i32, text: &[u8]| {
+            let h = e.fopen(b"test/notes.txt", mode);
+            assert!(h >= 0, "fopen gave {h}");
+            match e.open_files[h as usize].as_mut() {
+                Some(OpenFile::Write(f)) => std::io::Write::write_all(f, text).unwrap(),
+                other => panic!("{other:?}"),
+            }
+            e.open_files[h as usize] = None;
+        };
+        write(e, 2, b"one\n");
+        write(e, 1, b"two\n");
+        assert_eq!(std::fs::read(dir.join("data/test/notes.txt")).unwrap(), b"one\ntwo\n");
+        let h = e.fopen(b"test/notes.txt", 0);
+        assert!(matches!(&e.open_files[h as usize], Some(OpenFile::Read { data, .. }) if data == b"one\ntwo\n"));
+        e.open_files[h as usize] = None;
+        write(e, 2, b"three\n");
+        assert_eq!(std::fs::read(dir.join("data/test/notes.txt")).unwrap(), b"three\n");
+        assert_eq!((e.fopen(b"../escape.txt", 2), e.fopen(b"/abs.txt", 1)), (-1, -1));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[test]
     #[ignore = "needs Rexuiz's data in ~/Rexuiz/data"]
     fn games_save_and_load() {

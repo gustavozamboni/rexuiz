@@ -309,19 +309,21 @@ impl Engine {
     }
 
     /// `VM_fopen`: a handle, -1 when the file cannot be opened, -2 when
-    /// all handles are taken, -3 for a bad mode.
-    fn fopen(&mut self, name: &[u8], mode: i32) -> i32 {
+    /// all handles are taken, -3 for a bad mode. Reading looks in
+    /// `data/` first, then the name as is (mode 3, `FILE_READ_NODATA`:
+    /// only the name); appending (1) and writing (2) open `data/NAME` in
+    /// the user game folder ([`Engine::real_file`]).
+    pub(crate) fn fopen(&mut self, name: &[u8], mode: i32) -> i32 {
         let Some(handle) = self.open_files.iter().position(Option::is_none) else { return -2 };
         let name = lossy(name);
         let data_name = format!("data/{name}");
         let file = match mode {
             0 | 3 => {
-                let read = |n: &str| self.written.get(n).cloned().or_else(|| self.files.read(n));
+                let read = |n: &str| self.files.read(n);
                 let data = if mode == 0 { read(&data_name).or_else(|| read(&name)) } else { read(&name) };
                 data.map(|data| OpenFile::Read { data, at: 0 })
             }
-            1 => Some(OpenFile::Write { data: self.written.get(&data_name).cloned().unwrap_or_default(), name: data_name }),
-            2 => Some(OpenFile::Write { name: data_name, data: Vec::new() }),
+            1 | 2 => self.real_file(&data_name, mode == 1).map(|f| OpenFile::Write(std::io::BufWriter::new(f))),
             _ => return -3,
         };
         match file {
@@ -340,6 +342,19 @@ impl Engine {
             vm.warn(format!("{what}: invalid file handle {n}"));
         }
         f
+    }
+
+    /// `FS_OpenRealFile`: `name` in the user game folder (the last
+    /// mounted), its folders made, to append to or written afresh.
+    /// `None` for a name that could leave the folder (`FS_CheckNastyPath`)
+    /// or a file that cannot be opened.
+    pub fn real_file(&self, name: &str, append: bool) -> Option<std::fs::File> {
+        if rexuiz_assets::vfs::nasty_path(name) {
+            return None;
+        }
+        let path = self.files.game_dirs().last()?.join(name);
+        std::fs::create_dir_all(path.parent()?).ok()?;
+        std::fs::OpenOptions::new().create(true).write(true).append(append).truncate(!append).open(path).ok()
     }
 
     /// The text of argument `n` as a cvar name, which may not be empty
@@ -814,8 +829,10 @@ impl Engine {
             111 => {
                 let n = vm.parm_float(0) as i32;
                 match usize::try_from(n).ok().and_then(|n| self.open_files.get_mut(n)).and_then(Option::take) {
-                    Some(OpenFile::Write { name, data }) => {
-                        self.written.insert(name, data);
+                    Some(OpenFile::Write(mut file)) => {
+                        if let Err(e) = std::io::Write::flush(&mut file) {
+                            vm.warn(format!("fclose: {e}"));
+                        }
                     }
                     Some(OpenFile::Read { .. }) => {}
                     None => vm.warn(format!("fclose: invalid file handle {n}")),
@@ -845,8 +862,10 @@ impl Engine {
             }
             113 => {
                 let text = var_string(vm, 1);
-                if let Some(OpenFile::Write { data, .. }) = self.open_file(vm, "fputs") {
-                    data.extend_from_slice(&text);
+                if let Some(OpenFile::Write(file)) = self.open_file(vm, "fputs") {
+                    // A write error shows at `fclose`, as the engine's
+                    // buffered file.
+                    let _ = std::io::Write::write_all(file, &text);
                 }
             }
             // strlen: bytes (utf8_enable is 0)
