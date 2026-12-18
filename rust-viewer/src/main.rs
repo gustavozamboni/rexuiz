@@ -3939,7 +3939,13 @@ fn run(arguments: Vec<String>, event_loop: impl FnOnce() -> Result<EventLoop<()>
         }
         let (vfs, connection) = match play {
             Some(server) => {
-                let (c, vfs) = join(server, &options.dirs, &options.config.client_dlcs(), options.config.player_info(), &mut |s| println!("{s}"))?;
+                let joined = join(server, &options.dirs, &options.config.client_dlcs(), options.config.player_info(), &mut |s| println!("{s}"));
+                // A server of ours that failed the join: what it said.
+                if let (Err(_), Some(h)) = (&joined, _hosted.as_ref()) {
+                    let h: &server::Hosted = h;
+                    eprintln!("the server said:\n{}", h.log.lock().map(|l| l.tail(30)).unwrap_or_default());
+                }
+                let (c, vfs) = joined?;
                 (vfs, Some(c))
             }
             None => (open_local(&options.dirs, &options.config.client_dlcs())?, None),

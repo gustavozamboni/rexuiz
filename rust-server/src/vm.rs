@@ -32,9 +32,12 @@ pub const RUNAWAY_JUMPS: u32 = 10_000_000;
 /// `PRVM_KNOWNSTRINGBASE`: the first value of an engine string
 /// ([`Vm::alloc_string`]).
 pub const KNOWN_STRING_BASE: i32 = 0x4000_0000;
-/// Room for temporary strings: their values follow the constant strings,
-/// up to this many bytes (`tempstringsbuf.maxsize`).
-pub const TEMP_STRINGS_SIZE: usize = 1 << 20;
+/// Room for temporary strings: their values follow the constant strings
+/// and stay below [`KNOWN_STRING_BASE`]. The engine's buffer grows as
+/// needed up to 1 GiB (`PRVM_SetTempString`): one run can make a lot of
+/// them, such as worldspawn listing every map's info for a campaign. The
+/// memory is only taken as strings are made.
+pub const TEMP_STRINGS_SIZE: usize = 1 << 30;
 
 /// The engine's built-in functions, called by number (`#N` in the
 /// QuakeC). They read their arguments with [`Vm::parm`] and its kin and
@@ -257,7 +260,13 @@ impl Vm {
     /// A temporary string (`PRVM_SetTempString`): valid until the
     /// outermost run that made it returns to the engine.
     pub fn temp_string(&mut self, s: &[u8]) -> i32 {
-        if self.temp.len() + s.len() + 1 > TEMP_STRINGS_SIZE {
+        // An empty string is the last one's ending zero, as the engine
+        // does: no room taken.
+        if s.is_empty() && !self.temp.is_empty() {
+            return (self.progs.strings.len() + self.temp.len() - 1) as i32;
+        }
+        let room = TEMP_STRINGS_SIZE.min(KNOWN_STRING_BASE as usize - self.progs.strings.len());
+        if self.temp.len() + s.len() + 1 > room {
             // DarkPlacesRM errors here; a long run keeps going with an
             // empty string instead, with a warning.
             self.warn("temporary strings full".into());
@@ -682,6 +691,27 @@ mod tests {
         assert_eq!(b.seen, [b"hi".to_vec()]);
         // The temporary string ended with the run.
         assert!(vm.temp.is_empty());
+    }
+
+    /// Temporary strings: past the old 1 MiB in one run, as the engine's
+    /// growing buffer; an empty one is the last one's ending zero.
+    #[test]
+    fn temporary_strings_grow_and_empty_ones_take_no_room() {
+        let progs = program(vec![st(op::DONE, 0, 0, 0)], vec![func(0, 0, 0, &[])], vec![0; 30], b"");
+        let mut vm = Vm::new(progs, &[], &[], 1);
+        let chunk = vec![b'x'; 4096];
+        let mut last = 0;
+        for _ in 0..512 {
+            last = vm.temp_string(&chunk);
+        }
+        assert!(vm.temp_strings_len() > 2 << 20 && vm.warnings.is_empty());
+        assert_eq!(vm.string(last), &chunk[..]);
+        let len = vm.temp_strings_len();
+        let empty = vm.temp_string(b"");
+        assert_eq!((vm.string(empty), vm.temp_strings_len()), (&b""[..], len));
+        vm.truncate_temp_strings(0);
+        let first = vm.temp_string(b"");
+        assert_eq!(vm.string(first), b"");
     }
 
     #[test]

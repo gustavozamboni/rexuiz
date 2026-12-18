@@ -59,7 +59,10 @@ classic opcodes, so the FTE and DarkPlaces extensions are refused.
   temporary string that lives until the outermost run returns
   (`Vm::temp_string`), or an engine string kept until it is freed
   (`Vm::alloc_string`, for `strzone`). The engine's values start at
-  `0x40000000` (`PRVM_KNOWNSTRINGBASE`).
+  `0x40000000` (`PRVM_KNOWNSTRINGBASE`). Temporary strings grow, as the
+  engine's buffer does, up to there (1 GiB): a campaign level's
+  worldspawn reads every map's info in one run. An empty one takes no
+  room (the last string's ending zero).
 - **Errors:** division by zero gives 0, as DarkPlacesRM does without
   `developer`. A runaway loop (10,000,000 jumps), an entity or field out
   of range, a null call or a stack overflow stops the run. The error
@@ -177,6 +180,13 @@ default). The channel (`netchan.rs`) and the message reader and writer
   `absmax`). An entity whose saved fields are all zero comes back free,
   and the time keeps a float's precision, as in the engine. Saved string
   buffers are left out: Rexuiz's server code makes none.
+- **`saveconfig [FILE]`**: the saved cvars to `config.cfg` (or `FILE`) in
+  the user's game folder, as `Cvar_WriteVariables`: every `seta` cvar,
+  and the engine's saved cvars that differ from their defaults, sorted
+  by name. Rexuiz's server code runs it after its own saves (quick saves
+  and autosaves) to keep the slot's `_slot_descriptionN`. Nothing is
+  written before a map runs, and key bindings, a client's, are left
+  out.
 - **Rust clients** (`clientversion rexuiz-rs...`, noted as it reaches
   the game): extras the engine does not have, each with a cvar to turn
   it off.
