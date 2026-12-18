@@ -359,6 +359,32 @@ impl Engine {
         s
     }
 
+    /// `saveconfig [FILE]` (`Host_SaveConfig_to`): the saved cvars
+    /// ([`crate::console::Cvars::write_variables`]) to `FILE`,
+    /// `config.cfg` by default, in the user's game directory (the last
+    /// mounted). Nothing before a map ran (the engine skips its first
+    /// frames, so a startup crash keeps the old file); key bindings are a
+    /// client's and are not written. Rexuiz's server code runs it after a
+    /// save, for the slot's description (`_slot_descriptionN`).
+    pub fn save_config(&mut self, file: &str) {
+        if self.world.is_none() {
+            return;
+        }
+        if file != "config.cfg" {
+            self.print(format!("Saving to {file}\n"));
+        }
+        let path = match self.files.game_dirs().last() {
+            Some(dir) if !rexuiz_assets::vfs::nasty_path(file) => dir.join(file),
+            _ => {
+                self.print(format!("Couldn't write {file}.\n"));
+                return;
+            }
+        };
+        if std::fs::write(&path, self.console.cvars.write_variables()).is_err() {
+            self.print(format!("Couldn't write {file}.\n"));
+        }
+    }
+
     /// Whether entity `n` is free.
     pub fn is_free(&self, n: u32) -> bool {
         self.edicts.get(n as usize).is_none_or(|e| e.free)
@@ -825,6 +851,7 @@ impl Server {
             let mut packs = Vec::new();
             let mut game_command = None;
             let mut map_command = None;
+            let mut configs = Vec::new();
             engine.console.execute(&read, &mut |console, words| {
                 let stopped = game_command.is_some() || map_command.is_some();
                 let map_word = words.get(1).cloned();
@@ -864,7 +891,9 @@ impl Server {
                     }
                     return;
                 }
-                if words[0] == "curl" {
+                if words[0] == "saveconfig" {
+                    configs.push(words.get(1).cloned().unwrap_or_else(|| "config.cfg".into()));
+                } else if words[0] == "curl" {
                     packs.extend(curl_cached_pack(words));
                 } else if words[0] == "sv_cmd" && game_command.is_none() {
                     // `Cmd_Args`, quoting the words with spaces.
@@ -876,6 +905,9 @@ impl Server {
                     unknown.push(words.join(" "));
                 }
             });
+            for file in configs {
+                engine.save_config(&file);
+            }
             if !packs.is_empty() {
                 let dirs = engine.files.game_dirs();
                 for pack in packs {
@@ -1461,9 +1493,15 @@ mod real {
         }
         server.engine.console.add_text("save test");
         server.frame(1.0 / 60.0).unwrap();
+        // What Rexuiz's server code runs after a save: the slot's
+        // description, then `saveconfig`.
+        server.engine.console.add_text("seta _slot_description3 \"accident - now\"; saveconfig");
+        server.frame(1.0 / 60.0).unwrap();
+        let config = std::fs::read_to_string(dir.join("config.cfg")).expect("the config was written");
+        assert!(config.contains("seta \"_slot_description3\" \"accident - now\"\n"));
         let written = std::fs::read_to_string(dir.join("test.sav")).expect("the save was written");
         assert!(written.starts_with("5\n") && written.contains("\naccident\n") && written.trim_end().ends_with("*/"));
-        // The save ran before the frame's physics: the state now.
+        // The save ran before a frame's physics: the state now.
         let first = crate::savegame::write(&server);
         std::fs::write(dir.join("test.sav"), &first).unwrap();
         let (time, count) = (server.engine.time, server.engine.num_edicts);

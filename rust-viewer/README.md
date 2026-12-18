@@ -622,10 +622,11 @@ Load Game dialog reads.
   menu's Save or load game section also saves into slots 1 to 10. Console
   commands: `quickload` (the last quick save, `_slot_quick_secondary`),
   `load slotN` and `save slotN`.
-- The game's server code runs `saveconfig` after each save; the Rust
-  server writes no config, so the slot descriptions of the game's own
-  autosaves and quick saves (`_slot_descriptionN`) are not recorded
-  there yet; the viewer's Save writes its own. On a server
+- Rexuiz's server code autosaves only for a player whose `netaddress`
+  is `local`, the engine's loopback player in the same program as its
+  server. A player who joins over the network, as the viewer does, gets
+  no autosaves; quick saves (F7) work.
+- The game's server code runs `saveconfig` after each save. On a server
   sharing the player's folder, that writes the server's cvars over the
   player's `config.cfg`, binds included. While the viewer hosts, it checks
   the file twice a second and when the server stops, and puts the player's

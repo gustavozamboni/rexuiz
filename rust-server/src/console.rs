@@ -109,6 +109,23 @@ impl Cvars {
         true
     }
 
+    /// `Cvar_WriteVariables`: the saved cvars as `config.cfg` lists them,
+    /// one a line, sorted by name: the engine's only when changed, as
+    /// `"NAME" "VALUE"`; the others (`seta`) always, as `seta "NAME"
+    /// "VALUE"`. Quotes and backslashes are escaped, `$` doubled
+    /// (`Cmd_QuoteString`).
+    pub fn write_variables(&self) -> String {
+        let quote = |s: &str| s.replace('\\', "\\\\").replace('"', "\\\"").replace('$', "$$");
+        let mut names: Vec<&String> = self.vars.iter().filter(|(_, c)| c.saved && (!c.engine || c.value != c.default)).map(|(n, _)| n).collect();
+        names.sort();
+        let mut out = String::new();
+        for name in names {
+            let c = &self.vars[name];
+            out.push_str(&format!("{}\"{}\" \"{}\"\n", if c.engine { "" } else { "seta " }, quote(name), quote(&c.value)));
+        }
+        out
+    }
+
     /// `cvar_type`'s flags; 0 when there is no such cvar.
     pub fn type_flags(&self, name: &str) -> i32 {
         let Some(c) = self.vars.get(name) else { return 0 };
@@ -477,6 +494,18 @@ mod tests {
         let files = |name: &str| (name == "a.cfg").then(|| "set fromfile 1; echo in a".to_string());
         c.execute(&files, &mut |_, w| others.push(w.to_vec()));
         others
+    }
+
+    /// `saveconfig`'s lines: `seta` cvars always, the engine's saved ones
+    /// only when changed, escaped.
+    #[test]
+    fn saved_cvars_are_written() {
+        let mut c = Console::new(Cvars::engine());
+        run(&mut c, "seta _slot_description3 \"accident - 2026 Dec 18\"; seta q \"a\\\"b$\"; set temp 1; _cl_name gus");
+        let text = c.cvars.write_variables();
+        assert!(text.contains("seta \"_slot_description3\" \"accident - 2026 Dec 18\"\n"), "{text}");
+        assert!(text.contains("seta \"q\" \"a\\\"b$$\"\n") && text.lines().any(|l| l == "\"_cl_name\" \"gus\""), "{text}");
+        assert!(!text.contains("temp") && !text.contains("_cl_color"), "{text}");
     }
 
     #[test]
