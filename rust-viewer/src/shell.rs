@@ -281,74 +281,82 @@ const PLAYER_COLOURS: [(u8, u8, u8); 16] = [
 /// The player, view and mouse settings. The name and colours are sent at
 /// the next join.
 fn player_settings(ui: &mut egui::Ui, c: &mut crate::config::Config) {
-    egui::Grid::new("player settings").num_columns(2).show(ui, |ui| {
-        ui.label(crate::i18n::tr("Name"));
-        ui.add(egui::TextEdit::singleline(&mut c.name).desired_width(180.0).char_limit(64));
-        ui.end_row();
-        for (label, shift) in [("Shirt", 4), ("Pants", 0)] {
-            ui.label(crate::i18n::tr(label));
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing.x = 2.0;
-                for (n, (r, g, b)) in PLAYER_COLOURS.iter().enumerate() {
-                    let chosen = (c.color >> shift) & 15 == n as i32;
-                    let size = if chosen { 18.0 } else { 14.0 };
-                    let button = egui::Button::new("").fill(egui::Color32::from_rgb(*r, *g, *b)).min_size(egui::vec2(size, size));
-                    let button = if chosen { button.stroke(egui::Stroke::new(2.0, egui::Color32::WHITE)) } else { button };
-                    if ui.add(button).on_hover_text(n.to_string()).clicked() {
-                        c.color = (c.color & !(15 << shift)) | ((n as i32) << shift);
-                    }
+    // Left: name, colours, view and mouse; right: phone aiming and touch.
+    two_columns(ui, |ui, part| {
+        if part == 0 {
+            egui::Grid::new("player settings").num_columns(2).show(ui, |ui| {
+                ui.label(crate::i18n::tr("Name"));
+                ui.add(egui::TextEdit::singleline(&mut c.name).desired_width(180.0).char_limit(64));
+                ui.end_row();
+                for (label, shift) in [("Shirt", 4), ("Pants", 0)] {
+                    ui.label(crate::i18n::tr(label));
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing.x = 2.0;
+                        for (n, (r, g, b)) in PLAYER_COLOURS.iter().enumerate() {
+                            let chosen = (c.color >> shift) & 15 == n as i32;
+                            let size = if chosen { 18.0 } else { 14.0 };
+                            let button = egui::Button::new("").fill(egui::Color32::from_rgb(*r, *g, *b)).min_size(egui::vec2(size, size));
+                            let button = if chosen { button.stroke(egui::Stroke::new(2.0, egui::Color32::WHITE)) } else { button };
+                            if ui.add(button).on_hover_text(n.to_string()).clicked() {
+                                c.color = (c.color & !(15 << shift)) | ((n as i32) << shift);
+                            }
+                        }
+                    });
+                    ui.end_row();
+                }
+                ui.label(crate::i18n::tr("Field of view"));
+                ui.add(egui::Slider::new(&mut c.fov, 60.0..=130.0).step_by(1.0).suffix("°"));
+                ui.end_row();
+                ui.label(crate::i18n::tr("Mouse sensitivity"));
+                ui.add(egui::Slider::new(&mut c.sensitivity, 0.5..=20.0).step_by(0.1));
+                ui.end_row();
+                ui.label("");
+                let mut inverted = c.m_pitch < 0.0;
+                if ui.checkbox(&mut inverted, crate::i18n::tr("Invert mouse")).changed() {
+                    c.m_pitch = if inverted { -c.m_pitch.abs() } else { c.m_pitch.abs() };
+                }
+                ui.end_row();
+            });
+        } else {
+            egui::Grid::new("player settings 2").num_columns(2).show(ui, |ui| {
+                // Aiming by turning the phone, where there is a gyroscope.
+                if cfg!(target_os = "android") {
+                    ui.label(crate::i18n::tr("Gyroscope"));
+                    ui.checkbox(&mut c.gyro, crate::i18n::tr("Aim by turning the phone"));
+                    ui.end_row();
+                    ui.label(crate::i18n::tr("Gyro sensitivity"));
+                    ui.add(egui::Slider::new(&mut c.gyro_sensitivity, 0.2..=4.0).step_by(0.1));
+                    ui.end_row();
+                    ui.label("");
+                    ui.checkbox(&mut c.gyro_invert, crate::i18n::tr("Invert gyro pitch"));
+                    ui.end_row();
+                    ui.label(crate::i18n::tr("Vibration"));
+                    ui.checkbox(&mut c.vibrate, crate::i18n::tr("Vibrate when hit"));
+                    ui.end_row();
+                    joycon_settings(ui, c);
+                }
+                // The game's Input tab's touch options (`vid_touchscreen_*`).
+                ui.label(crate::i18n::tr("Touch controls"));
+                let mut on = c.touch_enabled();
+                if ui.checkbox(&mut on, crate::i18n::tr("Show them in the game")).on_hover_text(crate::i18n::tr("vid_touchscreen: from the next map or join")).changed() {
+                    c.set_game("vid_touchscreen", if on { "1" } else { "0" }.into());
+                }
+                ui.end_row();
+                if on {
+                    ui.label(crate::i18n::tr("Touch aim sensitivity"));
+                    game_slider(ui, c, "vid_touchscreen_sensitivity", 0.05..=2.0, 0.05, 0.25);
+                    ui.end_row();
+                    ui.label(crate::i18n::tr("Touch controls scale"));
+                    game_slider(ui, c, "vid_touchscreen_scale", 0.3..=1.3, 0.1, 1.0);
+                    ui.end_row();
+                    ui.label(crate::i18n::tr("Touch controls opacity"));
+                    game_slider(ui, c, "vid_touchscreen_overlayalpha", 0.1..=1.0, 0.05, 0.5);
+                    ui.end_row();
+                    ui.label("");
+                    game_check(ui, c, "vid_touchscreen_mirror", "Mirror touch controls", false);
+                    ui.end_row();
                 }
             });
-            ui.end_row();
-        }
-        ui.label(crate::i18n::tr("Field of view"));
-        ui.add(egui::Slider::new(&mut c.fov, 60.0..=130.0).step_by(1.0).suffix("°"));
-        ui.end_row();
-        ui.label(crate::i18n::tr("Mouse sensitivity"));
-        ui.add(egui::Slider::new(&mut c.sensitivity, 0.5..=20.0).step_by(0.1));
-        ui.end_row();
-        ui.label("");
-        let mut inverted = c.m_pitch < 0.0;
-        if ui.checkbox(&mut inverted, crate::i18n::tr("Invert mouse")).changed() {
-            c.m_pitch = if inverted { -c.m_pitch.abs() } else { c.m_pitch.abs() };
-        }
-        ui.end_row();
-        // Aiming by turning the phone, where there is a gyroscope.
-        if cfg!(target_os = "android") {
-            ui.label(crate::i18n::tr("Gyroscope"));
-            ui.checkbox(&mut c.gyro, crate::i18n::tr("Aim by turning the phone"));
-            ui.end_row();
-            ui.label(crate::i18n::tr("Gyro sensitivity"));
-            ui.add(egui::Slider::new(&mut c.gyro_sensitivity, 0.2..=4.0).step_by(0.1));
-            ui.end_row();
-            ui.label("");
-            ui.checkbox(&mut c.gyro_invert, crate::i18n::tr("Invert gyro pitch"));
-            ui.end_row();
-            ui.label(crate::i18n::tr("Vibration"));
-            ui.checkbox(&mut c.vibrate, crate::i18n::tr("Vibrate when hit"));
-            ui.end_row();
-            joycon_settings(ui, c);
-        }
-        // The game's Input tab's touch options (`vid_touchscreen_*`).
-        ui.label(crate::i18n::tr("Touch controls"));
-        let mut on = c.touch_enabled();
-        if ui.checkbox(&mut on, crate::i18n::tr("Show them in the game")).on_hover_text(crate::i18n::tr("vid_touchscreen: from the next map or join")).changed() {
-            c.set_game("vid_touchscreen", if on { "1" } else { "0" }.into());
-        }
-        ui.end_row();
-        if on {
-            ui.label(crate::i18n::tr("Touch aim sensitivity"));
-            game_slider(ui, c, "vid_touchscreen_sensitivity", 0.05..=2.0, 0.05, 0.25);
-            ui.end_row();
-            ui.label(crate::i18n::tr("Touch controls scale"));
-            game_slider(ui, c, "vid_touchscreen_scale", 0.3..=1.3, 0.1, 1.0);
-            ui.end_row();
-            ui.label(crate::i18n::tr("Touch controls opacity"));
-            game_slider(ui, c, "vid_touchscreen_overlayalpha", 0.1..=1.0, 0.05, 0.5);
-            ui.end_row();
-            ui.label("");
-            game_check(ui, c, "vid_touchscreen_mirror", "Mirror touch controls", false);
-            ui.end_row();
         }
     });
     ui.small(crate::i18n::tr("The name and colours are sent when you next join a server."));
@@ -444,77 +452,85 @@ fn volume_slider(ui: &mut egui::Ui, c: &mut crate::config::Config, label: &str, 
 /// The game's Audio tab: the volumes, the speakers, the voices and the
 /// sounds the server plays for you, heard at once.
 fn audio_settings(ui: &mut egui::Ui, c: &mut crate::config::Config) {
-    egui::Grid::new("audio settings").num_columns(2).show(ui, |ui| {
-        volume_slider(ui, c, "Master", "mastervolume", &[], 1.0);
-        ui.end_row();
-        volume_slider(ui, c, "Effects", "volume", &[], 0.5);
-        ui.end_row();
-        volume_slider(ui, c, "Ambient", "snd_staticvolume", &[], 1.0);
-        ui.end_row();
-        // `bgmvolume`: the menu's and the maps' music.
-        volume_slider(ui, c, "Music", "bgmvolume", &[], 1.0);
-        ui.end_row();
-        // The viewer's: the menus' music (`menu_cdtrack`) on or off.
-        game_check(ui, c, "viewer_menu_music", "Menu music", false);
-        ui.end_row();
-        // `_radio` (the radio dialog's "Play next track").
-        game_check(ui, c, "_radio", "Server radio", false);
-        ui.end_row();
-        game_check(ui, c, "snd_perchannelvolumecontrol", "Per-channel volumes", false);
-        ui.end_row();
-        if c.game_number("snd_perchannelvolumecontrol", 0.0) != 0.0 {
-            // The game's groups: a slider sets every channel of its group.
-            for (label, name, others) in [
-                ("  Info", "snd_worldchannel0volume", &["snd_csqcchannel0volume"][..]),
-                ("  Items", "snd_entchannel3volume", &["snd_entchannel0volume", "snd_playerchannel0volume", "snd_playerchannel3volume"][..]),
-                ("  Pain", "snd_playerchannel6volume", &["snd_csqcchannel6volume", "snd_entchannel6volume"][..]),
-                ("  Player", "snd_playerchannel7volume", &["snd_entchannel7volume"][..]),
-                ("  Shots", "snd_entchannel4volume", &["snd_playerchannel4volume", "snd_csqcchannel4volume"][..]),
-                ("  Voice", "snd_playerchannel2volume", &["snd_entchannel2volume"][..]),
-                ("  Weapons", "snd_playerchannel1volume", &["snd_playerchannel5volume", "snd_entchannel1volume", "snd_entchannel5volume"][..]),
-            ] {
-                volume_slider(ui, c, label, name, others, 1.0);
+    // Left: volumes; right: output, voices and taunts.
+    two_columns(ui, |ui, part| {
+        if part == 0 {
+            egui::Grid::new("audio settings").num_columns(2).show(ui, |ui| {
+                volume_slider(ui, c, "Master", "mastervolume", &[], 1.0);
                 ui.end_row();
-            }
+                volume_slider(ui, c, "Effects", "volume", &[], 0.5);
+                ui.end_row();
+                volume_slider(ui, c, "Ambient", "snd_staticvolume", &[], 1.0);
+                ui.end_row();
+                // `bgmvolume`: the menu's and the maps' music.
+                volume_slider(ui, c, "Music", "bgmvolume", &[], 1.0);
+                ui.end_row();
+                // The viewer's: the menus' music (`menu_cdtrack`) on or off.
+                game_check(ui, c, "viewer_menu_music", "Menu music", false);
+                ui.end_row();
+                // `_radio` (the radio dialog's "Play next track").
+                game_check(ui, c, "_radio", "Server radio", false);
+                ui.end_row();
+                game_check(ui, c, "snd_perchannelvolumecontrol", "Per-channel volumes", false);
+                ui.end_row();
+                if c.game_number("snd_perchannelvolumecontrol", 0.0) != 0.0 {
+                    // The game's groups: a slider sets every channel of its group.
+                    for (label, name, others) in [
+                        ("  Info", "snd_worldchannel0volume", &["snd_csqcchannel0volume"][..]),
+                        ("  Items", "snd_entchannel3volume", &["snd_entchannel0volume", "snd_playerchannel0volume", "snd_playerchannel3volume"][..]),
+                        ("  Pain", "snd_playerchannel6volume", &["snd_csqcchannel6volume", "snd_entchannel6volume"][..]),
+                        ("  Player", "snd_playerchannel7volume", &["snd_entchannel7volume"][..]),
+                        ("  Shots", "snd_entchannel4volume", &["snd_playerchannel4volume", "snd_csqcchannel4volume"][..]),
+                        ("  Voice", "snd_playerchannel2volume", &["snd_entchannel2volume"][..]),
+                        ("  Weapons", "snd_playerchannel1volume", &["snd_playerchannel5volume", "snd_entchannel1volume", "snd_entchannel5volume"][..]),
+                    ] {
+                        volume_slider(ui, c, label, name, others, 1.0);
+                        ui.end_row();
+                    }
+                }
+            });
+        } else {
+            egui::Grid::new("audio settings 2").num_columns(2).show(ui, |ui| {
+                ui.label(crate::i18n::tr("Channels"));
+                game_choice(ui, c, "snd_channels", &[(1, "Mono"), (2, "Stereo")], 2.0);
+                ui.end_row();
+                game_check(ui, c, "snd_swapstereo", "Swap stereo", false);
+                ui.end_row();
+                game_check(ui, c, "snd_spatialization_control", "Headphone friendly mode", false);
+                ui.end_row();
+                // Sent to the server, which plays the voices and taunts.
+                ui.label(crate::i18n::tr("Spatial voices"));
+                game_choice(ui, c, "cl_voice_directional", &[(0, "None"), (2, "Taunts"), (1, "All")], 1.0);
+                ui.end_row();
+                if c.game_number("cl_voice_directional", 1.0) != 0.0 {
+                    ui.label(crate::i18n::tr("Taunt range"));
+                    game_float_choice(
+                        ui,
+                        c,
+                        "cl_voice_directional_taunt_attenuation",
+                        &[("Very short", "3"), ("Short", "2"), ("Normal", "0.5"), ("Long", "0.25"), ("Very long", "0.015625")],
+                        0.5,
+                    );
+                    ui.end_row();
+                }
+                // `cl_autotaunt`: 0 off, else the chance (the menu's 0.65 when
+                // turned on).
+                let mut taunt = c.game_number("cl_autotaunt", 0.0);
+                let mut on = taunt > 0.0;
+                if ui.checkbox(&mut on, crate::i18n::tr("Automatic taunts")).on_hover_text("cl_autotaunt").changed() {
+                    c.set_game("cl_autotaunt", if on { "0.65" } else { "0" }.into());
+                }
+                if ui.add_enabled(on, egui::Slider::new(&mut taunt, 0.15..=1.0).step_by(0.05).text("frequency")).changed() {
+                    c.set_game("cl_autotaunt", format!("{}", (taunt * 100.0).round() / 100.0));
+                }
+                ui.end_row();
+                ui.label("");
+                ui.checkbox(&mut c.hit_sound, crate::i18n::tr("Hit indicator")).on_hover_text("cl_hitsound");
+                ui.end_row();
+                game_check(ui, c, "con_chatsound", "Chat beep", false);
+                ui.end_row();
+            });
         }
-        ui.label(crate::i18n::tr("Channels"));
-        game_choice(ui, c, "snd_channels", &[(1, "Mono"), (2, "Stereo")], 2.0);
-        ui.end_row();
-        game_check(ui, c, "snd_swapstereo", "Swap stereo", false);
-        ui.end_row();
-        game_check(ui, c, "snd_spatialization_control", "Headphone friendly mode", false);
-        ui.end_row();
-        // Sent to the server, which plays the voices and taunts.
-        ui.label(crate::i18n::tr("Spatial voices"));
-        game_choice(ui, c, "cl_voice_directional", &[(0, "None"), (2, "Taunts"), (1, "All")], 1.0);
-        ui.end_row();
-        if c.game_number("cl_voice_directional", 1.0) != 0.0 {
-            ui.label(crate::i18n::tr("Taunt range"));
-            game_float_choice(
-                ui,
-                c,
-                "cl_voice_directional_taunt_attenuation",
-                &[("Very short", "3"), ("Short", "2"), ("Normal", "0.5"), ("Long", "0.25"), ("Very long", "0.015625")],
-                0.5,
-            );
-            ui.end_row();
-        }
-        // `cl_autotaunt`: 0 off, else the chance (the menu's 0.65 when
-        // turned on).
-        let mut taunt = c.game_number("cl_autotaunt", 0.0);
-        let mut on = taunt > 0.0;
-        if ui.checkbox(&mut on, crate::i18n::tr("Automatic taunts")).on_hover_text("cl_autotaunt").changed() {
-            c.set_game("cl_autotaunt", if on { "0.65" } else { "0" }.into());
-        }
-        if ui.add_enabled(on, egui::Slider::new(&mut taunt, 0.15..=1.0).step_by(0.05).text("frequency")).changed() {
-            c.set_game("cl_autotaunt", format!("{}", (taunt * 100.0).round() / 100.0));
-        }
-        ui.end_row();
-        ui.label("");
-        ui.checkbox(&mut c.hit_sound, crate::i18n::tr("Hit indicator")).on_hover_text("cl_hitsound");
-        ui.end_row();
-        game_check(ui, c, "con_chatsound", "Chat beep", false);
-        ui.end_row();
     });
 }
 
@@ -669,129 +685,137 @@ fn network_settings(ui: &mut egui::Ui, c: &mut crate::config::Config) {
 /// menu skins, languages and big-print font), DarkPlaces' info lines and
 /// the console's chat and notify lines (`infobar`, `chat`).
 fn interface_settings(ui: &mut egui::Ui, c: &mut crate::config::Config) {
-    egui::Grid::new("interface").num_columns(2).show(ui, |ui| {
-        ui.label(crate::i18n::tr("Language")).on_hover_text("prvm_language");
-        language_choice(ui, c);
-        ui.end_row();
-        ui.label(crate::i18n::tr("Frame rate"));
-        game_choice(ui, c, "showfps", &[(0, "Hidden"), (1, "Frames per second"), (2, "Milliseconds per frame")], 0.0);
-        ui.end_row();
-        ui.label(crate::i18n::tr("Clock"));
-        ui.horizontal(|ui| {
-            game_check(ui, c, "showtime", "Time", false);
-            game_check(ui, c, "showdate", "Date", false);
-        });
-        ui.end_row();
-        ui.label(crate::i18n::tr("Speedometer"));
-        ui.horizontal(|ui| {
-            game_check(ui, c, "cl_showspeed", "Show", false);
-            ui.add_enabled_ui(c.game_number("cl_showspeed", 0.0) != 0.0, |ui| {
-                game_choice(ui, c, "cl_showspeed_unit", &[(0, "qu/s (hidden)"), (1, "qu/s"), (2, "m/s"), (3, "km/h"), (4, "mph"), (5, "knots")], 0.0);
-                game_check(ui, c, "cl_showspeed_z", "Vertical too", false);
+    // Left: counters and waypoints; right: the HUD, radar and messages.
+    two_columns(ui, |ui, part| {
+        if part == 0 {
+            egui::Grid::new("interface").num_columns(2).show(ui, |ui| {
+                ui.label(crate::i18n::tr("Language")).on_hover_text("prvm_language");
+                language_choice(ui, c);
+                ui.end_row();
+                ui.label(crate::i18n::tr("Frame rate"));
+                game_choice(ui, c, "showfps", &[(0, "Hidden"), (1, "Frames per second"), (2, "Milliseconds per frame")], 0.0);
+                ui.end_row();
+                ui.label(crate::i18n::tr("Clock"));
+                ui.horizontal(|ui| {
+                    game_check(ui, c, "showtime", "Time", false);
+                    game_check(ui, c, "showdate", "Date", false);
+                });
+                ui.end_row();
+                ui.label(crate::i18n::tr("Speedometer"));
+                ui.horizontal(|ui| {
+                    game_check(ui, c, "cl_showspeed", "Show", false);
+                    ui.add_enabled_ui(c.game_number("cl_showspeed", 0.0) != 0.0, |ui| {
+                        game_choice(ui, c, "cl_showspeed_unit", &[(0, "qu/s (hidden)"), (1, "qu/s"), (2, "m/s"), (3, "km/h"), (4, "mph"), (5, "knots")], 0.0);
+                        game_check(ui, c, "cl_showspeed_z", "Vertical too", false);
+                    });
+                });
+                ui.end_row();
+                ui.label(crate::i18n::tr("Accelerometer"));
+                ui.horizontal(|ui| {
+                    game_check(ui, c, "cl_showacceleration", "Show", false);
+                    ui.add_enabled_ui(c.game_number("cl_showacceleration", 0.0) != 0.0, |ui| {
+                        game_slider(ui, c, "cl_showacceleration_scale", 1.0..=10.0, 0.5, 5.0);
+                        game_check(ui, c, "cl_showacceleration_z", "Vertical too", false);
+                    });
+                });
+                ui.end_row();
+                ui.label(crate::i18n::tr("Pressed keys"));
+                game_choice(ui, c, "cl_showpressedkeys", &[(0, "Never"), (1, "When spectating"), (2, "Always")], 1.0);
+                ui.end_row();
+                // The game's HUD & Waypoints dialog (`dialog_hud.qc`): the
+                // waypoint sprites ([`crate::markers`]).
+                ui.label(crate::i18n::tr("Waypoints")).on_hover_text(crate::i18n::tr("cl_hidewaypoints: 1 hides the fixed ones (bases, control points), 2 all"));
+                game_choice(ui, c, "cl_hidewaypoints", &[(0, "All"), (1, "Team waypoints only"), (2, "None")], 0.0);
+                ui.end_row();
+                let shown = c.game_number("cl_hidewaypoints", 0.0) == 0.0;
+                ui.label(crate::i18n::tr("Waypoint scale"));
+                ui.add_enabled_ui(shown, |ui| game_slider(ui, c, "g_waypointsprite_scale", 0.5..=1.5, 0.01, 1.0));
+                ui.end_row();
+                ui.label(crate::i18n::tr("Waypoint alpha"));
+                ui.add_enabled_ui(shown, |ui| game_slider(ui, c, "g_waypointsprite_alpha", 0.1..=1.0, 0.01, 1.0));
+                ui.end_row();
             });
-        });
-        ui.end_row();
-        ui.label(crate::i18n::tr("Accelerometer"));
-        ui.horizontal(|ui| {
-            game_check(ui, c, "cl_showacceleration", "Show", false);
-            ui.add_enabled_ui(c.game_number("cl_showacceleration", 0.0) != 0.0, |ui| {
-                game_slider(ui, c, "cl_showacceleration_scale", 1.0..=10.0, 0.5, 5.0);
-                game_check(ui, c, "cl_showacceleration_z", "Vertical too", false);
+        } else {
+            egui::Grid::new("interface 2").num_columns(2).show(ui, |ui| {
+                // The dialog's status bar backgrounds ([`crate::hud::Backgrounds`]).
+                ui.label(crate::i18n::tr("HUD")).on_hover_text(crate::i18n::tr("viewsize: 110 drops the panels' backgrounds, 120 the whole status bar"));
+                game_choice(ui, c, "viewsize", &[(100, "With backgrounds"), (110, "Without backgrounds"), (120, "Hidden")], 100.0);
+                ui.end_row();
+                let backgrounds = c.game_number("viewsize", 100.0) <= 100.0;
+                ui.label(crate::i18n::tr("Background alpha"));
+                ui.add_enabled_ui(backgrounds, |ui| game_slider(ui, c, "sbar_alpha_bg", 0.0..=1.0, 0.05, 0.8));
+                ui.end_row();
+                ui.label(crate::i18n::tr("Background colour")).on_hover_text(crate::i18n::tr("Without teams"));
+                ui.add_enabled_ui(backgrounds, |ui| {
+                    ui.horizontal(|ui| {
+                        for (name, label, fallback) in [("sbar_color_bg_r", "R", 0.0), ("sbar_color_bg_g", "G", 0.25), ("sbar_color_bg_b", "B", 0.17)] {
+                            ui.label(label);
+                            game_slider(ui, c, name, 0.0..=1.0, 0.01, fallback);
+                        }
+                    });
+                });
+                ui.end_row();
+                ui.label(crate::i18n::tr("Team colour")).on_hover_text(crate::i18n::tr("sbar_color_bg_team: how much of your team's colour, in team games"));
+                ui.add_enabled_ui(backgrounds, |ui| game_slider(ui, c, "sbar_color_bg_team", 0.1..=1.0, 0.05, 0.5));
+                ui.end_row();
+                // The dialog's team radar ([`crate::radar`]), with its other
+                // cvars; `m` (`radar`) shows the big one.
+                ui.label(crate::i18n::tr("Team radar")).on_hover_text(crate::i18n::tr("cl_teamradar; the radar command (m) shows the whole map"));
+                game_choice(ui, c, "cl_teamradar", &[(0, "Never"), (1, "Team games"), (2, "Always")], 1.0);
+                ui.end_row();
+                let radar = c.game_number("cl_teamradar", 1.0) != 0.0;
+                ui.label(crate::i18n::tr("Radar position"));
+                ui.add_enabled_ui(radar, |ui| {
+                    let corners = [
+                        ("Left top", "0 0"),
+                        ("Left middle", "0 0.5"),
+                        ("Left bottom", "0 1"),
+                        ("Middle top", "0.5 0"),
+                        ("Middle bottom", "0.5 1"),
+                        ("Right top", "1 0"),
+                        ("Right middle", "1 0.5"),
+                        ("Right bottom", "1 1"),
+                    ];
+                    game_vector_choice(ui, c, "cl_teamradar_position", &corners);
+                });
+                ui.end_row();
+                ui.label(crate::i18n::tr("Radar size"));
+                ui.add_enabled_ui(radar, |ui| {
+                    let sizes = [("Small (96)", "96 96"), ("Normal (128)", "128 128"), ("Large (192)", "192 192"), ("Huge (256)", "256 256")];
+                    game_vector_choice(ui, c, "cl_teamradar_size", &sizes);
+                });
+                ui.end_row();
+                ui.label(crate::i18n::tr("Radar turns"));
+                ui.add_enabled_ui(radar, |ui| {
+                    game_choice(ui, c, "cl_teamradar_rotation", &[(0, "With the view"), (1, "West up"), (2, "South up"), (3, "East up"), (4, "North up")], 0.0);
+                });
+                ui.end_row();
+                ui.label(crate::i18n::tr("Radar zoom")).on_hover_text(crate::i18n::tr("cl_teamradar_zoommode: the part of the map it covers"));
+                ui.add_enabled_ui(radar, |ui| {
+                    game_choice(ui, c, "cl_teamradar_zoommode", &[(0, "Near, whole map when zooming"), (1, "Whole map, near when zooming"), (2, "Always near"), (3, "Always whole map")], 0.0);
+                });
+                ui.end_row();
+                ui.label(crate::i18n::tr("Show binds")).on_hover_text(crate::i18n::tr("How messages name a command's key"));
+                game_choice(ui, c, "sbar_showbinds", &[(0, "Actions"), (1, "Bound keys"), (2, "Both")], 1.0);
+                ui.end_row();
+                ui.label(crate::i18n::tr("Chat lines"));
+                ui.horizontal(|ui| {
+                    game_slider(ui, c, "con_chat", 0.0..=20.0, 1.0, crate::chat::CHAT_LINES as f32);
+                    ui.label("for");
+                    game_slider(ui, c, "con_chattime", 1.0..=120.0, 1.0, crate::chat::CHAT_TIME);
+                    ui.label("s");
+                });
+                ui.end_row();
+                ui.label(crate::i18n::tr("Notify lines"));
+                ui.horizontal(|ui| {
+                    game_slider(ui, c, "con_notify", 0.0..=20.0, 1.0, crate::chat::NOTIFY_LINES as f32);
+                    ui.label("for");
+                    game_slider(ui, c, "con_notifytime", 1.0..=60.0, 1.0, crate::chat::NOTIFY_TIME);
+                    ui.label("s");
+                });
+                ui.end_row();
             });
-        });
-        ui.end_row();
-        ui.label(crate::i18n::tr("Pressed keys"));
-        game_choice(ui, c, "cl_showpressedkeys", &[(0, "Never"), (1, "When spectating"), (2, "Always")], 1.0);
-        ui.end_row();
-        // The game's HUD & Waypoints dialog (`dialog_hud.qc`): the
-        // waypoint sprites ([`crate::markers`]).
-        ui.label(crate::i18n::tr("Waypoints")).on_hover_text(crate::i18n::tr("cl_hidewaypoints: 1 hides the fixed ones (bases, control points), 2 all"));
-        game_choice(ui, c, "cl_hidewaypoints", &[(0, "All"), (1, "Team waypoints only"), (2, "None")], 0.0);
-        ui.end_row();
-        let shown = c.game_number("cl_hidewaypoints", 0.0) == 0.0;
-        ui.label(crate::i18n::tr("Waypoint scale"));
-        ui.add_enabled_ui(shown, |ui| game_slider(ui, c, "g_waypointsprite_scale", 0.5..=1.5, 0.01, 1.0));
-        ui.end_row();
-        ui.label(crate::i18n::tr("Waypoint alpha"));
-        ui.add_enabled_ui(shown, |ui| game_slider(ui, c, "g_waypointsprite_alpha", 0.1..=1.0, 0.01, 1.0));
-        ui.end_row();
-        // The dialog's status bar backgrounds ([`crate::hud::Backgrounds`]).
-        ui.label(crate::i18n::tr("HUD")).on_hover_text(crate::i18n::tr("viewsize: 110 drops the panels' backgrounds, 120 the whole status bar"));
-        game_choice(ui, c, "viewsize", &[(100, "With backgrounds"), (110, "Without backgrounds"), (120, "Hidden")], 100.0);
-        ui.end_row();
-        let backgrounds = c.game_number("viewsize", 100.0) <= 100.0;
-        ui.label(crate::i18n::tr("Background alpha"));
-        ui.add_enabled_ui(backgrounds, |ui| game_slider(ui, c, "sbar_alpha_bg", 0.0..=1.0, 0.05, 0.8));
-        ui.end_row();
-        ui.label(crate::i18n::tr("Background colour")).on_hover_text(crate::i18n::tr("Without teams"));
-        ui.add_enabled_ui(backgrounds, |ui| {
-            ui.horizontal(|ui| {
-                for (name, label, fallback) in [("sbar_color_bg_r", "R", 0.0), ("sbar_color_bg_g", "G", 0.25), ("sbar_color_bg_b", "B", 0.17)] {
-                    ui.label(label);
-                    game_slider(ui, c, name, 0.0..=1.0, 0.01, fallback);
-                }
-            });
-        });
-        ui.end_row();
-        ui.label(crate::i18n::tr("Team colour")).on_hover_text(crate::i18n::tr("sbar_color_bg_team: how much of your team's colour, in team games"));
-        ui.add_enabled_ui(backgrounds, |ui| game_slider(ui, c, "sbar_color_bg_team", 0.1..=1.0, 0.05, 0.5));
-        ui.end_row();
-        // The dialog's team radar ([`crate::radar`]), with its other
-        // cvars; `m` (`radar`) shows the big one.
-        ui.label(crate::i18n::tr("Team radar")).on_hover_text(crate::i18n::tr("cl_teamradar; the radar command (m) shows the whole map"));
-        game_choice(ui, c, "cl_teamradar", &[(0, "Never"), (1, "Team games"), (2, "Always")], 1.0);
-        ui.end_row();
-        let radar = c.game_number("cl_teamradar", 1.0) != 0.0;
-        ui.label(crate::i18n::tr("Radar position"));
-        ui.add_enabled_ui(radar, |ui| {
-            let corners = [
-                ("Left top", "0 0"),
-                ("Left middle", "0 0.5"),
-                ("Left bottom", "0 1"),
-                ("Middle top", "0.5 0"),
-                ("Middle bottom", "0.5 1"),
-                ("Right top", "1 0"),
-                ("Right middle", "1 0.5"),
-                ("Right bottom", "1 1"),
-            ];
-            game_vector_choice(ui, c, "cl_teamradar_position", &corners);
-        });
-        ui.end_row();
-        ui.label(crate::i18n::tr("Radar size"));
-        ui.add_enabled_ui(radar, |ui| {
-            let sizes = [("Small (96)", "96 96"), ("Normal (128)", "128 128"), ("Large (192)", "192 192"), ("Huge (256)", "256 256")];
-            game_vector_choice(ui, c, "cl_teamradar_size", &sizes);
-        });
-        ui.end_row();
-        ui.label(crate::i18n::tr("Radar turns"));
-        ui.add_enabled_ui(radar, |ui| {
-            game_choice(ui, c, "cl_teamradar_rotation", &[(0, "With the view"), (1, "West up"), (2, "South up"), (3, "East up"), (4, "North up")], 0.0);
-        });
-        ui.end_row();
-        ui.label(crate::i18n::tr("Radar zoom")).on_hover_text(crate::i18n::tr("cl_teamradar_zoommode: the part of the map it covers"));
-        ui.add_enabled_ui(radar, |ui| {
-            game_choice(ui, c, "cl_teamradar_zoommode", &[(0, "Near, whole map when zooming"), (1, "Whole map, near when zooming"), (2, "Always near"), (3, "Always whole map")], 0.0);
-        });
-        ui.end_row();
-        ui.label(crate::i18n::tr("Show binds")).on_hover_text(crate::i18n::tr("How messages name a command's key"));
-        game_choice(ui, c, "sbar_showbinds", &[(0, "Actions"), (1, "Bound keys"), (2, "Both")], 1.0);
-        ui.end_row();
-        ui.label(crate::i18n::tr("Chat lines"));
-        ui.horizontal(|ui| {
-            game_slider(ui, c, "con_chat", 0.0..=20.0, 1.0, crate::chat::CHAT_LINES as f32);
-            ui.label("for");
-            game_slider(ui, c, "con_chattime", 1.0..=120.0, 1.0, crate::chat::CHAT_TIME);
-            ui.label("s");
-        });
-        ui.end_row();
-        ui.label(crate::i18n::tr("Notify lines"));
-        ui.horizontal(|ui| {
-            game_slider(ui, c, "con_notify", 0.0..=20.0, 1.0, crate::chat::NOTIFY_LINES as f32);
-            ui.label("for");
-            game_slider(ui, c, "con_notifytime", 1.0..=60.0, 1.0, crate::chat::NOTIFY_TIME);
-            ui.label("s");
-        });
-        ui.end_row();
+        }
     });
 }
 
@@ -1273,7 +1297,45 @@ fn game_data_panel(ui: &mut egui::Ui, menus: &mut Menus, options: &mut crate::Op
 
 /// The graphics settings; `actions` is given in a game, for the button
 /// that applies them at once.
+/// The panel width, in points, from which a long settings section shows
+/// in two columns: each keeps room for a label and a slider.
+const TWO_COLUMNS_WIDTH: f32 = 760.0;
+
+/// A long settings section in two columns side by side when the panel
+/// is at least [`TWO_COLUMNS_WIDTH`] wide, else one under the other:
+/// `part` draws part 0 (left, first) and part 1 (right, second).
+fn two_columns(ui: &mut egui::Ui, mut part: impl FnMut(&mut egui::Ui, usize)) {
+    if ui.available_width() < TWO_COLUMNS_WIDTH {
+        part(ui, 0);
+        part(ui, 1);
+        return;
+    }
+    ui.columns(2, |cols| {
+        for (n, col) in cols.iter_mut().enumerate() {
+            col.vertical(|ui| part(ui, n));
+        }
+    });
+}
+
 fn graphics_settings(ui: &mut egui::Ui, options: &mut crate::Options, actions: Option<&mut Vec<Action>>) {
+    // Left: quality and effects; right: colours and frame rate.
+    two_columns(ui, |ui, part| if part == 0 { graphics_quality(ui, options) } else { graphics_video(ui, &mut options.config) });
+    match actions {
+        Some(actions) => {
+            if ui.button(crate::i18n::tr("Apply now")).on_hover_text(crate::i18n::tr("Rebuilds the textures and the map's drawing")).clicked() {
+                actions.push(Action::ApplyGraphics);
+            }
+            ui.small(crate::i18n::tr("Particles and scorch marks change when the next map loads."));
+        }
+        None => {
+            ui.small(crate::i18n::tr("Applied when a map loads."));
+        }
+    }
+}
+
+/// [`graphics_settings`]' left part: the preset, texture detail,
+/// antialiasing and filtering, and the effects.
+fn graphics_quality(ui: &mut egui::Ui, options: &mut crate::Options) {
     let q = &mut options.quality;
     let current = presets()
         .into_iter()
@@ -1343,9 +1405,35 @@ fn graphics_settings(ui: &mut egui::Ui, options: &mut crate::Options, actions: O
         ui.checkbox(&mut options.particles, crate::i18n::tr("Particles"));
         ui.checkbox(&mut options.decals, crate::i18n::tr("Scorch marks"));
     });
-    // The game's Video tab's colour and frame rate settings, applied at
-    // once.
     let c = &mut options.config;
+    // The Video tab's advanced effect limits, applied at once (fewer is
+    // faster on a phone).
+    ui.add_space(6.0);
+    egui::Grid::new("effect settings").num_columns(2).show(ui, |ui| {
+        ui.label(crate::i18n::tr("Particle quality"));
+        game_slider(ui, c, "cl_particles_quality", 0.1..=1.0, 0.05, 1.0);
+        ui.end_row();
+        ui.label(crate::i18n::tr("Gibs"));
+        game_float_choice(ui, c, "cl_nogibs", &[("Lots", "0"), ("Many", "0.5"), ("Few", "0.75"), ("None", "1")], 0.0);
+        ui.end_row();
+        ui.label(crate::i18n::tr("Gibs count"));
+        game_slider(ui, c, "cl_gibs_maxcount", 0.0..=100.0, 10.0, 100.0);
+        ui.end_row();
+        game_check(ui, c, "cl_casings", "Casings", false);
+        game_slider(ui, c, "cl_casings_maxcount", 0.0..=100.0, 10.0, 30.0);
+        ui.end_row();
+        ui.label(crate::i18n::tr("Scorch marks"));
+        game_slider(ui, c, "cl_decals_max", 64.0..=1024.0, 64.0, 4096.0);
+        ui.end_row();
+        ui.label(crate::i18n::tr("Marks time"));
+        game_slider(ui, c, "cl_decals_time", 1.0..=20.0, 1.0, 20.0);
+        ui.end_row();
+    });
+}
+
+/// [`graphics_settings`]' right part: the game's Video tab's colour and
+/// frame rate settings, and bloom, applied at once.
+fn graphics_video(ui: &mut egui::Ui, c: &mut crate::config::Config) {
     egui::Grid::new("video settings").num_columns(2).show(ui, |ui| {
         // Lower draws the 3D view with fewer pixels, stretched to the
         // window: faster on weak GPUs and high-density phone screens.
@@ -1383,40 +1471,6 @@ fn graphics_settings(ui: &mut egui::Ui, options: &mut crate::Options, actions: O
     });
     // `r_bloom` (the Video tab's Advanced): bright parts glow.
     game_check(ui, c, "r_bloom", "Bloom", false);
-    // The Video tab's advanced effect limits, applied at once (fewer is
-    // faster on a phone).
-    ui.add_space(6.0);
-    egui::Grid::new("effect settings").num_columns(2).show(ui, |ui| {
-        ui.label(crate::i18n::tr("Particle quality"));
-        game_slider(ui, c, "cl_particles_quality", 0.1..=1.0, 0.05, 1.0);
-        ui.end_row();
-        ui.label(crate::i18n::tr("Gibs"));
-        game_float_choice(ui, c, "cl_nogibs", &[("Lots", "0"), ("Many", "0.5"), ("Few", "0.75"), ("None", "1")], 0.0);
-        ui.end_row();
-        ui.label(crate::i18n::tr("Gibs count"));
-        game_slider(ui, c, "cl_gibs_maxcount", 0.0..=100.0, 10.0, 100.0);
-        ui.end_row();
-        game_check(ui, c, "cl_casings", "Casings", false);
-        game_slider(ui, c, "cl_casings_maxcount", 0.0..=100.0, 10.0, 30.0);
-        ui.end_row();
-        ui.label(crate::i18n::tr("Scorch marks"));
-        game_slider(ui, c, "cl_decals_max", 64.0..=1024.0, 64.0, 4096.0);
-        ui.end_row();
-        ui.label(crate::i18n::tr("Marks time"));
-        game_slider(ui, c, "cl_decals_time", 1.0..=20.0, 1.0, 20.0);
-        ui.end_row();
-    });
-    match actions {
-        Some(actions) => {
-            if ui.button(crate::i18n::tr("Apply now")).on_hover_text(crate::i18n::tr("Rebuilds the textures and the map's drawing")).clicked() {
-                actions.push(Action::ApplyGraphics);
-            }
-            ui.small(crate::i18n::tr("Particles and scorch marks change when the next map loads."));
-        }
-        None => {
-            ui.small(crate::i18n::tr("Applied when a map loads."));
-        }
-    }
 }
 
 /// The display settings: fullscreen, its resolution and the window's size.
@@ -2835,6 +2889,7 @@ impl Shell {
                         ui.add_space(6.0);
                         ui.heading(egui::RichText::new(crate::i18n::tr("Rexuiz")).size(30.0).strong());
                         ui.label(crate::i18n::tr("Rust client"));
+                        ui.label(egui::RichText::new(crate::update::build_line()).small().weak());
                     });
                 });
                 if let Some(e) = &menus.error {
@@ -2865,7 +2920,6 @@ impl Shell {
                         }
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.label(egui::RichText::new(crate::update::build_line()).small().weak());
                         if ui.add_sized([90.0, 34.0], egui::Button::new(crate::i18n::tr("Quit"))).clicked() {
                             actions.push(Action::Quit);
                         }
