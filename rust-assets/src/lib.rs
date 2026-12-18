@@ -13,6 +13,8 @@ pub mod map;
 pub mod math;
 pub mod md3;
 pub mod mdl;
+pub mod netchan;
+pub mod protocol;
 pub mod shader;
 pub mod skeletal;
 pub mod tags;

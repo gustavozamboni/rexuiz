@@ -16,7 +16,7 @@
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6, ToSocketAddrs};
 
 /// The four bytes in front of every connectionless packet.
-pub const CONNECTIONLESS: [u8; 4] = [0xFF; 4];
+pub use rexuiz_assets::netchan::CONNECTIONLESS;
 /// `DPMASTER_PORT`, the masters' port when their address has none.
 pub const DPMASTER_PORT: u16 = 27950;
 /// The masters Rexuiz asks by default (`sv_masterextra1`, `_2`).
@@ -60,11 +60,7 @@ pub fn getservers(ipv6: bool) -> Vec<u8> {
 }
 
 /// `text` behind the four `0xFF` bytes.
-pub fn connectionless(text: &str) -> Vec<u8> {
-    let mut packet = CONNECTIONLESS.to_vec();
-    packet.extend_from_slice(text.as_bytes());
-    packet
-}
+pub use rexuiz_assets::netchan::connectionless;
 
 /// The masters' addresses, resolved (`LHNETADDRESS_FromString` with the
 /// default port). An unresolved master is left out.

@@ -85,7 +85,7 @@ mod fire;
 mod health;
 mod hud;
 mod movers;
-mod netchan;
+use rexuiz_assets::netchan;
 mod nethud;
 mod netimpact;
 mod netproj;

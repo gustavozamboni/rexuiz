@@ -20,7 +20,17 @@
 //! (`NETFLAG_DATA`, the last with `NETFLAG_EOM`), one at a time: each is
 //! acknowledged (`NETFLAG_ACK`) before the next goes, and resent after a
 //! second without an acknowledgement. [`Channel`] works the same for a
-//! client or a server.
+//! client or a server: the viewer and the Rust server both use it.
+
+/// The four 0xFF bytes that start a connectionless packet.
+pub const CONNECTIONLESS: [u8; 4] = [0xFF; 4];
+
+/// A connectionless packet carrying `text`.
+pub fn connectionless(text: &str) -> Vec<u8> {
+    let mut packet = CONNECTIONLESS.to_vec();
+    packet.extend_from_slice(text.as_bytes());
+    packet
+}
 
 /// `NETFLAG_*`, the high bits of the first word.
 pub const NETFLAG_LENGTH_MASK: u32 = 0x0000_ffff;
@@ -102,7 +112,7 @@ impl Connect {
             self.done = true;
             return Some(Handshake::Failed);
         }
-        Some(Handshake::Send(crate::serverlist::connectionless("getchallenge")))
+        Some(Handshake::Send(connectionless("getchallenge")))
     }
 
     /// A connectionless packet from the server (the caller checks it
@@ -111,11 +121,11 @@ impl Connect {
         if self.done {
             return None;
         }
-        let body = packet.strip_prefix(&crate::serverlist::CONNECTIONLESS)?;
+        let body = packet.strip_prefix(&CONNECTIONLESS)?;
         if let Some(challenge) = body.strip_prefix(b"challenge ") {
             // The challenge runs to the end of the C string.
             let challenge = challenge.split(|b| *b == 0).next().unwrap_or(&[]);
-            let mut out = crate::serverlist::connectionless(&format!("connect\\protocol\\darkplaces 3\\protocols\\{}{}\\challenge\\", protocol_names(), self.userinfo));
+            let mut out = connectionless(&format!("connect\\protocol\\darkplaces 3\\protocols\\{}{}\\challenge\\", protocol_names(), self.userinfo));
             out.extend_from_slice(challenge);
             return Some(Handshake::Send(out));
         }
@@ -303,7 +313,7 @@ impl Channel {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::serverlist::connectionless;
+    use super::connectionless;
 
     #[test]
     fn the_protocol_names_run_the_first_two_together() {
