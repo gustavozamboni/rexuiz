@@ -77,10 +77,10 @@ They read their arguments with `Vm::parm*` and answer with
   `quake.rc` and what it executes, as Rexuiz's dedicated server does;
   the client-only commands of the configs (key bindings) are skipped.
 - **Built-ins** (`builtins.rs`): the 180 Rexuiz calls, with DarkPlacesRM's
-  results, rounding and warnings. Not done yet,
-  with a stand-in answer: visibility
-  (`checkpvs` sees everything, `checkclient` nobody), model surfaces, web requests (`uri_get` does not start), and files written
-  by the program (kept in memory, not on disk).
+  results, rounding and warnings. `checkpvs` (the bots' sight) and
+  `checkclient` use the map's PVS. Not done yet, with a stand-in
+  answer: model surfaces, web requests (`uri_get` does not start), and
+  files written by the program (kept in memory, not on disk).
 - **Entities** (`server.rs`): allocation and reuse as `PRVM_ED_Alloc`,
   linking with the item and brush model boxes of `SV_LinkEdict`, model
   bounds from the files, precaches, and `SV_SpawnServer`'s map loading:

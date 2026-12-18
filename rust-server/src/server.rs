@@ -319,6 +319,12 @@ pub struct Engine {
     pub outbox: Vec<(std::net::SocketAddr, Vec<u8>)>,
     /// `serverflags` kept between maps (`svs.serverflags`), 0 after `map`.
     pub server_flags: f32,
+    /// `checkclient`'s player, when it was picked, and the clusters its
+    /// eye sees (`sv.lastcheck`, `sv.lastchecktime`, `checkpvs`; empty
+    /// without visibility data).
+    pub last_check: u32,
+    pub last_check_time: f64,
+    pub check_pvs: Vec<u8>,
 }
 
 impl Engine {
@@ -650,6 +656,35 @@ impl Engine {
         Ok(())
     }
 
+    /// `VM_SV_newcheckclient`: the next player after `check` that is in
+    /// use, alive and not `FL_NOTARGET` (`check` itself if none), with the
+    /// clusters its eye sees kept in [`Engine::check_pvs`].
+    pub fn new_check_client(&mut self, vm: &Vm, check: u32) -> u32 {
+        const FL_NOTARGET: i32 = 128;
+        let f = self.fields;
+        let max = self.max_clients;
+        let check = check.clamp(1, max);
+        let mut i = if check == max { 1 } else { check + 1 };
+        loop {
+            if i == max + 1 {
+                i = 1;
+            }
+            let ignored = self.is_free(i) || vm.field_float(i, f.health) <= 0.0 || vm.field_float(i, f.flags) as i32 & FL_NOTARGET != 0;
+            if i == check || !ignored {
+                break;
+            }
+            i += 1;
+        }
+        let (o, ofs) = (vm.field_vector(i, f.origin), vm.field_vector(i, f.view_ofs));
+        let eye = std::array::from_fn(|k| o[k] + ofs[k]);
+        let mut pvs = std::mem::take(&mut self.check_pvs);
+        if !self.world.as_ref().is_some_and(|w| w.bsp.fat_pvs(eye, 0.0, &mut pvs, false)) {
+            pvs.clear();
+        }
+        self.check_pvs = pvs;
+        i
+    }
+
     /// A pseudo-random number in [0, 1) (`lhrandom`).
     pub fn random(&mut self) -> f32 {
         // xorshift64*: the engine's `rand()` sequence is not reproduced.
@@ -738,6 +773,9 @@ impl Server {
             csqc: None,
             outbox: Vec::new(),
             server_flags: 0.0,
+            last_check: 0,
+            last_check_time: 0.0,
+            check_pvs: Vec::new(),
         };
         engine.console.add_text("exec quake.rc");
         let mut server = Self { vm, engine, handshakes: Default::default(), fresh_vm: true, shut_down: false };
@@ -985,6 +1023,7 @@ impl Server {
         e.particle_effects = vec![String::new()];
         e.sending = Default::default();
         e.paused = false;
+        (e.last_check, e.last_check_time) = (0, 0.0);
         e.datagram.clear();
         e.reliable_datagram.clear();
         e.signon.clear();

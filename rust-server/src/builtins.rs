@@ -485,8 +485,25 @@ impl Engine {
                 let t = self.trace(vm, start, [0.0; 3], [0.0; 3], end, vm.parm_float(2) as i32, pass, mask);
                 self.set_trace_globals(vm, &t);
             }
-            // checkclient: no visibility test yet, so nobody is seen
-            17 => vm.set_return(0),
+            // checkclient: the player picked this tenth of a second, if
+            // alive and its PVS takes in self's eye; else the world.
+            17 => {
+                let f = self.fields;
+                if self.time - self.last_check_time >= 0.1 {
+                    self.last_check = self.new_check_client(vm, self.last_check);
+                    self.last_check_time = self.time;
+                }
+                let check = self.last_check;
+                if self.is_free(check) || vm.field_float(check, f.health) <= 0.0 {
+                    vm.set_return(0);
+                } else {
+                    let me = vm.int(self.globals.self_ as usize).max(0) as u32;
+                    let (o, ofs) = (vm.field_vector(me, f.origin), vm.field_vector(me, f.view_ofs));
+                    let view = std::array::from_fn(|i| o[i] + ofs[i]);
+                    let hidden = self.world.as_ref().is_some_and(|w| !self.check_pvs.is_empty() && w.bsp.box_touching_pvs(&self.check_pvs, view, view) == 0);
+                    vm.set_return(if hidden { 0 } else { check as i32 });
+                }
+            }
             // find
             18 => {
                 let (field, wanted) = (vm.parm(1) as u32, vm.parm_string(2).to_vec());
@@ -976,8 +993,30 @@ impl Engine {
                     self.stats.sort_by_key(|&(n, _, _)| n);
                 }
             }
-            // checkpvs: no visibility data yet, so all is visible
-            240 => vm.set_return_float(1.0),
+            // checkpvs(viewpos, viewee): 1 if the viewee's box is in the
+            // PVS from viewpos, else 0; 2 outside the map, 3 without a
+            // map, 4 for a free entity. A map without visibility data
+            // sees all.
+            240 => {
+                let (view, e) = (vm.parm_vector(0), vm.parm(1).max(0) as u32);
+                let f = self.fields;
+                let result = if self.is_free(e) {
+                    vm.warn("checkpvs: can not check free entity\n".into());
+                    4
+                } else if let Some(w) = self.world.as_ref() {
+                    if w.bsp.visibility.bits.is_empty() {
+                        1
+                    } else {
+                        match w.bsp.pvs_at(view) {
+                            None => 2,
+                            Some(pvs) => w.bsp.box_touching_pvs(pvs, vm.field_vector(e, f.absmin), vm.field_vector(e, f.absmax)),
+                        }
+                    }
+                } else {
+                    3
+                };
+                vm.set_return_float(result as f32);
+            }
             // particleeffectnum: precached like models
             335 => {
                 let name = lossy(vm.parm_string(0));

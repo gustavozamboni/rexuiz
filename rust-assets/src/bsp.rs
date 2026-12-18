@@ -462,6 +462,27 @@ impl Bsp {
         true
     }
 
+    /// `Mod_Q1BSP_GetPVS`: the clusters seen from `point`'s leaf, one bit
+    /// each; `None` outside the map or without visibility data.
+    pub fn pvs_at(&self, point: [f32; 3]) -> Option<&[u8]> {
+        let v = &self.visibility;
+        let c = usize::try_from(self.cluster_at(point)).ok()?;
+        v.bits.get(c * v.bytes_per_cluster..(c + 1) * v.bytes_per_cluster)
+    }
+
+    /// `Mod_Q1BSP_BoxTouchingPVS`: whether a leaf the box touches is in
+    /// `pvs` (1 or 0); 1 without visibility data, -1 for a NaN box. A
+    /// leaf outside the map is not seen.
+    pub fn box_touching_pvs(&self, pvs: &[u8], mins: [f32; 3], maxs: [f32; 3]) -> i32 {
+        if self.visibility.bits.is_empty() {
+            return 1;
+        }
+        match self.box_clusters(mins, maxs) {
+            None => -1,
+            Some(clusters) => i32::from(clusters.iter().any(|&c| usize::try_from(c).ok().and_then(|c| pvs.get(c >> 3)).is_some_and(|b| b & (1 << (c & 7)) != 0))),
+        }
+    }
+
     /// `Mod_Q1BSP_FindBoxClusters`: the cluster of every leaf the box
     /// touches (-1 for a leaf outside the map), or `None` for a map
     /// without visibility data. A NaN box touches nothing that can be
@@ -477,9 +498,10 @@ impl Bsp {
                 // `BoxOnPlaneSide`: the nearest and farthest corners.
                 let (mut near, mut far) = (0.0, 0.0);
                 for i in 0..3 {
-                    let (a, b) = (plane.normal[i] * mins[i], plane.normal[i] * maxs[i]);
-                    near += a.min(b);
-                    far += a.max(b);
+                    // By the normal's sign, so a NaN box stays NaN.
+                    let (lo, hi) = if plane.normal[i] < 0.0 { (maxs[i], mins[i]) } else { (mins[i], maxs[i]) };
+                    near += plane.normal[i] * lo;
+                    far += plane.normal[i] * hi;
                 }
                 let sides = u8::from(far >= plane.dist) | (u8::from(near < plane.dist) << 1);
                 index = match sides {
@@ -976,5 +998,12 @@ mod tests {
         assert!(bsp.line_of_sight([-50.0, 0.0, 0.0], [50.0, 0.0, 0.0]));
         assert!(!bsp.line_of_sight([-50.0, 0.0, 0.0], [150.0, 0.0, 0.0]));
         assert!(!bsp.line_of_sight([150.0, 0.0, 0.0], [50.0, 0.0, 0.0]));
+        // Room 0 sees only itself; room 1 sees both; outside sees nothing.
+        let room0 = bsp.pvs_at([-50.0, 0.0, 0.0]).unwrap();
+        assert_eq!(bsp.box_touching_pvs(room0, [40.0; 3], [60.0; 3]), 0);
+        assert_eq!(bsp.box_touching_pvs(room0, [-60.0; 3], [-40.0; 3]), 1);
+        assert_eq!(bsp.box_touching_pvs(bsp.pvs_at([50.0, 0.0, 0.0]).unwrap(), [-60.0; 3], [-40.0; 3]), 1);
+        assert_eq!(bsp.pvs_at([150.0, 0.0, 0.0]), None);
+        assert_eq!(bsp.box_touching_pvs(room0, [f32::NAN; 3], [0.0; 3]), -1);
     }
 }
