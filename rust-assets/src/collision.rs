@@ -506,7 +506,12 @@ fn clip_hull(hull: &Hull, start: [f32; 3], end: [f32; 3], mins: [f32; 3], maxs: 
         let d2 = dot(end, normal) - dist;
         starts_out |= d1 > 0.0;
         ends_out |= d2 > 0.0;
-        if d1 > 0.0 && (d2 >= EPSILON || d2 >= d1) {
+        // Outside this plane for the whole move: no contact with the
+        // hull. As DarkPlaces' `Collision_TraceBrushBrushFloat`, a box
+        // exactly touching the plane (`d1 == 0`) that does not move into
+        // it is outside: a box resting on a floor, or the waypoints that
+        // maps place exactly on it, are not stuck.
+        if (d1 > 0.0 && (d2 >= EPSILON || d2 >= d1)) || (d1 >= 0.0 && d2 >= d1) {
             misses = true;
             break;
         }
@@ -529,6 +534,15 @@ fn clip_hull(hull: &Hull, start: [f32; 3], end: [f32; 3], mins: [f32; 3], maxs: 
     }
     if !starts_out {
         result.start_solid = true;
+        // A box that does not move only starts inside: as DarkPlaces'
+        // `Collision_TraceBrushBrushFloat` (`allsolid` needs a leave
+        // fraction under 1), the fraction stays 1 and the trace is not
+        // all solid, so that an entity it also starts in becomes the hit
+        // ([`Trace::combine`]). Rexuiz's exact trigger test (teleporters,
+        // jump pads) traces a player's box in place this way.
+        if start == end {
+            return false;
+        }
         if !ends_out {
             result.all_solid = true;
             result.fraction = 0.0;
@@ -588,13 +602,15 @@ impl Trace {
     /// `Collision_CombineTraces`: merge `other`, a trace of the same move
     /// through something else, into this one. The nearer hit wins; the
     /// solid starts add up. Returns true when `other` became the hit (to
-    /// note what was hit); a solid start alone counts when nothing was hit
-    /// before.
+    /// note what was hit); a solid start counts while nothing was hit (the
+    /// fraction is 1), even when the trace already started in something.
     pub fn combine(&mut self, other: &Trace) -> bool {
         let mut took = false;
         self.all_solid |= other.all_solid;
         if other.start_solid {
-            took = self.fraction == 1.0 && !self.start_solid;
+            // As DarkPlaces: while nothing was hit, the last thing the
+            // trace starts in is what it hit, even after the world.
+            took = self.fraction == 1.0;
             self.start_solid = true;
         }
         if other.fraction < self.fraction {
@@ -719,10 +735,40 @@ mod tests {
     #[test]
     fn a_box_inside_a_wall_is_start_solid_and_can_leave_it() {
         let world = Collision { hulls: vec![block([-64.0, -64.0, -64.0], [64.0, 64.0, 64.0], CONTENTS_SOLID)], ..Default::default() };
+        // In place: only started inside, as DarkPlaces (fraction 1).
         let stuck = world.trace([0.0; 3], [0.0; 3], [-1.0; 3], [1.0; 3], CONTENTS_SOLID);
-        assert!(stuck.start_solid && stuck.all_solid && stuck.fraction == 0.0);
+        assert!(stuck.start_solid && !stuck.all_solid && stuck.fraction == 1.0);
+        // Moving and staying inside: all solid.
+        let inside = world.trace([0.0; 3], [10.0, 0.0, 0.0], [-1.0; 3], [1.0; 3], CONTENTS_SOLID);
+        assert!(inside.start_solid && inside.all_solid && inside.fraction == 0.0);
         let out = world.trace([0.0; 3], [200.0, 0.0, 0.0], [-1.0; 3], [1.0; 3], CONTENTS_SOLID);
         assert!(out.start_solid && !out.all_solid && out.fraction == 1.0);
+    }
+
+    /// A box exactly on a floor, or moving away from it, is not inside it
+    /// (DarkPlaces): maps place waypoints so, and Rexuiz deletes the
+    /// waypoints it finds stuck.
+    #[test]
+    fn a_box_touching_a_floor_is_not_inside_it() {
+        let world = Collision { hulls: vec![block([-512.0, -512.0, -16.0], [512.0, 512.0, 0.0], CONTENTS_SOLID)], ..Default::default() };
+        let resting = world.trace([0.0, 0.0, 24.0], [0.0, 0.0, 24.0], PLAYER.0, PLAYER.1, CONTENTS_SOLID);
+        assert!(!resting.start_solid && resting.fraction == 1.0);
+        let leaving = world.trace([0.0, 0.0, 24.0], [0.0, 0.0, 40.0], PLAYER.0, PLAYER.1, CONTENTS_SOLID);
+        assert!(!leaving.start_solid && leaving.fraction == 1.0);
+        let sunk = world.trace([0.0, 0.0, 23.0], [0.0, 0.0, 23.0], PLAYER.0, PLAYER.1, CONTENTS_SOLID);
+        assert!(sunk.start_solid);
+    }
+
+    /// `Collision_CombineTraces`: with nothing hit, something else the
+    /// trace starts in becomes the hit, even after the world.
+    #[test]
+    fn a_later_solid_start_becomes_the_hit() {
+        let mut world = Trace::miss([0.0; 3]);
+        world.start_solid = true;
+        let mut other = Trace::miss([0.0; 3]);
+        other.start_solid = true;
+        assert!(world.combine(&other));
+        assert!(world.start_solid && world.fraction == 1.0);
     }
 
     #[test]
