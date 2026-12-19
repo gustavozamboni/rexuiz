@@ -3141,11 +3141,25 @@ impl Shell {
         let pixels_per_point = output.pixels_per_point;
         let textures = output.textures_delta;
         let painter = &mut ui.painter;
-        let mut paint = |gpu: &Gpu, encoder: &mut wgpu::CommandEncoder, view: &wgpu::TextureView| {
+        let mut textures_applied = false;
+        if self.game.is_none()
+            && let Some(gpu) = &self.gpu
+        {
             for (id, deltas) in &textures.set {
                 for delta in deltas {
                     painter.update_texture(&gpu.device, &gpu.queue, *id, delta);
                 }
+            }
+            textures_applied = true;
+        }
+        let mut paint = |gpu: &Gpu, encoder: &mut wgpu::CommandEncoder, view: &wgpu::TextureView| {
+            if !textures_applied {
+                for (id, deltas) in &textures.set {
+                    for delta in deltas {
+                        painter.update_texture(&gpu.device, &gpu.queue, *id, delta);
+                    }
+                }
+                textures_applied = true;
             }
             // The size of the surface drawn into, which can lag behind the
             // window's (a switch to fullscreen resizes it at the next
