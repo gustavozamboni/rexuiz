@@ -1,8 +1,10 @@
 ; The Windows installer of the viewer (Inno Setup 6).
 ;
-; iscc /DBuild=N /DSource=PATH\rexuiz-viewer.exe /DIcon=PATH\rexuiz-viewer.ico
+; iscc /DBuild=N /DArch=x86_64|aarch64 /DSource=PATH\rexuiz-viewer.exe
 ;      /DOutput=FOLDER windows.iss
-; makes FOLDER\rexuiz-viewer-windows-x86_64-setup.exe.
+; makes FOLDER\rexuiz-viewer-windows-ARCH-setup.exe, for x64 or Arm64
+; Windows (Inno Setup 6.3 or later for Arm64). The icon is
+; rexuiz-viewer.ico, next to this script.
 ;
 ; It installs for the current user only, in
 ; %LOCALAPPDATA%\Programs\Rexuiz viewer, without administrator rights:
@@ -14,6 +16,15 @@
 #ifndef Build
   #define Build "0"
 #endif
+#ifndef Arch
+  #define Arch "x86_64"
+#endif
+#if Arch == "aarch64"
+  #define Allowed "arm64"
+#else
+  #define Allowed "x64compatible"
+#endif
+#define Icon AddBackslash(SourcePath) + "rexuiz-viewer.ico"
 
 [Setup]
 AppId={{6F1C8B52-3E7A-4B7F-9C55-2B5F6E1D7A31}
@@ -26,10 +37,10 @@ DefaultDirName={localappdata}\Programs\Rexuiz viewer
 DefaultGroupName=Rexuiz viewer
 DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
-ArchitecturesAllowed=x64compatible
-ArchitecturesInstallIn64BitMode=x64compatible
+ArchitecturesAllowed={#Allowed}
+ArchitecturesInstallIn64BitMode={#Allowed}
 OutputDir={#Output}
-OutputBaseFilename=rexuiz-viewer-windows-x86_64-setup
+OutputBaseFilename=rexuiz-viewer-windows-{#Arch}-setup
 SetupIconFile={#Icon}
 UninstallDisplayIcon={app}\rexuiz-viewer.exe
 Compression=lzma2

@@ -96,7 +96,7 @@ Each release (`viewer-bN` on GitHub) holds:
 
 | System | Files |
 |---|---|
-| Windows 10 and later, x86_64 | `rexuiz-viewer-windows-x86_64-setup.exe` (installs for the current user, no administrator rights), or the bare `rexuiz-viewer-windows-x86_64.exe` |
+| Windows 10 and later, x86_64 and Arm64 | `rexuiz-viewer-windows-ARCH-setup.exe` (installs for the current user, no administrator rights), or the bare `rexuiz-viewer-windows-ARCH.exe` (`ARCH`: `x86_64` or `aarch64`) |
 | macOS 11 and later, Intel and Apple | `rexuiz-viewer-macos.dmg` (drag the app to Applications; signed ad hoc, so the first launch needs a right click then Open) |
 | Linux x86_64 and aarch64 | `rexuiz-viewer-linux-ARCH.AppImage`, `rexuiz-viewer-linux-ARCH.deb`, or the bare binary `rexuiz-viewer-linux-ARCH` |
 | Android 8 and later | `rexuiz-viewer.apk` |

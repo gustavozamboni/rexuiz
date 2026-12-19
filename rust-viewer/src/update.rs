@@ -102,6 +102,7 @@ pub fn asset_for(os: &str, arch: &str, appimage: bool, packaged: bool) -> Option
         ("linux", "x86_64", true) => "rexuiz-viewer-linux-x86_64.AppImage",
         ("linux", "aarch64", true) => "rexuiz-viewer-linux-aarch64.AppImage",
         ("windows", "x86_64", _) => "rexuiz-viewer-windows-x86_64.exe",
+        ("windows", "aarch64", _) => "rexuiz-viewer-windows-aarch64.exe",
         // One binary for both processors, inside the `.app`.
         ("macos", "x86_64" | "aarch64", _) => "rexuiz-viewer-macos-universal",
         _ => return None,
@@ -361,6 +362,7 @@ mod tests {
         assert_eq!(asset_for("linux", "x86_64", false, false), Some("rexuiz-viewer-linux-x86_64"));
         assert_eq!(asset_for("linux", "aarch64", true, false), Some("rexuiz-viewer-linux-aarch64.AppImage"));
         assert_eq!(asset_for("windows", "x86_64", false, false), Some("rexuiz-viewer-windows-x86_64.exe"));
+        assert_eq!(asset_for("windows", "aarch64", false, false), Some("rexuiz-viewer-windows-aarch64.exe"));
         assert_eq!(asset_for("macos", "aarch64", false, false), Some("rexuiz-viewer-macos-universal"));
         assert_eq!(asset_for("android", "aarch64", false, false), Some("rexuiz-viewer.apk"));
         // The package manager updates the .deb's viewer.
