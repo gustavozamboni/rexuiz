@@ -225,7 +225,10 @@ pub fn check(base: String) -> Progress {
     let shared = progress.clone();
     std::thread::spawn(move || {
         let state = match fetch_release(&base) {
-            Ok(release) if is_newer(release.build, own) => {
+            // Offered once this system's file is in it: the packages
+            // (.deb, AppImage, Windows, macOS) come minutes after the
+            // release, from the packaging workflow.
+            Ok(release) if is_newer(release.build, own) && asset().is_some_and(|a| release.sha256(a).is_some()) => {
                 println!("update: build {} is available (this is {own})", release.build);
                 State::Available(release, None)
             }
