@@ -38,9 +38,10 @@
 //! with the day in `REXUIZ_BUILD_DATE`, shown in the main menu;
 //! the APK's `versionCode` is the same number). A build without it, a
 //! development one, never checks. `viewer_update_check 0` turns the check
-//! off. A viewer installed by the system's package manager (under
-//! `/usr`, from the `.deb`) never checks: the package manager updates
-//! it.
+//! off. A viewer installed from the `.deb` (under `/usr`) takes the
+//! new `.deb` into `~/.rexuiz/update` and installs it with
+//! `pkexec apt-get install`: the system asks for the administrator's
+//! password, then the viewer starts again.
 
 use anyhow::{Context, Result, bail, ensure};
 use sha2::{Digest, Sha256};
@@ -83,19 +84,23 @@ pub const VERSION_FILE: &str = "rexuiz-viewer-version.txt";
 /// where the viewer does not update itself ([`asset_for`] of this
 /// system, the running AppImage and the binary's place).
 pub fn asset() -> Option<&'static str> {
-    let appimage = std::env::var_os("APPIMAGE").is_some();
-    let packaged = std::env::current_exe().is_ok_and(|e| e.starts_with("/usr"));
-    asset_for(std::env::consts::OS, std::env::consts::ARCH, appimage, packaged && !appimage)
+    asset_for(std::env::consts::OS, std::env::consts::ARCH, std::env::var_os("APPIMAGE").is_some(), packaged())
+}
+
+/// Whether this viewer was installed from the `.deb`: it runs from
+/// `/usr` (and not from an AppImage).
+fn packaged() -> bool {
+    std::env::var_os("APPIMAGE").is_none() && std::env::current_exe().is_ok_and(|e| e.starts_with("/usr"))
 }
 
 /// The release file of a viewer for system `os` and processor `arch`
-/// (`std::env::consts`), run from an AppImage or not, installed by the
-/// package manager or not (then `None`: it updates the viewer).
+/// (`std::env::consts`), run from an AppImage or not, installed from the
+/// `.deb` or not (then the new `.deb`).
 pub fn asset_for(os: &str, arch: &str, appimage: bool, packaged: bool) -> Option<&'static str> {
-    if packaged {
-        return None;
-    }
     Some(match (os, arch, appimage) {
+        ("linux", "x86_64", _) if packaged => "rexuiz-viewer-linux-x86_64.deb",
+        ("linux", "aarch64", _) if packaged => "rexuiz-viewer-linux-aarch64.deb",
+        (_, _, _) if packaged => return None,
         ("android", _, _) => "rexuiz-viewer.apk",
         ("linux", "x86_64", false) => "rexuiz-viewer-linux-x86_64",
         ("linux", "aarch64", false) => "rexuiz-viewer-linux-aarch64",
@@ -294,7 +299,8 @@ fn download(base: &str, name: &str, release: &Release, dir: &Path, progress: &Pr
 /// rename over it must stay on one file system), the user folder's
 /// `.rexuiz/update` on Android.
 pub fn download_dir() -> Option<PathBuf> {
-    if cfg!(target_os = "android") {
+    // The binary's folder of a `.deb` install, /usr/bin, is the system's.
+    if cfg!(target_os = "android") || packaged() {
         Some(rexuiz_assets::home_dir()?.join(".rexuiz/update"))
     } else {
         installed_file().ok()?.parent().map(Path::to_path_buf)
@@ -303,7 +309,8 @@ pub fn download_dir() -> Option<PathBuf> {
 
 /// Put the downloaded file `path` in place. Linux: made executable and
 /// renamed over the running binary, then the viewer runs it with the same
-/// arguments (this call returns only on an error). Android: the APK goes
+/// arguments (this call returns only on an error); a `.deb` install
+/// installs the new `.deb` instead ([`install_deb`]). Android: the APK goes
 /// to the package installer, which asks the player and then replaces the
 /// app (it closes this one).
 fn install(path: &Path) -> Result<()> {
@@ -315,7 +322,11 @@ fn install(path: &Path) -> Result<()> {
     {
         use std::os::unix::process::CommandExt;
         let exe = installed_file()?;
-        replace(path, &exe)?;
+        if packaged() {
+            install_deb(path)?;
+        } else {
+            replace(path, &exe)?;
+        }
         println!("update: replaced {}, starting it again", exe.display());
         let error = std::process::Command::new(&exe).args(std::env::args_os().skip(1)).exec();
         Err(error).with_context(|| format!("cannot start {}", exe.display()))
@@ -343,6 +354,25 @@ fn install(path: &Path) -> Result<()> {
     }
 }
 
+/// Install the `.deb` at `path` as the administrator: `pkexec` asks for
+/// the password in a window of the desktop, then `apt-get` installs it
+/// (a local file, given by its full path). The file is removed after.
+/// An error when the password is refused or the install fails.
+#[cfg(all(unix, not(target_os = "android")))]
+fn install_deb(path: &Path) -> Result<()> {
+    // apt takes a local package only by a name ending in .deb.
+    let deb = path.with_extension("");
+    std::fs::rename(path, &deb).with_context(|| format!("cannot rename {}", path.display()))?;
+    let status = std::process::Command::new("pkexec")
+        .args(["apt-get", "install", "-y", "--allow-downgrades"])
+        .arg(&deb)
+        .status()
+        .context("cannot run pkexec to install the .deb")?;
+    let _ = std::fs::remove_file(&deb);
+    ensure!(status.success(), "the .deb was not installed ({status})");
+    Ok(())
+}
+
 /// Make `new` executable and rename it over `exe`: a running binary can
 /// be replaced so (its process keeps the old file), not written over.
 #[cfg(all(unix, not(target_os = "android")))]
@@ -364,8 +394,13 @@ mod tests {
         assert_eq!(asset_for("windows", "aarch64", false, false), Some("rexuiz-viewer-windows-aarch64.exe"));
         assert_eq!(asset_for("macos", "aarch64", false, false), Some("rexuiz-viewer-macos-universal"));
         assert_eq!(asset_for("android", "aarch64", false, false), Some("rexuiz-viewer.apk"));
-        // The package manager updates the .deb's viewer.
-        assert_eq!(asset_for("linux", "x86_64", false, true), None);
+        // A .deb install takes the new .deb.
+        assert_eq!(asset_for("linux", "x86_64", false, true), Some("rexuiz-viewer-linux-x86_64.deb"));
+        assert_eq!(asset_for("linux", "aarch64", false, true), Some("rexuiz-viewer-linux-aarch64.deb"));
+        assert_eq!(asset_for("macos", "aarch64", false, true), None);
+        // The download's name, then the one apt is given.
+        let download = Path::new("/home/a/.rexuiz/update/rexuiz-viewer-linux-x86_64.deb.update");
+        assert_eq!(download.with_extension(""), Path::new("/home/a/.rexuiz/update/rexuiz-viewer-linux-x86_64.deb"));
         assert_eq!(asset_for("freebsd", "x86_64", false, false), None);
     }
 
