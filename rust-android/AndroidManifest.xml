@@ -32,6 +32,7 @@
     <uses-feature android:glEsVersion="0x00030000" android:required="true" />
     <application
         android:label="Rexuiz viewer"
+        android:icon="@mipmap/ic_launcher"
         android:hasCode="true"
         android:extractNativeLibs="true">
         <activity

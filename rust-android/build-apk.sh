@@ -48,7 +48,10 @@ for abi in $ABIS; do targets="$targets -t $abi"; done
 # shellcheck disable=SC2086
 cargo ndk $targets -P 26 -o "$OUT/apk/lib" build --release
 
-"$TOOLS/aapt2" link -o "$OUT/unsigned.apk" --manifest "$MANIFEST" -I "$PLATFORM"
+# The launcher icon (res/mipmap-*, drawn by icon.py).
+rm -f "$OUT/res.zip"
+"$TOOLS/aapt2" compile --dir res -o "$OUT/res.zip"
+"$TOOLS/aapt2" link -o "$OUT/unsigned.apk" --manifest "$MANIFEST" -I "$PLATFORM" "$OUT/res.zip"
 (cd "$OUT/apk" && zip -qr ../unsigned.apk lib)
 # The Java class: compiled against the platform, then dexed.
 if [ -n "$JAVAC" ]; then
