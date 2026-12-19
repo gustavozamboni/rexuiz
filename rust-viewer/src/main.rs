@@ -121,6 +121,10 @@ use anyhow::{Context, Result};
 use glam::{Mat4, Vec3};
 use std::collections::HashMap;
 
+/// `EF_RESTARTANIM_BIT`: toggled by the server to play an entity's
+/// animation again from its start (DarkPlaces' `protocol.h`).
+const EF_RESTARTANIM_BIT: u32 = 1 << 20;
+
 use rexuiz_assets::bsp::CONTENTS_SOLID;
 use rexuiz_assets::collision::{CONTENTS_BODY, CONTENTS_LAVA, CONTENTS_LIQUID, CONTENTS_PLAYERCLIP, CONTENTS_SLIME, CONTENTS_WATER, SURF_NOIMPACT};
 use rexuiz_assets::colormap::{team_colormap, Colormap, DEFAULT_COLORMAP, TEAM_BLUE, TEAM_PINK, TEAM_RED, TEAM_YELLOW};
@@ -435,6 +439,10 @@ struct App {
     /// its turn about the barrel, degrees.
     muzzle_flash: Option<(weapons::FlashModel, f32, f32)>,
     gun_bob: viewmodel::GunBob,
+    /// On a server, each view weapon entity's animation: its frame (the
+    /// scene, `anim_set`), its `EF_RESTARTANIM_BIT` and the clock when
+    /// either last changed, which starts the scene again.
+    view_anims: HashMap<u32, (u32, bool, f32)>,
     /// Varies the rope's texture offset every frame (`random()`).
     beam_seed: u32,
     /// The zapper's lightning on screen: from, to and its fading alpha
@@ -730,7 +738,7 @@ impl App {
         // it while switching (pitch `-90 f f`) and swings the melee weapon
         // (`weapon_morph*`). A second one is the left hand of a pair of
         // the same weapon (`akimbo_weapon_frame`: its `view_ofs` mirrored).
-        let mut hands: Vec<(Vec3, [f32; 3])> = Vec::new();
+        let mut hands: Vec<(Vec3, [f32; 3], Option<(weapons::ViewScene, f32)>)> = Vec::new();
         let (on_ground, speed) = match (&self.player, &self.net) {
             (_, Some(net)) => {
                 let s = &net.connection.joined.session;
@@ -741,6 +749,27 @@ impl App {
                     .filter(|(_, e)| e.active && e.model != 0 && e.tag_entity == 0 && e.flags & netview::RENDER_VIEWMODEL != 0)
                     .map(|(n, e)| (*n, Vec3::from(e.origin), e.angles))
                     .collect();
+                // Each one's scene: `anim_set` puts it in `frame` (fire 1,
+                // fire 2, idle, reload: the scenes' order) and toggles
+                // `EF_RESTARTANIM_BIT` to play the same one again; either
+                // change starts it, as DarkPlaces' client does.
+                let mut scenes = HashMap::new();
+                for (n, _, _) in &origins {
+                    let e = &s.state.entities[n];
+                    let restart = e.effects & EF_RESTARTANIM_BIT != 0;
+                    let anim = self.view_anims.entry(*n).or_insert((e.frame, restart, clock));
+                    if anim.0 != e.frame || anim.1 != restart {
+                        *anim = (e.frame, restart, clock);
+                    }
+                    let scene = match e.frame {
+                        0 => weapons::ViewScene::Fire1,
+                        1 => weapons::ViewScene::Fire2,
+                        3 => weapons::ViewScene::Reload,
+                        _ => weapons::ViewScene::Idle,
+                    };
+                    scenes.insert(*n, (scene, clock - anim.2));
+                }
+                self.view_anims.retain(|n, _| scenes.contains_key(n));
                 // Right (negative left) first, then the centre and the
                 // left: akimbo's pair, and the strength's third.
                 origins.sort_by(|a, b| a.1.y.total_cmp(&b.1.y).then(a.0.cmp(&b.0)));
@@ -757,7 +786,7 @@ impl App {
                         self.view_colors.0 = c;
                     }
                 }
-                hands = origins.iter().take(1 + EXTRA_HANDS).map(|(_, o, a)| (*o, *a)).collect();
+                hands = origins.iter().take(1 + EXTRA_HANDS).map(|(n, o, a)| (*o, *a, scenes.get(n).copied())).collect();
                 let n = nethud::status(&s.stats.0, &s.weapon_list, s.state.clock.time as f32);
                 let shown = matches!(nethud::view_mode(&s.stats.0, s.own_entity), nethud::ViewMode::Playing | nethud::ViewMode::Following(_));
                 if !shown || n.health <= 0.0 || n.current.is_empty() || self.third_person {
@@ -784,7 +813,12 @@ impl App {
         let eye = self.camera.position;
         let bob = self.gun_bob.offset(clock, on_ground, speed, -left, up);
         let axes = viewmodel::model_axes(forward, view.lowered);
-        let (hand_parts, gun_parts) = model.pose(&view);
+        // Each hand in its own scene on a server (akimbo's fire in turn).
+        let pose = |scene: Option<(weapons::ViewScene, f32)>| match scene {
+            Some((scene, seconds)) => model.pose(&weapons::WeaponView { scene, seconds, ..view.clone() }),
+            None => model.pose(&view),
+        };
+        let (hand_parts, gun_parts) = pose(hands.first().and_then(|h| h.2));
         // The server's view models: each hand at its offset, turned by
         // its angles (which carry the lowering, so the local one is not
         // added).
@@ -793,13 +827,14 @@ impl App {
             let view_axes = viewmodel::view_axes(forward);
             netview::axes(angles).map(|a| view_axes[0] * a[0] + view_axes[1] * a[1] + view_axes[2] * a[2])
         };
-        let (right_at, right_axes) = hands.first().map_or((eye + bob, axes), |&(o, a)| (at(o), turned(a)));
+        let (right_at, right_axes) = hands.first().map_or((eye + bob, axes), |&(o, a, _)| (at(o), turned(a)));
         let mut posed = vec![(*hand, viewmodel::place(&self.map, &hand_parts, right_at, right_axes, eye))];
         if let Some(gun) = gun {
             posed.push((*gun, viewmodel::place(&self.map, &gun_parts, right_at, right_axes, eye)));
         }
         let extra = self.left_weapons.get(index).map_or(&[][..], Vec::as_slice);
-        for (&(o, a), (extra_hand, extra_gun)) in hands.iter().skip(1).zip(extra) {
+        for (&(o, a, scene), (extra_hand, extra_gun)) in hands.iter().skip(1).zip(extra) {
+            let (hand_parts, gun_parts) = pose(scene);
             posed.push((*extra_hand, viewmodel::place(&self.map, &hand_parts, at(o), turned(a), eye)));
             if let Some(g) = extra_gun {
                 posed.push((*g, viewmodel::place(&self.map, &gun_parts, at(o), turned(a), eye)));
@@ -3180,8 +3215,17 @@ impl App {
                     let aspect = renderer.aspect();
                     // `V_CalcRefdef`: the recoil's `punchangle` is added to
                     // the drawn view's angles only (Quake pitch is positive
-                    // downwards, ours upwards).
-                    let drawn = Camera { pitch: (self.camera.pitch - self.arsenal.punch().to_radians()).clamp(-1.55, 1.55), ..self.camera };
+                    // downwards, ours upwards): the server's on a server
+                    // (`svc_clientdata`), the local weapons' otherwise.
+                    let punch = match &self.net {
+                        Some(net) => net.connection.joined.session.client_data.map_or([0.0; 3], |d| d.punch_angle),
+                        None => [self.arsenal.punch(), 0.0, 0.0],
+                    };
+                    let drawn = Camera {
+                        pitch: (self.camera.pitch - punch[0].to_radians()).clamp(-1.55, 1.55),
+                        yaw: self.camera.yaw + punch[1].to_radians(),
+                        ..self.camera
+                    };
                     let view_proj = drawn.view_proj(aspect);
                     // Cluster visibility and the view frustum change with every
                     // camera move, so the visible set is rebuilt each frame.
@@ -5171,6 +5215,7 @@ fn build_game(o: &Options, mut vfs: Vfs, map_name: Option<String>, connection: O
         flash_copies,
         muzzle_flash: None,
         gun_bob: viewmodel::GunBob::default(),
+        view_anims: HashMap::new(),
         left_weapons,
         view_palette: rexuiz_assets::colormap::Colormap::load(&vfs),
         view_masks,
