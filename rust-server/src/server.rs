@@ -308,8 +308,8 @@ pub struct Engine {
     pub searches: Vec<Option<Vec<String>>>,
     /// `lightstyle`s, by style.
     pub light_styles: Vec<Vec<u8>>,
-    /// Particle effect names (`particleeffectnum`); an effect's number is
-    /// its index, 0 for none.
+    /// Particle effect names by number (`sv.particleeffectname`), read at
+    /// the first `particleeffectnum` of a map; empty until then.
     pub particle_effects: Vec<String>,
     /// `addstat`: stat number, type and field.
     pub stats: Vec<(i32, i32, u32)>,
@@ -843,7 +843,7 @@ impl Server {
             open_files: (0..256).map(|_| None).collect(),
             searches: vec![None; 128],
             light_styles: vec![Vec::new(); 256],
-            particle_effects: vec![String::new()],
+            particle_effects: Vec::new(),
             stats: Vec::new(),
             started: std::time::Instant::now(),
             touch_depth: 0,
@@ -889,6 +889,7 @@ impl Server {
             let mut map_command = None;
             let mut configs = Vec::new();
             let mut profiles = Vec::new();
+            let mut edict_gets = Vec::new();
             engine.console.execute(&read, &mut |console, words| {
                 let stopped = game_command.is_some() || map_command.is_some();
                 let map_word = words.get(1).cloned();
@@ -930,6 +931,12 @@ impl Server {
                 }
                 if words[0] == "prvm_profile" {
                     profiles.push(words.get(1).and_then(|n| n.parse::<usize>().ok()).unwrap_or(30));
+                } else if words[0] == "prvm_edictget" {
+                    if words.len() == 4 && words[1] == "server" {
+                        edict_gets.push((words[2].clone(), words[3].clone()));
+                    } else {
+                        console.print("prvm_edictget <program name> <edict number> <field>".into());
+                    }
                 } else if words[0] == "saveconfig" {
                     configs.push(words.get(1).cloned().unwrap_or_else(|| "config.cfg".into()));
                 } else if words[0] == "curl" {
@@ -947,6 +954,28 @@ impl Server {
             });
             for file in configs {
                 engine.save_config(&file);
+            }
+            // `prvm_edictget server N FIELD`: the field's value, printed
+            // as DarkPlaces does (for live debugging).
+            for (number, field) in edict_gets {
+                let text = match (number.parse::<u32>(), self.vm.progs.field(&field).map(|d| (d.kind, d.ofs))) {
+                    (Ok(n), Some((kind, ofs))) if !engine.is_free(n) || n == 0 => {
+                        use crate::progs::Type;
+                        let vm = &self.vm;
+                        match kind {
+                            Type::Vector => {
+                                let v = vm.field_vector(n, ofs);
+                                format!("{} {} {}", v[0], v[1], v[2])
+                            }
+                            Type::String => String::from_utf8_lossy(vm.string(vm.field_int(n, ofs))).into_owned(),
+                            Type::Entity | Type::Function | Type::Field | Type::Pointer => vm.field_int(n, ofs).to_string(),
+                            _ => vm.field_float(n, ofs).to_string(),
+                        }
+                    }
+                    (Ok(_), Some(_)) => "free entity".into(),
+                    _ => format!("couldn't find field {field} or entity {number}"),
+                };
+                engine.print(format!("{text}\n"));
             }
             for count in profiles {
                 // `prvm_profile [N]`: the first turns the program's time
@@ -1220,7 +1249,7 @@ impl Server {
         e.sounds = vec![String::new()];
         // What `memset(&sv)` forgets.
         e.light_styles = vec![Vec::new(); 256];
-        e.particle_effects = vec![String::new()];
+        e.particle_effects = Vec::new();
         e.sending = Default::default();
         e.paused = false;
         (e.last_check, e.last_check_time) = (0, 0.0);
@@ -1857,6 +1886,27 @@ mod real {
         eprintln!("1200 frames in {elapsed:?}");
         assert_eq!(e.clients.iter().filter(|c| c.active).count(), 4);
         assert!(moved >= 2, "the bots stood still");
+    }
+
+    /// Effects go by the numbers every client gives them: the server's
+    /// table is the one `effect_names` builds from the same files, so a
+    /// shotgun's muzzle flash is not drawn as another weapon's effect.
+    #[test]
+    #[ignore = "needs Rexuiz's data in ~/Rexuiz/data"]
+    fn effect_numbers_match_the_clients() {
+        let mut server = Server::new(game_files(), 8).unwrap();
+        server.engine.console.add_text("bot_join_empty 1; bot_number 2");
+        server.run_console();
+        server.spawn("darkzone").unwrap();
+        for _ in 0..1200 {
+            server.frame(1.0 / 60.0).unwrap();
+        }
+        let read = |name: &str| server.engine.files.read(name).map(|d| String::from_utf8_lossy(&d).into_owned()).unwrap_or_default();
+        let clients = rexuiz_assets::effects::effect_names(&[&read("effectinfo.txt"), &read("maps/darkzone_effectinfo.txt")]);
+        assert_eq!(server.engine.particle_effects, clients);
+        for name in ["shotgun_muzzleflash", "tr_bullet", "electro_impact"] {
+            assert!(clients.iter().any(|n| n == name), "{name} missing");
+        }
     }
 
     /// Ten seconds of a real map's frames of 1/60 s; counts the entities

@@ -1044,17 +1044,20 @@ impl Engine {
                 };
                 vm.set_return_float(result as f32);
             }
-            // particleeffectnum: precached like models
+            // particleeffectnum (`SV_ParticleEffectIndex`): the name's
+            // number in the table every client builds the same way
+            // ([`rexuiz_assets::effects::effect_names`]): the standard
+            // effects, then `effectinfo.txt`'s, then the map's
+            // `<map>_effectinfo.txt`'s. Read once per map, at the first
+            // call; 0 for a name in neither.
             335 => {
+                if self.particle_effects.is_empty() {
+                    let read = |name: &str| self.files.read(name).map(|d| String::from_utf8_lossy(&d).into_owned()).unwrap_or_default();
+                    let map = format!("{}_effectinfo.txt", self.console.cvars.string("sv_worldnamenoextension"));
+                    self.particle_effects = rexuiz_assets::effects::effect_names(&[&read("effectinfo.txt"), &read(&map)]);
+                }
                 let name = lossy(vm.parm_string(0));
-                let i = match self.particle_effects.iter().position(|n| *n == name) {
-                    Some(i) => i,
-                    None if name.is_empty() => 0,
-                    None => {
-                        self.particle_effects.push(name);
-                        self.particle_effects.len() - 1
-                    }
-                };
+                let i = self.particle_effects.iter().skip(1).position(|n| *n == name).map_or(0, |i| i + 1);
                 vm.set_return_float(i as f32);
             }
             // trailparticles(entity, effect, start, end)
