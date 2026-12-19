@@ -439,3 +439,4 @@ Graphics API	API graphique
 Automatic	Automatique
 In use: {}	Utilisée : {}
 A change applies at the next start.	Un changement s'applique au prochain démarrage.
+Rust client	Client Rust

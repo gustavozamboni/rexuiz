@@ -185,6 +185,55 @@ mod tests {
         assert_eq!(choose(Some("xx")), "en");
     }
 
+    /// Every text the viewer's code passes to `tr` or `trf` is in every
+    /// language's table: a new or changed menu text must be translated in
+    /// each one. Names kept as they are everywhere are listed here.
+    #[test]
+    fn every_text_is_translated_in_every_language() {
+        const KEPT: [&str; 5] = ["Rexuiz", "HUD", "Akimbo", "Joy-Cons (Switch 2)", "not a menu text"];
+        let mut texts = std::collections::BTreeSet::new();
+        let mut dirs = vec![std::path::PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/src"))];
+        while let Some(dir) = dirs.pop() {
+            for entry in std::fs::read_dir(&dir).unwrap().map(Result::unwrap) {
+                let path = entry.path();
+                if path.is_dir() {
+                    dirs.push(path);
+                } else if path.extension().is_some_and(|e| e == "rs") {
+                    let code = std::fs::read_to_string(&path).unwrap();
+                    for call in ["tr(\"", "trf(\""] {
+                        for (at, _) in code.match_indices(call) {
+                            // A call, not the end of another name (`attr(`).
+                            if code[..at].ends_with(|c: char| c.is_alphanumeric() || c == '_') {
+                                continue;
+                            }
+                            let mut text = String::new();
+                            let mut chars = code[at + call.len()..].chars();
+                            while let Some(c) = chars.next() {
+                                match c {
+                                    '"' => break,
+                                    '\\' => match chars.next() {
+                                        Some('n') => text.push('\n'),
+                                        Some('t') => text.push('\t'),
+                                        Some(c) => text.push(c),
+                                        None => break,
+                                    },
+                                    c => text.push(c),
+                                }
+                            }
+                            texts.insert(text);
+                        }
+                    }
+                }
+            }
+        }
+        assert!(texts.len() > 100, "{} texts found", texts.len());
+        for (code, _, table) in LANGUAGES.iter().skip(1) {
+            let table = parse(table);
+            let missing: Vec<_> = texts.iter().filter(|t| !KEPT.contains(&t.as_str()) && !table.contains_key(*t)).collect();
+            assert!(missing.is_empty(), "{code}.tsv lacks {missing:?}");
+        }
+    }
+
     #[test]
     fn every_table_reads_and_keeps_its_placeholders() {
         for (code, _, text) in LANGUAGES.iter().skip(1) {

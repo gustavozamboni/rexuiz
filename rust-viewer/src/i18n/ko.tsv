@@ -439,3 +439,4 @@ Graphics API	그래픽 API
 Automatic	자동
 In use: {}	사용 중: {}
 A change applies at the next start.	변경 사항은 다음 시작 시 적용됩니다.
+Rust client	Rust 클라이언트

@@ -439,3 +439,4 @@ Graphics API	API đồ họa
 Automatic	Tự động
 In use: {}	Đang dùng: {}
 A change applies at the next start.	Thay đổi có hiệu lực ở lần khởi động sau.
+Rust client	Trình khách Rust

@@ -439,3 +439,4 @@ Graphics API	Grafik API'si
 Automatic	Otomatik
 In use: {}	Kullanılan: {}
 A change applies at the next start.	Değişiklik bir sonraki başlatmada uygulanır.
+Rust client	Rust istemcisi

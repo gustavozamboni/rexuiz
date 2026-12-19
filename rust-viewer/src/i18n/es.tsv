@@ -439,3 +439,4 @@ Graphics API	API gráfica
 Automatic	Automática
 In use: {}	En uso: {}
 A change applies at the next start.	Un cambio se aplica en el próximo inicio.
+Rust client	Cliente Rust
