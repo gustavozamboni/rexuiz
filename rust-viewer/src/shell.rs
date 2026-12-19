@@ -4180,9 +4180,10 @@ fn server_table(ui: &mut egui::Ui, servers: &[serverlist::Entry], max_height: f3
     });
 }
 
-/// A name without its colour codes: `^0`..`^9` and `^xRGB`; `^^` is `^`.
+/// A name without its colour codes (`^0`..`^9` and `^xRGB`; `^^` is
+/// `^`), its font symbols as look-alikes ([`crate::chat::shown`]).
 pub(crate) fn strip_colours(text: &str) -> String {
-    String::from_utf8_lossy(&rexuiz_assets::text::decolorize(text.as_bytes(), false)).into_owned()
+    crate::chat::shown(&String::from_utf8_lossy(&rexuiz_assets::text::decolorize(text.as_bytes(), false)))
 }
 
 /// A centred panel for a menu.
@@ -4639,6 +4640,21 @@ fn frame_wait(fps: f32, playing: bool, now: std::time::Instant, next: &mut std::
 mod tests {
     use super::*;
 
+    /// The look-alikes of the font symbols are in the overlays' fonts:
+    /// a missing one would be drawn as a box.
+    #[test]
+    fn font_symbol_look_alikes_have_glyphs() {
+        let ctx = egui::Context::default();
+        ctx.set_fonts(fonts());
+        ctx.run_ui(egui::RawInput::default(), |_| {}).textures_delta.clear();
+        let font = egui::FontId::proportional(14.0);
+        for s in crate::chat::SYMBOLS.iter().chain(&crate::chat::SYMBOLS_HIGH) {
+            for c in s.chars() {
+                assert!(ctx.fonts_mut(|f| f.has_glyph(&font, c)), "no glyph for {c:?}");
+            }
+        }
+    }
+
     #[test]
     fn the_settings_filter_matches_every_word_in_names_or_descriptions() {
         let names = vec!["cl_showfps".to_string(), "fov".to_string(), "volume".to_string()];
@@ -4891,7 +4907,7 @@ mod tests {
             for arrow in ['▲', '▼', '▶', '◀', '×'] {
                 assert!(f.has_glyph(&font, arrow), "{arrow} has no glyph");
             }
-            assert!(!f.has_glyph(&font, '⏶'), "the check finds missing glyphs");
+            assert!(!f.has_glyph(&font, '✸'), "the check finds missing glyphs");
         });
     }
 

@@ -295,22 +295,22 @@ const CODE_COLORS: [[f32; 4]; 10] = [
 /// The characters of `text` with their colour and alpha: `^N` and
 /// `^xRGB` set the colour (times `base`, from white `^7`), `^^` is a `^`.
 fn colored(text: &str, base: Vec3, alpha: f32) -> Vec<(u8, Vec3, f32)> {
-    let bytes = text.as_bytes();
-    let hex = |b: u8| char::from(b).to_digit(16).map(|d| d as f32 / 15.0);
+    let bytes: Vec<char> = text.chars().collect();
+    let hex = |b: char| b.to_digit(16).map(|d| d as f32 / 15.0);
     let (mut color, mut a) = (base, alpha);
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
     while i < bytes.len() {
-        if bytes[i] == b'^' && i + 1 < bytes.len() {
+        if bytes[i] == '^' && i + 1 < bytes.len() {
             let next = bytes[i + 1];
-            if next.is_ascii_digit() {
-                let c = CODE_COLORS[usize::from(next - b'0')];
+            if let Some(d) = next.to_digit(10) {
+                let c = CODE_COLORS[d as usize];
                 color = base * Vec3::new(c[0], c[1], c[2]);
                 a = alpha * c[3];
                 i += 2;
                 continue;
             }
-            if next == b'x'
+            if next == 'x'
                 && i + 4 < bytes.len()
                 && let (Some(r), Some(g), Some(b)) = (hex(bytes[i + 2]), hex(bytes[i + 3]), hex(bytes[i + 4]))
             {
@@ -319,16 +319,29 @@ fn colored(text: &str, base: Vec3, alpha: f32) -> Vec<(u8, Vec3, f32)> {
                 i += 5;
                 continue;
             }
-            if next == b'^' {
+            if next == '^' {
                 out.push((b'^', color, a));
                 i += 2;
                 continue;
             }
         }
-        out.push((bytes[i], color, a));
+        out.push((glyph(bytes[i]), color, a));
         i += 1;
     }
     out
+}
+
+/// The font sheet's glyph for character `c`, as DarkPlaces' fonts map
+/// them with `utf8_enable`: a code below 256 is its own glyph (128 to 255
+/// are the coloured letters and symbols of Quake's character set, so a
+/// name's `Ð` is the red `P`), U+E000 to U+E0FF are glyphs 0 to 255, and
+/// another character, which the sheet does not have, is `?`.
+pub fn glyph(c: char) -> u8 {
+    match u32::from(c) {
+        n @ 0..=0xff => n as u8,
+        n @ 0xe000..=0xe0ff => (n - 0xe000) as u8,
+        _ => b'?',
+    }
 }
 
 /// `colormap_palette_color`: the scoreboard's colour of a shirt or pants
@@ -533,7 +546,7 @@ impl Pen<'_> {
     /// `drawstring` (colour codes drawn as they are) or
     /// `drawcolorcodedstring` (`colors`).
     fn text(&mut self, pos: Vec2, text: &str, color: Vec3, alpha: f32, colors: bool) {
-        let chars = if colors { colored(text, color, alpha) } else { text.bytes().map(|ch| (ch, color, alpha)).collect() };
+        let chars = if colors { colored(text, color, alpha) } else { text.chars().map(|ch| (glyph(ch), color, alpha)).collect() };
         let mut x = pos.x;
         for (ch, color, alpha) in chars {
             let width = self.font.widths[usize::from(ch)];
@@ -847,6 +860,17 @@ fn shorten(font: &Font, text: &str, room: f32) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A name as a public server sends it: UTF-8, Quake's control
+    /// symbols and red letters, colour codes. Each character is one glyph.
+    #[test]
+    fn names_are_drawn_by_character_not_byte() {
+        let name = "^xFFF\u{4}\u{4}\u{d0}\u{c5}^xE00\u{d4}\u{c5}\u{4}\u{4}^7";
+        let glyphs: Vec<u8> = colored(name, Vec3::ONE, 1.0).into_iter().map(|(g, _, _)| g).collect();
+        assert_eq!(glyphs, [4, 4, 0xd0, 0xc5, 0xd4, 0xc5, 4, 4]);
+        assert_eq!(glyph('\u{e012}'), 0x12);
+        assert_eq!(glyph('中'), b'?');
+    }
 
     fn players(n: usize) -> Scores {
         Scores {

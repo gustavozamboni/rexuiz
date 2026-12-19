@@ -260,16 +260,66 @@ pub fn spans(text: &str) -> Vec<(String, [u8; 3])> {
                 }
             }
         }
-        piece.push(chars[i]);
+        push_shown(&mut piece, chars[i]);
         i += 1;
     }
     flush(&mut piece, colour, &mut out);
     out
 }
 
+/// What the overlays draw for Rexuiz's font symbols (`gfx/conchars`,
+/// `gfx/vera-sans`: control codes 0 to 31 and 128 to 159, or U+E000 to
+/// U+E0FF with `utf8_enable`), which text fonts do not have: a look-alike
+/// character, by glyph. Its coloured letters (U+E0A0 to U+E0FF) are
+/// their plain ones. Latin-1 letters stay letters (`é` in a French
+/// message), unlike the bitmap fonts' coloured copies.
+pub(crate) const SYMBOLS: [&str; 32] = [
+    "", "-", "—", "-", "_", "✱", "✝", "·", "🔫", "", " ", "■", "·", "➤", "✱", "✱", //
+    "[", "]", "👽", "☺", "☹", "😵", "😕", "😆", "«", "»", "•", "¯", "✱", "━", "━", "━",
+];
+pub(crate) const SYMBOLS_HIGH: [&str; 32] = [
+    "(", "=", ")", "▲", "ǀ", "O", "U", "I", "C", "©", "®", "■", "¿", "▶", "✱", "✱", //
+    "[", "]", "👽", "☺", "☹", "😵", "😕", "😆", "«", "»", "✱", "✖", "✱", "━", "━", "━",
+];
+
+/// Append `c` to `piece` as the overlays show it (see [`SYMBOLS`]).
+pub fn push_shown(piece: &mut String, c: char) {
+    let glyph = match u32::from(c) {
+        n @ (0..=0x1f | 0x80..=0x9f) if c != '\n' && c != '\t' => n,
+        n @ 0xe000..=0xe0ff => n - 0xe000,
+        _ => {
+            piece.push(c);
+            return;
+        }
+    };
+    match glyph {
+        0..=0x1f => piece.push_str(SYMBOLS[glyph as usize]),
+        0x80..=0x9f => piece.push_str(SYMBOLS_HIGH[glyph as usize - 0x80]),
+        // The rest of the sheet is ASCII, plain or coloured.
+        _ => piece.push(char::from((glyph & 0x7f) as u8)),
+    }
+}
+
+/// `text` with Rexuiz's font symbols as the overlays show them.
+pub fn shown(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        push_shown(&mut out, c);
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn font_symbols_become_look_alikes() {
+        let spans = spans("^xFFF\u{4}\u{d0}\u{e012}\u{e0d0}^7é\u{86}");
+        let text: String = spans.iter().map(|(p, _)| p.as_str()).collect();
+        assert_eq!(text, "_\u{d0}👽PéU");
+        assert_eq!(shown("a\nb"), "a\nb");
+    }
 
     #[test]
     fn chat_and_notify_lines_split_and_fade() {

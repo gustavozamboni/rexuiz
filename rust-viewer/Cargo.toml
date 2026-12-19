@@ -22,7 +22,9 @@ sha2 = { version = "0.10", features = ["oid"] }
 wgpu = "30"
 # The menus.
 # `default_fonts`: egui 0.38 ships no font without it (every glyph a box).
-egui = { version = "0.38", features = ["default_fonts"] }
+# `monochrome_emoji_fonts`: its emoji fonts last in the defaults, for the
+# symbols of Rexuiz's font in names and chat (`chat::SYMBOLS`).
+egui = { version = "0.38", features = ["default_fonts", "monochrome_emoji_fonts"] }
 egui-wgpu = "0.38"
 egui-winit = { version = "0.38", default-features = false, features = ["clipboard", "links", "wayland", "x11"] }
 winit = "0.30.13"
