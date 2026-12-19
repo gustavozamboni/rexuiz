@@ -15,7 +15,7 @@
 set -eu
 BINARY=$1 ARCH=$2 BUILD=$3 OUT=$4
 HERE=$(cd "$(dirname "$0")" && pwd)
-ICON="$HERE/../assets/rexuiz_icon.png"
+ICONS="$HERE/icons"
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 mkdir -p "$OUT"
@@ -30,7 +30,9 @@ esac
 DEB="$WORK/deb"
 install -Dm755 "$BINARY" "$DEB/usr/bin/rexuiz-viewer"
 install -Dm644 "$HERE/rexuiz-viewer.desktop" "$DEB/usr/share/applications/rexuiz-viewer.desktop"
-install -Dm644 "$ICON" "$DEB/usr/share/icons/hicolor/128x128/apps/rexuiz-viewer.png"
+for size in 16 24 32 48 64 128 256; do
+    install -Dm644 "$ICONS/$size.png" "$DEB/usr/share/icons/hicolor/${size}x${size}/apps/rexuiz-viewer.png"
+done
 mkdir -p "$DEB/DEBIAN"
 cat > "$DEB/DEBIAN/control" <<CONTROL
 Package: rexuiz-viewer
@@ -53,6 +55,9 @@ dpkg-deb --root-owner-group --build "$DEB" "$OUT/rexuiz-viewer-linux-$ARCH.deb"
 APP="$WORK/AppDir"
 install -Dm755 "$BINARY" "$APP/usr/bin/rexuiz-viewer"
 install -Dm644 "$HERE/rexuiz-viewer.desktop" "$APP/rexuiz-viewer.desktop"
-install -Dm644 "$ICON" "$APP/rexuiz-viewer.png"
+install -Dm644 "$ICONS/256.png" "$APP/rexuiz-viewer.png"
+for size in 16 24 32 48 64 128 256; do
+    install -Dm644 "$ICONS/$size.png" "$APP/usr/share/icons/hicolor/${size}x${size}/apps/rexuiz-viewer.png"
+done
 ln -s usr/bin/rexuiz-viewer "$APP/AppRun"
 ARCH=$ARCH "${APPIMAGETOOL:-appimagetool}" --no-appstream "$APP" "$OUT/rexuiz-viewer-linux-$ARCH.AppImage"

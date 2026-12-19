@@ -5,6 +5,7 @@ GenericName=First-person shooter
 Comment=Play Rexuiz on its servers and offline
 Exec=rexuiz-viewer
 Icon=rexuiz-viewer
+StartupWMClass=rexuiz-viewer
 Terminal=false
 Categories=Game;ActionGame;
 Keywords=rexuiz;nexuiz;shooter;fps;

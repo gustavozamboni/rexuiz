@@ -4222,6 +4222,17 @@ impl ApplicationHandler for Shell {
             .with_title("Rexuiz viewer")
             .with_window_icon(icon)
             .with_fullscreen(self.options.fullscreen.then_some(Fullscreen::Borderless(None)));
+        // The window's class (X11 WM_CLASS, Wayland app_id) is always
+        // `rexuiz-viewer`, the .desktop file's name, whatever the binary
+        // is called (rexuiz-viewer-linux-x86_64, an AppImage...): the
+        // desktop shows its menu entry's icon and groups its windows.
+        #[cfg(target_os = "linux")]
+        let attributes = {
+            use winit::platform::wayland::WindowAttributesExtWayland;
+            use winit::platform::x11::WindowAttributesExtX11;
+            let a = WindowAttributesExtX11::with_name(attributes, "rexuiz-viewer", "rexuiz-viewer");
+            WindowAttributesExtWayland::with_name(a, "rexuiz-viewer", "rexuiz-viewer")
+        };
         let attributes = match self.options.config.window_size {
             Some((w, h)) => attributes.with_inner_size(winit::dpi::PhysicalSize::new(w, h)),
             None => attributes,
