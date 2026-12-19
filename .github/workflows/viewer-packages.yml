@@ -1,0 +1,141 @@
+name: Viewer packages
+
+# Adds the other platforms' files to a viewer release that
+# rust-viewer/release.sh published (the Linux x86_64 binary and the
+# APK, signed with the publisher's key): Linux .deb and AppImage
+# (x86_64 and aarch64) and the aarch64 binary, the Windows installer and
+# binary, the macOS disk image and universal binary. Their names and
+# SHA-256 are added to rexuiz-viewer-version.txt, which the installed
+# viewers read (rust-viewer/src/update.rs).
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag (viewer-bN)
+        required: true
+
+permissions:
+  contents: read
+
+env:
+  TAG: ${{ github.event.release.tag_name || inputs.tag }}
+
+jobs:
+  linux:
+    if: startsWith(github.event.release.tag_name || inputs.tag, 'viewer-b')
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+          persist-credentials: false
+      - run: sudo apt-get update && sudo apt-get install -y libasound2-dev
+      - name: Build
+        run: |
+          export REXUIZ_BUILD="${TAG#viewer-b}" REXUIZ_BUILD_DATE="$(git log -1 --format=%cs)"
+          cargo build --release --locked -p rexuiz-viewer
+      - name: Package
+        run: |
+          curl -fsSL -o appimagetool "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-${{ matrix.arch }}.AppImage"
+          chmod +x appimagetool
+          export APPIMAGE_EXTRACT_AND_RUN=1 APPIMAGETOOL="$PWD/appimagetool"
+          rust-viewer/packaging/linux.sh target/release/rexuiz-viewer ${{ matrix.arch }} "${TAG#viewer-b}" out
+          # The x86_64 binary is release.sh's.
+          if [ ${{ matrix.arch }} = aarch64 ]; then cp target/release/rexuiz-viewer out/rexuiz-viewer-linux-aarch64; fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-${{ matrix.arch }}
+          path: out/*
+
+  windows:
+    if: startsWith(github.event.release.tag_name || inputs.tag, 'viewer-b')
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+          persist-credentials: false
+      - name: Build
+        shell: bash
+        run: |
+          export REXUIZ_BUILD="${TAG#viewer-b}" REXUIZ_BUILD_DATE="$(git log -1 --format=%cs)"
+          cargo build --release --locked -p rexuiz-viewer
+          mkdir -p out
+          cp target/release/rexuiz-viewer.exe out/rexuiz-viewer-windows-x86_64.exe
+      - name: Icon
+        shell: bash
+        run: |
+          python -m pip install --quiet pillow
+          python -c "from PIL import Image; Image.open('rust-viewer/assets/rexuiz_icon.png').save('rexuiz-viewer.ico', sizes=[(16,16),(24,24),(32,32),(48,48),(64,64),(128,128)])"
+      - name: Installer
+        shell: pwsh
+        run: |
+          choco install innosetup -y --no-progress
+          $build = "$env:TAG".Replace("viewer-b", "")
+          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" "/DBuild=$build" "/DSource=$PWD\out\rexuiz-viewer-windows-x86_64.exe" "/DIcon=$PWD\rexuiz-viewer.ico" "/DOutput=$PWD\out" rust-viewer\packaging\windows.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-x86_64
+          path: out/*
+
+  macos:
+    if: startsWith(github.event.release.tag_name || inputs.tag, 'viewer-b')
+    # Builds for both processors; the Intel runners are the ones GitHub
+    # reliably gives out.
+    runs-on: macos-15-intel
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+          persist-credentials: false
+      - name: Build and package
+        run: |
+          export REXUIZ_BUILD="${TAG#viewer-b}" REXUIZ_BUILD_DATE="$(git log -1 --format=%cs)"
+          rust-viewer/packaging/macos.sh "$REXUIZ_BUILD" out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-universal
+          path: out/*
+
+  publish:
+    needs: [linux, windows, macos]
+    # What was built is published even if a platform failed.
+    if: ${{ !cancelled() && startsWith(github.event.release.tag_name || inputs.tag, 'viewer-b') }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: built
+          merge-multiple: true
+      - name: Upload to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          ls -l built
+          gh release download "$TAG" --repo "$REPO" --pattern rexuiz-viewer-version.txt --dir .
+          # The version file last: a viewer reads a file's line only once
+          # the file is there.
+          gh release upload "$TAG" --repo "$REPO" --clobber built/*
+          for f in built/*; do
+            name=$(basename "$f")
+            grep -v "^$name " rexuiz-viewer-version.txt > version.tmp || true
+            echo "$name $(sha256sum "$f" | cut -d' ' -f1)" >> version.tmp
+            mv version.tmp rexuiz-viewer-version.txt
+          done
+          cat rexuiz-viewer-version.txt
+          gh release upload "$TAG" --repo "$REPO" --clobber rexuiz-viewer-version.txt

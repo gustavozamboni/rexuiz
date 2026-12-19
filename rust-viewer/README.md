@@ -90,6 +90,26 @@ downloaded like any other, or from the folder it names
 is animated, as in Rexuiz. Each flag picture is read the first time a
 player shows it, not with the map.
 
+## Downloads and installers
+
+Each release (`viewer-bN` on GitHub) holds:
+
+| System | Files |
+|---|---|
+| Windows 10 and later, x86_64 | `rexuiz-viewer-windows-x86_64-setup.exe` (installs for the current user, no administrator rights), or the bare `rexuiz-viewer-windows-x86_64.exe` |
+| macOS 11 and later, Intel and Apple | `rexuiz-viewer-macos.dmg` (drag the app to Applications; signed ad hoc, so the first launch needs a right click then Open) |
+| Linux x86_64 and aarch64 | `rexuiz-viewer-linux-ARCH.AppImage`, `rexuiz-viewer-linux-ARCH.deb`, or the bare binary `rexuiz-viewer-linux-ARCH` |
+| Android 8 and later | `rexuiz-viewer.apk` |
+
+`release.sh` publishes the Linux x86_64 binary and the APK (signed with
+this machine's key); the `Viewer packages` workflow then builds the
+others on GitHub's machines (`rust-viewer/packaging`) and adds them,
+with their lines in `rexuiz-viewer-version.txt`. The viewer updates
+itself from its menu wherever it can replace its own file: the bare
+binaries, the AppImage, the Windows installation and the macOS app; the
+`.deb`'s viewer is updated by the package manager. Release builds on
+Windows open no console window.
+
 ## Akimbo weapons
 
 On a server, every weapon model the server puts in your view

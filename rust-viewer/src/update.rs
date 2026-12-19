@@ -1,14 +1,21 @@
 //! The viewer's own updates, from the GitHub releases of
 //! `gustavozamboni/rexuiz` (`tools/release-viewer.sh` publishes them).
 //!
-//! A release holds the Linux binary (`rexuiz-viewer-linux-x86_64`), the
-//! APK (`rexuiz-viewer.apk`) and `rexuiz-viewer-version.txt`:
+//! A release holds each platform's files ([`asset`] names the one an
+//! installed viewer takes) and `rexuiz-viewer-version.txt`:
 //!
 //! ```text
 //! build 412
 //! rexuiz-viewer-linux-x86_64 <SHA-256, hexadecimal>
 //! rexuiz-viewer.apk <SHA-256, hexadecimal>
+//! rexuiz-viewer-windows-x86_64.exe <SHA-256, hexadecimal>
+//! ...
 //! ```
+//!
+//! `rust-viewer/release.sh` publishes the Linux x86_64 binary and the APK
+//! (signed with the publisher's key); the `Viewer packages` workflow then
+//! adds the other platforms' files and their lines. Until it has, a
+//! viewer whose file is not listed keeps checking without an offer.
 //!
 //! GitHub serves the newest release's files at a fixed address
 //! (`releases/latest/download/NAME`), so at launch the viewer reads that
@@ -16,9 +23,13 @@
 //! ([`BUILD`]) the main menu offers the update. Taking it downloads this
 //! platform's file, which must match its SHA-256, then:
 //!
-//! - Linux: the new binary replaces the running one (written next to it,
-//!   then renamed over it) and the viewer starts again with the same
+//! - Linux and macOS: the new binary replaces the running one (written
+//!   next to it, then renamed over it; an AppImage replaces its
+//!   `.AppImage` file) and the viewer starts again with the same
 //!   arguments;
+//! - Windows: the running `.exe` is renamed aside (`.old`, removed at the
+//!   next start), the new one takes its name and starts with the same
+//!   arguments, and this one ends;
 //! - Android: `org.rexuiz.viewer.Updater` (`rust-android/java`) hands the
 //!   APK to the system's package installer, which asks the player.
 //!
@@ -27,8 +38,9 @@
 //! with the day in `REXUIZ_BUILD_DATE`, shown in the main menu;
 //! the APK's `versionCode` is the same number). A build without it, a
 //! development one, never checks. `viewer_update_check 0` turns the check
-//! off; other systems than Linux x86_64 and Android have no release file
-//! yet and never check.
+//! off. A viewer installed by the system's package manager (under
+//! `/usr`, from the `.deb`) never checks: the package manager updates
+//! it.
 
 use anyhow::{Context, Result, bail, ensure};
 use sha2::{Digest, Sha256};
@@ -67,14 +79,50 @@ pub const LATEST: &str = "https://github.com/gustavozamboni/rexuiz/releases/late
 /// The release's description of itself.
 pub const VERSION_FILE: &str = "rexuiz-viewer-version.txt";
 
-/// This platform's file in a release, `None` where there is none.
+/// This platform's file in a release, `None` where there is none or
+/// where the viewer does not update itself ([`asset_for`] of this
+/// system, the running AppImage and the binary's place).
 pub fn asset() -> Option<&'static str> {
-    if cfg!(target_os = "android") {
-        Some("rexuiz-viewer.apk")
-    } else if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
-        Some("rexuiz-viewer-linux-x86_64")
-    } else {
-        None
+    let appimage = std::env::var_os("APPIMAGE").is_some();
+    let packaged = std::env::current_exe().is_ok_and(|e| e.starts_with("/usr"));
+    asset_for(std::env::consts::OS, std::env::consts::ARCH, appimage, packaged && !appimage)
+}
+
+/// The release file of a viewer for system `os` and processor `arch`
+/// (`std::env::consts`), run from an AppImage or not, installed by the
+/// package manager or not (then `None`: it updates the viewer).
+pub fn asset_for(os: &str, arch: &str, appimage: bool, packaged: bool) -> Option<&'static str> {
+    if packaged {
+        return None;
+    }
+    Some(match (os, arch, appimage) {
+        ("android", _, _) => "rexuiz-viewer.apk",
+        ("linux", "x86_64", false) => "rexuiz-viewer-linux-x86_64",
+        ("linux", "aarch64", false) => "rexuiz-viewer-linux-aarch64",
+        ("linux", "x86_64", true) => "rexuiz-viewer-linux-x86_64.AppImage",
+        ("linux", "aarch64", true) => "rexuiz-viewer-linux-aarch64.AppImage",
+        ("windows", "x86_64", _) => "rexuiz-viewer-windows-x86_64.exe",
+        // One binary for both processors, inside the `.app`.
+        ("macos", "x86_64" | "aarch64", _) => "rexuiz-viewer-macos-universal",
+        _ => return None,
+    })
+}
+
+/// The file the update replaces: the running AppImage (`APPIMAGE`; the
+/// binary itself is inside it, read only), else the running binary.
+fn installed_file() -> Result<PathBuf> {
+    match std::env::var_os("APPIMAGE").filter(|a| !a.is_empty()) {
+        Some(a) => Ok(PathBuf::from(a)),
+        None => std::env::current_exe().context("cannot find the running binary"),
+    }
+}
+
+/// Remove what an update on Windows left: the previous `.exe`, renamed
+/// aside while it ran. Nothing elsewhere.
+pub fn clean_up() {
+    #[cfg(windows)]
+    if let Ok(exe) = std::env::current_exe() {
+        let _ = std::fs::remove_file(exe.with_extension("exe.old"));
     }
 }
 
@@ -241,7 +289,7 @@ fn download(base: &str, name: &str, release: &Release, dir: &Path, progress: &Pr
     Ok(path)
 }
 
-/// The folder updates download to: next to the binary on Linux (the
+/// The folder updates download to: next to the file replaced (the
 /// rename over it must stay on one file system), the user folder's
 /// `.rexuiz/update` on Android.
 pub fn download_dir() -> Option<PathBuf> {
@@ -249,7 +297,7 @@ pub fn download_dir() -> Option<PathBuf> {
         let home = std::env::var_os("HOME").filter(|h| !h.is_empty())?;
         Some(PathBuf::from(home).join(".rexuiz/update"))
     } else {
-        std::env::current_exe().ok()?.parent().map(Path::to_path_buf)
+        installed_file().ok()?.parent().map(Path::to_path_buf)
     }
 }
 
@@ -266,13 +314,29 @@ fn install(path: &Path) -> Result<()> {
     #[cfg(all(unix, not(target_os = "android")))]
     {
         use std::os::unix::process::CommandExt;
-        let exe = std::env::current_exe().context("cannot find the running binary")?;
+        let exe = installed_file()?;
         replace(path, &exe)?;
         println!("update: replaced {}, starting it again", exe.display());
         let error = std::process::Command::new(&exe).args(std::env::args_os().skip(1)).exec();
         Err(error).with_context(|| format!("cannot start {}", exe.display()))
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        // A running .exe cannot be written over or removed, but it can
+        // be renamed: aside, then the new one takes its name.
+        let exe = installed_file()?;
+        let old = exe.with_extension("exe.old");
+        let _ = std::fs::remove_file(&old);
+        std::fs::rename(&exe, &old).with_context(|| format!("cannot move {} aside", exe.display()))?;
+        if let Err(e) = std::fs::rename(path, &exe) {
+            let _ = std::fs::rename(&old, &exe);
+            return Err(e).with_context(|| format!("cannot replace {}", exe.display()));
+        }
+        println!("update: replaced {}, starting it again", exe.display());
+        std::process::Command::new(&exe).args(std::env::args_os().skip(1)).spawn().with_context(|| format!("cannot start {}", exe.display()))?;
+        std::process::exit(0);
+    }
+    #[cfg(not(any(unix, windows)))]
     {
         let _ = path;
         bail!("updates are not offered on this system")
@@ -291,6 +355,18 @@ fn replace(new: &Path, exe: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn each_platform_takes_its_own_file() {
+        assert_eq!(asset_for("linux", "x86_64", false, false), Some("rexuiz-viewer-linux-x86_64"));
+        assert_eq!(asset_for("linux", "aarch64", true, false), Some("rexuiz-viewer-linux-aarch64.AppImage"));
+        assert_eq!(asset_for("windows", "x86_64", false, false), Some("rexuiz-viewer-windows-x86_64.exe"));
+        assert_eq!(asset_for("macos", "aarch64", false, false), Some("rexuiz-viewer-macos-universal"));
+        assert_eq!(asset_for("android", "aarch64", false, false), Some("rexuiz-viewer.apk"));
+        // The package manager updates the .deb's viewer.
+        assert_eq!(asset_for("linux", "x86_64", false, true), None);
+        assert_eq!(asset_for("freebsd", "x86_64", false, false), None);
+    }
 
     #[test]
     fn reads_the_version_file() {

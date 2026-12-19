@@ -6,6 +6,10 @@
 # rexuiz-viewer-version.txt, with the build number and each file's
 # SHA-256.
 #
+# Publishing it starts the Viewer packages workflow
+# (.github/workflows/viewer-packages.yml), which adds the Windows, macOS,
+# AppImage, .deb and Linux aarch64 files and their lines.
+#
 # The build number is the commit count of the commit published, which must
 # be pushed already (the release's tag, viewer-bN, points at it) with no
 # uncommitted change but the submodules'. Needs gh, logged in with the
@@ -54,8 +58,12 @@ PREVIOUS=$(git tag --list 'viewer-b*' --sort=-version:refname | head -1)
 {
     echo "Rexuiz viewer, build $REXUIZ_BUILD ($BRANCH, $(git rev-parse --short HEAD))."
     echo
-    echo "- Linux x86_64: rexuiz-viewer-linux-x86_64 (chmod +x, then run it)"
+    echo "- Windows 10 and later: rexuiz-viewer-windows-x86_64-setup.exe (installer), or rexuiz-viewer-windows-x86_64.exe"
+    echo "- macOS 11 and later (Intel and Apple): rexuiz-viewer-macos.dmg; at the first launch, right click the app, then Open"
+    echo "- Linux x86_64 and aarch64: rexuiz-viewer-linux-ARCH.AppImage (chmod +x, then run it), rexuiz-viewer-linux-ARCH.deb, or the bare binary rexuiz-viewer-linux-ARCH"
     echo "- Android 8 and later: rexuiz-viewer.apk"
+    echo
+    echo "The Windows, macOS, AppImage, .deb and Linux aarch64 files are added by the Viewer packages workflow a few minutes after publication."
     echo
     echo "Installed viewers offer this update in their main menu."
     if [ -n "$PREVIOUS" ]; then

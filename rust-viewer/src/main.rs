@@ -46,6 +46,10 @@
 //! (`_cl_playermodel`); `--no-players` leaves them out. O cycles the overbright
 //! factor, L shows the lighting alone, V turns visibility culling off and on.
 
+// A release on Windows opens no console window beside the game's
+// (its prints are lost there; development builds keep the console).
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 mod debris;
 use rexuiz_assets::dlc;
 mod decals;
@@ -3383,6 +3387,7 @@ fn burning_origins(player: &Player, dead: bool, fire: fire::Fire, figures: &[Fig
 
 #[cfg_attr(target_os = "android", allow(dead_code))]
 fn main() -> Result<()> {
+    update::clean_up();
     run(std::env::args().skip(1).collect(), || Ok(EventLoop::new()?))
 }
 

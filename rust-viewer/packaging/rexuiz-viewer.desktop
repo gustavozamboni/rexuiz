@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Rexuiz viewer
+GenericName=First-person shooter
+Comment=Play Rexuiz on its servers and offline
+Exec=rexuiz-viewer
+Icon=rexuiz-viewer
+Terminal=false
+Categories=Game;ActionGame;
+Keywords=rexuiz;nexuiz;shooter;fps;
