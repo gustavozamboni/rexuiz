@@ -308,7 +308,10 @@ pub const BINDABLE: [(&str, &str); 48] = [
     ("+zoom", "Zoom"),
     ("+hook", "Grappling hook"),
     ("+use", "Use"),
-    ("reload", "Reload"),
+    // Also melee, where the server sets g_balance_melee and
+    // g_balance_melee_button_reload (Rexuiz's default): there is no
+    // melee command.
+    ("reload", "Reload / melee"),
     ("weapnext", "Next weapon"),
     ("weapprev", "Previous weapon"),
     ("weaplast", "Last weapon"),
