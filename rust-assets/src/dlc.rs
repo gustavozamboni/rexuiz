@@ -154,8 +154,7 @@ pub fn valid_repo(repo: &str) -> bool {
 /// The user directory's `dlcache` (`~/.rexuiz/data/dlcache`), where
 /// downloads go; `None` without a home directory.
 pub fn cache_dir() -> Option<PathBuf> {
-    let home = std::env::var_os("HOME").filter(|h| !h.is_empty())?;
-    Some(PathBuf::from(home).join(".rexuiz/data/dlcache"))
+    Some(crate::home_dir()?.join(".rexuiz/data/dlcache"))
 }
 
 fn agent() -> ureq::Agent {

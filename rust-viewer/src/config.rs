@@ -486,14 +486,12 @@ pub fn wheel_name(y: f32) -> Option<&'static str> {
 
 /// Where the viewer's settings are kept; `None` without a home.
 pub fn path() -> Option<PathBuf> {
-    let home = std::env::var_os("HOME").filter(|h| !h.is_empty())?;
-    Some(PathBuf::from(home).join(".rexuiz/data/rexuiz-viewer.cfg"))
+    Some(rexuiz_assets::home_dir()?.join(".rexuiz/data/rexuiz-viewer.cfg"))
 }
 
 /// The game's own settings, read for [`IMPORTED`] alone.
 fn game_config_path() -> Option<PathBuf> {
-    let home = std::env::var_os("HOME").filter(|h| !h.is_empty())?;
-    Some(PathBuf::from(home).join(".rexuiz/data/config.cfg"))
+    Some(rexuiz_assets::home_dir()?.join(".rexuiz/data/config.cfg"))
 }
 
 fn number<T: std::str::FromStr>(value: &str) -> Option<T> {

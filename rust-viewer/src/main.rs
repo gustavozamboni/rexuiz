@@ -4579,7 +4579,7 @@ fn build_game(o: &Options, mut vfs: Vfs, map_name: Option<String>, connection: O
             shown.join(", "),
             if missing.len() > shown.len() { ", ..." } else { "" },
             if folders.is_empty() { "none".to_string() } else { folders.join(", ") },
-            std::env::var("HOME").unwrap_or_default(),
+            rexuiz_assets::home_dir().unwrap_or_default().display(),
             archives.join(", ")
         )
     });

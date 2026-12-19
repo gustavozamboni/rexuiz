@@ -31,8 +31,7 @@ const MAX_MESSAGE: usize = crate::netchan::NET_MAXMESSAGE;
 /// The user directory's game data, where demos are written; `None`
 /// without a home.
 pub fn user_dir() -> Option<PathBuf> {
-    let home = std::env::var_os("HOME").filter(|h| !h.is_empty())?;
-    Some(PathBuf::from(home).join(".rexuiz/data"))
+    Some(rexuiz_assets::home_dir()?.join(".rexuiz/data"))
 }
 
 /// `record`'s file for `name`: under `demos/` (a name with a folder

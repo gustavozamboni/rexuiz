@@ -103,8 +103,7 @@ pub fn file_md5(path: &Path) -> Result<String> {
 /// first game directory the viewer mounts (on Android, the app's files
 /// folder stands for the home directory).
 pub fn install_dir() -> Option<PathBuf> {
-    let home = std::env::var_os("HOME").filter(|h| !h.is_empty())?;
-    Some(PathBuf::from(home).join("Rexuiz/data"))
+    Some(rexuiz_assets::home_dir()?.join("Rexuiz/data"))
 }
 
 /// How a download goes, shared with the menus.

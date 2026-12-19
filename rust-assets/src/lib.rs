@@ -31,9 +31,18 @@ pub use vfs::Vfs;
 
 use std::path::PathBuf;
 
+/// The user's home folder: `HOME`, else `USERPROFILE` (Windows sets
+/// that one, `C:\Users\NAME`, and rarely `HOME`); `None` without
+/// either. On Android the app sets `HOME` to its files folder. The game
+/// data is in its `Rexuiz/data`, the settings and downloads in its
+/// `.rexuiz/data`, on every system.
+pub fn home_dir() -> Option<PathBuf> {
+    ["HOME", "USERPROFILE"].into_iter().find_map(|name| std::env::var_os(name).filter(|h| !h.is_empty())).map(PathBuf::from)
+}
+
 /// Game directories to mount when none is given: the install's `data`
 /// directory, then the user's `~/.rexuiz/data`, which overrides it.
 pub fn default_game_dirs() -> Vec<PathBuf> {
-    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+    let home = home_dir().unwrap_or_default();
     [home.join("Rexuiz/data"), home.join(".rexuiz/data")].into_iter().filter(|d| d.is_dir()).collect()
 }

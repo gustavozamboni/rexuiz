@@ -295,8 +295,7 @@ fn download(base: &str, name: &str, release: &Release, dir: &Path, progress: &Pr
 /// `.rexuiz/update` on Android.
 pub fn download_dir() -> Option<PathBuf> {
     if cfg!(target_os = "android") {
-        let home = std::env::var_os("HOME").filter(|h| !h.is_empty())?;
-        Some(PathBuf::from(home).join(".rexuiz/update"))
+        Some(rexuiz_assets::home_dir()?.join(".rexuiz/update"))
     } else {
         installed_file().ok()?.parent().map(Path::to_path_buf)
     }
