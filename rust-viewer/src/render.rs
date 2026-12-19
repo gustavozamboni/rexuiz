@@ -212,6 +212,11 @@ pub const GRADE_WGSL: &str = r#"
 // t + 1), then t'^(1 / gamma) times contrast plus brightness.
 // `ramp`: 1 / gamma, contrast, brightness, boost; `saturation.x`.
 fn grade(c: vec3<f32>, ramp: vec4<f32>, saturation: f32) -> vec3<f32> {
+    // Neutral controls (the same for every pixel, so the branch is
+    // cheap): only the clamp, without the per-pixel powers.
+    if (all(ramp == vec4<f32>(1.0, 1.0, 0.0, 1.0)) && saturation == 1.0) {
+        return clamp(c, vec3<f32>(0.0), vec3<f32>(1.0));
+    }
     let y = dot(c, vec3<f32>(0.299, 0.587, 0.114));
     let t = clamp(mix(vec3<f32>(y), c, saturation), vec3<f32>(0.0), vec3<f32>(1.0));
     let boosted = ramp.w * t / ((ramp.w - 1.0) * t + 1.0);
@@ -323,7 +328,17 @@ impl Gpu {
         if let Some(format) = caps.formats.iter().find(|f| f.remove_srgb_suffix() == **f) {
             config.format = *format;
         }
-        config.present_mode = if vsync { wgpu::PresentMode::AutoVsync } else { wgpu::PresentMode::AutoNoVsync };
+        // Without vsync, mailbox where offered: the GPU never waits for
+        // the screen and the newest frame is shown whole, without
+        // tearing (immediate presents made the GPU wait: 30% fewer frames
+        // on a UHD 630 under X11). Else immediate, else FIFO.
+        config.present_mode = if vsync {
+            wgpu::PresentMode::AutoVsync
+        } else if caps.present_modes.contains(&wgpu::PresentMode::Mailbox) {
+            wgpu::PresentMode::Mailbox
+        } else {
+            wgpu::PresentMode::AutoNoVsync
+        };
         // Screenshots copy the frame out, where the surface allows it.
         if caps.usages.contains(wgpu::TextureUsages::COPY_SRC) {
             config.usage |= wgpu::TextureUsages::COPY_SRC;
@@ -1456,6 +1471,13 @@ mod tests {
         // No saturation: grey by the luma.
         let grey = ColorControl { saturation: 0.0, ..ColorControl::default() }.apply(Vec3::new(1.0, 0.0, 0.0));
         assert!((grey - Vec3::splat(0.299)).length() < 1e-6);
+    }
+
+    #[test]
+    fn neutral_controls_skip_the_ramp_in_the_shaders() {
+        // `grade` skips its powers on exactly these values.
+        assert_eq!(ColorControl::default().uniform(), [[1.0, 1.0, 0.0, 1.0], [1.0, 0.0, 0.0, 0.0]]);
+        assert_ne!(ColorControl { gamma: 1.125, ..ColorControl::default() }.uniform()[0], [1.0, 1.0, 0.0, 1.0]);
     }
 
     #[test]

@@ -1023,6 +1023,21 @@ so it never pokes into walls. It is hidden in third person and once dead.
 
 `--no-vsync` draws as many frames as possible to measure the FPS, which
 show in the window title with the number of triangles drawn.
+Without vsync the viewer presents in mailbox mode where the system offers
+it (the newest whole frame is shown, without tearing, and the GPU never
+waits for the screen), else immediately. The colour controls (`v_gamma`,
+`v_contrast`...) cost nothing at their neutral values.
+
+Measured on 2026-12-19 against DarkPlacesRM's `timerefresh` (UHD 630,
+1280×720, map accident, `cl_maxfps 0`, the same two spots), in frames per
+second:
+
+| Settings | Spot | DarkPlacesRM | Viewer |
+|---|---|---|---|
+| Default | A | 410 – 430 | 760 – 920 |
+| Default | B | 265 – 365 | 610 – 705 |
+| Low (`gl_picmip 4`, `gl_picmip_world 16`, no lightmaps, no sky, `v_gamma 1`) | A | 980 – 1,240 | 1,030 – 1,240 |
+| Low | B | 610 – 795 | 795 – 900 |
 `--no-culling` starts without visibility culling.
 `--benchmark` measures like DarkPlacesRM's `timerefresh` command: 128 frames
 at the camera position while turning from 0 to 360°, three times.
