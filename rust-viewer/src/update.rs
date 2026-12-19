@@ -26,7 +26,8 @@
 //! - Linux and macOS: the new binary replaces the running one (written
 //!   next to it, then renamed over it; an AppImage replaces its
 //!   `.AppImage` file) and the viewer starts again with the same
-//!   arguments;
+//!   arguments; inside `Rexuiz viewer.app` the bundle is signed again
+//!   (`resign_app`); a `.deb` install installs the new `.deb` instead;
 //! - Windows: the running `.exe` is renamed aside (`.old`, removed at the
 //!   next start), the new one takes its name and starts with the same
 //!   arguments, and this one ends;
@@ -250,6 +251,10 @@ fn fetch_release(base: &str) -> Result<Release> {
 /// Download `release`'s file for this system into `dir`, check it, then
 /// install it ([`install`]), in a thread; `progress` follows.
 pub fn start(base: String, release: Release, dir: PathBuf, progress: Progress) {
+    #[cfg(target_os = "macos")]
+    if let Ok(mut b) = UPDATE_BUILD.lock() {
+        *b = release.build.to_string();
+    }
     std::thread::spawn(move || {
         let result = asset().context("no release file for this system").and_then(|name| download(&base, name, &release, &dir, &progress)).and_then(|path| install(&path));
         match result {
@@ -326,6 +331,8 @@ fn install(path: &Path) -> Result<()> {
             install_deb(path)?;
         } else {
             replace(path, &exe)?;
+            #[cfg(target_os = "macos")]
+            resign_app(&exe, &UPDATE_BUILD.lock().map(|b| b.clone()).unwrap_or_default());
         }
         println!("update: replaced {}, starting it again", exe.display());
         let error = std::process::Command::new(&exe).args(std::env::args_os().skip(1)).exec();
@@ -371,6 +378,31 @@ fn install_deb(path: &Path) -> Result<()> {
     let _ = std::fs::remove_file(&deb);
     ensure!(status.success(), "the .deb was not installed ({status})");
     Ok(())
+}
+
+/// The build being installed, set by [`start`], for [`resign_app`].
+#[cfg(target_os = "macos")]
+static UPDATE_BUILD: Mutex<String> = Mutex::new(String::new());
+
+/// After the binary inside `Rexuiz viewer.app` was replaced: set the
+/// bundle's version to `build` and sign the bundle again (ad hoc, as
+/// `packaging/macos.sh` does), else its signature still describes the old
+/// binary and macOS may call the app damaged. A binary run outside an
+/// `.app` is left alone; a failure is only logged (the new binary runs).
+#[cfg(target_os = "macos")]
+fn resign_app(exe: &Path, build: &str) {
+    let Some(app) = exe.ancestors().find(|p| p.extension().is_some_and(|e| e == "app")) else { return };
+    let plist = app.join("Contents/Info.plist");
+    if !build.is_empty() {
+        for (key, value) in [("CFBundleVersion", build.to_string()), ("CFBundleShortVersionString", format!("0.{build}"))] {
+            let _ = std::process::Command::new("plutil").args(["-replace", key, "-string", &value]).arg(&plist).status();
+        }
+    }
+    match std::process::Command::new("codesign").args(["--force", "--deep", "--sign", "-"]).arg(app).status() {
+        Ok(s) if s.success() => println!("update: signed {} again", app.display()),
+        Ok(s) => eprintln!("update: codesign of {} failed ({s})", app.display()),
+        Err(e) => eprintln!("update: cannot run codesign: {e}"),
+    }
 }
 
 /// Make `new` executable and rename it over `exe`: a running binary can
