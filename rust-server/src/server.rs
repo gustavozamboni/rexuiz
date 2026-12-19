@@ -960,6 +960,11 @@ impl Server {
                 }
                 engine.model_cache.clear();
             }
+            // The console's own messages: cvar values (`NAME` alone),
+            // `echo`, `alias`, failed `exec`s and usages.
+            for line in std::mem::take(&mut engine.console.output) {
+                engine.print(line);
+            }
             for u in unknown {
                 engine.print(format!("Unknown command \"{u}\""));
             }
