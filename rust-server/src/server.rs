@@ -1888,6 +1888,33 @@ mod real {
         assert!(moved >= 2, "the bots stood still");
     }
 
+    /// A bot that leaves takes its bodies with it: `spawnclient` marks
+    /// `ClientConnect` as run, so `ClientDisconnect` runs and Rexuiz
+    /// removes them. They stayed before, frozen in the map.
+    #[test]
+    #[ignore = "needs Rexuiz's data in ~/Rexuiz/data"]
+    fn a_bot_that_leaves_takes_its_body() {
+        let mut server = Server::new(game_files(), 8).unwrap();
+        server.engine.console.add_text("g_profile akimbo; bot_join_empty 1; bot_number 2");
+        server.run_console();
+        server.spawn("darkzone").unwrap();
+        for _ in 0..1200 {
+            server.frame(1.0 / 60.0).unwrap();
+        }
+        let bodies = |server: &Server| -> Vec<u32> {
+            let f = server.engine.fields;
+            (1..4096u32)
+                .filter(|&n| !server.engine.is_free(n))
+                .filter(|&n| String::from_utf8_lossy(server.vm.string(server.vm.field_int(n, f.model))).contains("player/"))
+                .filter(|&n| server.vm.field_int(n, f.owner) == 1)
+                .collect()
+        };
+        assert!(!bodies(&server).is_empty(), "the bot in slot 0 has no body");
+        server.engine.drop_client(&mut server.vm, 0, false).unwrap();
+        // Checked at once: a new bot takes the slot at the next frame.
+        assert_eq!(bodies(&server), Vec::<u32>::new(), "bodies left behind");
+    }
+
     /// Effects go by the numbers every client gives them: the server's
     /// table is the one `effect_names` builds from the same files, so a
     /// shotgun's muzzle flash is not drawn as another weapon's effect.

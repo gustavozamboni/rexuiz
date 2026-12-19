@@ -256,10 +256,14 @@ impl Engine {
 
     /// `VM_SV_spawnclient`: the first free player slot as a bot
     /// (`SV_ConnectClient` without a connection); the world when all are
-    /// taken.
+    /// taken. The program calls `ClientConnect` itself, so the slot is
+    /// marked as if it had run: `ClientDisconnect` then runs when the bot
+    /// leaves, and Rexuiz removes its body, akimbo ghosts and weapons.
+    /// Without it, they stayed in the map as frozen players.
     fn spawn_client(&mut self, vm: &mut Vm) -> Result<i32> {
         let Some(slot) = self.clients.iter().position(|c| !c.active) else { return Ok(0) };
         self.connect_client(vm, slot, None)?;
+        self.clients[slot].client_connect_called = true;
         Ok(slot as i32 + 1)
     }
 
