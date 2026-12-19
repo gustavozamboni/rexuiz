@@ -1023,6 +1023,14 @@ so it never pokes into walls. It is hidden in third person and once dead.
 
 `--no-vsync` draws as many frames as possible to measure the FPS, which
 show in the window title with the number of triangles drawn.
+`viewer_graphics_api` (Graphics menu; applied at the next start) picks
+the graphics API: `auto` (the default: Vulkan, Metal on macOS, Vulkan or
+DirectX 12 on Windows, and OpenGL when that fails), `vulkan`, `metal`,
+`dx12` or `gl`. OpenGL is for GPUs and drivers without a working modern
+API: on a UHD 630 it draws 25 to 35% fewer frames than Vulkan, and Mesa
+forces its vsync unless `vblank_mode=0` is set. `WGPU_BACKEND` overrides
+the setting.
+
 Without vsync the viewer presents in mailbox mode where the system offers
 it (the newest whole frame is shown, without tearing, and the GPU never
 waits for the screen), else immediately. The colour controls (`v_gamma`,

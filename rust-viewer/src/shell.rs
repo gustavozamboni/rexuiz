@@ -1372,6 +1372,20 @@ fn graphics_quality(ui: &mut egui::Ui, options: &mut crate::Options) {
         // `vid_samples` (applied when a map loads) and `r_fxaa` (at
         // once), one choice as in the game's menu; only the counts the
         // GPU offers.
+        // `viewer_graphics_api`, read when the window opens.
+        ui.label(crate::i18n::tr("Graphics API"));
+        let api = crate::render::GraphicsApi::from_cvar(&options.config.game_cvar("viewer_graphics_api").unwrap_or_default());
+        ui.horizontal(|ui| {
+            egui::ComboBox::from_id_salt("graphics api").selected_text(crate::i18n::tr(api.label())).show_ui(ui, |ui| {
+                for choice in crate::render::GraphicsApi::available() {
+                    if ui.selectable_label(api == choice, crate::i18n::tr(choice.label())).clicked() {
+                        options.config.set_game("viewer_graphics_api", choice.cvar().to_string());
+                    }
+                }
+            });
+            ui.label(crate::i18n::tr("In use: {}").replace("{}", &options.adapter)).on_hover_text(crate::i18n::tr("A change applies at the next start."));
+        });
+        ui.end_row();
         ui.label(crate::i18n::tr("Antialiasing"));
         let fxaa = options.config.game_number("r_fxaa", 0.0) != 0.0;
         let shown = match (fxaa, options.quality.samples) {
@@ -4222,7 +4236,8 @@ impl ApplicationHandler for Shell {
                 return;
             }
         };
-        let gpu = match Gpu::new(window.clone(), self.options.vsync) {
+        let api = crate::render::GraphicsApi::from_cvar(&self.options.config.game_cvar("viewer_graphics_api").unwrap_or_default());
+        let gpu = match Gpu::new(window.clone(), self.options.vsync, api) {
             Ok(gpu) => gpu,
             Err(e) => {
                 eprintln!("cannot open the GPU: {e:#}");
@@ -4232,6 +4247,7 @@ impl ApplicationHandler for Shell {
         };
         println!("GPU: {}", gpu.adapter_name);
         self.options.multisample = gpu.multisample.clone();
+        self.options.adapter = gpu.adapter_name.clone();
         let ctx = egui::Context::default();
         ctx.set_visuals(egui::Visuals::dark());
         // The menus' language: prvm_language, else the system's.

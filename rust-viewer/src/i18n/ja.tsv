@@ -435,3 +435,7 @@ Vote for a map ({})	マップに投票（{}）
 {} seconds left	残り {} 秒
 Click a map or press its number	マップをクリックするか番号キーを押す
 Don't care	どれでもいい
+Graphics API	グラフィックスAPI
+Automatic	自動
+In use: {}	使用中: {}
+A change applies at the next start.	変更は次回の起動時に適用されます。

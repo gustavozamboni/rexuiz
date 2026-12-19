@@ -435,3 +435,7 @@ Vote for a map ({})	为地图投票（{}）
 {} seconds left	剩余 {} 秒
 Click a map or press its number	点击地图或按其编号
 Don't care	无所谓
+Graphics API	图形 API
+Automatic	自动
+In use: {}	正在使用：{}
+A change applies at the next start.	更改将在下次启动时生效。

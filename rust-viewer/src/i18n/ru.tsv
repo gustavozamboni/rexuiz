@@ -435,3 +435,7 @@ Vote for a map ({})	Голосование за карту ({})
 {} seconds left	Осталось {} с
 Click a map or press its number	Нажмите на карту или её номер
 Don't care	Всё равно
+Graphics API	Графический API
+Automatic	Автоматически
+In use: {}	Используется: {}
+A change applies at the next start.	Изменение вступит в силу при следующем запуске.

@@ -435,3 +435,7 @@ Vote for a map ({})	Votez pour une carte ({})
 {} seconds left	{} secondes restantes
 Click a map or press its number	Cliquez sur une carte ou appuyez sur son numéro
 Don't care	Peu importe
+Graphics API	API graphique
+Automatic	Automatique
+In use: {}	Utilisée : {}
+A change applies at the next start.	Un changement s'applique au prochain démarrage.

@@ -598,6 +598,9 @@ struct Options {
     /// The multisample counts the GPU offers ([`render::Gpu::multisample`]),
     /// known once the window opens.
     multisample: Vec<u32>,
+    /// The GPU and graphics API in use (`render::Gpu::adapter_name`),
+    /// for the Graphics menu.
+    adapter: String,
 }
 
 /// What the window opens on.
@@ -3944,6 +3947,7 @@ fn run(arguments: Vec<String>, event_loop: impl FnOnce() -> Result<EventLoop<()>
         player_model_path,
         weapon_name,
         multisample: Vec::new(),
+        adapter: String::new(),
     };
     if no_window {
         // The game's cvar defaults before a join answers the server's
@@ -4484,6 +4488,7 @@ fn build_game(o: &Options, mut vfs: Vfs, map_name: Option<String>, connection: O
         player_model_path,
         weapon_name,
         multisample: _,
+        adapter: _,
     } = o.clone();
     let mut map_name = map_name;
     let on_server = connection.is_some();

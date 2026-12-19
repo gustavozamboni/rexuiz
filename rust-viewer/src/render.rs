@@ -295,19 +295,120 @@ pub struct Frame {
 /// encoder of the frame's commands and the frame's view.
 pub type Overlay<'a> = &'a mut dyn FnMut(&Gpu, &mut wgpu::CommandEncoder, &wgpu::TextureView);
 
+/// The graphics API the GPU is driven through: `viewer_graphics_api`,
+/// read when the window opens (a change applies at the next start).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GraphicsApi {
+    /// `auto` (the default): the system's modern API (Vulkan; Metal on
+    /// macOS; on Windows Vulkan or DirectX 12), else OpenGL.
+    Auto,
+    /// `vulkan`.
+    Vulkan,
+    /// `metal`, macOS only.
+    Metal,
+    /// `dx12`, Windows only.
+    Dx12,
+    /// `gl`: OpenGL (OpenGL ES on Android), for GPUs or drivers without
+    /// a working modern API. Slower: 25 to 35% fewer frames than Vulkan
+    /// on a UHD 630, and its driver may force vsync.
+    Gl,
+}
+
+impl GraphicsApi {
+    /// The value of `viewer_graphics_api`; unknown ones are `Auto`.
+    pub fn from_cvar(value: &str) -> Self {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "vulkan" => Self::Vulkan,
+            "metal" => Self::Metal,
+            "dx12" => Self::Dx12,
+            "gl" | "opengl" => Self::Gl,
+            _ => Self::Auto,
+        }
+    }
+
+    /// Its `viewer_graphics_api` value.
+    pub fn cvar(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Vulkan => "vulkan",
+            Self::Metal => "metal",
+            Self::Dx12 => "dx12",
+            Self::Gl => "gl",
+        }
+    }
+
+    /// Its name in the menu.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Auto => "Automatic",
+            Self::Vulkan => "Vulkan",
+            Self::Metal => "Metal",
+            Self::Dx12 => "DirectX 12",
+            Self::Gl => "OpenGL",
+        }
+    }
+
+    /// The choices on this system.
+    pub fn available() -> Vec<Self> {
+        let mut out = vec![Self::Auto];
+        if cfg!(target_os = "macos") {
+            out.push(Self::Metal);
+        } else {
+            out.push(Self::Vulkan);
+        }
+        if cfg!(windows) {
+            out.push(Self::Dx12);
+        }
+        out.push(Self::Gl);
+        out
+    }
+
+    /// The backends to try, in order.
+    fn attempts(self) -> Vec<wgpu::Backends> {
+        match self {
+            Self::Auto => vec![wgpu::Backends::PRIMARY, wgpu::Backends::GL],
+            Self::Vulkan => vec![wgpu::Backends::VULKAN],
+            Self::Metal => vec![wgpu::Backends::METAL],
+            Self::Dx12 => vec![wgpu::Backends::DX12],
+            Self::Gl => vec![wgpu::Backends::GL],
+        }
+    }
+}
+
 impl Gpu {
-    /// Open the GPU for `window`: the high-performance adapter, a surface
-    /// in a format without sRGB (Quake 3 lighting is computed in gamma
-    /// space), presenting with or without `vsync`.
-    pub fn new(window: Arc<Window>, vsync: bool) -> anyhow::Result<Self> {
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle().with_env());
-        let surface = instance.create_surface(window.clone())?;
-        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-            power_preference: wgpu::PowerPreference::HighPerformance,
-            compatible_surface: Some(&surface),
-            force_fallback_adapter: false,
-            apply_limit_buckets: false,
-        }))?;
+    /// Open the GPU for `window` through `api` (each of its backends in
+    /// turn, the first that offers an adapter for the window): the
+    /// high-performance adapter, a surface in a format without sRGB
+    /// (Quake 3 lighting is computed in gamma space), presenting with or
+    /// without `vsync`. `WGPU_BACKEND` still overrides the backends.
+    pub fn new(window: Arc<Window>, vsync: bool, api: GraphicsApi) -> anyhow::Result<Self> {
+        let mut failure = anyhow::anyhow!("no graphics backend to try");
+        let mut opened = None;
+        for backends in api.attempts() {
+            let mut descriptor = wgpu::InstanceDescriptor::new_with_display_handle(Box::new(window.clone()));
+            descriptor.backends = backends;
+            let instance = wgpu::Instance::new(descriptor.with_env());
+            let surface = match instance.create_surface(window.clone()) {
+                Ok(s) => s,
+                Err(e) => {
+                    failure = e.into();
+                    continue;
+                }
+            };
+            match pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+                power_preference: wgpu::PowerPreference::HighPerformance,
+                compatible_surface: Some(&surface),
+                force_fallback_adapter: false,
+                apply_limit_buckets: false,
+            })) {
+                Ok(adapter) => {
+                    opened = Some((instance, surface, adapter));
+                    break;
+                }
+                Err(e) => failure = e.into(),
+            }
+        }
+        let Some((instance, surface, adapter)) = opened else { return Err(failure) };
         let adapter_name = format!("{} ({:?})", adapter.get_info().name, adapter.get_info().backend);
         // The format features beyond WebGPU's (2× multisampling, for
         // one), where the adapter has them: without them only 1 and 4
@@ -1471,6 +1572,18 @@ mod tests {
         // No saturation: grey by the luma.
         let grey = ColorControl { saturation: 0.0, ..ColorControl::default() }.apply(Vec3::new(1.0, 0.0, 0.0));
         assert!((grey - Vec3::splat(0.299)).length() < 1e-6);
+    }
+
+    #[test]
+    fn the_graphics_api_setting_reads_back_and_falls_back_to_opengl() {
+        for api in [GraphicsApi::Auto, GraphicsApi::Vulkan, GraphicsApi::Metal, GraphicsApi::Dx12, GraphicsApi::Gl] {
+            assert_eq!(GraphicsApi::from_cvar(api.cvar()), api);
+        }
+        assert_eq!(GraphicsApi::from_cvar(" OpenGL "), GraphicsApi::Gl);
+        assert_eq!(GraphicsApi::from_cvar("something"), GraphicsApi::Auto);
+        // Automatic: the modern API first, OpenGL when it fails.
+        assert_eq!(GraphicsApi::Auto.attempts(), vec![wgpu::Backends::PRIMARY, wgpu::Backends::GL]);
+        assert_eq!(GraphicsApi::available()[0], GraphicsApi::Auto);
     }
 
     #[test]

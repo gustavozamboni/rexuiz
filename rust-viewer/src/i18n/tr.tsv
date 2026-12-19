@@ -435,3 +435,7 @@ Vote for a map ({})	Bir harita için oy ver ({})
 {} seconds left	{} saniye kaldı
 Click a map or press its number	Bir haritaya tıklayın ya da numarasına basın
 Don't care	Fark etmez
+Graphics API	Grafik API'si
+Automatic	Otomatik
+In use: {}	Kullanılan: {}
+A change applies at the next start.	Değişiklik bir sonraki başlatmada uygulanır.

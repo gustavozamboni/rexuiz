@@ -435,3 +435,7 @@ Vote for a map ({})	맵 투표 ({})
 {} seconds left	{}초 남음
 Click a map or press its number	맵을 클릭하거나 번호를 누르세요
 Don't care	상관없음
+Graphics API	그래픽 API
+Automatic	자동
+In use: {}	사용 중: {}
+A change applies at the next start.	변경 사항은 다음 시작 시 적용됩니다.

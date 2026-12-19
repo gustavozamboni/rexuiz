@@ -435,3 +435,7 @@ Vote for a map ({})	Bình chọn bản đồ ({})
 {} seconds left	Còn {} giây
 Click a map or press its number	Nhấp vào bản đồ hoặc nhấn số của nó
 Don't care	Sao cũng được
+Graphics API	API đồ họa
+Automatic	Tự động
+In use: {}	Đang dùng: {}
+A change applies at the next start.	Thay đổi có hiệu lực ở lần khởi động sau.
