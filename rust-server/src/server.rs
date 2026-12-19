@@ -615,6 +615,29 @@ impl Engine {
         Some(Model { alias, tags, ..Model::with_bounds(name, None, mins, maxs) })
     }
 
+    /// Loads again the precached models whose file was missing: a DLC
+    /// pack mounted since may hold them. Rexuiz precaches the player
+    /// models while their pack (`zzz-rexdlc_player-*.pk3`) still
+    /// downloads; without this, they stay empty, without bones, so
+    /// `gettagindex(body, "bip01 r hand")` finds nothing and the game
+    /// hides the weapons in players' hands. (DarkPlaces' `Mod_ForName`
+    /// tries a model not loaded again from the disk, the effect sought
+    /// here.) A placeholder is a non-brush model with zero bounds and no
+    /// tags; reading one again that really is empty changes nothing.
+    pub fn reload_missing_models(&mut self) {
+        let zero = ([0.0; 3], [0.0; 3]);
+        for i in 0..self.models.len() {
+            let m = &self.models[i];
+            if m.name.is_empty() || m.brush.is_some() || m.tags.is_some() || m.normal != zero {
+                continue;
+            }
+            let name = m.name.clone();
+            if let Some(model) = self.load_model(&name) {
+                self.models[i] = Model { name, ..model };
+            }
+        }
+    }
+
     /// A saved game's model precaches (`sv.model_precache`), `(index,
     /// name)`, in place of the map's: a model already loaded is kept,
     /// another is loaded.
@@ -959,6 +982,7 @@ impl Server {
                     }
                 }
                 engine.model_cache.clear();
+                engine.reload_missing_models();
             }
             // The console's own messages: cvar values (`NAME` alone),
             // `echo`, `alias`, failed `exec`s and usages.
@@ -1108,6 +1132,7 @@ impl Server {
                     let dirs = self.engine.files.game_dirs();
                     if self.engine.files.mount_cached_pk3(&dirs, &name).is_some() {
                         self.engine.model_cache.clear();
+                        self.engine.reload_missing_models();
                         self.engine.print(format!("dlcache/{name} downloaded successfully\n"));
                     }
                 }
@@ -1819,6 +1844,16 @@ mod real {
                 moved += 1;
             }
         }
+        // The weapons players hold in third person hang from their
+        // models' hand bones: `setattachment` finds the tag, and the player
+        // model, precached before its DLC pack was mounted, was loaded
+        // again. Rexuiz hides one left at tag 0.
+        let held: Vec<f32> = (1..2048u32)
+            .filter(|&n| !e.is_free(n) && server.vm.string(server.vm.field_int(n, f.classname)) == b"exteriorweaponentity")
+            .map(|n| server.vm.field_float(n, f.tag_index))
+            .collect();
+        eprintln!("held weapons' tags: {held:?}");
+        assert!(held.len() >= 4 && held.iter().all(|&t| t > 0.0), "weapons not in the players' hands");
         eprintln!("1200 frames in {elapsed:?}");
         assert_eq!(e.clients.iter().filter(|c| c.active).count(), 4);
         assert!(moved >= 2, "the bots stood still");

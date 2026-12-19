@@ -1250,14 +1250,20 @@ impl Engine {
                     _ => vm.set_return_float(-1.0),
                 }
             }
-            // setattachment(entity, parent, tag): no model tags yet, so
-            // tag 0 (the parent's origin)
+            // setattachment(entity, parent, tag) (`VM_SV_setattachment`):
+            // attaches `entity` to the tag or bone named `tag` (case
+            // ignored) of the parent's current model. Tag 0, the parent's
+            // origin, when the name is empty, the parent is the world, or
+            // its model has no such tag. Rexuiz reads that 0 as "no hand
+            // found" and hides the weapon held in third person.
             443 => {
                 let e = self.edict(vm, 0)?;
                 if self.modifiable(vm, e, "setattachment") {
                     let parent = self.edict(vm, 1)?;
+                    let name = lossy(vm.parm_string(2));
+                    let tag = if parent != 0 && !name.is_empty() { self.tag_index(vm, parent, &name) } else { 0 };
                     vm.set_field_int(e, f.tag_entity, parent as i32);
-                    vm.set_field_float(e, f.tag_index, 0.0);
+                    vm.set_field_float(e, f.tag_index, tag as f32);
                 }
             }
             // search_begin, search_end, search_getsize, search_getfilename
