@@ -2524,6 +2524,7 @@ dependencies = [
  "ndk-sys",
  "pollster",
  "rexuiz-assets",
+ "rexuiz-game",
  "rexuiz-server",
  "rsa",
  "sha2",
