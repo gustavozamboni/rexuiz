@@ -1818,6 +1818,25 @@ const DEMO_HUD_BUTTONS: [(&str, Option<DemoControl>, &str); 7] = [
 const DEMO_SPEEDS: [f32; 6] = [0.25, 0.5, 1.0, 1.5, 2.0, 4.0];
 
 /// What [`Shell::host`] starts.
+/// The map editor over the game ([`crate::editor`]): the selection's box
+/// (`edges` from -1 to 1, y up), a card with what is selected and the
+/// keys.
+fn editor_overlay(ctx: &egui::Context, edges: &[([f32; 2], [f32; 2])], selected: Option<&str>) {
+    let screen = ctx.content_rect();
+    let to_screen = |p: [f32; 2]| egui::pos2(screen.min.x + (p[0] + 1.0) / 2.0 * screen.width(), screen.min.y + (1.0 - p[1]) / 2.0 * screen.height());
+    let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Background, egui::Id::unique("editor box")));
+    for (a, b) in edges {
+        painter.line_segment([to_screen(*a), to_screen(*b)], egui::Stroke::new(2.0, egui::Color32::from_rgb(255, 200, 40)));
+    }
+    egui::Area::new(egui::Id::unique("map editor")).anchor(egui::Align2::LEFT_BOTTOM, egui::vec2(8.0, -8.0)).interactable(false).show(ctx, |ui| {
+        egui::Frame::popup(ui.style()).show(ui, |ui| {
+            ui.strong(crate::i18n::tr("Map editor"));
+            ui.label(selected.unwrap_or(crate::i18n::tr("Nothing selected: aim at an entity and click.")));
+            ui.small(crate::i18n::tr("Click, Enter: select · G: carry with the view · R, T: turn · Arrows, Page Up, Page Down: move · Insert: copy · Delete: delete · Backspace: undo"));
+        });
+    });
+}
+
 /// How often live mode looks at the map's file.
 const LIVE_POLL: std::time::Duration = std::time::Duration::from_millis(250);
 /// How long the file must stay unchanged before the map loads again.
@@ -1836,6 +1855,8 @@ struct Live {
     /// `--camera` as given: put back once the map loads again (the
     /// reload starts at the camera's place).
     camera_start: Option<[f32; 5]>,
+    /// The map editor's selection, given back after the reload.
+    selected: Option<usize>,
 }
 
 impl Live {
@@ -2767,6 +2788,7 @@ impl Shell {
                     return;
                 }
                 let c = game.camera_view();
+                live.selected = game.editor_selected();
                 println!("{} changed: loading {} again", live.path.display(), live.map);
                 self.options.camera_start = Some(c);
                 let map = live.map.clone();
@@ -2789,11 +2811,16 @@ impl Shell {
             (Start::Map(map), _) => crate::open_local(&self.options.dirs, &self.options.config.client_dlcs()).and_then(|vfs| {
                 // Live mode: watch the file the map came from.
                 let path = rexuiz_assets::map::Map::source_name(&vfs, &map).and_then(|name| vfs.source_path(&name));
-                let camera = self.live.take().map_or(self.options.camera_start, |l| l.camera_start);
-                self.live = path.map(|path| Live { stamp: Live::stamp(&path), map: map.clone(), path, checked: std::time::Instant::now(), changed: None, camera_start: camera });
+                let old = self.live.take().filter(|l| l.map == map);
+                let camera = old.as_ref().map_or(self.options.camera_start, |l| l.camera_start);
+                let selected = old.and_then(|l| l.selected);
+                self.live = path.map(|path| Live { stamp: Live::stamp(&path), map: map.clone(), path, checked: std::time::Instant::now(), changed: None, camera_start: camera, selected: None });
                 let built = crate::build_game(&self.options, vfs, Some(map), None, mixer);
                 self.options.camera_start = camera;
-                built
+                built.map(|mut game| {
+                    game.set_editor_selected(selected);
+                    game
+                })
             }),
             _ => return,
         };
@@ -2903,6 +2930,11 @@ impl Shell {
             center_overlay(&ctx, &center, alpha);
             if let Some((text, color, pulse)) = game.ammo_warning_view() {
                 ammo_warning_overlay(&ctx, text, color, pulse);
+            }
+            // Realtime mode's map editor: the selection's box, what it is,
+            // the keys.
+            if let Some((edges, selected)) = game.editor_view() {
+                editor_overlay(&ctx, &edges, selected.as_deref());
             }
             // Whether you observe, follow a player or are dead, at the top.
             if let Some(note) = game.mode_note() {

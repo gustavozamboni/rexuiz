@@ -740,6 +740,160 @@ fn add_patch(bsp: &mut Bsp, p: &Patch, offset: V3, shaders: &mut Shaders) {
     });
 }
 
+/// Where an entity is in a `.map` text, for editing it in place
+/// ([`set_key`], [`remove_entity`], [`insert_entity`]): its bytes from
+/// `{` to `}` and the line after, its keys and where each key-value pair
+/// is, whether it has brushes or patches (a brush entity).
+#[derive(Debug, Clone, PartialEq)]
+pub struct EntitySpan {
+    pub range: std::ops::Range<usize>,
+    pub keys: Vec<(String, String)>,
+    /// Each key's pair, from the key's opening quote to the value's
+    /// closing one.
+    pub pairs: Vec<std::ops::Range<usize>>,
+    pub brushes: bool,
+}
+
+impl EntitySpan {
+    pub fn get(&self, key: &str) -> Option<&str> {
+        self.keys.iter().rev().find(|(k, _)| k.eq_ignore_ascii_case(key)).map(|(_, v)| v.as_str())
+    }
+}
+
+/// The entities of a `.map` text, in order, with where they are. Comments
+/// and brushes are skipped; a text cut short ends the list.
+pub fn entity_spans(text: &str) -> Vec<EntitySpan> {
+    let b = text.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    let mut depth = 0;
+    let mut current: Option<EntitySpan> = None;
+    let mut pending_key: Option<(String, usize)> = None;
+    while i < b.len() {
+        match b[i] {
+            b'/' if b.get(i + 1) == Some(&b'/') => {
+                while i < b.len() && b[i] != b'\n' {
+                    i += 1;
+                }
+                continue;
+            }
+            b'"' => {
+                let start = i;
+                i += 1;
+                while i < b.len() && b[i] != b'"' {
+                    i += 1;
+                }
+                let word = text[start + 1..i.min(b.len())].to_string();
+                if depth == 1
+                    && let Some(e) = &mut current
+                {
+                    match pending_key.take() {
+                        None => pending_key = Some((word, start)),
+                        Some((key, key_start)) => {
+                            e.keys.push((key, word));
+                            e.pairs.push(key_start..i + 1);
+                        }
+                    }
+                }
+            }
+            b'{' => {
+                depth += 1;
+                if depth == 1 {
+                    current = Some(EntitySpan { range: i..i, keys: Vec::new(), pairs: Vec::new(), brushes: false });
+                } else if let Some(e) = &mut current {
+                    e.brushes = true;
+                }
+            }
+            b'}' => {
+                depth -= 1;
+                if depth == 0
+                    && let Some(mut e) = current.take()
+                {
+                    let mut end = i + 1;
+                    if b.get(end) == Some(&b'\r') {
+                        end += 1;
+                    }
+                    if b.get(end) == Some(&b'\n') {
+                        end += 1;
+                    }
+                    e.range.end = end;
+                    out.push(e);
+                    pending_key = None;
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    out
+}
+
+fn quote(s: &str) -> String {
+    format!("\"{}\"", s.replace('"', "'"))
+}
+
+/// `text` with key `key` of entity `entity` (counted from 0, the
+/// worldspawn first) set to `value`, or removed for `None`: the pair is
+/// changed in place, a new one goes on its own line after the `{`.
+/// `None` when there is no such entity.
+pub fn set_key(text: &str, entity: usize, key: &str, value: Option<&str>) -> Option<String> {
+    let e = entity_spans(text).into_iter().nth(entity)?;
+    let found = e.keys.iter().rposition(|(k, _)| k.eq_ignore_ascii_case(key));
+    let mut out = String::with_capacity(text.len() + 64);
+    match (found, value) {
+        (Some(k), Some(v)) => {
+            let r = e.pairs[k].clone();
+            out.push_str(&text[..r.start]);
+            out.push_str(&format!("{} {}", quote(&e.keys[k].0), quote(v)));
+            out.push_str(&text[r.end..]);
+        }
+        (Some(k), None) => {
+            let r = e.pairs[k].clone();
+            // The whole line, when the pair is alone on it.
+            let start = text[..r.start].rfind('\n').map_or(0, |n| n + 1);
+            let end = text[r.end..].find('\n').map_or(text.len(), |n| r.end + n + 1);
+            let alone = text[start..r.start].trim().is_empty() && text[r.end..end].trim().is_empty();
+            let (start, end) = if alone { (start, end) } else { (r.start, r.end) };
+            out.push_str(&text[..start]);
+            out.push_str(&text[end..]);
+        }
+        (None, Some(v)) => {
+            let at = e.range.start + 1;
+            out.push_str(&text[..at]);
+            out.push_str(&format!("\n{} {}", quote(key), quote(v)));
+            out.push_str(&text[at..]);
+        }
+        (None, None) => out.push_str(text),
+    }
+    Some(out)
+}
+
+/// `text` without entity `entity` (not the worldspawn); `None` when
+/// there is no such entity.
+pub fn remove_entity(text: &str, entity: usize) -> Option<String> {
+    if entity == 0 {
+        return None;
+    }
+    let e = entity_spans(text).into_iter().nth(entity)?;
+    Some(format!("{}{}", &text[..e.range.start], &text[e.range.end..]))
+}
+
+/// `text` with a new point entity of `keys` at its end; the new entity's
+/// number.
+pub fn insert_entity(text: &str, keys: &[(String, String)]) -> (String, usize) {
+    let count = entity_spans(text).len();
+    let mut out = text.to_string();
+    if !out.is_empty() && !out.ends_with('\n') {
+        out.push('\n');
+    }
+    out.push_str("{\n");
+    for (k, v) in keys {
+        out.push_str(&format!("{} {}\n", quote(k), quote(v)));
+    }
+    out.push_str("}\n");
+    (out, count)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -855,6 +1009,32 @@ mod tests {
         assert_eq!(bsp.vertices[patch.first_vertex as usize + 1].position, [32.0, 0.0, 0.0]);
         assert_eq!(bsp.vertices[patch.first_vertex as usize + 1].texcoord, [0.5, 0.0]);
         assert_eq!(bsp.faces.iter().filter(|f| f.kind == FaceKind::Polygon).count(), 6);
+    }
+
+    #[test]
+    fn entities_are_edited_in_place() {
+        let text = "// made by hand\n{\n\"classname\" \"worldspawn\"\n{\n( 0 0 0 ) ( 1 0 0 ) ( 0 1 0 ) a 0 0 0 1 1 0 0 0\n}\n}\n{\n\"classname\" \"light\"\n\"origin\" \"1 2 3\" // lamp\n}\n";
+        let spans = entity_spans(text);
+        assert_eq!(spans.len(), 2);
+        assert!(spans[0].brushes && !spans[1].brushes);
+        assert_eq!(spans[1].get("origin"), Some("1 2 3"));
+        // A key changed keeps the rest of the line; a new one gets its
+        // own line; one removed goes with its line when alone on it.
+        let moved = set_key(text, 1, "origin", Some("8 8 8")).unwrap();
+        assert!(moved.contains("\"origin\" \"8 8 8\" // lamp"), "{moved}");
+        let lit = set_key(&moved, 1, "light", Some("300")).unwrap();
+        assert_eq!(entity_spans(&lit)[1].get("light"), Some("300"));
+        let dark = set_key(&lit, 1, "light", None).unwrap();
+        assert_eq!(dark, moved);
+        assert!(set_key(text, 5, "a", Some("b")).is_none());
+        // Removed, added; the worldspawn stays.
+        assert!(remove_entity(text, 0).is_none());
+        let gone = remove_entity(text, 1).unwrap();
+        assert_eq!(entity_spans(&gone).len(), 1);
+        let (added, n) = insert_entity(&gone, &[("classname".into(), "item_health_mega".into()), ("origin".into(), "0 0 32".into())]);
+        assert_eq!(n, 1);
+        assert_eq!(entity_spans(&added)[1].get("classname"), Some("item_health_mega"));
+        assert!(compile(&added, &mut info).is_ok());
     }
 
     #[test]

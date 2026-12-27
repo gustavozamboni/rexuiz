@@ -462,3 +462,6 @@ Windows, macOS, Android	Windows, macOS, Android
 Linux (ALSA)	Linux (ALSA)
 Set the sound card to its surround profile in the system's sound settings too.	也请在系统的声音设置中将声卡设为其环绕声配置。
 Rust servers only	仅限 Rust 服务器
+Map editor	地图编辑器
+Nothing selected: aim at an entity and click.	未选择任何内容：瞄准一个实体并点击。
+Click, Enter: select · G: carry with the view · R, T: turn · Arrows, Page Up, Page Down: move · Insert: copy · Delete: delete · Backspace: undo	点击、Enter：选择 · G：随视角携带 · R、T：旋转 · 方向键、Page Up、Page Down：移动 · Insert：复制 · Delete：删除 · Backspace：撤销

@@ -51,6 +51,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod debris;
+mod editor;
 use rexuiz_assets::dlc;
 mod decals;
 mod announcer;
@@ -415,6 +416,8 @@ struct App {
     figures: Vec<Figure>,
     /// Your own figure in `figures`, shown in third person.
     own_figure: Option<usize>,
+    /// Realtime mode's map editor, on a map opened from its `.map`.
+    editor: Option<editor::Editor>,
     third_person: bool,
     quality: Quality,
     /// Bounds of every model copy, in the renderer's instance order.
@@ -1439,6 +1442,9 @@ impl App {
     fn key(&mut self, event: &KeyEvent) {
         let pressed = event.state == ElementState::Pressed;
         let PhysicalKey::Code(code) = event.physical_key else { return };
+        if pressed && self.edit_key(code) {
+            return;
+        }
         if code == KeyCode::Escape {
             if pressed {
                 self.set_capture(false);
@@ -1556,6 +1562,28 @@ impl App {
             "+jump" => self.keys.up = pressed,
             "+crouch" => self.keys.down = pressed,
             "+speed" => self.keys.fast = pressed,
+            // The map editor picks with the crosshair (or puts down
+            // what it carries).
+            "+attack" if self.editing() => {
+                if pressed {
+                    let (eye, dir) = (self.camera.position, self.camera.forward());
+                    if let Some(e) = &mut self.editor {
+                        let carried = e.grab.is_some();
+                        if carried {
+                            e.grab = None;
+                            if let Err(err) = e.write_selection() {
+                                eprintln!("map editor: cannot write {}: {err}", e.path.display());
+                            }
+                        } else {
+                            e.pick(eye, dir);
+                            match e.selection() {
+                                Some(p) => println!("map editor: {} selected (entity {})", p.classname, p.index),
+                                None => println!("map editor: nothing selected"),
+                            }
+                        }
+                    }
+                }
+            }
             "+attack" => self.fire.0 = pressed,
             "+attack2" => self.fire.1 = pressed,
             "+showscores" => self.show_scores = pressed,
@@ -2351,7 +2379,100 @@ impl App {
         self.sounds.update(listener, &audible);
     }
 
+    /// Whether the map editor is at work: a `.map` opened, flying.
+    fn editing(&self) -> bool {
+        self.editor.is_some() && self.player.is_none() && self.net.is_none()
+    }
+
+    /// The map editor's keys (`editor`), before the binds: whether `code`
+    /// was one. Every change is written into the `.map` at once.
+    fn edit_key(&mut self, code: KeyCode) -> bool {
+        if !self.editing() {
+            return false;
+        }
+        let (eye, dir) = (self.camera.position, self.camera.forward());
+        // Along the view, flattened to the nearest axis.
+        let ahead = if dir.x.abs() > dir.y.abs() { Vec3::X * dir.x.signum() } else { Vec3::Y * dir.y.signum() };
+        let left = Vec3::Z.cross(ahead);
+        let Some(e) = &mut self.editor else { return false };
+        let result = match code {
+            KeyCode::KeyG => {
+                if e.toggle_grab(eye) {
+                    e.write_selection()
+                } else {
+                    Ok(())
+                }
+            }
+            KeyCode::KeyR | KeyCode::KeyT => {
+                let turn = if code == KeyCode::KeyR { editor::TURN } else { -editor::TURN };
+                if e.turn(turn) { e.write_selection() } else { Ok(()) }
+            }
+            KeyCode::PageUp | KeyCode::PageDown | KeyCode::ArrowUp | KeyCode::ArrowDown | KeyCode::ArrowLeft | KeyCode::ArrowRight => {
+                let delta = match code {
+                    KeyCode::PageUp => Vec3::Z,
+                    KeyCode::PageDown => -Vec3::Z,
+                    KeyCode::ArrowUp => ahead,
+                    KeyCode::ArrowDown => -ahead,
+                    KeyCode::ArrowLeft => left,
+                    _ => -left,
+                } * editor::GRID;
+                if e.nudge(delta) { e.write_selection() } else { Ok(()) }
+            }
+            // Enter selects as a click does.
+            KeyCode::Enter | KeyCode::NumpadEnter => {
+                self.command("+attack", true, false);
+                self.command("+attack", false, false);
+                return true;
+            }
+            KeyCode::Insert => e.duplicate(),
+            KeyCode::Delete => e.delete(),
+            KeyCode::Backspace => e.undo(),
+            _ => return false,
+        };
+        if let Err(err) = result {
+            eprintln!("map editor: cannot write {}: {err}", e.path.display());
+        }
+        true
+    }
+
+    /// What the map editor shows over the game: the selection's box as
+    /// edges on the screen (from -1 to 1, y up), and its description.
+    pub fn editor_view(&self) -> Option<(Vec<([f32; 2], [f32; 2])>, Option<String>)> {
+        if !self.editing() {
+            return None;
+        }
+        let e = self.editor.as_ref()?;
+        let Some(p) = e.selection() else { return Some((Vec::new(), None)) };
+        let aspect = self.renderer.as_ref().map_or(16.0 / 9.0, |r| r.aspect());
+        let view_proj = self.camera.view_proj(aspect);
+        let project = |v: Vec3| {
+            let c = view_proj * v.extend(1.0);
+            (c.w > 1.0).then(|| [c.x / c.w, c.y / c.w])
+        };
+        let edges = editor::box_edges(p.origin + p.mins, p.origin + p.maxs).iter().filter_map(|(a, b)| Some((project(*a)?, project(*b)?))).collect();
+        let grabbed = if e.grab.is_some() { " ✋" } else { "" };
+        Some((edges, Some(format!("{}  ({}, {}, {})  {}°{grabbed}", p.classname, p.origin.x, p.origin.y, p.origin.z, p.angle))))
+    }
+
+    /// The editor's selection, kept over a reload of the map.
+    pub fn editor_selected(&self) -> Option<usize> {
+        self.editor.as_ref()?.selected
+    }
+
+    pub fn set_editor_selected(&mut self, selected: Option<usize>) {
+        if let Some(e) = &mut self.editor {
+            e.selected = selected.filter(|s| e.points.iter().any(|p| p.index == *s));
+        }
+    }
+
     fn update(&mut self, dt: f32) {
+        // A grabbed entity follows the view.
+        if self.editing() {
+            let (eye, dir) = (self.camera.position, self.camera.forward());
+            if let Some(e) = &mut self.editor {
+                e.follow(eye, dir);
+            }
+        }
         // The zoom (`view_fov_calculate`): `+zoom`, or the Nex's secondary.
         let (weapon, attack2_allowed) = match &self.net {
             Some(net) => {
@@ -3316,7 +3437,13 @@ impl App {
             // their binds.
             WindowEvent::MouseInput { state, button, .. } => {
                 let pressed = state == ElementState::Pressed;
-                if !self.captured {
+                // The map editor picks with the first click too.
+                if !self.captured && self.editing() && button == MouseButton::Left {
+                    if pressed {
+                        self.set_capture(true);
+                    }
+                    self.command("+attack", pressed, false);
+                } else if !self.captured {
                     if pressed && button == MouseButton::Left {
                         self.set_capture(true);
                     }
@@ -4883,6 +5010,12 @@ fn build_game(o: &Options, mut vfs: Vfs, map_name: Option<String>, connection: O
     let shaders = ShaderLibrary::load(&vfs);
     let start = Instant::now();
     let mut map = Map::load(&vfs, &shaders, &map_name)?;
+    // A `.map` opened (realtime mode): its editor, on the file itself.
+    let editor = map_name
+        .ends_with(".map")
+        .then(|| Map::source_name(&vfs, &map_name).and_then(|n| vfs.source_path(&n)))
+        .flatten()
+        .and_then(|path| editor::Editor::open(path).inspect_err(|e| eprintln!("map editor: {e}")).ok());
     // `rm 1`: the flak and the pry axe in place of the super shotgun and
     // the chainsaw, before anything reads the item classes.
     for entity in &mut map.entities {
@@ -5547,6 +5680,7 @@ fn build_game(o: &Options, mut vfs: Vfs, map_name: Option<String>, connection: O
         own_pool_weapon,
         figures,
         own_figure,
+        editor,
         third_person: false,
         quality,
         instance_bounds,

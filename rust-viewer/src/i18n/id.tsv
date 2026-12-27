@@ -462,3 +462,6 @@ Windows, macOS, Android	Windows, macOS, Android
 Linux (ALSA)	Linux (ALSA)
 Set the sound card to its surround profile in the system's sound settings too.	Atur juga kartu suara ke profil surround-nya di pengaturan suara sistem.
 Rust servers only	Hanya server Rust
+Map editor	Editor peta
+Nothing selected: aim at an entity and click.	Tidak ada yang dipilih: arahkan ke entitas lalu klik.
+Click, Enter: select · G: carry with the view · R, T: turn · Arrows, Page Up, Page Down: move · Insert: copy · Delete: delete · Backspace: undo	Klik, Enter: pilih · G: bawa dengan pandangan · R, T: putar · Panah, Page Up, Page Down: pindah · Insert: salin · Delete: hapus · Backspace: urungkan

@@ -610,6 +610,26 @@ no lightmaps (a plain sun and ambient light the faces), no visibility
 and no `misc_model` in the world. A save that does not read (half
 written, a typing error) prints why and leaves the map as it was.
 
+The map editor works in realtime mode while you fly (F switches walking
+and flying). Aim at an entity (a spawn, an item, a weapon, a light, a
+car...) and click or press Enter to select it: a yellow box shows it and
+a card at the bottom left says what it is, where and its angle. Then:
+
+| Key | Does |
+|---|---|
+| G | carry it with the view (on an 8-unit grid); G or a click puts it down |
+| R, T | turn it 15 degrees left, right |
+| Arrows | move it 8 units along the view's nearest axis, or sideways |
+| Page Up, Page Down | move it 8 units up, down |
+| Insert | copy it, 64 units along x, and select the copy |
+| Delete | delete it |
+| Backspace | undo, 50 steps |
+
+Each change goes into the `.map` at once, only the keys changed (the rest
+of the file stays as written, comments included), and the map loads
+again with the selection kept. Brushes and brush entities (doors,
+lifts) are not edited yet: edit them in NetRadiant, the view follows.
+
 ## Hosting a game
 
 The main menu's Create tab is the game's Multiplayer › Create

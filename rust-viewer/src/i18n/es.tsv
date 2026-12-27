@@ -462,3 +462,6 @@ Windows, macOS, Android	Windows, macOS, Android
 Linux (ALSA)	Linux (ALSA)
 Set the sound card to its surround profile in the system's sound settings too.	Pon también la tarjeta de sonido en su perfil envolvente en los ajustes de sonido del sistema.
 Rust servers only	Solo servidores Rust
+Map editor	Editor de mapas
+Nothing selected: aim at an entity and click.	Nada seleccionado: apunta a una entidad y haz clic.
+Click, Enter: select · G: carry with the view · R, T: turn · Arrows, Page Up, Page Down: move · Insert: copy · Delete: delete · Backspace: undo	Clic, Intro: seleccionar · G: llevar con la vista · R, T: girar · Flechas, Re Pág, Av Pág: mover · Insert: copiar · Supr: borrar · Retroceso: deshacer
