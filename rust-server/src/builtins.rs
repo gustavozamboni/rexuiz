@@ -396,6 +396,8 @@ pub fn replace_functions(vm: &mut Vm) {
     for (name, number) in REPLACED {
         vm.replace_with_builtin(name, number);
     }
+    // And the game's rules done in Rust ([`crate::rules`]).
+    vm.install_rules(crate::rules::RULES);
 }
 
 impl Engine {

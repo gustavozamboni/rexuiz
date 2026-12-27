@@ -47,6 +47,61 @@ pub trait Builtins {
     fn call(&mut self, vm: &mut Vm, number: u32) -> Result<()>;
 }
 
+/// How a QuakeC function with a Rust [`Rule`] runs (`sv_rust_rules`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RuleMode {
+    /// The QuakeC code alone, as without the rule.
+    QuakeC,
+    /// The Rust rule in place of the QuakeC code; the QuakeC code still
+    /// runs when the rule gives no result.
+    Rust,
+    /// Both: the QuakeC result is used, and a Rust result that differs
+    /// from it is counted and its first ones logged ([`Vm::warnings`]).
+    Compare,
+}
+
+/// Most parameters a [`Rule`] takes.
+pub const MAX_RULE_PARMS: usize = 16;
+
+/// A Rust rule standing in for a QuakeC function whose result depends on
+/// its arguments alone, read from the program as the function would read
+/// them. Installed with [`Vm::install_rules`].
+pub struct Rule {
+    /// The QuakeC function it replaces.
+    pub function: &'static str,
+    /// The cvar that gives this rule back to QuakeC when 0.
+    pub cvar: &'static str,
+    /// The size of each parameter in slots: 1, or 3 for a vector. A
+    /// program whose function differs keeps its QuakeC code. Past the 8th
+    /// (`MAX_PARMS`), the caller passes them in the globals `EXTPARM#0`,
+    /// `EXTPARM#1`… and the function copies them into its own slots
+    /// (FTEQCC's convention).
+    pub parms: &'static [u8],
+    /// Slots of the result compared: 1, or 3 for a vector.
+    pub returns: usize,
+    /// The result from the arguments (3 slots each); `None` when the rule
+    /// cannot give one, and the QuakeC code runs instead.
+    pub run: fn(&[[u32; 3]]) -> Option<[u32; 3]>,
+}
+
+/// A rule installed in the program, with its counts since.
+pub struct RuleState {
+    pub rule: &'static Rule,
+    /// The function's index in the program.
+    pub function: usize,
+    pub mode: RuleMode,
+    /// Calls while not in [`RuleMode::QuakeC`]; of those, results Rust gave,
+    /// differences found in comparison, and calls Rust gave no result for.
+    pub calls: u64,
+    pub rust: u64,
+    pub mismatches: u64,
+    pub invalid: u64,
+}
+
+/// Differences logged per rule and program load; the rest are only
+/// counted.
+const RULE_MISMATCHES_LOGGED: u64 = 5;
+
 /// A call in progress: the calling statement and function.
 #[derive(Debug, Clone, Copy)]
 struct Frame {
@@ -126,6 +181,16 @@ pub struct Vm {
     pub allow_world_writes: bool,
     /// Time profiling, when set ([`Profile`]).
     pub profile: Option<Box<Profile>>,
+    /// The Rust rules installed ([`Vm::install_rules`]).
+    pub rules: Vec<RuleState>,
+    /// By function index: 0, or 1 + the index of its rule in `rules`.
+    rule_of: Vec<u16>,
+    /// The slots of the globals `EXTPARM#0`, `EXTPARM#1`…: the arguments
+    /// past the 8th.
+    ext_parms: Vec<usize>,
+    /// Differences found in [`RuleMode::Compare`], for the console, oldest
+    /// first; the server prints and empties it.
+    pub rule_log: Vec<String>,
 }
 
 impl Vm {
@@ -179,6 +244,105 @@ impl Vm {
             warnings: Vec::new(),
             allow_world_writes: false,
             profile: None,
+            rules: Vec::new(),
+            rule_of: Vec::new(),
+            ext_parms: Vec::new(),
+            rule_log: Vec::new(),
+        }
+    }
+
+    /// Put `rules` in place of their QuakeC functions, in [`RuleMode::Rust`].
+    /// Returns those left out, with the reason: the program lacks the
+    /// function or declares other parameters.
+    pub fn install_rules(&mut self, rules: &'static [Rule]) -> Vec<(&'static str, &'static str)> {
+        self.rules.clear();
+        self.rule_of = vec![0; self.progs.functions.len()];
+        self.ext_parms = (0..).map_while(|k| self.progs.global(&format!("EXTPARM#{k}")).map(|d| d.ofs as usize)).collect();
+        let mut left = Vec::new();
+        for rule in rules {
+            let Some(function) = self.progs.function(rule.function) else {
+                left.push((rule.function, "not in the program"));
+                continue;
+            };
+            let f = &self.progs.functions[function];
+            let declared = rule.parms.len().min(progs::MAX_PARMS);
+            let same = f.first_statement >= 0
+                && rule.parms.len() <= MAX_RULE_PARMS
+                && rule.parms.len() <= progs::MAX_PARMS + self.ext_parms.len()
+                && f.num_parms as usize == declared
+                && rule.parms[..declared].iter().zip(&f.parm_size).all(|(a, b)| a == b)
+                && rule.parms.iter().map(|&n| u32::from(n)).sum::<u32>() <= f.locals;
+            if !same {
+                left.push((rule.function, "other parameters"));
+                continue;
+            }
+            self.rules.push(RuleState { rule, function, mode: RuleMode::Rust, calls: 0, rust: 0, mismatches: 0, invalid: 0 });
+            self.rule_of[function] = self.rules.len() as u16;
+        }
+        left
+    }
+
+    /// The arguments of a call about to start, as its rule reads them:
+    /// the first 8 from `OFS_PARM0`, the next from `EXTPARM#0`….
+    fn rule_args(&self, rule: &Rule) -> [[u32; 3]; MAX_RULE_PARMS] {
+        let mut args = [[0u32; 3]; MAX_RULE_PARMS];
+        for (k, &size) in rule.parms.iter().enumerate() {
+            let at = if k < progs::MAX_PARMS { OFS_PARM0 + k * 3 } else { self.ext_parms[k - progs::MAX_PARMS] };
+            args[k][..size as usize].copy_from_slice(&self.globals[at..at + size as usize]);
+        }
+        args
+    }
+
+    /// Run the rule of `function`, if it has one and is not in
+    /// [`RuleMode::QuakeC`]: `true` when the call is done, its result in
+    /// `OFS_RETURN`; `false` when the QuakeC code is to run.
+    fn run_rule(&mut self, function: usize, builtins: &mut dyn Builtins) -> Result<bool> {
+        let slot = self.rule_of.get(function).copied().unwrap_or(0);
+        if slot == 0 {
+            return Ok(false);
+        }
+        let i = slot as usize - 1;
+        let (rule, mode) = (self.rules[i].rule, self.rules[i].mode);
+        if mode == RuleMode::QuakeC {
+            return Ok(false);
+        }
+        self.rules[i].calls += 1;
+        let args = self.rule_args(rule);
+        let rust = (rule.run)(&args[..rule.parms.len()]);
+        if rust.is_none() {
+            self.rules[i].invalid += 1;
+        }
+        match (mode, rust) {
+            (RuleMode::Rust, Some(result)) => {
+                self.rules[i].rust += 1;
+                self.globals[OFS_RETURN..OFS_RETURN + 3].copy_from_slice(&result);
+                Ok(true)
+            }
+            (RuleMode::Rust, None) => Ok(false),
+            _ => {
+                // The QuakeC code, to its end, then the comparison.
+                let (saved, depth) = (self.statement, self.stack.len());
+                self.run(function, depth, builtins)?;
+                self.statement = saved;
+                let quakec: [u32; 3] = self.globals[OFS_RETURN..OFS_RETURN + 3].try_into().expect("3 slots");
+                if let Some(result) = rust
+                    && result[..rule.returns] != quakec[..rule.returns]
+                {
+                    self.rules[i].mismatches += 1;
+                    if self.rules[i].mismatches <= RULE_MISMATCHES_LOGGED {
+                        let floats = |v: &[u32]| v.iter().map(|&x| f32::from_bits(x).to_string()).collect::<Vec<_>>().join(" ");
+                        let args: Vec<String> = args[..rule.parms.len()].iter().zip(rule.parms).map(|(a, &n)| floats(&a[..n as usize])).collect();
+                        self.rule_log.push(format!(
+                            "Rust rule {} differs: QuakeC {}, Rust {}, for ({})",
+                            rule.function,
+                            floats(&quakec[..rule.returns]),
+                            floats(&result[..rule.returns]),
+                            args.join(", ")
+                        ));
+                    }
+                }
+                Ok(true)
+            }
         }
     }
 
@@ -625,6 +789,8 @@ impl Vm {
                     if target.first_statement < 0 {
                         let n = (-target.first_statement) as u32;
                         self.call_builtin(n, builtins).map_err(|e| e.context(format!("in built-in #{n}")))?;
+                    } else if self.run_rule(callee, builtins)? {
+                        // Done by its Rust rule ([`Vm::run_rule`]).
                     } else {
                         pc = self.enter(callee)?;
                         continue;
@@ -718,6 +884,63 @@ mod tests {
             }
             Ok(())
         }
+    }
+
+    /// The test rule: ten times the first argument plus the 9th, none
+    /// past 100.
+    fn rule_test(a: &[[u32; 3]]) -> Option<[u32; 3]> {
+        let (x, ninth) = (f32::from_bits(a[0][0]), f32::from_bits(a[8][0]));
+        (x <= 100.0).then(|| [(x * 10.0 + ninth).to_bits(), 0, 0])
+    }
+    static RULES: &[Rule] = &[
+        Rule { function: "rule_test", cvar: "", parms: &[1; 9], returns: 1, run: rule_test },
+        Rule { function: "missing", cvar: "", parms: &[1], returns: 1, run: rule_test },
+        Rule { function: "rule_test", cvar: "", parms: &[3], returns: 1, run: rule_test },
+    ];
+
+    #[test]
+    fn rules_stand_in_for_quakec_functions_by_mode() {
+        // caller (1): rule_test(x, 0 ... 0, 2), x in slot 30, the 9th
+        // argument in `EXTPARM#0` (slot 36). rule_test (2) copies it into
+        // its slot 48, then returns p0 + p8: QuakeC gives x + 2, Rust
+        // 10x + 2.
+        let code = vec![
+            st(op::DONE, 0, 0, 0),
+            st(op::STORE_F, 30, OFS_PARM0 as u16, 0), // 1
+            st(op::STORE_F, 31, 36, 0),               // 2: 9th argument
+            st(op::CALL0 + 8, 32, 0, 0),              // 3
+            st(op::STORE_F, OFS_RETURN as u16, 60, 0), // 4
+            st(op::RETURN, 60, 0, 0),                 // 5
+            st(op::STORE_F, 36, 48, 0),               // 6: rule_test
+            st(op::ADD_F, 40, 48, 50),                // 7
+            st(op::RETURN, 50, 0, 0),                 // 8
+        ];
+        let name = b"\0nextthink\0frame\0think\0origin\0self\0time\0".len() as i32;
+        let mut g = vec![0; 33];
+        g[30] = fl(5.0);
+        g[31] = fl(2.0);
+        g[32] = 2;
+        let mut callee = func(6, 40, 11, &[1; 8]);
+        callee.name = name;
+        let mut progs = program(code, vec![func(0, 0, 0, &[]), func(1, 0, 0, &[]), callee], g, b"rule_test\0EXTPARM#0\0");
+        progs.globals.push(Def { kind: Type::Vector, saved: false, ofs: 36, name: name + 10 });
+        let mut vm = Vm::new(progs, &[], &[], 4);
+        assert_eq!(vm.install_rules(RULES), [("missing", "not in the program"), ("rule_test", "other parameters")]);
+        let mut run = |vm: &mut Vm, mode| {
+            vm.rules[0].mode = mode;
+            vm.execute(1, &mut Test::default()).unwrap();
+            vm.float(OFS_RETURN)
+        };
+        assert_eq!(run(&mut vm, RuleMode::Rust), 52.0);
+        assert_eq!(run(&mut vm, RuleMode::Compare), 7.0);
+        assert_eq!(run(&mut vm, RuleMode::QuakeC), 7.0);
+        let r = &vm.rules[0];
+        assert_eq!((r.calls, r.rust, r.mismatches, r.invalid), (2, 1, 1, 0));
+        assert_eq!(vm.rule_log, ["Rust rule rule_test differs: QuakeC 7, Rust 52, for (5, 0, 0, 0, 0, 0, 0, 0, 2)"]);
+        // No Rust result: the QuakeC code runs.
+        vm.set_float(30, 500.0);
+        assert_eq!(run(&mut vm, RuleMode::Rust), 502.0);
+        assert_eq!(vm.rules[0].invalid, 1);
     }
 
     #[test]

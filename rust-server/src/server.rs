@@ -928,6 +928,7 @@ impl Server {
             let mut configs = Vec::new();
             let mut profiles = Vec::new();
             let mut edict_gets = Vec::new();
+            let mut list_rules = false;
             engine.console.execute(&read, &mut |console, words| {
                 let stopped = game_command.is_some() || map_command.is_some();
                 let map_word = words.get(1).cloned();
@@ -967,7 +968,9 @@ impl Server {
                     }
                     return;
                 }
-                if words[0] == "prvm_profile" {
+                if words[0] == "rust_rules" {
+                    list_rules = true;
+                } else if words[0] == "prvm_profile" {
                     profiles.push(words.get(1).and_then(|n| n.parse::<usize>().ok()).unwrap_or(30));
                 } else if words[0] == "prvm_edictget" {
                     if words.len() == 4 && words[1] == "server" {
@@ -1014,6 +1017,10 @@ impl Server {
                     _ => format!("couldn't find field {field} or entity {number}"),
                 };
                 engine.print(format!("{text}\n"));
+            }
+            // `rust_rules`: the game's rules done in Rust, with their counts.
+            if list_rules {
+                engine.print(crate::rules::listing(&self.vm));
             }
             for count in profiles {
                 // `prvm_profile [N]`: the first turns the program's time

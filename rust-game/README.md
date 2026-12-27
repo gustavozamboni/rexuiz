@@ -1,5 +1,12 @@
 # Match rules in Rust
 
+`health.rs` holds the health and armour arithmetic of `server/player.qc`
+(`player_calc_rot_regen`, `player_damage`'s armour split), bit for bit
+QuakeC's. The Rust server runs it in place of the QuakeC functions (see
+[its README](../rust-server/README.md), "The game's rules in Rust"), and
+the viewer's offline game uses it too. The crate is a C library for
+DarkPlacesRM and a Rust library for those two.
+
 From the root, `cargo test --workspace --locked` checks the Rust rules on
 Linux, macOS or Windows. `cargo build --workspace --release --locked`
 produces the [system's native library](../rust-engine/README.md).

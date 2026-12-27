@@ -34,6 +34,9 @@ build (`cmd clientversion rexuiz-rs-bN`).
 6. **Rust client and server together:** extras for clients named
    `rexuiz-rs` (below). First: the map's packs over the game
    connection, fast.
+7. **The game's rules in Rust:** QuakeC functions of `progs.dat` done
+   in Rust, one at a time, each checked against the QuakeC (below).
+   *Started* with health and armour.
 
 ## The virtual machine
 
@@ -73,6 +76,34 @@ classic opcodes, so the FTE and DarkPlaces extensions are refused.
 Built-in functions are a `Builtins` implementation, called by number.
 They read their arguments with `Vm::parm*` and answer with
 `Vm::set_return*`.
+
+## The game's rules in Rust
+
+`rules.rs` lists QuakeC functions the VM runs as Rust code instead
+(`vm::Rule`), their arithmetic in the `rexuiz-game` crate, which the
+viewer's offline game shares. `progs.dat` is not changed: a call to such
+a function runs the Rust rule, which reads the arguments where the
+function would (the first 8 in `OFS_PARM0`…, the next in FTEQCC's
+`EXTPARM#0`…) and gives its result. A `progs.dat` whose function is
+missing or has other parameters keeps its QuakeC, and so does a call the
+rule gives no result for.
+
+- `sv_rust_rules` (1): 0 runs the QuakeC of every rule, 1 the Rust
+  rules, 2 both: the QuakeC result is used, and a Rust result that
+  differs is counted and logged (the first 5 per rule and map, with the
+  arguments).
+- One cvar per rule (1), 0 giving that rule alone back to QuakeC:
+  - `sv_rust_rot_regen`: `player_calc_rot_regen` (`server/player.qc`),
+    health, armour and jetpack fuel moving towards their stable values
+    each frame.
+- `rust_rules` lists the rules with their mode and their counts since
+  the map started: calls, results Rust gave, differences, calls without
+  a Rust result.
+
+Each rule is checked against Rexuiz's own `progs.dat` by an ignored test
+(the same bits for 1,530 argument sets for `player_calc_rot_regen`), and
+in play: on `aggressor` with 3 bots, 8,704 calls compared, no
+difference.
 
 ## The world
 

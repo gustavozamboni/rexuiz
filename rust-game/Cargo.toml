@@ -7,4 +7,5 @@ publish = false
 
 [lib]
 path = "lib.rs"
-crate-type = ["cdylib"]
+# A C library for DarkPlacesRM, and a Rust one for our server and viewer.
+crate-type = ["cdylib", "rlib"]

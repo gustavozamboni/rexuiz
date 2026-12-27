@@ -1634,6 +1634,10 @@ impl Server {
     pub fn physics(&mut self, frame_time: f64) -> Result<()> {
         let Self { vm, engine: e, .. } = self;
         let g = e.globals;
+        crate::rules::set_modes(vm, &e.console.cvars);
+        for line in std::mem::take(&mut vm.rule_log) {
+            e.print(format!("{line}\n"));
+        }
         e.frame_time = frame_time;
         vm.set_float(g.frametime as usize, frame_time as f32);
         match vm.progs.function("StartFrame") {

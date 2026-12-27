@@ -2669,6 +2669,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "rexuiz-assets",
+ "rexuiz-game",
 ]
 
 [[package]]
@@ -2686,6 +2687,7 @@ dependencies = [
  "md-5",
  "pollster",
  "rexuiz-assets",
+ "rexuiz-game",
  "rexuiz-server",
  "rsa",
  "sha2",

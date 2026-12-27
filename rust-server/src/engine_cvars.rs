@@ -415,6 +415,13 @@ pub const ENGINE_CVARS: &[(&str, &str, bool, bool)] = &[
     ("sv_rust_clock", "1", false, false),
     ("sv_rust_match_flow", "1", false, false),
     ("sv_rust_overtime", "1", false, false),
+    // Not the engine's: the game's rules done in Rust (`rules.rs`). 0 runs
+    // the QuakeC of every rule, 1 the Rust ones, 2 both, the QuakeC used
+    // and the differences logged. Each rule's own cvar (1) set to 0 gives
+    // that rule back to QuakeC: `sv_rust_rot_regen` for
+    // `player_calc_rot_regen`.
+    ("sv_rust_rules", "1", false, false),
+    ("sv_rust_rot_regen", "1", false, false),
     // Not the engine's: `rexuiz-rs` clients may download the map's packs
     // over the game connection (`Engine::start_download`); 0 turns it off.
     ("sv_rust_packdownloads", "1", false, false),

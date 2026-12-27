@@ -296,8 +296,7 @@ impl Health {
                 self.push_until = 0.0;
             }
         }
-        let save = (amount * p.armor_block).clamp(0.0, self.armor.max(0.0));
-        let take = (amount - save).clamp(0.0, amount);
+        let (save, take) = rexuiz_game::health::armor_split(amount, p.armor_block, self.armor);
         self.armor -= save;
         self.health -= take;
         self.pause_regen_until = self.pause_regen_until.max(self.time + p.pause_regen);
@@ -433,30 +432,12 @@ impl Health {
     }
 }
 
-/// `player_calc_rot_regen` without the linear terms (both 0 by default):
-/// above the rot stable value, decay towards it; below the regen stable
-/// value, recover towards it; within 0.25 of the target, snap to it.
-/// Each pair is `(stable, factor per second, seconds this frame)`.
+/// `player_calc_rot_regen` without the linear terms (both 0 by default),
+/// shared with the server ([`rexuiz_game::health::rot_regen`]). Each pair
+/// is `(stable, factor per second, seconds this frame)`.
 fn rot_regen(current: f32, regen: (f32, f32, f32), rot: (f32, f32, f32), limit: f32) -> f32 {
-    let (regen_stable, regen_factor, regen_time) = regen;
-    let (rot_stable, rot_factor, rot_time) = rot;
-    let mut value = current;
-    if value > rot_stable {
-        if rot_time > 0.0 {
-            value = if value < rot_stable + 0.25 {
-                rot_stable
-            } else {
-                rot_stable.max(value + (rot_stable - value) * rot_factor * rot_time)
-            };
-        }
-    } else if value < regen_stable && regen_time > 0.0 {
-        value = if value > regen_stable - 0.25 {
-            regen_stable
-        } else {
-            regen_stable.min(value + (regen_stable - value) * regen_factor * regen_time)
-        };
-    }
-    value.min(limit)
+    let drift = |(stable, factor, seconds): (f32, f32, f32)| rexuiz_game::health::Drift { stable, factor, linear: 0.0, seconds };
+    rexuiz_game::health::rot_regen(current, drift(regen), drift(rot), limit)
 }
 
 #[cfg(test)]
