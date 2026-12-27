@@ -940,7 +940,9 @@ impl App {
             return Vec::new();
         }
         // `sbar_scoreboard_draw` under the HUD, while Tab is held or dead
-        // (`cl_deathscoreboard 1`), and then no crosshair.
+        // (`cl_deathscoreboard 1`). The crosshair stays with the scores
+        // (`view_crosshair` goes only for observers and hidden scores),
+        // not when dead.
         let mut pics = Vec::new();
         let scores_shown = self.show_scores || self.health.is_dead();
         let (backgrounds, hidden) = self.hud_backgrounds();
@@ -980,7 +982,7 @@ impl App {
             powerups: &inv.powerups,
             fuel: inv.jetpack.then(|| inv.ammo(pickups::Ammo::Fuel)),
             timer: hud::Timer::elapsed(time),
-            crosshair: crosshair.filter(|_| !scores_shown),
+            crosshair: crosshair.filter(|_| !self.health.is_dead()),
             backgrounds,
             hidden,            ammo_low: None,
             ammo_warning: None,
@@ -1110,7 +1112,9 @@ impl App {
             powerups: &n.powerups,
             fuel: n.fuel,
             timer: n.timer,
-            crosshair: crosshair.filter(|_| !scores_shown),
+            // Kept with the scoreboard, as Rexuiz does (`view_crosshair`
+            // goes for observers and hidden scores, which end above).
+            crosshair,
             backgrounds,
             hidden,
             ammo_low: s.ammo_levels.map(|(l, _)| l),
