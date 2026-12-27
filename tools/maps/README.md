@@ -6,7 +6,7 @@ shapes keep real proportions. Each `NAME.py` writes a Quake 3 `.map`, and
 
 | Map | What it is |
 | --- | --- |
-| `bocachica` | A launch pad by the sea: a launch tower with its two "chopstick" arms and the ship arm, a ship stacked on its super heavy booster on the launch mount, a tank farm, a high bay, cars to drive. Deathmatch and team deathmatch, about 10 players. Rust client only. |
+| `bocachica` | A launch pad by the sea: a launch tower with its two "chopstick" arms and the ship arm, a ship stacked on its super heavy booster on the launch mount, a tank farm, a high bay, a crawler crane, floodlights, cars to drive. Deathmatch and team deathmatch, about 10 players. Rust client only. |
 
 The scripts of a map:
 

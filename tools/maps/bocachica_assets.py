@@ -15,11 +15,13 @@ Sources, all CC0 (public domain), downloaded once into CACHE_DIR (default
 
 - ambientCG (https://ambientcg.com): Metal009, Concrete034, Ground054,
   Asphalt031, Metal011, Metal051A, CorrugatedSteel005, MetalPlates006,
-  Metal027;
+  Metal027 (Metal051A and CorrugatedSteel005 also painted: the crane's
+  yellow, the containers' colours);
 - Poly Haven (https://polyhaven.com): the sky "kloofendal_43d_clear_puresky"
   by Greg Zaal.
 
-The heat shield tiles and the weld seams of the steel are drawn here.
+The heat shield tiles, the weld seams of the steel and the floodlights'
+lamps are drawn here.
 Needs python3 with Pillow and numpy, and curl.
 """
 
@@ -53,6 +55,11 @@ MATERIALS = {
     "cladding": ("CorrugatedSteel005", 512, (1.15, 1.15, 1.15)),
     "deck": ("MetalPlates006", 512, (1.0, 1.0, 1.0)),
     "dark": ("Metal027", 512, (0.6, 0.6, 0.6)),
+    # Painted: the crawler crane, the shipping containers.
+    "yellow": ("Metal051A", 512, (1.0, 0.78, 0.12)),
+    "container_red": ("CorrugatedSteel005", 512, (0.95, 0.32, 0.25)),
+    "container_blue": ("CorrugatedSteel005", 512, (0.3, 0.45, 0.8)),
+    "container_white": ("CorrugatedSteel005", 512, (1.2, 1.2, 1.2)),
 }
 
 
@@ -256,6 +263,22 @@ EXTRA = {
     "tank": "\tq3map_shadeAngle 120\n",
 }
 
+# A floodlight's lamp: drawn full bright and lighting the map around it
+# (q3map2 makes its light from the surface).
+LAMP_SHADER = """
+textures/bocachica/lamp
+{
+\tqer_editorimage textures/bocachica/lamp.jpg
+\tsurfaceparm nomarks
+\tq3map_surfacelight 6000
+\tq3map_lightRGB 1 0.95 0.85
+\t{
+\t\tmap textures/bocachica/lamp.jpg
+\t\trgbGen identity
+\t}
+}
+"""
+
 
 def main():
     out = sys.argv[1]
@@ -272,10 +295,16 @@ def main():
         names.append(name)
     save(heat_tiles(), os.path.join(out, "textures/bocachica/tiles.jpg"))
     names.append("tiles")
+    # The lamp: warm white with a faint grid of LEDs.
+    lamp = np.full((64, 64, 3), (255, 246, 222), dtype=np.uint8)
+    lamp[::8, :] = (215, 205, 185)
+    lamp[:, ::8] = (215, 205, 185)
+    save(Image.fromarray(lamp), os.path.join(out, "textures/bocachica/lamp.jpg"))
     elevation = sky_box(cache, out)
     shader = SHADER_HEAD % {"sun": 170, "yaw": SUN_YAW, "elevation": elevation}
     for name in names:
         shader += SHADER % {"name": name, "extra": EXTRA.get(name, "")}
+    shader += LAMP_SHADER
     os.makedirs(os.path.join(out, "scripts"), exist_ok=True)
     with open(os.path.join(out, "scripts/bocachica.shader"), "w") as f:
         f.write(shader)
