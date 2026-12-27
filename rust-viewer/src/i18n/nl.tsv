@@ -476,3 +476,5 @@ Close (N)	Sluiten (N)
 New box (B)	Nieuw blok (B)
 Texture:	Textuur:
 Every side	Alle zijden
+Unsaved changes: Ctrl+S saves them into the .map.	Niet-opgeslagen wijzigingen: Ctrl+S slaat ze op in de .map.
+Save (Ctrl+S)	Opslaan (Ctrl+S)

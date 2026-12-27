@@ -44,6 +44,9 @@ pub struct Vfs {
     /// with their last user). Emptied by each mount, which can change
     /// what a name finds.
     pub(crate) images: std::sync::Mutex<std::collections::HashMap<String, CachedImage>>,
+    /// Files given in memory ([`Vfs::overlay`]), by lower-case name: read
+    /// before every source.
+    overlay: std::collections::HashMap<String, Vec<u8>>,
 }
 
 /// Find a loose file, matching each path component without case when the
@@ -102,6 +105,13 @@ impl Vfs {
 
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Read `data` as file `name` from now on, over every source: a map
+    /// editor's text not saved yet. [`Vfs::source_path`] still gives the
+    /// file on disk.
+    pub fn overlay(&mut self, name: &str, data: Vec<u8>) {
+        self.overlay.insert(name.trim_start_matches('/').to_ascii_lowercase(), data);
     }
 
     /// Mount one game directory: its PK3 files, then the directory itself.
@@ -250,6 +260,9 @@ impl Vfs {
     fn read_following(&self, name: &str, levels: u32, limit: Option<usize>) -> Option<Vec<u8>> {
         let name = name.trim_start_matches('/');
         let lower = name.to_ascii_lowercase();
+        if let Some(data) = self.overlay.get(&lower) {
+            return Some(data[..limit.map_or(data.len(), |n| n.min(data.len()))].to_vec());
+        }
         for source in self.sources.iter().rev() {
             match source {
                 Source::Dir(dir) => {
@@ -309,7 +322,8 @@ impl Vfs {
     pub fn exists(&self, name: &str) -> bool {
         let name = name.trim_start_matches('/');
         let lower = name.to_ascii_lowercase();
-        self.sources.iter().any(|s| match s {
+        self.overlay.contains_key(&lower)
+            || self.sources.iter().any(|s| match s {
             Source::Dir(dir) => find_loose(dir, name).is_some(),
             Source::Pk3 { index, .. } => index.contains_key(&lower),
         })
@@ -476,6 +490,23 @@ mod tests {
         assert_eq!(vfs.read("gfx/loop.tga"), None);
         // A head through a link: the link read whole, the target cut.
         assert_eq!(vfs.read_head("gfx/link.tga", 2).as_deref(), Some(&b"da"[..]));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_file_given_in_memory_is_read_over_the_disk() {
+        let dir = std::env::temp_dir().join(format!("rexuiz-vfs-overlay-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("maps")).unwrap();
+        std::fs::write(dir.join("maps/a.map"), "on disk").unwrap();
+        let mut vfs = Vfs::new();
+        vfs.mount_game_dir(&dir).unwrap();
+        vfs.overlay("Maps/A.map", b"in memory".to_vec());
+        assert_eq!(vfs.read("maps/a.map").unwrap(), b"in memory");
+        assert_eq!(vfs.read_head("maps/a.map", 2).unwrap(), b"in");
+        // Watched on disk still; a new file exists from memory alone.
+        assert_eq!(vfs.source_path("maps/a.map"), Some(dir.join("maps/a.map")));
+        vfs.overlay("maps/b.map", Vec::new());
+        assert!(vfs.exists("maps/b.map"));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

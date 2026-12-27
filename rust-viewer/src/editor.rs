@@ -1,11 +1,12 @@
 //! The map editor of realtime mode: on a map opened from its `.map`
 //! source, flying, the point entities (spawns, items, weapons, lights,
 //! cars...) are picked with the crosshair and moved, turned, copied and
-//! deleted; each change is written back into the `.map` text at once
+//! deleted; each change goes into the `.map` text in memory
 //! ([`rexuiz_assets::mapfile::set_key`] and the others: only the keys
-//! changed, the rest of the file as it was), and live mode loads the map
-//! again from it. Brushes are picked by the side aimed at, moved,
-//! carried, copied, deleted, resized by that side, and new boxes added.
+//! changed, the rest as it was), the viewer builds the map again from it
+//! in place, and Save writes it into the file ([`Editor::write`]).
+//! Brushes are picked by the side aimed at, moved, carried, turned,
+//! copied, deleted, resized by that side, retextured, and boxes added.
 //!
 //! The computations (picking, moving on the grid) are here and tested;
 //! the keys, the drawing and the file are the viewer's
@@ -185,13 +186,21 @@ pub struct Editor {
     pub textures: Vec<(String, String)>,
     /// Texts before each change, the last last.
     undo: Vec<String>,
+    /// The text as the file has it (last read or written).
+    saved: String,
+    /// The text differs from the file's: Save ([`Editor::write`]) to
+    /// keep it.
+    pub dirty: bool,
+    /// The text changed since the view last took it: the viewer builds
+    /// the map again from it, in place.
+    pub changed: bool,
 }
 
 impl Editor {
     /// The editor on the `.map` at `path`. Errors: the file does not read.
     pub fn open(path: PathBuf) -> std::io::Result<Self> {
         let text = std::fs::read_to_string(&path)?;
-        Ok(Self { path, points: points(&text), brushes: mapfile::brush_spans(&text), text, selected: None, grab: None, carry: Vec3::ZERO, carry_from: Vec3::ZERO, texture: None, textures: Vec::new(), undo: Vec::new() })
+        Ok(Self { path, points: points(&text), brushes: mapfile::brush_spans(&text), saved: text.clone(), text, selected: None, grab: None, carry: Vec3::ZERO, carry_from: Vec3::ZERO, texture: None, textures: Vec::new(), undo: Vec::new(), dirty: false, changed: false })
     }
 
     /// The point entity selected.
@@ -351,7 +360,7 @@ impl Editor {
         let (lo, hi) = corners.fold((Vec3::MAX, Vec3::MIN), |(lo, hi), c| (lo.min(c), hi.max(c)));
         let text = mapfile::turn_brush(&self.text, b, ((lo + hi) / 2.0).into(), quarters);
         self.undo_point();
-        self.save(text)?;
+        self.set_text(text)?;
         Ok(true)
     }
 
@@ -365,7 +374,7 @@ impl Editor {
             }
             let text = mapfile::move_brush(&self.text, b, &|_| carry.into());
             self.carry = Vec3::ZERO;
-            return self.save(text);
+            return self.set_text(text);
         }
         let Some(p) = self.selection().cloned() else { return Ok(()) };
         let origin = format!("{} {} {}", number(p.origin.x), number(p.origin.y), number(p.origin.z));
@@ -374,7 +383,7 @@ impl Editor {
         if had_angle || p.angle != 0.0 {
             text = mapfile::set_key(&text, p.index, "angle", Some(&number(p.angle))).unwrap_or(text);
         }
-        self.save(text)
+        self.set_text(text)
     }
 
     /// Push the selected brush's aimed side out (`units` > 0) or in
@@ -392,7 +401,7 @@ impl Editor {
             return Ok(false);
         }
         self.undo_point();
-        self.save(text)?;
+        self.set_text(text)?;
         Ok(true)
     }
 
@@ -419,7 +428,7 @@ impl Editor {
             return Ok(());
         }
         self.undo_point();
-        self.save(text)
+        self.set_text(text)
     }
 
     /// Add an entity of `class` at `origin`, and select it.
@@ -430,7 +439,7 @@ impl Editor {
         }
         let (text, index) = mapfile::insert_entity(&self.text, &keys);
         self.undo_point();
-        self.save(text)?;
+        self.set_text(text)?;
         self.selected = Some(Selected::Point(index));
         Ok(())
     }
@@ -465,7 +474,7 @@ impl Editor {
         }
         let text = mapfile::insert_brush(&self.text, 0, &mapfile::box_brush((c - half).into(), (c + half).into(), &self.box_texture())).unwrap_or_else(|| self.text.clone());
         self.undo_point();
-        self.save(text)?;
+        self.set_text(text)?;
         // The world's last brush.
         let brush = self.brushes.iter().rposition(|b| b.entity == 0);
         self.selected = brush.map(|brush| Selected::Brush { brush, side: Some(0) });
@@ -483,7 +492,7 @@ impl Editor {
             return Ok(());
         }
         self.undo_point();
-        self.save(text)
+        self.set_text(text)
     }
 
     /// Delete the selection: an entity, or a brush (with its entity
@@ -501,7 +510,7 @@ impl Editor {
         };
         let Some(text) = text else { return Ok(()) };
         self.undo_point();
-        self.save(text)
+        self.set_text(text)
     }
 
     /// Copy the selection, [`COPY_OFFSET`] along x, and select the copy
@@ -512,7 +521,7 @@ impl Editor {
             let text = format!("{}{copy}{}", &self.text[..b.range.end], &self.text[b.range.end..]);
             let Some(Selected::Brush { brush, .. }) = self.selected else { return Ok(()) };
             self.undo_point();
-            self.save(text)?;
+            self.set_text(text)?;
             self.selected = Some(Selected::Brush { brush: brush + 1, side });
             return Ok(());
         }
@@ -526,7 +535,7 @@ impl Editor {
             .collect();
         let (text, index) = mapfile::insert_entity(&self.text, &keys);
         self.undo_point();
-        self.save(text)?;
+        self.set_text(text)?;
         self.selected = Some(Selected::Point(index));
         Ok(())
     }
@@ -537,7 +546,7 @@ impl Editor {
         self.grab = None;
         self.carry = Vec3::ZERO;
         let undo = std::mem::take(&mut self.undo);
-        self.save(text)?;
+        self.set_text(text)?;
         self.undo = undo;
         Ok(())
     }
@@ -551,17 +560,36 @@ impl Editor {
         }
     }
 
-    fn save(&mut self, text: String) -> std::io::Result<()> {
-        // Written beside, then renamed: live mode never reads half a file.
-        let part = self.path.with_extension("map.part");
-        std::fs::write(&part, &text)?;
-        std::fs::rename(&part, &self.path)?;
+    /// Take `text` as the map's: unsaved ([`Editor::dirty`]), to show
+    /// ([`Editor::changed`]). Never fails; a `Result` as the file once
+    /// was written here.
+    fn set_text(&mut self, text: String) -> std::io::Result<()> {
+        self.dirty = text != self.saved;
+        self.changed = true;
         self.points = points(&text);
         self.brushes = mapfile::brush_spans(&text);
         self.text = text;
         let selected = self.selected;
         self.select(selected);
         Ok(())
+    }
+
+    /// Write the text into the `.map` (beside it first, then renamed over
+    /// it: a watcher never reads half a file). Errors: the file cannot be
+    /// written.
+    pub fn write(&mut self) -> std::io::Result<()> {
+        let part = self.path.with_extension("map.part");
+        std::fs::write(&part, &self.text)?;
+        std::fs::rename(&part, &self.path)?;
+        self.saved = self.text.clone();
+        self.dirty = false;
+        Ok(())
+    }
+
+    /// Whether `text` (the file read again) is what the editor wrote or
+    /// read last: a change made elsewhere when not.
+    pub fn is_saved_text(&self, text: &str) -> bool {
+        text == self.saved
     }
 
     /// What to draw of the selection: its edges, those of the aimed
@@ -674,12 +702,17 @@ mod tests {
         assert_eq!(e.selection().unwrap().origin, Vec3::new(-304.0, 304.0, 16.0));
         assert!(e.toggle_grab(Vec3::ZERO));
         e.write_selection().unwrap();
+        // In memory only until written.
+        assert!(e.dirty && e.changed);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), MAP);
+        e.write().unwrap();
+        assert!(!e.dirty);
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(text.contains("\"origin\" \"-304 304 16\""), "{text}");
         // A spawn without an angle gets one when turned.
         assert!(e.turn(-TURN));
         e.write_selection().unwrap();
-        assert_eq!(points(&std::fs::read_to_string(&path).unwrap())[0].angle, 345.0);
+        assert_eq!(points(&e.text)[0].angle, 345.0);
         // Copied, deleted, undone back to the start.
         e.duplicate().unwrap();
         assert_eq!(e.selected, Some(Selected::Point(4)));
@@ -728,6 +761,11 @@ mod tests {
         for _ in 0..15 {
             e.undo().unwrap();
         }
+        assert_eq!(e.text, MAP);
+        // Undone back to the written text: still unsaved (the file has
+        // the first move); written: the file as it was.
+        assert!(e.dirty);
+        e.write().unwrap();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), MAP);
         std::fs::remove_dir_all(&dir).unwrap();
     }

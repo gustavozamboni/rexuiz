@@ -1677,6 +1677,8 @@ enum Action {
     EditorClose,
     /// The map editor's panel: a new box brush where the crosshair is.
     EditorBox,
+    /// The map editor's Save (Ctrl+S): its text into the `.map`.
+    EditorSave,
     /// The map editor's panel: this texture on the brush's aimed side,
     /// or on all its sides.
     EditorTexture(String, bool),
@@ -1881,9 +1883,14 @@ fn editor_panel(ctx: &egui::Context, panel: &mut EditorPanel, game: &crate::App,
                 });
             }
         });
-        if ui.button(crate::i18n::tr("New box (B)")).clicked() {
-            actions.push(Action::EditorBox);
-        }
+        ui.horizontal(|ui| {
+            if ui.button(crate::i18n::tr("New box (B)")).clicked() {
+                actions.push(Action::EditorBox);
+            }
+            if ui.button(crate::i18n::tr("Save (Ctrl+S)")).clicked() {
+                actions.push(Action::EditorSave);
+            }
+        });
         ui.separator();
         if panel.selected.is_none() {
             ui.label(crate::i18n::tr("Nothing selected: aim at an entity and click."));
@@ -1997,6 +2004,9 @@ fn editor_overlay(ctx: &egui::Context, view: &crate::EditorView) {
     egui::Area::new(egui::Id::unique("map editor")).anchor(egui::Align2::LEFT_BOTTOM, egui::vec2(8.0, -8.0)).interactable(false).show(ctx, |ui| {
         egui::Frame::popup(ui.style()).show(ui, |ui| {
             ui.strong(crate::i18n::tr("Map editor"));
+            if view.dirty {
+                ui.colored_label(egui::Color32::from_rgb(255, 200, 40), crate::i18n::tr("Unsaved changes: Ctrl+S saves them into the .map."));
+            }
             ui.label(selected.unwrap_or(crate::i18n::tr("Nothing selected: aim at an entity and click.")));
             ui.small(crate::i18n::tr("Click, Enter: select · N: entities and keys · G: carry with the view · R, T: turn · Arrows, Page Up, Page Down: move · Insert: copy · Delete: delete · Backspace: undo · B: new box · Wheel, keypad + −: push the brush's cyan side"));
         });
@@ -2021,8 +2031,6 @@ struct Live {
     /// `--camera` as given: put back once the map loads again (the
     /// reload starts at the camera's place).
     camera_start: Option<[f32; 5]>,
-    /// The map editor's selection, given back after the reload.
-    selected: Option<crate::editor::Selected>,
 }
 
 impl Live {
@@ -2183,6 +2191,8 @@ pub struct Shell {
     joy_hold: Option<std::time::Instant>,
     /// Alt is held (for Alt+Enter).
     alt: bool,
+    /// Ctrl held: Ctrl+S saves the map editor's changes.
+    ctrl: bool,
     /// When the next game frame may be drawn (`cl_maxfps`).
     next_frame: std::time::Instant,
     /// The chat line being typed: to the team (`messagemode2`), the text.
@@ -2234,6 +2244,7 @@ impl Shell {
             joy_moved: None,
             joy_hold: None,
             alt: false,
+            ctrl: false,
             next_frame: std::time::Instant::now(),
             typing: None,
             console: Console::default(),
@@ -2652,6 +2663,16 @@ impl Shell {
                     game.editor_set_texture(&texture, whole);
                 }
             }
+            Action::EditorSave => {
+                let saved = self.game.as_mut().and_then(App::editor_save);
+                // Live mode knows the file as written: no reload.
+                if let (Some(path), Some(live)) = (saved, &mut self.live)
+                    && path == live.path
+                {
+                    live.stamp = Live::stamp(&live.path);
+                    live.changed = None;
+                }
+            }
             Action::EditorBox => {
                 if let Some(game) = &mut self.game {
                     game.editor_add_box();
@@ -2953,10 +2974,86 @@ impl Shell {
         self.joining = Some(Joining { start, status: rx, said: format!("{server} changes map"), task });
     }
 
+    /// The map editor changed the map: built again from its text, in
+    /// place.
+    fn apply_editor_change(&mut self) {
+        if let Some(text) = self.game.as_mut().and_then(App::take_editor_change) {
+            self.rebuild_in_place(Some(text));
+        }
+    }
+
+    /// Build the live map again and swap it in without the loading
+    /// screen: the camera, the mouse and the GPU carry over. With `text`
+    /// (the map editor's, saved or not) the map is read from it and the
+    /// editor itself carries over (its undo, selection and unsaved
+    /// changes); without, from its file, the editor's selection only. On
+    /// an error the game stays as it was.
+    fn rebuild_in_place(&mut self, text: Option<String>) {
+        let Some(live) = &self.live else { return };
+        let map = live.map.clone();
+        let mixer = self.mixer();
+        let Some(old) = &mut self.game else { return };
+        let start = std::time::Instant::now();
+        let saved_camera = self.options.camera_start.replace(old.camera_view());
+        // The old game's files and sounds: its pictures, decoded, are
+        // found again while it lives (the files' cache), and its sounds.
+        let (mut vfs, sounds) = old.sounds.take_parts();
+        let built = (|| {
+            if let Some(text) = &text {
+                let name = rexuiz_assets::map::Map::source_name(&vfs, &map).ok_or_else(|| anyhow::anyhow!("{map} not found"))?;
+                vfs.overlay(&name, text.clone().into_bytes());
+            } else {
+                // The file changed on disk: read again, not from memory.
+                vfs = crate::open_local(&self.options.dirs, &self.options.config.client_dlcs())?;
+            }
+            crate::build_game_with(&self.options, vfs, Some(map.clone()), None, mixer, sounds)
+        })();
+        self.options.camera_start = saved_camera;
+        let mut game = match built {
+            Ok(game) => game,
+            Err(e) => {
+                eprintln!("{map}: {e:#}; the map stays as it was");
+                if let (Some(old), Ok(vfs)) = (&mut self.game, crate::open_local(&self.options.dirs, &self.options.config.client_dlcs())) {
+                    old.sounds.put_files(vfs);
+                }
+                return;
+            }
+        };
+        let Some(mut old) = self.game.take() else { return };
+        match (text.is_some(), old.take_editor()) {
+            (true, Some(e)) => game.put_editor(e),
+            (_, e) => game.set_editor_selected(e.and_then(|e| e.selected)),
+        }
+        let captured = old.captured;
+        let Some(gpu) = old.renderer.take().map(crate::render::Renderer::into_gpu) else {
+            self.game = Some(old);
+            return;
+        };
+        match game.attach(gpu) {
+            Ok(()) => {
+                if captured {
+                    game.set_capture(true);
+                }
+                self.game = Some(game);
+                println!("{map}: built again in place in {} ms", start.elapsed().as_millis());
+            }
+            Err((gpu, e)) => {
+                eprintln!("{e:#}");
+                if let Some(e) = game.take_editor() {
+                    old.put_editor(e);
+                }
+                if let Err((_, e)) = old.attach(*gpu) {
+                    eprintln!("{e:#}");
+                }
+                self.game = Some(old);
+            }
+        }
+    }
+
     /// Live mode: when the local map's file has changed and stayed the
     /// same for [`LIVE_SETTLE`] (a compiler done writing it), load the
     /// map again with the camera where it is.
-    fn watch_live(&mut self, event_loop: &ActiveEventLoop) {
+    fn watch_live(&mut self) {
         let Some(live) = &mut self.live else { return };
         // Only a local map: not a server's, not the menu.
         if self.game.as_ref().is_none_or(|g| g.net.is_some()) || live.checked.elapsed() < LIVE_POLL {
@@ -2968,12 +3065,10 @@ impl Shell {
         if rexuiz_assets::lightbake::take_refined()
             && let Some(game) = &self.game
         {
-            let c = game.camera_view();
-            live.selected = game.editor_selected();
-            println!("{}: lighting refined, loading {} again", live.path.display(), live.map);
-            self.options.camera_start = Some(c);
-            let map = live.map.clone();
-            self.act(Action::Map(map), event_loop);
+            println!("{}: lighting refined", live.path.display());
+            // The editor's text, saved or not.
+            let text = game.editor.as_ref().map(|e| e.text.clone());
+            self.rebuild_in_place(text);
             return;
         }
         let stamp = Live::stamp(&live.path);
@@ -2984,6 +3079,23 @@ impl Shell {
                     return;
                 }
                 let Some(game) = &self.game else { return };
+                // The map editor's own save, or a change elsewhere over
+                // its unsaved changes: kept as it is.
+                let text = std::fs::read(&live.path).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
+                match game.editor_file(&text) {
+                    crate::EditorFile::Ours => {
+                        live.stamp = stamp;
+                        live.changed = None;
+                        return;
+                    }
+                    crate::EditorFile::Conflict => {
+                        eprintln!("{} changed on disk, but the map editor has unsaved changes: they stay; Save writes them over it", live.path.display());
+                        live.stamp = stamp;
+                        live.changed = None;
+                        return;
+                    }
+                    crate::EditorFile::Other => {}
+                }
                 // A file that does not read (a map saved half way, a
                 // typing error) leaves the game as it is, until the next
                 // change.
@@ -2993,12 +3105,10 @@ impl Shell {
                     live.changed = None;
                     return;
                 }
-                let c = game.camera_view();
-                live.selected = game.editor_selected();
                 println!("{} changed: loading {} again", live.path.display(), live.map);
-                self.options.camera_start = Some(c);
-                let map = live.map.clone();
-                self.act(Action::Map(map), event_loop);
+                live.stamp = stamp;
+                live.changed = None;
+                self.rebuild_in_place(None);
             }
             _ => live.changed = Some((stamp, std::time::Instant::now())),
         }
@@ -3019,14 +3129,10 @@ impl Shell {
                 let path = rexuiz_assets::map::Map::source_name(&vfs, &map).and_then(|name| vfs.source_path(&name));
                 let old = self.live.take().filter(|l| l.map == map);
                 let camera = old.as_ref().map_or(self.options.camera_start, |l| l.camera_start);
-                let selected = old.and_then(|l| l.selected);
-                self.live = path.map(|path| Live { stamp: Live::stamp(&path), map: map.clone(), path, checked: std::time::Instant::now(), changed: None, camera_start: camera, selected: None });
+                self.live = path.map(|path| Live { stamp: Live::stamp(&path), map: map.clone(), path, checked: std::time::Instant::now(), changed: None, camera_start: camera });
                 let built = crate::build_game(&self.options, vfs, Some(map), None, mixer);
                 self.options.camera_start = camera;
-                built.map(|mut game| {
-                    game.set_editor_selected(selected);
-                    game
-                })
+                built
             }),
             _ => return,
         };
@@ -4956,7 +5062,19 @@ impl ApplicationHandler for Shell {
                 }
                 return;
             }
-            WindowEvent::ModifiersChanged(m) => self.alt = m.state().alt_key(),
+            WindowEvent::ModifiersChanged(m) => {
+                self.alt = m.state().alt_key();
+                self.ctrl = m.state().control_key();
+            }
+            // Ctrl+S: the map editor's Save, not a step back.
+            WindowEvent::KeyboardInput { event: key, .. }
+                if key.state == ElementState::Pressed && self.ctrl && key.physical_key == PhysicalKey::Code(KeyCode::KeyS) && self.game.as_ref().is_some_and(|g| g.editor_keys().is_some()) =>
+            {
+                if !key.repeat {
+                    self.act(Action::EditorSave, event_loop);
+                }
+                return;
+            }
             // Esc closes the chat line, else opens and closes the game menu.
             WindowEvent::KeyboardInput { event: key, .. }
                 if key.physical_key == PhysicalKey::Code(KeyCode::Escape) && key.state == ElementState::Pressed && !key.repeat && self.game.is_some() =>
@@ -5053,7 +5171,8 @@ impl ApplicationHandler for Shell {
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         self.poll_join();
-        self.watch_live(event_loop);
+        self.watch_live();
+        self.apply_editor_change();
         self.joycon_keys();
         // The bound commands the game left to the console (F1 to F12...).
         for line in self.game.as_mut().map(App::take_console_requests).unwrap_or_default() {

@@ -476,3 +476,5 @@ Close (N)	关闭（N）
 New box (B)	新方块（B）
 Texture:	纹理：
 Every side	所有面
+Unsaved changes: Ctrl+S saves them into the .map.	有未保存的更改：Ctrl+S 将其保存到 .map。
+Save (Ctrl+S)	保存（Ctrl+S）

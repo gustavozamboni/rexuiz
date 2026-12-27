@@ -652,13 +652,15 @@ impl Sounds {
     /// map load), so that the first shot does not wait for its sound,
     /// naming those not found; and `quiet` the same way, without naming
     /// them (sounds of packages a server may not have).
-    pub fn open(vfs: rexuiz_assets::vfs::Vfs, mixer: Option<SharedMixer>, precache: &[&str], quiet: &[&str]) -> Self {
+    /// The sounds of `cache` are already loaded (a new game: none; one
+    /// built again: its own, nothing to decode twice).
+    pub fn open_with(vfs: rexuiz_assets::vfs::Vfs, cache: SoundCache, mixer: Option<SharedMixer>, precache: &[&str], quiet: &[&str]) -> Self {
         if let Some(Ok(mut m)) = mixer.as_ref().map(|m| m.lock()) {
             m.clear();
         }
         // The game's `cd remap $g_cdtracks_remaplist` (`default.cfg`).
         let music_remap = crate::cvars::default("g_cdtracks_remaplist").map(|l| l.split_whitespace().map(str::to_string).collect()).unwrap_or_default();
-        let mut sounds = Self { vfs, cache: SoundCache::default(), mixer, music_remap };
+        let mut sounds = Self { vfs, cache, mixer, music_remap };
         if sounds.mixer.is_some() {
             let missing: Vec<&str> = precache.iter().copied().filter(|name| sounds.cache.get(&sounds.vfs, name).is_none()).collect();
             if !missing.is_empty() {
@@ -669,6 +671,17 @@ impl Sounds {
             }
         }
         sounds
+    }
+
+    /// Its game files and the sounds loaded, for a game built again
+    /// ([`Sounds::open_with`]); it keeps none and plays nothing after.
+    pub fn take_parts(&mut self) -> (rexuiz_assets::vfs::Vfs, SoundCache) {
+        (std::mem::take(&mut self.vfs), std::mem::take(&mut self.cache))
+    }
+
+    /// Its game files given back (a rebuild that failed).
+    pub fn put_files(&mut self, vfs: rexuiz_assets::vfs::Vfs) {
+        self.vfs = vfs;
     }
 
     /// `sound` or `pointsound`: see [`Mixer::start`]. A sound not found

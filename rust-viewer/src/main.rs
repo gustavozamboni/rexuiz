@@ -633,6 +633,19 @@ pub struct EditorView {
     /// selects.
     pub hover_edges: Vec<([f32; 2], [f32; 2], bool)>,
     pub hover: Option<String>,
+    /// Changes not saved into the `.map` yet.
+    pub dirty: bool,
+}
+
+/// The map's file changed on disk, for the map editor.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum EditorFile {
+    /// What it wrote or read: nothing to do.
+    Ours,
+    /// Changed elsewhere while it has unsaved changes: kept as it is.
+    Conflict,
+    /// Changed elsewhere: load it.
+    Other,
 }
 
 /// The command line's choices for every game of the run.
@@ -2517,7 +2530,7 @@ impl App {
             }
         };
         let (hover_edges, hover) = aimed.and_then(|a| Some((a, e.outline_of(a)?))).map_or((Vec::new(), None), |(a, (edges, text))| (project(edges), Some(short(a, text))));
-        Some(EditorView { edges, selected, hover_edges, hover })
+        Some(EditorView { edges, selected, hover_edges, hover, dirty: e.dirty })
     }
 
     /// Where the crosshair meets the world: the point and the surface's
@@ -2583,6 +2596,54 @@ impl App {
         }
     }
 
+    /// The map editor's text when it changed since the last call: build
+    /// the map again from it.
+    pub fn take_editor_change(&mut self) -> Option<String> {
+        let e = self.editor.as_mut()?;
+        std::mem::take(&mut e.changed).then(|| e.text.clone())
+    }
+
+    /// The map editor, given to the game built again from its text.
+    pub fn take_editor(&mut self) -> Option<editor::Editor> {
+        self.editor.take()
+    }
+
+    /// Take `editor` (with its undo, selection and unsaved changes) in
+    /// place of the one opened with the map; its texture list stays.
+    pub fn put_editor(&mut self, mut editor: editor::Editor) {
+        if let Some(e) = &self.editor {
+            editor.textures.clone_from(&e.textures);
+        }
+        editor.changed = false;
+        self.editor = Some(editor);
+    }
+
+    /// Save the map editor's text into its `.map`; the file's path.
+    pub fn editor_save(&mut self) -> Option<std::path::PathBuf> {
+        let e = self.editor.as_mut()?;
+        match e.write() {
+            Ok(()) => {
+                println!("map editor: saved {}", e.path.display());
+                Some(e.path.clone())
+            }
+            Err(err) => {
+                eprintln!("map editor: cannot write {}: {err}", e.path.display());
+                None
+            }
+        }
+    }
+
+    /// What the map editor makes of its file read again after a change
+    /// on disk ([`EditorFile`]).
+    pub fn editor_file(&self, text: &str) -> EditorFile {
+        match &self.editor {
+            None => EditorFile::Other,
+            Some(e) if e.is_saved_text(text) => EditorFile::Ours,
+            Some(e) if e.dirty => EditorFile::Conflict,
+            Some(_) => EditorFile::Other,
+        }
+    }
+
     /// N pressed in the map editor, once.
     pub fn take_editor_panel_request(&mut self) -> bool {
         std::mem::take(&mut self.editor_panel_request)
@@ -2618,11 +2679,6 @@ impl App {
                 Err(err) => eprintln!("map editor: cannot write {}: {err}", e.path.display()),
             }
         }
-    }
-
-    /// The editor's selection, kept over a reload of the map.
-    pub fn editor_selected(&self) -> Option<editor::Selected> {
-        self.editor.as_ref()?.selected
     }
 
     pub fn set_editor_selected(&mut self, selected: Option<editor::Selected>) {
@@ -5107,7 +5163,13 @@ fn open_vfs(dirs: &[PathBuf]) -> Result<Vfs> {
 /// when `connection` is given (its map is then the server's). `vfs` is
 /// the game data, with a server's DLC packages mounted.
 /// Its sounds play on `mixer` (none: silently).
-fn build_game(o: &Options, mut vfs: Vfs, map_name: Option<String>, connection: Option<client::Connection>, mixer: Option<audio::SharedMixer>) -> Result<App> {
+fn build_game(o: &Options, vfs: Vfs, map_name: Option<String>, connection: Option<client::Connection>, mixer: Option<audio::SharedMixer>) -> Result<App> {
+    build_game_with(o, vfs, map_name, connection, mixer, audio::SoundCache::default())
+}
+
+/// [`build_game`] with the sounds of `sounds` already loaded: a game
+/// built again in place (the map editor's change).
+fn build_game_with(o: &Options, mut vfs: Vfs, map_name: Option<String>, connection: Option<client::Connection>, mixer: Option<audio::SharedMixer>, sounds: audio::SoundCache) -> Result<App> {
     let Options {
         fullscreen: _,
         config,
@@ -5967,7 +6029,7 @@ fn build_game(o: &Options, mut vfs: Vfs, map_name: Option<String>, connection: O
         death_scored: false,
         map_short_name: map_name.rsplit('/').next().unwrap_or(&map_name).trim_end_matches(".bsp").to_string(),
         map_description: map_description(&vfs, &map_name),
-        sounds: audio::Sounds::open(vfs, mixer, &[weapons::SOUNDS, pickups::SOUNDS, announcer::SOUNDS, debris::SOUNDS].concat(), weapons::DLC_SOUNDS),
+        sounds: audio::Sounds::open_with(vfs, sounds, mixer, &[weapons::SOUNDS, pickups::SOUNDS, announcer::SOUNDS, debris::SOUNDS].concat(), weapons::DLC_SOUNDS),
     };
     app.minimap = minimaps.into_iter().find(|n| app.hud_pictures.iter().any(|(p, _)| p == n));
     // The movers' sounds that play from the start.

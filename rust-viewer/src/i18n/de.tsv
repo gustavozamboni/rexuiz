@@ -476,3 +476,5 @@ Close (N)	Schließen (N)
 New box (B)	Neuer Block (B)
 Texture:	Textur:
 Every side	Alle Seiten
+Unsaved changes: Ctrl+S saves them into the .map.	Ungespeicherte Änderungen: Strg+S speichert sie in die .map.
+Save (Ctrl+S)	Speichern (Strg+S)

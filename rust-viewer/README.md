@@ -636,6 +636,7 @@ a card at the bottom left says what it is, where and its angle. Then:
 | Delete | delete it |
 | Backspace | undo, 50 steps |
 | N | open or close the panel (the mouse is free while it is open) |
+| Ctrl+S | save the changes into the `.map` |
 | B | a new 64-unit box brush where the crosshair is |
 | Wheel, keypad + and − | push the selected brush's aimed side out or in, 8 units |
 
@@ -645,9 +646,21 @@ standing on the floor (or just off the wall) on the grid, then
 selected. Below, the selection's keys can be edited, removed or added
 (`spawnflags`, `target`, `light`, `team`...); Apply writes them.
 
-Each change goes into the `.map` at once, only the keys changed (the rest
-of the file stays as written, comments included), and the map loads
-again with the selection kept. Brushes are selected the same way:
+A crosshair shows where you aim. What a click would select is outlined
+thin and white beforehand, with its class beside the crosshair.
+
+Changes stay in memory until you save, with Ctrl+S or the panel's Save
+button; until then the card says there are unsaved changes. Undo goes
+back through them all. Only what changed is rewritten: the keys and
+points changed, the rest of the file as written, comments included.
+After each change the map is built again from the editor's text, in
+place: no loading screen, and the camera, the selection and undo stay.
+The old game's sounds, pictures and GPU textures are reused, and only
+the lighting of the faces that changed is baked again, so on Boca
+Chica a change shows in about 0.3 seconds. A change saved from
+NetRadiant still loads at once. If the file changes on disk while the
+editor has unsaved changes, those changes are kept, and saving writes
+over the file. Brushes are selected the same way:
 their edges show in yellow and the side aimed at in cyan, the card
 gives their entity (`worldspawn`, `func_door`...), size, lowest corner
 and that side's texture, and the panel edits their entity's keys. G,

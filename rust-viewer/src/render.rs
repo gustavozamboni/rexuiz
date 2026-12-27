@@ -293,6 +293,10 @@ pub struct Gpu {
     /// Where to save the next frame shown (`screenshot`), taken by
     /// [`Gpu::present`].
     pub screenshot: std::cell::Cell<Option<std::path::PathBuf>>,
+    /// The textures uploaded ([`cached_texture`]), kept from a renderer
+    /// to the next: a game built again on images that still live (the
+    /// map editor's change) uploads nothing twice.
+    textures: std::cell::RefCell<TextureCache>,
 }
 
 /// A frame being drawn: the surface texture and a view of it.
@@ -478,7 +482,7 @@ impl Gpu {
             .into_iter()
             .filter(|&n| (specific || n == 4) && color.sample_count_supported(n) && depth.sample_count_supported(n) && color.contains(wgpu::TextureFormatFeatureFlags::MULTISAMPLE_RESOLVE))
             .collect();
-        Ok(Self { window, surface, device, queue, config, adapter_name, indirect_execution, multisample, instance, screenshot: std::cell::Cell::new(None) })
+        Ok(Self { window, surface, device, queue, config, adapter_name, indirect_execution, multisample, instance, screenshot: std::cell::Cell::new(None), textures: Default::default() })
     }
 
     /// Make the surface again on the same window, at its size now: on
@@ -840,6 +844,7 @@ impl Renderer {
     }
 
     pub fn into_gpu(self) -> Gpu {
+        *self.gpu.textures.borrow_mut() = self.textures.into_inner();
         self.gpu
     }
 
@@ -954,7 +959,10 @@ impl Renderer {
             ..Default::default()
         });
 
-        let textures = std::cell::RefCell::new(TextureCache::new());
+        // The GPU's uploads whose images live still.
+        let mut kept = std::mem::take(&mut *gpu.textures.borrow_mut());
+        kept.retain(|_, (pixels, _)| pixels.strong_count() > 0);
+        let textures = std::cell::RefCell::new(kept);
         let upload_reduced = |image: &Image, mipmaps: bool, skip: u32| cached_texture(&mut textures.borrow_mut(), &device, &queue, image, mipmaps, skip);
         let upload = |image: &Image, mipmaps: bool| upload_reduced(image, mipmaps, 0);
         let lightmap_group = |view: &wgpu::TextureView| {

@@ -476,3 +476,5 @@ Close (N)	Fermer (N)
 New box (B)	Nouvelle boîte (B)
 Texture:	Texture :
 Every side	Toutes les faces
+Unsaved changes: Ctrl+S saves them into the .map.	Modifications non enregistrées : Ctrl+S les enregistre dans le .map.
+Save (Ctrl+S)	Enregistrer (Ctrl+S)
