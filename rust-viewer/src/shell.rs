@@ -1818,6 +1818,33 @@ const DEMO_HUD_BUTTONS: [(&str, Option<DemoControl>, &str); 7] = [
 const DEMO_SPEEDS: [f32; 6] = [0.25, 0.5, 1.0, 1.5, 2.0, 4.0];
 
 /// What [`Shell::host`] starts.
+/// How often live mode looks at the map's file.
+const LIVE_POLL: std::time::Duration = std::time::Duration::from_millis(250);
+/// How long the file must stay unchanged before the map loads again.
+const LIVE_SETTLE: std::time::Duration = std::time::Duration::from_millis(400);
+
+/// Live mode ([`Shell::watch_live`]): a local map's file (its loose BSP
+/// or the package holding it), loaded again whenever a build changes it.
+struct Live {
+    map: String,
+    path: std::path::PathBuf,
+    /// Modification time and size when loaded; `None` while missing.
+    stamp: Option<(std::time::SystemTime, u64)>,
+    checked: std::time::Instant,
+    /// A different stamp seen, and since when it holds.
+    changed: Option<(Option<(std::time::SystemTime, u64)>, std::time::Instant)>,
+    /// `--camera` as given: put back once the map loads again (the
+    /// reload starts at the camera's place).
+    camera_start: Option<[f32; 5]>,
+}
+
+impl Live {
+    fn stamp(path: &std::path::Path) -> Option<(std::time::SystemTime, u64)> {
+        let m = std::fs::metadata(path).ok()?;
+        Some((m.modified().ok()?, m.len()))
+    }
+}
+
 enum Hosting {
     /// The Create tab's match on this map.
     Map(String),
@@ -1963,6 +1990,8 @@ pub struct Shell {
     console: Console,
     menus: Menus,
     joining: Option<Joining>,
+    /// Live mode: the local map's file, watched for a new build.
+    live: Option<Live>,
     /// The server the player hosts, stopped when the game ends.
     hosted: Option<crate::server::Hosted>,
     /// The hosted campaign's progress file, watched for its end
@@ -2007,6 +2036,7 @@ impl Shell {
             console: Console::default(),
             menus: Menus { display: Display { mode }, sort: (3, true), ..Menus::default() },
             joining: None,
+            live: None,
             hosted: None,
             campaign_watch: None,
             load: None,
@@ -2695,6 +2725,34 @@ impl Shell {
         self.joining = Some(Joining { start, status: rx, said: format!("{server} changes map"), task });
     }
 
+    /// Live mode: when the local map's file has changed and stayed the
+    /// same for [`LIVE_SETTLE`] (a compiler done writing it), load the
+    /// map again with the camera where it is.
+    fn watch_live(&mut self, event_loop: &ActiveEventLoop) {
+        let Some(live) = &mut self.live else { return };
+        // Only a local map: not a server's, not the menu.
+        if self.game.as_ref().is_none_or(|g| g.net.is_some()) || live.checked.elapsed() < LIVE_POLL {
+            return;
+        }
+        live.checked = std::time::Instant::now();
+        let stamp = Live::stamp(&live.path);
+        match live.changed {
+            _ if stamp == live.stamp => live.changed = None,
+            Some((last, since)) if last == stamp => {
+                if since.elapsed() < LIVE_SETTLE || stamp.is_none() {
+                    return;
+                }
+                let Some(game) = &self.game else { return };
+                let c = game.camera_view();
+                println!("{} changed: loading {} again", live.path.display(), live.map);
+                self.options.camera_start = Some(c);
+                let map = live.map.clone();
+                self.act(Action::Map(map), event_loop);
+            }
+            _ => live.changed = Some((stamp, std::time::Instant::now())),
+        }
+    }
+
     /// Build the game asked for and give it the GPU.
     fn build(&mut self) {
         let Some((what, joined)) = self.load.take() else { return };
@@ -2705,7 +2763,15 @@ impl Shell {
         }
         let built = match (what, joined) {
             (Start::Join(_) | Start::Demo(_), Some((connection, vfs))) => crate::build_game(&self.options, vfs, None, Some(connection), mixer),
-            (Start::Map(map), _) => crate::open_local(&self.options.dirs, &self.options.config.client_dlcs()).and_then(|vfs| crate::build_game(&self.options, vfs, Some(map), None, mixer)),
+            (Start::Map(map), _) => crate::open_local(&self.options.dirs, &self.options.config.client_dlcs()).and_then(|vfs| {
+                // Live mode: watch the file the map came from.
+                let path = vfs.source_path(&format!("maps/{map}.bsp"));
+                let camera = self.live.take().map_or(self.options.camera_start, |l| l.camera_start);
+                self.live = path.map(|path| Live { stamp: Live::stamp(&path), map: map.clone(), path, checked: std::time::Instant::now(), changed: None, camera_start: camera });
+                let built = crate::build_game(&self.options, vfs, Some(map), None, mixer);
+                self.options.camera_start = camera;
+                built
+            }),
             _ => return,
         };
         match built {
@@ -4714,6 +4780,7 @@ impl ApplicationHandler for Shell {
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         self.poll_join();
+        self.watch_live(event_loop);
         self.joycon_keys();
         // The bound commands the game left to the console (F1 to F12...).
         for line in self.game.as_mut().map(App::take_console_requests).unwrap_or_default() {

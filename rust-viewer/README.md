@@ -588,6 +588,18 @@ Not ported: `cl_autodemo_delete`, and the `csprogs.dat` DarkPlaces adds
 to its demos (the viewer uses none; DarkPlaces plays these with the
 game's own).
 
+## Live mode for map makers
+
+A map opened on its own (`rexuiz-viewer MAP`, or a map from the menu,
+not a server's) is watched: when the file it came from changes, its
+loose `maps/MAP.bsp` or the package holding it, the viewer loads it
+again where the camera is, flying. Compile with q3map2 (or
+`tools/maps/build.sh`) into a game folder the viewer reads (`--data
+DIR`) and the change shows within a second of the compiler's end. A
+file is taken once it has stayed the same for 0.4 s, so a compiler
+still writing it is waited for. Nothing to set; servers' maps are not
+watched.
+
 ## Hosting a game
 
 The main menu's Create tab is the game's Multiplayer › Create

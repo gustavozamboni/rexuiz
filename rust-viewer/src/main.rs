@@ -832,6 +832,13 @@ impl App {
     /// On a server, the weapon is the server's (`STAT_SWITCHWEAPON`, of
     /// the player viewed), in its idle pose, shown while playing alive or
     /// following a live player; not while observing.
+    /// Where the camera is, as `--camera` takes it: x, y, z, then yaw and
+    /// pitch in degrees.
+    fn camera_view(&self) -> [f32; 5] {
+        let p = self.camera.position;
+        [p.x, p.y, p.z, self.camera.yaw.to_degrees(), self.camera.pitch.to_degrees()]
+    }
+
     fn pose_view_weapon(&mut self, clock: f32) -> Vec<(usize, Vec<Vec<rexuiz_assets::bsp::Vertex>>)> {
         let mut view = self.arsenal.view();
         // On a server, the weapons in hand: its view models

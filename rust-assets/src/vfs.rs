@@ -410,6 +410,19 @@ impl Vfs {
         None
     }
 
+    /// The file on disk `name` is read from: the loose file, or the
+    /// archive holding it; `None` when it is missing. What to watch for a
+    /// change of `name` (the viewer's live mode).
+    pub fn source_path(&self, name: &str) -> Option<PathBuf> {
+        let name = name.trim_start_matches('/');
+        let lower = name.to_ascii_lowercase();
+        self.sources.iter().rev().find_map(|source| match source {
+            Source::Dir(dir) => find_loose(dir, name),
+            Source::Pk3 { index, path, .. } if index.contains_key(&lower) => Some(path.clone()),
+            _ => None,
+        })
+    }
+
     /// Number of mounted archives, for diagnostics.
     pub fn archive_count(&self) -> usize {
         self.sources.iter().filter(|s| matches!(s, Source::Pk3 { .. })).count()
