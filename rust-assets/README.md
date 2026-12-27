@@ -57,7 +57,15 @@
   channel of a `<name>_alpha.jpg` file. A name without a directory (player
   skins) is looked for in `override/`, then `textures/`, then as is, like
   `imageformats_nopath`. Internal or external lightmaps
-  (`maps/<map>/lm_NNNN`).
+  (`maps/<map>/lm_NNNN`);
+- compressed textures (`compressed.rs`): DDS (DXT1/3/5, ATI1/2, the DX10
+  header's BC1 to BC5 and BC7, uncompressed 24 and 32-bit) and KTX2 (the
+  same BC formats and RGBA8, without supercompression), with their
+  mipmaps. They are decoded to RGBA8 for every GPU, and BC1, BC2, BC3 and
+  BC7 keep their blocks for a GPU that samples them (`Image::blocks`).
+  With `r_texture_dds_load 1` (default 0, as DarkPlacesRM), `dds/<name>.dds`
+  comes before the other files; `<name>.ktx2` and `<name>.dds` are tried
+  after TGA, PNG and JPG. The BC decoder is `bcdec_rs` (MIT).
 
 `cargo run --release -p rexuiz-assets --bin rexuiz-check [DIRECTORY...]`
 loads every map and reports missing textures, invalid surfaces, whether

@@ -938,7 +938,7 @@ pub const AURA_RINGS: usize = 2;
 /// material ([`crate::render::AURA_MATERIAL`]), coloured per vertex by
 /// [`armor_glow`].
 pub fn glow_part(mut part: ModelPart) -> ModelPart {
-    let white = Image { width: 1, height: 1, rgba: std::sync::Arc::new(vec![255; 4]) };
+    let white = Image { width: 1, height: 1, rgba: std::sync::Arc::new(vec![255; 4]), compressed: None };
     part.material = Material {
         name: crate::render::AURA_MATERIAL.into(),
         info: Some(ShaderInfo { name: crate::render::AURA_MATERIAL.into(), blend: Blend::Additive, ..Default::default() }),
@@ -1110,7 +1110,7 @@ mod tests {
     }
 
     fn image(v: u8) -> Image {
-        Image { width: 1, height: 1, rgba: std::sync::Arc::new(vec![v, v, v, 255]) }
+        Image { width: 1, height: 1, rgba: std::sync::Arc::new(vec![v, v, v, 255]), compressed: None }
     }
 
     /// A model of one part, with a shirt mask when `colored`, and `skins`

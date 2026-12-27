@@ -32,6 +32,9 @@ enum Source {
 }
 
 /// Read-only view over mounted directories and PK3 archives.
+/// An image of [`Vfs::images`]: size, pixels and blocks while held.
+pub(crate) type CachedImage = (u32, u32, std::sync::Weak<Vec<u8>>, Option<std::sync::Weak<crate::compressed::Compressed>>);
+
 #[derive(Default)]
 pub struct Vfs {
     /// Mount order: the last source has the highest priority.
@@ -40,7 +43,7 @@ pub struct Vfs {
     /// are shared while something holds them (weak references, freed
     /// with their last user). Emptied by each mount, which can change
     /// what a name finds.
-    pub(crate) images: std::sync::Mutex<std::collections::HashMap<String, (u32, u32, std::sync::Weak<Vec<u8>>)>>,
+    pub(crate) images: std::sync::Mutex<std::collections::HashMap<String, CachedImage>>,
 }
 
 /// Find a loose file, matching each path component without case when the

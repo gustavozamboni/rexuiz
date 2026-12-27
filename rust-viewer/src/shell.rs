@@ -3039,7 +3039,7 @@ impl Shell {
         let logo = menus
             .logo
             .get_or_insert_with(|| {
-                let image = logo().unwrap_or(rexuiz_assets::image::Image { width: 1, height: 1, rgba: std::sync::Arc::new(vec![0; 4]) });
+                let image = logo().unwrap_or(rexuiz_assets::image::Image { width: 1, height: 1, rgba: std::sync::Arc::new(vec![0; 4]), compressed: None });
                 let pixels = egui::ColorImage::from_rgba_unmultiplied([image.width as usize, image.height as usize], &image.rgba);
                 ctx.load_texture("rexuiz logo", pixels, egui::TextureOptions::LINEAR)
             })

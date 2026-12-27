@@ -295,7 +295,7 @@ pub fn embedded(name: &str) -> Option<rexuiz_assets::image::Image> {
         return Some(icon);
     }
     if name == FILL {
-        return Some(rexuiz_assets::image::Image { width: 1, height: 1, rgba: std::sync::Arc::new(vec![255; 4]) });
+        return Some(rexuiz_assets::image::Image { width: 1, height: 1, rgba: std::sync::Arc::new(vec![255; 4]), compressed: None });
     }
     let (_, width, height, rows) = EMBEDDED_CROSSHAIRS.iter().find(|(n, ..)| *n == name)?;
     let mut rgba = Vec::with_capacity((width * height * 4) as usize);
@@ -306,7 +306,7 @@ pub fn embedded(name: &str) -> Option<rexuiz_assets::image::Image> {
             rgba.extend([255, 255, 255, alpha as u8]);
         }
     }
-    Some(rexuiz_assets::image::Image { width: *width, height: *height, rgba: std::sync::Arc::new(rgba) })
+    Some(rexuiz_assets::image::Image { width: *width, height: *height, rgba: std::sync::Arc::new(rgba), compressed: None })
 }
 
 /// The `WEAPON_*` number of a weapon, for its icon (`inv_weapon<n - 1>`)

@@ -1,4 +1,5 @@
-//! Image loading for textures and lightmaps, always decoded to RGBA8.
+//! Image loading for textures and lightmaps, always decoded to RGBA8;
+//! block-compressed files also keep their blocks ([`crate::compressed`]).
 
 use crate::bsp::{Bsp, INTERNAL_LIGHTMAP_SIZE};
 use crate::shader::ShaderLibrary;
@@ -15,11 +16,36 @@ pub struct Image {
     /// texture) costs no pixels; `Arc::make_mut` gives a changed copy its
     /// own.
     pub rgba: Arc<Vec<u8>>,
+    /// The blocks of a DDS or KTX2 file, for a GPU that samples them;
+    /// see [`Image::blocks`].
+    pub compressed: Option<Arc<crate::compressed::Compressed>>,
+}
+
+impl Image {
+    /// The blocks to upload instead of [`Image::rgba`], if the image came
+    /// compressed and its pixels are still the decoded blocks (a changed
+    /// copy, such as a recoloured skin, has its own pixels and uses them).
+    pub fn blocks(&self) -> Option<&crate::compressed::Compressed> {
+        let c = self.compressed.as_deref()?;
+        (c.decoded.as_ptr() == Arc::as_ptr(&self.rgba)).then_some(c)
+    }
+}
+
+/// `r_texture_dds_load`: look for `dds/<name>.dds` before the other
+/// files, as DarkPlacesRM does when it is 1 (default 0). Set by the
+/// program from its settings ([`set_dds_load`]).
+static DDS_LOAD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Set `r_texture_dds_load` for the next loads (the image cache keeps
+/// what is already loaded until the next mount).
+pub fn set_dds_load(on: bool) {
+    DDS_LOAD.store(on, std::sync::atomic::Ordering::Relaxed);
 }
 
 /// Extensions tried in DarkPlacesRM's order when a name has none or the
-/// named file is missing.
-const EXTENSIONS: [&str; 3] = ["tga", "png", "jpg"];
+/// named file is missing, then the compressed files the viewer reads
+/// besides (DarkPlacesRM reads DDS only from `dds/`, [`DDS_LOAD`]).
+const EXTENSIONS: [&str; 5] = ["tga", "png", "jpg", "ktx2", "dds"];
 
 fn strip_extension(name: &str) -> &str {
     match name.rfind('.') {
@@ -51,6 +77,17 @@ pub fn first_error() -> Option<String> {
 /// no signature, so the format cannot be guessed from the bytes. A
 /// failure is kept for [`first_error`].
 pub fn decode(data: &[u8], extension: &str) -> Option<Image> {
+    match extension {
+        "dds" => return crate::compressed::load_dds(data).or_else(|| {
+            note_error(|| format!("decoding a dds of {} bytes: not a supported DDS", data.len()));
+            None
+        }),
+        "ktx2" => return crate::compressed::load_ktx2(data).or_else(|| {
+            note_error(|| format!("decoding a ktx2 of {} bytes: not a supported KTX2", data.len()));
+            None
+        }),
+        _ => {}
+    }
     let format = image::ImageFormat::from_extension(extension)?;
     let image = match image::load_from_memory_with_format(data, format) {
         Ok(image) => image.into_rgba8(),
@@ -59,7 +96,7 @@ pub fn decode(data: &[u8], extension: &str) -> Option<Image> {
             return None;
         }
     };
-    Some(Image { width: image.width(), height: image.height(), rgba: Arc::new(image.into_raw()) })
+    Some(Image { width: image.width(), height: image.height(), rgba: Arc::new(image.into_raw()), compressed: None })
 }
 
 /// Write `rgba` (`width` × `height`, rows from the top) to `path`: a JPEG
@@ -148,8 +185,8 @@ pub fn load(vfs: &Vfs, name: &str) -> Option<Image> {
     // order), so names differing only by it share an entry.
     let key = strip_extension(name).to_ascii_lowercase();
     let cached = vfs.images.lock().ok().and_then(|images| {
-        let (width, height, rgba) = images.get(&key)?;
-        Some(Image { width: *width, height: *height, rgba: rgba.upgrade()? })
+        let (width, height, rgba, compressed) = images.get(&key)?;
+        Some(Image { width: *width, height: *height, rgba: rgba.upgrade()?, compressed: compressed.as_ref().and_then(std::sync::Weak::upgrade) })
     });
     if cached.is_some() {
         return cached;
@@ -164,15 +201,21 @@ pub fn load(vfs: &Vfs, name: &str) -> Option<Image> {
         // The entries whose images are all gone go at times, so the map
         // stays as small as what is held.
         if images.len() >= 4096 {
-            images.retain(|_, (_, _, rgba)| rgba.strong_count() > 0);
+            images.retain(|_, (_, _, rgba, _)| rgba.strong_count() > 0);
         }
-        images.insert(key, (image.width, image.height, Arc::downgrade(&image.rgba)));
+        images.insert(key, (image.width, image.height, Arc::downgrade(&image.rgba), image.compressed.as_ref().map(Arc::downgrade)));
     }
     Some(image)
 }
 
-/// Try each extension for exactly `base`.
+/// Try each extension for exactly `base`, after `dds/<base>.dds` when
+/// [`DDS_LOAD`] is on.
 fn load_exact(vfs: &Vfs, base: &str) -> Option<Image> {
+    if DDS_LOAD.load(std::sync::atomic::Ordering::Relaxed)
+        && let Some(image) = vfs.read(&format!("dds/{base}.dds")).and_then(|d| decode(&d, "dds"))
+    {
+        return Some(image);
+    }
     EXTENSIONS.iter().find_map(|ext| {
         let mut image = decode(&vfs.read(&format!("{base}.{ext}"))?, ext)?;
         if *ext == "jpg" {
@@ -205,6 +248,7 @@ pub fn load_lightmaps(vfs: &Vfs, map_name: &str, bsp: &Bsp) -> Vec<Image> {
                 width: size,
                 height: size,
                 rgba: Arc::new(rgb.chunks_exact(3).flat_map(|p| [p[0], p[1], p[2], 255]).collect()),
+                compressed: None,
             })
             .collect();
     }
@@ -237,7 +281,7 @@ mod tests {
         // A 512×384 gradient: halved to 128×96 for 4096 bytes, and back.
         let (w, h) = (512u32, 384u32);
         let rgba: Vec<u8> = (0..w * h).flat_map(|i| [(i % w) as u8, (i / w) as u8, 128, 255]).collect();
-        let image = Image { width: w, height: h, rgba: Arc::new(rgba) };
+        let image = Image { width: w, height: h, rgba: Arc::new(rgba), compressed: None };
         let jpeg = compress(&image, 4096, 10).unwrap();
         assert!(jpeg.len() <= 4096);
         let back = decode(&jpeg, "jpg").unwrap();

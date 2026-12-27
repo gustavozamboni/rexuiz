@@ -424,9 +424,13 @@ impl Gpu {
         // one), where the adapter has them: without them only 1 and 4
         // samples are allowed.
         let specific = adapter.features().contains(wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES);
+        // BC1 to BC7 textures sampled as they are, where the GPU can
+        // (nearly every desktop one): DDS and KTX2 files then take 4 to 8
+        // times less memory. Elsewhere they are decoded to RGBA8.
+        let bc = adapter.features() & wgpu::Features::TEXTURE_COMPRESSION_BC;
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("rexuiz-viewer"),
-            required_features: if specific { wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES } else { wgpu::Features::empty() },
+            required_features: bc | if specific { wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES } else { wgpu::Features::empty() },
             // The adapter's own largest buffer, not WebGPU's 256 MiB: a
             // map with a thousand models (coop's monsters) needs more
             // vertices than that in one buffer. Likewise its largest
@@ -681,13 +685,16 @@ fn downsample(image: &Image) -> Image {
             }
         }
     }
-    Image { width: w, height: h, rgba: std::sync::Arc::new(rgba) }
+    Image { width: w, height: h, rgba: std::sync::Arc::new(rgba), compressed: None }
 }
 
 /// Upload `image` as a texture, with its mipmaps when asked. `skip` drops
 /// the largest levels first, like DarkPlacesRM's picmip; a texture never
 /// gets smaller than 1x1.
 fn upload_texture(device: &wgpu::Device, queue: &wgpu::Queue, image: &Image, mipmaps: bool, skip: u32) -> wgpu::TextureView {
+        if let Some(view) = upload_blocks(device, queue, image, mipmaps, skip) {
+            return view;
+        }
         let mut first = image.clone();
         for _ in 0..skip {
             if first.width == 1 && first.height == 1 {
@@ -730,10 +737,61 @@ fn upload_texture(device: &wgpu::Device, queue: &wgpu::Queue, image: &Image, mip
         texture.create_view(&wgpu::TextureViewDescriptor::default())
     }
 
+/// Upload the blocks of a compressed image ([`Image::blocks`]) as they
+/// are, when the GPU samples their format; `None` otherwise, and when the
+/// level picmip starts from is missing or not a whole number of blocks
+/// (a GPU needs that), for [`upload_texture`] to send the pixels. The file's
+/// own mipmaps are used, as many as it has (DarkPlacesRM's DDS loading);
+/// without mipmaps asked, only the first level.
+fn upload_blocks(device: &wgpu::Device, queue: &wgpu::Queue, image: &Image, mipmaps: bool, skip: u32) -> Option<wgpu::TextureView> {
+    use rexuiz_assets::compressed::{BlockFormat, level_size, mip_size};
+    let blocks = image.blocks()?;
+    if !device.features().contains(wgpu::Features::TEXTURE_COMPRESSION_BC) || !blocks.format.uploadable() {
+        return None;
+    }
+    // Picmip: start lower, keeping at least one level.
+    let first = (skip as usize).min(blocks.levels.len() - 1);
+    let (width, height) = mip_size(blocks.width, blocks.height, first);
+    if width % 4 != 0 || height % 4 != 0 {
+        return None;
+    }
+    let levels = &blocks.levels[first..if mipmaps { blocks.levels.len() } else { first + 1 }];
+    let format = match blocks.format {
+        BlockFormat::Bc1 => wgpu::TextureFormat::Bc1RgbaUnorm,
+        BlockFormat::Bc2 => wgpu::TextureFormat::Bc2RgbaUnorm,
+        BlockFormat::Bc3 => wgpu::TextureFormat::Bc3RgbaUnorm,
+        BlockFormat::Bc7 => wgpu::TextureFormat::Bc7RgbaUnorm,
+        BlockFormat::Bc4 | BlockFormat::Bc5 => return None,
+    };
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: None,
+        size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+        mip_level_count: levels.len() as u32,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    for (level, data) in levels.iter().enumerate() {
+        let (w, h) = mip_size(width, height, level);
+        let (across, down) = (w.div_ceil(4), h.div_ceil(4));
+        debug_assert_eq!(data.len(), level_size(blocks.format, w, h));
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo { texture: &texture, mip_level: level as u32, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+            data,
+            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(across * blocks.format.block_bytes() as u32), rows_per_image: Some(down) },
+            // Small levels are copied whole blocks (their physical size).
+            wgpu::Extent3d { width: across * 4, height: down * 4, depth_or_array_layers: 1 },
+        );
+    }
+    Some(texture.create_view(&wgpu::TextureViewDescriptor::default()))
+}
+
 fn placeholder() -> Image {
     // Magenta and black checkerboard, the usual sign of a missing texture.
     let rgba = [[255, 0, 255, 255], [0, 0, 0, 255], [0, 0, 0, 255], [255, 0, 255, 255]].concat();
-    Image { width: 2, height: 2, rgba: std::sync::Arc::new(rgba) }
+    Image { width: 2, height: 2, rgba: std::sync::Arc::new(rgba), compressed: None }
 }
 
 impl Renderer {
@@ -914,7 +972,7 @@ impl Renderer {
             }
         };
         let mut materials: Vec<GpuMaterial> = map.materials.iter().map(|m| gpu_material(m, quality.picmip_world)).collect();
-        let white = Image { width: 1, height: 1, rgba: std::sync::Arc::new(vec![255; 4]) };
+        let white = Image { width: 1, height: 1, rgba: std::sync::Arc::new(vec![255; 4]), compressed: None };
         let map_lightmaps: &[Image] = if quality.lightmaps { &map.lightmaps } else { &[] };
         let mut lightmaps: Vec<_> = map_lightmaps.iter().map(|l| lightmap_group(&upload(l, false))).collect();
         let white_lightmap = lightmaps.len();

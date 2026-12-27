@@ -788,7 +788,11 @@ preset (Low as `--low` without scorch marks; Medium halves the
 textures; High, the defaults; Ultra, 16× anisotropic filtering), model
 and map texture detail (`--picmip`, `--picmip-world`), texture
 filtering (`--anisotropy`), lightmaps, sky, particles (`--no-particles`)
-and scorch marks (`--no-decals`). In a game, "Apply now" in the Esc
+and scorch marks (`--no-decals`). DDS and KTX2 textures in BC1, BC2,
+BC3 or BC7 go to the GPU as they are where it supports BC compression
+(nearly every desktop GPU), with their own mipmaps, in 4 to 8 times less
+video memory; other GPUs get them decoded. `seta r_texture_dds_load 1`
+loads DarkPlaces' `dds/<name>.dds` replacements first. In a game, "Apply now" in the Esc
 menu's Graphics builds the renderer again on the same GPU, so texture
 detail, filtering, lightmaps and sky change at once (the quality before
 comes back if that fails); particles and scorch marks still change when

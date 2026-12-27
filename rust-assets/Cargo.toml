@@ -5,6 +5,7 @@ edition = "2024"
 
 [dependencies]
 anyhow = "1.0.105"
+bcdec_rs = "0.2.1"
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "tga", "png"] }
 lewton = "0.10.2"
 ureq = "3"

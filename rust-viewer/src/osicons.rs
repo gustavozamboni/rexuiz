@@ -132,7 +132,7 @@ pub fn image(os: Os) -> Image {
             rgba.extend([byte(c[0]), byte(c[1]), byte(c[2]), byte(alpha)]);
         }
     }
-    Image { width: SIZE, height: SIZE, rgba: std::sync::Arc::new(rgba) }
+    Image { width: SIZE, height: SIZE, rgba: std::sync::Arc::new(rgba), compressed: None }
 }
 
 /// The icon named `name` ([`picture`]), if it is one.

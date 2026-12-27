@@ -115,7 +115,7 @@ pub fn parse(data: &[u8], palette: &[[u8; 3]; 256]) -> Option<Sprite> {
             Some(colors) => c.bytes(pixels)?.iter().flat_map(|&i| colors[i as usize]).collect(),
             None => c.bytes(pixels.checked_mul(4)?)?.to_vec(),
         };
-        Some(Frame { origin: [x, y], image: Image { width: w, height: h, rgba: std::sync::Arc::new(rgba) } })
+        Some(Frame { origin: [x, y], image: Image { width: w, height: h, rgba: std::sync::Arc::new(rgba), compressed: None } })
     };
     let mut scenes = Vec::new();
     for _ in 0..frame_count.max(0) {

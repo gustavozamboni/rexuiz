@@ -4798,6 +4798,8 @@ fn build_game(o: &Options, mut vfs: Vfs, map_name: Option<String>, connection: O
         adapter: _,
     } = o.clone();
     let mut map_name = map_name;
+    // `r_texture_dds_load`: `dds/<name>.dds` before the other files.
+    rexuiz_assets::image::set_dds_load(config.game_number("r_texture_dds_load", 0.0) != 0.0);
     let on_server = connection.is_some();
     if let Some(c) = &connection {
         let s = &c.joined.session;
