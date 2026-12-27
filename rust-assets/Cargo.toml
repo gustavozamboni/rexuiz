@@ -9,5 +9,6 @@ bcdec_rs = "0.2.1"
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "tga", "png"] }
 lewton = "0.10.2"
 texpresso = "2.0.2"
+texture2ddecoder = "0.1.2"
 ureq = "3"
 zip = { version = "9.9.0", default-features = false, features = ["deflate"] }

@@ -10,6 +10,7 @@ pub mod dlc;
 pub mod effects;
 pub mod entframe;
 pub mod entities;
+pub mod etc;
 pub mod image;
 pub mod iqm;
 pub mod items;

@@ -427,8 +427,10 @@ impl Gpu {
         // BC1 to BC7 textures sampled as they are, where the GPU can
         // (nearly every desktop one): DDS and KTX2 files then take 4 to 8
         // times less memory. Elsewhere they are decoded to RGBA8.
-        let bc = adapter.features() & wgpu::Features::TEXTURE_COMPRESSION_BC;
-        BC_SUPPORTED.store(!bc.is_empty(), std::sync::atomic::Ordering::Relaxed);
+        // ETC2 likewise on most phones, which lack BC.
+        let bc = adapter.features() & (wgpu::Features::TEXTURE_COMPRESSION_BC | wgpu::Features::TEXTURE_COMPRESSION_ETC2);
+        let flags = u8::from(bc.contains(wgpu::Features::TEXTURE_COMPRESSION_BC)) | u8::from(bc.contains(wgpu::Features::TEXTURE_COMPRESSION_ETC2)) << 1;
+        BLOCK_FEATURES.store(flags, std::sync::atomic::Ordering::Relaxed);
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("rexuiz-viewer"),
             required_features: bc | if specific { wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES } else { wgpu::Features::empty() },
@@ -747,7 +749,11 @@ fn upload_texture(device: &wgpu::Device, queue: &wgpu::Queue, image: &Image, mip
 fn upload_blocks(device: &wgpu::Device, queue: &wgpu::Queue, image: &Image, mipmaps: bool, skip: u32) -> Option<wgpu::TextureView> {
     use rexuiz_assets::compressed::{BlockFormat, level_size, mip_size};
     let blocks = image.blocks()?;
-    if !device.features().contains(wgpu::Features::TEXTURE_COMPRESSION_BC) || !blocks.format.uploadable() {
+    let needed = match blocks.format {
+        BlockFormat::Etc2Rgb | BlockFormat::Etc2Rgba => wgpu::Features::TEXTURE_COMPRESSION_ETC2,
+        _ => wgpu::Features::TEXTURE_COMPRESSION_BC,
+    };
+    if !device.features().contains(needed) || !blocks.format.uploadable() {
         return None;
     }
     // Picmip: start lower, keeping at least one level.
@@ -762,6 +768,8 @@ fn upload_blocks(device: &wgpu::Device, queue: &wgpu::Queue, image: &Image, mipm
         BlockFormat::Bc2 => wgpu::TextureFormat::Bc2RgbaUnorm,
         BlockFormat::Bc3 => wgpu::TextureFormat::Bc3RgbaUnorm,
         BlockFormat::Bc7 => wgpu::TextureFormat::Bc7RgbaUnorm,
+        BlockFormat::Etc2Rgb => wgpu::TextureFormat::Etc2Rgb8Unorm,
+        BlockFormat::Etc2Rgba => wgpu::TextureFormat::Etc2Rgba8Unorm,
         BlockFormat::Bc4 | BlockFormat::Bc5 => return None,
     };
     let texture = device.create_texture(&wgpu::TextureDescriptor {
@@ -789,13 +797,24 @@ fn upload_blocks(device: &wgpu::Device, queue: &wgpu::Queue, image: &Image, mipm
     Some(texture.create_view(&wgpu::TextureViewDescriptor::default()))
 }
 
-/// Whether the GPU opened last samples BC blocks.
-static BC_SUPPORTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// The block compression features of the GPU opened last: 1 BC, 2 ETC2.
+static BLOCK_FEATURES: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 
-/// Whether the GPU in use samples BC1 to BC7 blocks
-/// (`TEXTURE_COMPRESSION_BC`): only then are textures compressed on load.
-pub fn bc_supported() -> bool {
-    BC_SUPPORTED.load(std::sync::atomic::Ordering::Relaxed)
+/// The block formats to compress textures to on the GPU in use: BC where
+/// it samples them (desktop GPUs), else ETC2 (phones), else none.
+/// `preferred` (`viewer_texture_compression_format`: `bc` or `etc2`; `auto`
+/// or anything else for this order) picks one of the two when the GPU has
+/// both.
+pub fn compression_target(preferred: &str) -> Option<rexuiz_assets::compressed::Target> {
+    use rexuiz_assets::compressed::Target;
+    let flags = BLOCK_FEATURES.load(std::sync::atomic::Ordering::Relaxed);
+    let (bc, etc2) = (flags & 1 != 0, flags & 2 != 0);
+    match (preferred, bc, etc2) {
+        ("etc2", _, true) => Some(Target::Etc2),
+        (_, true, _) => Some(Target::Bc),
+        (_, false, true) => Some(Target::Etc2),
+        _ => None,
+    }
 }
 
 fn placeholder() -> Image {

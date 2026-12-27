@@ -795,11 +795,16 @@ video memory; other GPUs get them decoded. `seta r_texture_dds_load 1`
 loads DarkPlaces' `dds/<name>.dds` replacements first. Graphics > Texture
 compression (`gl_texturecompression`: 0 off, the default as in
 DarkPlaces; 1 fast; 2 high quality; from the next map) compresses the
-other textures too on such a GPU, to BC1 or BC3. Each one is compressed
+other textures too: to BC1 or BC3 on a GPU with BC compression, else to
+ETC2 on one with ETC2 (most phones), else not at all.
+`viewer_texture_compression_format` (`auto`; `bc` or `etc2`) picks one
+when the GPU has both, for tests. Each one is compressed
 once and kept in `~/.rexuiz/viewer-cache/textures` (deleting the folder
 only costs the time to compress them again). On darkzone the textures
-take 20 MiB of video memory instead of 154 MiB.
-`rexuiz-viewer --compress-textures [--data DIR]...` fills that folder
+take 20 MiB of video memory instead of 154 MiB, in BC or ETC2; the first
+load compresses them in about 1 s (BC) or 2 s (ETC2) on a 12-thread
+desktop processor, 16 s for ETC2 in high quality.
+`rexuiz-viewer --compress-textures [--etc2] [--data DIR]...` fills that folder (in ETC2 with `--etc2`)
 for every map and model texture of the game data at once, with the
 setting's effort (one thread per processor; for the 3308 textures of
 Rexuiz, 3.5 s fast or 60 s high quality on a 12-thread Core i5-10600K,

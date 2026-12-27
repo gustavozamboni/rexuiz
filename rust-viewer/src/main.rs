@@ -3849,6 +3849,7 @@ fn run(arguments: Vec<String>, event_loop: impl FnOnce() -> Result<EventLoop<()>
     let mut list_servers = false;
     let mut no_window = false;
     let mut compress_textures = false;
+    let mut compress_etc2 = false;
     let mut fullscreen = saved.fullscreen;
     let mut particles = saved.particles;
     let mut decals = saved.decals;
@@ -3879,6 +3880,7 @@ fn run(arguments: Vec<String>, event_loop: impl FnOnce() -> Result<EventLoop<()>
             // without a window: a check of the loading.
             "--no-window" => no_window = true,
             "--compress-textures" => compress_textures = true,
+            "--etc2" => compress_etc2 = true,
             // Start in borderless fullscreen (F11 or Alt+Enter toggles).
             "--fullscreen" => fullscreen = true,
             "--no-particles" => particles = false,
@@ -4208,7 +4210,7 @@ fn run(arguments: Vec<String>, event_loop: impl FnOnce() -> Result<EventLoop<()>
                 camera_start = Some(values);
             }
             "-h" | "--help" => {
-                println!("usage: rexuiz-viewer [MAP] [--data DIR]... [--no-vsync] [--no-culling] [--camera X Y Z YAW PITCH] [--benchmark] [--picmip N] [--picmip-world N] [--no-lightmaps] [--no-sky] [--low] [--anisotropy N] [--no-players] [--player-model PATH] [--player-weapon NAME] [--laser-trace UNITS] [--jump-grunt] [--footsteps] [--doublejump] [--walljump] [--dodging] [--dlc DIR] [--rm]\n       rexuiz-viewer --compress-textures [--data DIR]...\n       rexuiz-viewer --serverlist [--no-masters] [--query HOST:PORT]...");
+                println!("usage: rexuiz-viewer [MAP] [--data DIR]... [--no-vsync] [--no-culling] [--camera X Y Z YAW PITCH] [--benchmark] [--picmip N] [--picmip-world N] [--no-lightmaps] [--no-sky] [--low] [--anisotropy N] [--no-players] [--player-model PATH] [--player-weapon NAME] [--laser-trace UNITS] [--jump-grunt] [--footsteps] [--doublejump] [--walljump] [--dodging] [--dlc DIR] [--rm]\n       rexuiz-viewer --compress-textures [--etc2] [--data DIR]...\n       rexuiz-viewer --serverlist [--no-masters] [--query HOST:PORT]...");
                 return Ok(());
             }
             _ => map_name = Some(arg),
@@ -4231,7 +4233,8 @@ fn run(arguments: Vec<String>, event_loop: impl FnOnce() -> Result<EventLoop<()>
     }
     anyhow::ensure!(!dirs.is_empty(), "no game data found; pass --data <dir>");
     if compress_textures {
-        return compress_all_textures(&dirs, &saved);
+        let target = if compress_etc2 { rexuiz_assets::compressed::Target::Etc2 } else { rexuiz_assets::compressed::Target::Bc };
+        return compress_all_textures(&dirs, &saved, target);
     }
 
     let options = Options {
@@ -4806,16 +4809,16 @@ fn build_game(o: &Options, mut vfs: Vfs, map_name: Option<String>, connection: O
     // `r_texture_dds_load`: `dds/<name>.dds` before the other files.
     rexuiz_assets::image::set_dds_load(config.game_number("r_texture_dds_load", 0.0) != 0.0);
     // `gl_texturecompression` 1 (fast) or 2 (high quality): plain
-    // textures compressed to BC1/BC3 on a GPU that samples them, cached in
-    // `~/.rexuiz/viewer-cache/textures`.
+    // textures compressed to BC1/BC3, or ETC2 on a GPU without BC, cached
+    // in `~/.rexuiz/viewer-cache/textures`.
     let effort = match config.game_number("gl_texturecompression", 0.0) as i32 {
         1 => Some(rexuiz_assets::compressed::Effort::Fast),
         n if n >= 2 => Some(rexuiz_assets::compressed::Effort::High),
         _ => None,
     };
-    rexuiz_assets::image::set_compression(
-        effort.filter(|_| render::bc_supported()).zip(rexuiz_assets::home_dir().map(|h| h.join(".rexuiz/viewer-cache/textures"))),
-    );
+    let target = render::compression_target(&config.game_cvar("viewer_texture_compression_format").unwrap_or_default());
+    let cache = rexuiz_assets::home_dir().map(|h| h.join(".rexuiz/viewer-cache/textures"));
+    rexuiz_assets::image::set_compression(effort.zip(target).zip(cache).map(|((e, t), c)| (e, t, c)));
     let on_server = connection.is_some();
     if let Some(c) = &connection {
         let s = &c.joined.session;
@@ -5965,9 +5968,10 @@ fn place_portals(
 /// `gl_texturecompression` reads with every map and model texture of the
 /// game data (`textures/` and `models/`, TGA, PNG and JPG, not the
 /// `_alpha`, `_norm`, `_gloss`, `_bump` and `_reflect` companions), so no
-/// map pays for it when it loads. The effort is the setting's (high
-/// quality at 2, else fast); one thread per processor.
-fn compress_all_textures(dirs: &[PathBuf], config: &config::Config) -> Result<()> {
+/// map pays for it when it loads, to `target`'s formats (`--etc2` for
+/// phones' ETC2, else BC). The effort is the setting's (high quality at 2,
+/// else fast); one thread per processor.
+fn compress_all_textures(dirs: &[PathBuf], config: &config::Config, target: rexuiz_assets::compressed::Target) -> Result<()> {
     let effort = if config.game_number("gl_texturecompression", 0.0) >= 2.0 {
         rexuiz_assets::compressed::Effort::High
     } else {
@@ -5990,8 +5994,8 @@ fn compress_all_textures(dirs: &[PathBuf], config: &config::Config) -> Result<()
         }
     }
     let names: Vec<String> = names.into_iter().collect();
-    println!("compressing {} textures ({effort:?}) into {}", names.len(), cache.display());
-    rexuiz_assets::image::set_compression(Some((effort, cache)));
+    println!("compressing {} textures ({effort:?}, {target:?}) into {}", names.len(), cache.display());
+    rexuiz_assets::image::set_compression(Some((effort, target, cache)));
     let started = std::time::Instant::now();
     let threads = std::thread::available_parallelism().map_or(4, |n| n.get());
     let next = std::sync::atomic::AtomicUsize::new(0);

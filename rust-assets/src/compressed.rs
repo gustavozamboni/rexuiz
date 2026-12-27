@@ -18,9 +18,12 @@
 //!   without supercompression (Basis and zstd files are refused).
 //!
 //! Plain images can be compressed on load ([`compress`], DarkPlaces'
-//! `gl_texturecompression`) with the `texpresso` encoder (MIT), and kept
-//! as DDS files in a cache so that only the first load pays
-//! ([`compress_cached`]).
+//! `gl_texturecompression`): to BC1/BC3 with the `texpresso` encoder
+//! (MIT) for desktop GPUs, or to ETC2 with [`crate::etc`] for the GPUs
+//! without BC (most phones). They are kept in a cache, BC as DDS and ETC2
+//! as KTX2 files, so that only the first load pays ([`compress_cached`]).
+//! ETC2 files are decoded with `texture2ddecoder` (MIT or Apache-2.0) for
+//! the GPUs without ETC2.
 //!
 //! sRGB formats are read as their bytes, like the rest of the textures
 //! (DarkPlaces' default `vid_sRGB 0`). BC4 decodes to grey and BC5 to red
@@ -45,21 +48,35 @@ pub enum BlockFormat {
     Bc5,
     /// 16 bytes: RGBA, high quality.
     Bc7,
+    /// 8 bytes: ETC2 RGB.
+    Etc2Rgb,
+    /// 16 bytes: EAC alpha, then ETC2 RGB.
+    Etc2Rgba,
+}
+
+/// The block formats a GPU samples: what [`compress`] makes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Target {
+    /// BC1 or BC3: desktop GPUs (`TEXTURE_COMPRESSION_BC`).
+    Bc,
+    /// ETC2 RGB or RGBA: OpenGL ES 3 and most Vulkan phone GPUs
+    /// (`TEXTURE_COMPRESSION_ETC2`).
+    Etc2,
 }
 
 impl BlockFormat {
     /// Bytes per 4×4 block.
     pub fn block_bytes(self) -> usize {
         match self {
-            BlockFormat::Bc1 | BlockFormat::Bc4 => 8,
+            BlockFormat::Bc1 | BlockFormat::Bc4 | BlockFormat::Etc2Rgb => 8,
             _ => 16,
         }
     }
 
     /// Whether a GPU samples the blocks as the decoded RGBA: true for the
-    /// colour formats (BC1, BC2, BC3, BC7).
+    /// colour formats (BC1, BC2, BC3, BC7, ETC2).
     pub fn uploadable(self) -> bool {
-        matches!(self, BlockFormat::Bc1 | BlockFormat::Bc2 | BlockFormat::Bc3 | BlockFormat::Bc7)
+        !matches!(self, BlockFormat::Bc4 | BlockFormat::Bc5)
     }
 }
 
@@ -114,6 +131,19 @@ pub fn decode_level(format: BlockFormat, width: u32, height: u32, blocks: &[u8])
             BlockFormat::Bc2 => bcdec_rs::bc2(data, &mut block, 16),
             BlockFormat::Bc3 => bcdec_rs::bc3(data, &mut block, 16),
             BlockFormat::Bc7 => bcdec_rs::bc7(data, &mut block, 16),
+            BlockFormat::Etc2Rgb | BlockFormat::Etc2Rgba => {
+                let mut out = [0u32; 16];
+                if format == BlockFormat::Etc2Rgb {
+                    texture2ddecoder::decode_etc2_rgb_block(data, &mut out);
+                } else {
+                    texture2ddecoder::decode_etc2_rgba8_block(data, &mut out);
+                }
+                // Row by row, each B, G, R, A.
+                for (i, px) in out.iter().enumerate() {
+                    let [b, g, r, a] = px.to_le_bytes();
+                    block[i * 4..i * 4 + 4].copy_from_slice(&[r, g, b, a]);
+                }
+            }
             BlockFormat::Bc4 => {
                 bcdec_rs::bc4(data, &mut two[..16], 4, false);
                 for i in 0..16 {
@@ -258,15 +288,29 @@ pub fn half(width: u32, height: u32, rgba: &[u8]) -> (u32, u32, Vec<u8>) {
     (w, h, out)
 }
 
-/// `image`'s blocks with a full mipmap chain: BC1 when it is opaque, BC3
-/// (smooth alpha) otherwise, as DarkPlaces picks DXT1 or DXT5. `None` when
-/// a side is not a multiple of 4 (GPUs need whole blocks) or below 4.
-pub fn compress(image: &Image, effort: Effort) -> Option<Compressed> {
+/// `image`'s blocks with a full mipmap chain for `target`: BC1 or ETC2 RGB
+/// when it is opaque, BC3 or ETC2 RGBA (smooth alpha) otherwise, as
+/// DarkPlaces picks DXT1 or DXT5. `None` when a side is not a multiple of
+/// 4 (GPUs need whole blocks) or below 4.
+pub fn compress(image: &Image, effort: Effort, target: Target) -> Option<Compressed> {
     let (width, height) = (image.width, image.height);
     if width % 4 != 0 || height % 4 != 0 || width < 4 || height < 4 {
         return None;
     }
     let opaque = image.rgba.chunks_exact(4).all(|p| p[3] == 255);
+    if target == Target::Etc2 {
+        let format = if opaque { BlockFormat::Etc2Rgb } else { BlockFormat::Etc2Rgba };
+        let mut levels = Vec::new();
+        let (mut w, mut h, mut pixels) = (width, height, image.rgba.to_vec());
+        loop {
+            levels.push(crate::etc::encode(&pixels, w, h, !opaque, effort));
+            if w == 1 && h == 1 {
+                break;
+            }
+            (w, h, pixels) = half(w, h, &pixels);
+        }
+        return Some(Compressed { format, width, height, levels, decoded: Arc::downgrade(&image.rgba) });
+    }
     let (format, encoder) = if opaque { (BlockFormat::Bc1, texpresso::Format::Bc1) } else { (BlockFormat::Bc3, texpresso::Format::Bc3) };
     let params = texpresso::Params {
         algorithm: match effort {
@@ -295,22 +339,35 @@ fn fnv(bytes: &[u8]) -> u64 {
 }
 
 /// [`compress`] `image`, decoded from the file bytes `source`, through a
-/// cache of DDS files in `cache`: named by the bytes' hash, length and the
-/// effort, so a changed file is compressed again. A cache that cannot be
-/// read or written only costs the time to compress.
-pub fn compress_cached(image: &Image, source: &[u8], effort: Effort, cache: &std::path::Path) -> Option<Arc<Compressed>> {
+/// cache in `cache` of DDS files (BC) or KTX2 files (ETC2): named by the
+/// bytes' hash, length and the effort, so a changed file is compressed
+/// again. A cache that cannot be read or written only costs the time to
+/// compress.
+pub fn compress_cached(image: &Image, source: &[u8], effort: Effort, target: Target, cache: &std::path::Path) -> Option<Arc<Compressed>> {
     let effort_tag = match effort {
         Effort::Fast => 1,
         Effort::High => 2,
     };
-    let path = cache.join(format!("{:016x}-{:x}-{effort_tag}.dds", fnv(source), source.len()));
-    if let Some((format, width, height, levels)) = std::fs::read(&path).ok().and_then(|d| dds_blocks(&d))
+    let extension = match target {
+        Target::Bc => "dds",
+        Target::Etc2 => "ktx2",
+    };
+    let path = cache.join(format!("{:016x}-{:x}-{effort_tag}.{extension}", fnv(source), source.len()));
+    let read = |d: Vec<u8>| match target {
+        Target::Bc => dds_blocks(&d),
+        Target::Etc2 => ktx2_blocks(&d),
+    };
+    if let Some((format, width, height, levels)) = std::fs::read(&path).ok().and_then(read)
         && (width, height) == (image.width, image.height)
     {
         return Some(Arc::new(Compressed { format, width, height, levels, decoded: Arc::downgrade(&image.rgba) }));
     }
-    let compressed = compress(image, effort)?;
-    if let Some(data) = write_dds(compressed.format, compressed.width, compressed.height, &compressed.levels) {
+    let compressed = compress(image, effort, target)?;
+    let file = match target {
+        Target::Bc => write_dds(compressed.format, compressed.width, compressed.height, &compressed.levels),
+        Target::Etc2 => write_ktx2(compressed.format, compressed.width, compressed.height, &compressed.levels),
+    };
+    if let Some(data) = file {
         // Written aside then renamed: a reader never sees half a file.
         let partial = path.with_extension(format!("{}.part", std::process::id()));
         if std::fs::create_dir_all(cache).is_ok() && std::fs::write(&partial, data).is_ok() && std::fs::rename(&partial, &path).is_err() {
@@ -390,15 +447,78 @@ fn vk_format(code: u32) -> Option<Option<BlockFormat>> {
         139 | 140 => Some(BlockFormat::Bc4),
         141 | 142 => Some(BlockFormat::Bc5),
         145 | 146 => Some(BlockFormat::Bc7),
+        147 | 148 => Some(BlockFormat::Etc2Rgb),
+        151 | 152 => Some(BlockFormat::Etc2Rgba),
         _ => return None,
     })
 }
 
 const KTX2_MAGIC: [u8; 12] = [0xAB, b'K', b'T', b'X', b' ', b'2', b'0', 0xBB, b'\r', b'\n', 0x1A, b'\n'];
 
-/// A KTX2 file; `None` when it is not one or holds what is not supported
-/// (supercompression, 3D, arrays, cube maps, other formats).
-pub fn load_ktx2(data: &[u8]) -> Option<Image> {
+/// The blocks of a block-compressed KTX2 file, without decoding them:
+/// format, size and levels; `None` for other files.
+pub fn ktx2_blocks(data: &[u8]) -> Option<(BlockFormat, u32, u32, Vec<Vec<u8>>)> {
+    let (format, width, height, levels) = ktx2_levels(data)?;
+    Some((format?, width, height, levels))
+}
+
+/// A KTX2 file of ETC2 blocks with `levels`, without supercompression,
+/// with the basic format descriptor the KTX2 specification asks for.
+pub fn write_ktx2(format: BlockFormat, width: u32, height: u32, levels: &[Vec<u8>]) -> Option<Vec<u8>> {
+    // Vulkan format, and the descriptor's samples: (bit offset, channel).
+    let (vk, samples): (u32, &[(u16, u8)]) = match format {
+        BlockFormat::Etc2Rgb => (147, &[(0, 2)]),
+        BlockFormat::Etc2Rgba => (151, &[(0, 15), (64, 2)]),
+        _ => return None,
+    };
+    let mut dfd = Vec::new();
+    let block_size = 24 + 16 * samples.len() as u32;
+    dfd.extend((4 + block_size).to_le_bytes());
+    dfd.extend(0u32.to_le_bytes()); // Khronos vendor, basic descriptor
+    dfd.extend(2u16.to_le_bytes()); // version
+    dfd.extend((block_size as u16).to_le_bytes());
+    // ETC2 colour model, BT.709 primaries, linear transfer, straight alpha;
+    // 4×4 blocks of `block_bytes`.
+    dfd.extend([161, 1, 1, 0, 3, 3, 0, 0, format.block_bytes() as u8, 0, 0, 0, 0, 0, 0, 0]);
+    for &(offset, channel) in samples {
+        dfd.extend(offset.to_le_bytes());
+        dfd.extend([63, channel, 0, 0, 0, 0]);
+        dfd.extend(0u32.to_le_bytes());
+        dfd.extend(u32::MAX.to_le_bytes());
+    }
+    let header = 80 + 24 * levels.len();
+    let mut out = KTX2_MAGIC.to_vec();
+    for v in [vk, 1, width, height, 0, 0, 1, levels.len() as u32, 0] {
+        out.extend(v.to_le_bytes());
+    }
+    out.extend((header as u32).to_le_bytes());
+    out.extend((dfd.len() as u32).to_le_bytes());
+    out.extend([0u8; 24]); // no key/value data, no supercompression data
+    // The levels follow the descriptor, smallest first, each aligned on
+    // its block size.
+    let mut at = header + dfd.len();
+    let mut offsets = vec![0usize; levels.len()];
+    for (n, level) in levels.iter().enumerate().rev() {
+        at = at.next_multiple_of(format.block_bytes());
+        offsets[n] = at;
+        at += level.len();
+    }
+    for (n, level) in levels.iter().enumerate() {
+        out.extend((offsets[n] as u64).to_le_bytes());
+        out.extend((level.len() as u64).to_le_bytes());
+        out.extend((level.len() as u64).to_le_bytes());
+    }
+    out.extend(dfd);
+    for (n, level) in levels.iter().enumerate().rev() {
+        out.resize(offsets[n], 0);
+        out.extend(level);
+    }
+    Some(out)
+}
+
+/// A KTX2 file's format (`None` for RGBA8), size and levels.
+#[allow(clippy::type_complexity)]
+fn ktx2_levels(data: &[u8]) -> Option<(Option<BlockFormat>, u32, u32, Vec<Vec<u8>>)> {
     if data.get(..12)? != KTX2_MAGIC {
         return None;
     }
@@ -418,22 +538,27 @@ pub fn load_ktx2(data: &[u8]) -> Option<Image> {
         let length = usize::try_from(u64::from_le_bytes(data.get(at + 8..at + 16)?.try_into().ok()?)).ok()?;
         data.get(offset..offset.checked_add(length)?)
     };
-    match format {
-        None => {
-            let rgba = level(0)?.get(..width as usize * height as usize * 4)?.to_vec();
-            Some(Image { width, height, rgba: Arc::new(rgba), compressed: None })
+    let mut blocks = Vec::new();
+    for n in 0..levels {
+        let (w, h) = mip_size(width, height, n);
+        let size = match format {
+            None => w as usize * h as usize * 4,
+            Some(format) => level_size(format, w, h),
+        };
+        match level(n).and_then(|l| l.get(..size)) {
+            Some(l) => blocks.push(l.to_vec()),
+            None => break,
         }
-        Some(format) => {
-            let mut blocks = Vec::new();
-            for n in 0..levels {
-                let (w, h) = mip_size(width, height, n);
-                match level(n).and_then(|l| l.get(..level_size(format, w, h))) {
-                    Some(l) => blocks.push(l.to_vec()),
-                    None => break,
-                }
-            }
-            from_blocks(format, width, height, blocks)
-        }
+    }
+    (!blocks.is_empty()).then_some((format, width, height, blocks))
+}
+
+/// A KTX2 file; `None` when it is not one or holds what is not supported
+/// (supercompression, 3D, arrays, cube maps, other formats).
+pub fn load_ktx2(data: &[u8]) -> Option<Image> {
+    match ktx2_levels(data)? {
+        (None, width, height, mut levels) => Some(Image { width, height, rgba: Arc::new(levels.swap_remove(0)), compressed: None }),
+        (Some(format), width, height, levels) => from_blocks(format, width, height, levels),
     }
 }
 
@@ -501,23 +626,51 @@ mod tests {
         // 8×4: left half red, right half see-through green.
         let rgba: Vec<u8> = (0..32).flat_map(|i| if i % 8 < 4 { [255, 0, 0, 255] } else { [0, 255, 0, 0] }).collect();
         let image = Image { width: 8, height: 4, rgba: Arc::new(rgba), compressed: None };
-        let c = compress(&image, Effort::Fast).unwrap();
+        let c = compress(&image, Effort::Fast, Target::Bc).unwrap();
         // Alpha: BC3; 8×4, 4×2, 2×1, 1×1.
         assert_eq!((c.format, c.levels.len()), (BlockFormat::Bc3, 4));
         assert_eq!(decode_level(c.format, 8, 4, &c.levels[0]).unwrap(), *image.rgba);
         let opaque = Image { width: 4, height: 4, rgba: Arc::new(vec![9; 64].iter().enumerate().map(|(i, v)| if i % 4 == 3 { 255 } else { *v }).collect()), compressed: None };
-        assert_eq!(compress(&opaque, Effort::High).unwrap().format, BlockFormat::Bc1);
-        assert!(compress(&Image { width: 6, height: 4, rgba: Arc::new(vec![0; 96]), compressed: None }, Effort::Fast).is_none());
+        assert_eq!(compress(&opaque, Effort::High, Target::Bc).unwrap().format, BlockFormat::Bc1);
+        assert!(compress(&Image { width: 6, height: 4, rgba: Arc::new(vec![0; 96]), compressed: None }, Effort::Fast, Target::Bc).is_none());
         // The cache: written once, then read back as the same blocks.
         let dir = std::env::temp_dir().join(format!("rexuiz-texture-cache-test-{}", std::process::id()));
-        let first = compress_cached(&image, b"source", Effort::Fast, &dir).unwrap();
+        let first = compress_cached(&image, b"source", Effort::Fast, Target::Bc, &dir).unwrap();
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
         let file = std::fs::read_dir(&dir).unwrap().next().unwrap().unwrap().path();
         assert!(dds_blocks(&std::fs::read(&file).unwrap()).is_some(), "the cache reads its own files");
-        let again = compress_cached(&image, b"source", Effort::Fast, &dir).unwrap();
+        let again = compress_cached(&image, b"source", Effort::Fast, Target::Bc, &dir).unwrap();
         assert_eq!(*first, *again);
         let loaded = load_dds(&std::fs::read(std::fs::read_dir(&dir).unwrap().next().unwrap().unwrap().path()).unwrap()).unwrap();
         assert_eq!(loaded.rgba, image.rgba);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn etc2_images_round_trip_through_a_ktx2_cache() {
+        // 8×8 in four flat quarters, half of it see-through.
+        let rgba: Vec<u8> = (0..64)
+            .flat_map(|i| {
+                let (x, y) = (i % 8, i / 8);
+                [if x < 4 { 200 } else { 30 }, if y < 4 { 160 } else { 60 }, 90, if x < 4 { 255 } else { 0 }]
+            })
+            .collect();
+        let image = Image { width: 8, height: 8, rgba: Arc::new(rgba), compressed: None };
+        let c = compress(&image, Effort::Fast, Target::Etc2).unwrap();
+        assert_eq!((c.format, c.levels.len(), c.levels[0].len()), (BlockFormat::Etc2Rgba, 4, 4 * 16));
+        let back = decode_level(c.format, 8, 8, &c.levels[0]).unwrap();
+        assert!(back.iter().zip(image.rgba.iter()).all(|(a, b)| a.abs_diff(*b) <= 8), "{back:?}");
+        let dir = std::env::temp_dir().join(format!("rexuiz-etc2-cache-test-{}", std::process::id()));
+        let first = compress_cached(&image, b"etc", Effort::Fast, Target::Etc2, &dir).unwrap();
+        let file = std::fs::read_dir(&dir).unwrap().next().unwrap().unwrap().path();
+        assert_eq!(file.extension().unwrap(), "ktx2");
+        let data = std::fs::read(&file).unwrap();
+        assert!(ktx2_blocks(&data).is_some(), "the cache reads its own files");
+        assert_eq!(*first, *compress_cached(&image, b"etc", Effort::Fast, Target::Etc2, &dir).unwrap());
+        // A loaded ETC2 file keeps its blocks and decodes to the same pixels.
+        let loaded = load_ktx2(&data).unwrap();
+        assert_eq!(*loaded.rgba, back);
+        assert_eq!(loaded.blocks().unwrap().levels, c.levels);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

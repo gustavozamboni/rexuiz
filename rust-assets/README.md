@@ -71,7 +71,11 @@
   BC3 (with alpha), with mipmaps, using `texpresso` (MIT): fast or high
   quality. The result is cached as DDS files named by the source file's
   hash, so a texture is compressed once. 2D pictures (`gfx/`), skies
-  (`env/`) and lightmaps (`maps/`) stay as they are.
+  (`env/`) and lightmaps (`maps/`) stay as they are. For GPUs without BC
+  (most phones) the target can be ETC2 instead (`etc.rs`, our encoder:
+  the individual and differential colour modes and EAC alpha), cached as
+  KTX2 files; KTX2 ETC2 files are read too, decoded with
+  `texture2ddecoder` (MIT or Apache-2.0) where ETC2 is not supported.
 
 `cargo run --release -p rexuiz-assets --bin rexuiz-check [DIRECTORY...]`
 loads every map and reports missing textures, invalid surfaces, whether

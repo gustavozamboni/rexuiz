@@ -40,12 +40,16 @@ static DDS_LOAD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::
 /// and the cache folder for compressing the plain images loaded next
 /// ([`crate::compressed::compress_cached`]), set by a program whose GPU
 /// samples BC blocks ([`set_compression`]).
-static COMPRESSION: std::sync::Mutex<Option<(crate::compressed::Effort, std::path::PathBuf)>> = std::sync::Mutex::new(None);
+static COMPRESSION: std::sync::Mutex<Option<Compression>> = std::sync::Mutex::new(None);
 
-/// Compress the TGA, PNG and JPG images loaded from now on with `effort`,
-/// cached in `cache`; `None` stops. The images already cached by a
+/// What [`set_compression`] asks: the effort, the block formats and the
+/// cache folder.
+pub type Compression = (crate::compressed::Effort, crate::compressed::Target, std::path::PathBuf);
+
+/// Compress the TGA, PNG and JPG images loaded from now on with `effort`
+/// to `target`'s formats, cached in `cache`; `None` stops. The images already cached by a
 /// [`Vfs`] stay as they are until its next mount.
-pub fn set_compression(setting: Option<(crate::compressed::Effort, std::path::PathBuf)>) {
+pub fn set_compression(setting: Option<Compression>) {
     if let Ok(mut c) = COMPRESSION.lock() {
         *c = setting;
     }
@@ -252,12 +256,12 @@ fn load_exact(vfs: &Vfs, base: &str) -> Option<Image> {
                 }
             }
         }
-        if let Some((effort, cache)) = &compression
+        if let Some((effort, target, cache)) = &compression
             && image.compressed.is_none()
         {
             // The alpha file changes the pixels: it is part of the key.
             let key = if *ext == "jpg" { [data.as_slice(), &vfs.read(&format!("{base}_alpha.jpg")).unwrap_or_default()].concat() } else { data };
-            image.compressed = crate::compressed::compress_cached(&image, &key, *effort, cache);
+            image.compressed = crate::compressed::compress_cached(&image, &key, *effort, *target, cache);
         }
         Some(image)
     })
