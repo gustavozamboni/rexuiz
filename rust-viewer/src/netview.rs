@@ -300,6 +300,10 @@ struct NetModel {
     /// the first copy's number and how many; empty for the models
     /// without colour masks. [`NetModels::grow`] adds runs.
     glow: Vec<(usize, usize, usize)>,
+    /// An MD3's tags, by frame, for what hangs from them (`setattachment`
+    /// on a tag: a car's wheels); `None` for other models, whose bones
+    /// come from their pose.
+    md3_tags: Option<rexuiz_assets::tags::TagModel>,
 }
 
 impl NetModel {
@@ -617,7 +621,8 @@ impl NetModels {
                     models.push(crate::render::PlacedModel { parts: parts.iter().cloned().map(glow_part).collect(), instances });
                     (models.len() - 1, first, glow_pool)
                 });
-                NetModel { shape, variants, skins, colored, glow: glow.into_iter().collect() }
+                let md3_tags = vfs.read(name).filter(|d| d.starts_with(b"IDP3")).and_then(|d| rexuiz_assets::tags::TagModel::parse(&d, None));
+                NetModel { shape, variants, skins, colored, glow: glow.into_iter().collect(), md3_tags }
             }));
         }
         Self { models: out, names: std::iter::once(String::new()).chain(names.iter().cloned()).collect(), palette: Colormap::load(vfs), started: HashMap::new(), painted: HashMap::new(), short: Default::default() }
@@ -797,7 +802,9 @@ impl NetModels {
     /// view entity is `RENDER_EXTERIORMODEL` (your own model, and what
     /// hangs from it, shows only in chase view).
     /// `None` when it or a parent is inactive, or the chain is deeper
-    /// than `depth`. Not ported: MD3 tags (the parent's origin is used).
+    /// than `depth`. A parent without a skeletal pose hangs it from its
+    /// MD3 tag in its current frame (`Mod_Alias_GetTagMatrix`), not
+    /// blended with the previous frame.
     fn world(&self, n: u32, state: &crate::client::ParseState, view_entity: u32, poses: &HashMap<u32, Posed>, depth: usize) -> Option<(Affine3A, i32)> {
         if depth == 0 {
             return None;
@@ -813,7 +820,14 @@ impl NetModels {
         }
         let (parent, parent_flags) = self.world(e.tag_entity, state, view_entity, poses, depth - 1)?;
         let tag = (e.tag_index >= 1)
-            .then(|| poses.get(&e.tag_entity)?.bones.get(e.tag_index as usize - 1).map(bone_matrix))
+            .then(|| match poses.get(&e.tag_entity) {
+                Some(posed) => posed.bones.get(e.tag_index as usize - 1).map(bone_matrix),
+                None => {
+                    let p = state.entities.get(&e.tag_entity)?;
+                    let tags = self.models.get(p.model as usize)?.as_ref()?.md3_tags.as_ref()?;
+                    tags.matrix(e.tag_index as usize - 1, &[(p.frame.max(0) as usize, 1.0)]).as_ref().map(bone_matrix)
+                }
+            })
             .flatten()
             .unwrap_or(Affine3A::IDENTITY);
         Some((parent * tag * local, own | (parent_flags & (RENDER_VIEWMODEL | RENDER_EXTERIORMODEL))))
@@ -1128,6 +1142,7 @@ mod tests {
             skins: (0..skins).map(|n| vec![part(n)]).collect(),
             colored,
             glow: Vec::new(),
+            md3_tags: None,
         }
     }
 
@@ -1265,6 +1280,27 @@ mod tests {
         state.entities.insert(4, NetEntity { tag_entity: 5, ..at([0.0; 3], 0.0) });
         state.entities.insert(5, NetEntity { tag_entity: 4, ..at([0.0; 3], 0.0) });
         assert!(models.world(4, &state, 0, &poses, RECURSION_LIMIT).is_none());
+    }
+
+    #[test]
+    fn what_hangs_from_an_md3_tag_follows_it() {
+        // A car (model 1) turned 90 degrees, whose tag 2 in frame 0 is
+        // 68 ahead, 42 left and 24 up, turned over; a wheel on that tag.
+        let turned_over = [-1.0, 0.0, 0.0, 68.0, 0.0, 1.0, 0.0, 42.0, 0.0, 0.0, -1.0, 24.0];
+        let tags = rexuiz_assets::tags::TagModel::Md3 { names: vec!["wheel_f_r".into(), "wheel_f_l".into()], frames: vec![vec![rexuiz_assets::tags::IDENTITY, turned_over]] };
+        let car = NetModel { md3_tags: Some(tags), ..model(false, 1) };
+        let models = NetModels { models: vec![None, Some(car)], names: Vec::new(), palette: None, started: HashMap::new(), painted: HashMap::new(), short: Default::default() };
+        let mut state = crate::client::ParseState::default();
+        state.entities.insert(1, NetEntity { active: true, model: 1, origin: [100.0, 0.0, 0.0], angles: [0.0, 90.0, 0.0], ..NetEntity::default() });
+        state.entities.insert(2, NetEntity { active: true, tag_entity: 1, tag_index: 2, ..NetEntity::default() });
+        let (m, _) = models.world(2, &state, 0, &HashMap::new(), RECURSION_LIMIT).unwrap();
+        // Ahead is +y once turned, left is -x.
+        assert!((Vec3::from(m.translation) - Vec3::new(100.0 - 42.0, 68.0, 24.0)).length() < 1e-3, "{m:?}");
+        assert!((Vec3::from(m.matrix3.z_axis) - Vec3::NEG_Z).length() < 1e-4, "turned over: {m:?}");
+        // A tag past the last: the car's own place.
+        state.entities.get_mut(&2).unwrap().tag_index = 3;
+        let (m, _) = models.world(2, &state, 0, &HashMap::new(), RECURSION_LIMIT).unwrap();
+        assert!((Vec3::from(m.translation) - Vec3::new(100.0, 0.0, 0.0)).length() < 1e-4);
     }
 
     #[test]

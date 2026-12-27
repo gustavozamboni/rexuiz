@@ -1389,6 +1389,9 @@ impl Session {
                             if self.map_vote.as_ref().is_some_and(|(n, _)| n == number) {
                                 self.map_vote = None;
                             }
+                            if self.physics.vehicle == Some(*number) {
+                                self.physics.vehicle = None;
+                            }
                             self.projectiles.remove(*number);
                             self.zappers.remove(*number);
                             self.markers.remove(*number);
@@ -1396,6 +1399,9 @@ impl Session {
                         }
                         if let crate::csqc::EntityMessage::Update { number, new, entity } = m {
                             self.physics.absorb(entity);
+                            if crate::predict::VEHICLE_KINDS.contains(&entity.kind) {
+                                self.physics.vehicle = Some(*number);
+                            }
                             match entity.kind_name() {
                                 "INIT" => {
                                     self.weapon_list = weapon_list(entity);

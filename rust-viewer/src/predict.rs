@@ -7,8 +7,12 @@
 //! the keys at once instead of a round trip later.
 //!
 //! Observers fly through walls as the server moves them (noclip).
+//! In a vehicle (a car, an aircraft, a spiderbot: the server sends its
+//! driver a physics entity of its own), nothing is predicted: the view
+//! follows the server, which drives the vehicle from your inputs and
+//! puts you at its chase camera (`vehicle_adjust_player_position`).
 //! Not ported yet, against the QuakeC: moving grounds (`physics_ground_*`),
-//! ladders, the CPMA double jump, vehicles and other
+//! ladders, the CPMA double jump, the vehicles' own prediction and other
 //! `physics_plug` hooks, the stair smoothing (`cl_stairsmoothspeed`), the
 //! fixed step of `g_physics_fixed` and its leftover frame, and the
 //! settings the viewer's physics does not have (air stop and strafe
@@ -21,6 +25,8 @@ use glam::Vec3;
 
 /// `NET_CSQC_PHYSICS`.
 pub const KIND: i32 = 17;
+/// `NET_CSQC_PHYSICS_SPIDERBOT`, `_AIRCRAFT` and `_CAR`: you drive one.
+pub const VEHICLE_KINDS: std::ops::RangeInclusive<i32> = 20..=22;
 /// `FLAG_ONGROUND` (`VM_FL_ONGROUND`).
 const FLAG_ONGROUND: f32 = 512.0;
 /// `FLAG_FLY` and `FLAG_SWIM` (noclip) of the start flags.
@@ -66,6 +72,9 @@ pub struct NetPhysics {
     pub view_heights: Option<(f32, f32)>,
     /// The state to predict from (`sendflags & 4`), once sent.
     pub start: Option<Start>,
+    /// The CSQC entity number of the vehicle you drive (its physics
+    /// entity, which only its driver gets), while you are in one.
+    pub vehicle: Option<u32>,
 }
 
 fn float(e: &Entity, name: &str) -> Option<f32> {
@@ -170,6 +179,9 @@ impl NetPhysics {
         env: &player::Env,
     ) -> Option<Vec3> {
         let (params, start) = (self.params?, self.start?);
+        if self.vehicle.is_some() {
+            return None;
+        }
         if server_sequence == 0 || client_sequence == 0 || start.movetype == MOVETYPE_NONE || start.movetype == MOVETYPE_FOLLOW {
             return None;
         }
@@ -279,5 +291,8 @@ mod tests {
         let dive = |sequence: u32| Some(MoveCmd { sequence, frametime: 0.0125, angles: [45.0, 0.0, 0.0], moves: [400.0, 0.0, 0.0], ..MoveCmd::default() });
         let eye = n.predict(5, 45, dive, &env).unwrap();
         assert!(eye.z < 0.0 && (eye.x - (59.0 - eye.z)).abs() < 1.0, "{eye}");
+        // In a vehicle the server places the view: nothing predicted.
+        n.vehicle = Some(30);
+        assert_eq!(n.predict(5, 45, dive, &env), None);
     }
 }
