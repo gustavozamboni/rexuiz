@@ -1897,6 +1897,96 @@ mod real {
         assert!(moved > 200.0, "the teleporter did not send the player");
     }
 
+    /// The global slots compared between games ([`game_state`]): those
+    /// not some function's own nor temporaries (unnamed), which a
+    /// function done in Rust leaves as they were; each with its name.
+    fn compared_globals(vm: &Vm) -> Vec<(usize, String)> {
+        let mut local = vec![false; vm.globals.len()];
+        for f in vm.progs.functions.iter().filter(|f| f.first_statement >= 0) {
+            for k in f.parm_start..f.parm_start + f.locals {
+                if let Some(l) = local.get_mut(k as usize) {
+                    *l = true;
+                }
+            }
+        }
+        let mut slots = Vec::new();
+        for d in &vm.progs.globals {
+            let name = String::from_utf8_lossy(vm.progs.string(d.name)).into_owned();
+            let size = if d.kind == crate::progs::Type::Vector { 3 } else { 1 };
+            for k in 0..size {
+                let at = d.ofs as usize + k;
+                if at >= 28 && at < vm.globals.len() && !name.is_empty() && !name.starts_with("IMMEDIATE") && !local[at] {
+                    slots.push((at, format!("{name}[{k}]")));
+                }
+            }
+        }
+        slots
+    }
+
+    /// The program's state a frame ends with: the compared globals, then
+    /// every field of the entities in use.
+    fn game_state(server: &Server, globals: &[(usize, String)]) -> Vec<u32> {
+        let vm = &server.vm;
+        let mut state: Vec<u32> = globals.iter().map(|(at, _)| vm.globals[*at]).collect();
+        state.extend_from_slice(&vm.fields[..(server.engine.num_edicts * vm.entity_fields) as usize]);
+        state
+    }
+
+    /// The name of slot `k` of a [`game_state`].
+    fn state_slot_name(vm: &Vm, globals: &[(usize, String)], k: usize) -> String {
+        if let Some((_, name)) = globals.get(k) {
+            return name.clone();
+        }
+        let k = (k - globals.len()) as u32;
+        let (entity, ofs) = (k / vm.entity_fields, k % vm.entity_fields);
+        let field = vm.progs.fields.iter().filter(|d| d.ofs <= ofs).max_by_key(|d| d.ofs).map(|d| (String::from_utf8_lossy(vm.progs.string(d.name)).into_owned(), ofs - d.ofs));
+        match field {
+            Some((name, 0)) => format!("entity {entity}.{name}"),
+            Some((name, k)) => format!("entity {entity}.{name}[{k}]"),
+            None => format!("entity {entity} slot {ofs}"),
+        }
+    }
+
+    /// The Rust rules change nothing in a game: two servers play the same
+    /// 30 s of `aggressor` with 4 bots, in RocketMinsta mode with buffs
+    /// (`rm 1`, `g_buffs 1`), one running every rule's QuakeC
+    /// (`sv_rust_rules 0`), the other the Rust rules; every frame ends
+    /// with the same fields and globals ([`game_state`]), bit for bit.
+    /// The rules that change the game's state are checked this way.
+    #[test]
+    #[ignore = "needs Rexuiz's data in ~/Rexuiz/data"]
+    fn rust_rules_keep_games_identical() {
+        let start = |rules: &str| {
+            let mut server = Server::new(game_files(), 8).unwrap();
+            server.engine.console.add_text(&format!("bot_join_empty 1; bot_number 4; rm 1; g_buffs 1; sv_rust_rules {rules}"));
+            server.run_console();
+            server.spawn("aggressor").unwrap();
+            server
+        };
+        let (mut quakec, mut rust) = (start("0"), start("1"));
+        let globals = compared_globals(&quakec.vm);
+        for frame in 0..1800 {
+            quakec.frame(1.0 / 60.0).unwrap();
+            rust.frame(1.0 / 60.0).unwrap();
+            let (a, b) = (game_state(&quakec, &globals), game_state(&rust, &globals));
+            assert_eq!(a.len(), b.len(), "frame {frame}: entities in use differ");
+            if a != b {
+                let differ: Vec<String> = (0..a.len())
+                    .filter(|&k| a[k] != b[k])
+                    .take(12)
+                    .map(|k| format!("{}: {:#x} / {:#x} ({} / {})", state_slot_name(&quakec.vm, &globals, k), a[k], b[k], f32::from_bits(a[k]), f32::from_bits(b[k])))
+                    .collect();
+                panic!("frame {frame}, QuakeC / Rust:\n{}", differ.join("\n"));
+            }
+        }
+        let by_rust: u64 = rust.vm.rules.iter().map(|r| r.rust).sum();
+        eprintln!("1800 frames identical; {by_rust} results given by Rust");
+        for r in &rust.vm.rules {
+            eprintln!("  {}: {} calls", r.rule.function, r.calls);
+            assert!(r.calls > 0, "{} was never called", r.rule.function);
+        }
+    }
+
     /// The cost of a busy game: 16 bots on `aggressor`, frame times and
     /// the program's profile ([`crate::vm::Profile`]) printed (`cargo
     /// test --release -- --ignored --nocapture busy_games_frame_time`).

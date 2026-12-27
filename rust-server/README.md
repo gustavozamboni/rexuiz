@@ -115,6 +115,17 @@ pair of 3 entities in and out of team games (`-0.0` included) for
 splash, nadgets, the special ones) and damage for the Tenacity. And in
 play, compared on `aggressor` with 3 bots: no difference.
 
+The game as a whole is checked in lockstep
+(`rust_rules_keep_games_identical`, ignored): two servers play the same
+30 s of `aggressor` with 4 bots, RocketMinsta mode and buffs on, one
+with every rule in QuakeC, the other in Rust. Every frame must end with
+the same entity fields and globals, bit for bit (the functions' own
+slots and the temporaries aside, which a function done in Rust leaves
+alone); the server's random numbers have a fixed seed, so the games are
+the same. A difference names the frame and the fields: a rule made to
+add 0.5 to its result shows at frame 48, `entity 1.health` 150 against
+150.5. The rules that change the game's state are checked this way.
+
 ## The world
 
 - **Console** (`console.rs`): the cvars, with the engine's own 444 at
