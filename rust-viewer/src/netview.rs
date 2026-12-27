@@ -35,7 +35,7 @@ pub const RENDER_COLORMAPPED: i32 = 32;
 
 /// `RENDER_VIEWMODEL`, `RENDER_EXTERIORMODEL`.
 pub const RENDER_VIEWMODEL: i32 = 4;
-const RENDER_EXTERIORMODEL: i32 = 8;
+pub const RENDER_EXTERIORMODEL: i32 = 8;
 
 /// `EF_FULLBRIGHT`: the entity is not lit (no `RENDER_LIGHT`), drawn at
 /// its textures' own brightness; the game's items have it.
@@ -519,11 +519,11 @@ impl NetModels {
                     models.push(crate::render::PlacedModel { parts: blended, instances });
                     variants.push(Variant { model: models.len() - 1, first, pool: ghost_pool, look: Look::default(), ghost: true });
                 }
-                // The armour glow's copies: one for every copy of the
+                // The auras' copies: [`AURA_RINGS`] for every copy of the
                 // model in any look, so that every player drawn can glow.
                 let glow = (!matches!(shape, Shape::Sprite(_))).then(|| {
                     let first = models.iter().map(|m| m.instances.len()).sum::<usize>();
-                    let glow_pool = count * pool;
+                    let glow_pool = count * pool * AURA_RINGS;
                     let instances = (0..glow_pool).map(|_| crate::render::Instance { origin: [0.0; 3], spins: false, parts: base.clone() }).collect();
                     models.push(crate::render::PlacedModel { parts: parts.iter().cloned().map(glow_part).collect(), instances });
                     (models.len() - 1, first, glow_pool)
@@ -578,7 +578,7 @@ impl NetModels {
     /// every copy's placement, the caller showing the placed ones and
     /// hiding the rest, and the parts to retexture for a set of copies
     /// that changed looks. An entity past its model's copies is not drawn.
-    /// Players get an aura ([`aura`]): for the shield and strength from
+    /// Players get auras ([`auras`]): for the shield and strength from
     /// their effects (any server), for megahealth from `mega` and for
     /// armour from `armor` (a Rust server's `rs_mega` and `rs_armor`).
     pub fn place(
@@ -663,14 +663,18 @@ impl NetModels {
             }
             update(copy, &placed);
             out.push((copy, Some((origin, lo, hi))));
-            let look = aura(e.effects, mega.contains(&n), armor.get(&n).copied(), time);
-            if let (Some(look), Some((_, first, pool))) = (look, model.glow) {
-                let used = glows_used.entry(index).or_default();
-                if *used < pool && e.alpha >= 255 {
+            if let Some((_, first, pool)) = model.glow.filter(|_| e.alpha >= 255) {
+                // The rings, the most important one closest to the body.
+                for (ring, look) in auras(e.effects, mega.contains(&n), armor.get(&n).copied()).into_iter().enumerate() {
+                    let used = glows_used.entry(index).or_default();
+                    if *used >= pool {
+                        break;
+                    }
                     let glow = first + *used;
                     *used += 1;
-                    update(glow, &armor_glow(&placed, look, (lo + hi) / 2.0));
-                    out.push((glow, Some((origin, lo - Vec3::splat(GLOW_INFLATE), hi + Vec3::splat(GLOW_INFLATE)))));
+                    let inflate = GLOW_INFLATE * (ring + 1) as f32;
+                    update(glow, &armor_glow(&placed, look, (lo + hi) / 2.0, inflate));
+                    out.push((glow, Some((origin, lo - Vec3::splat(inflate), hi + Vec3::splat(inflate)))));
                 }
             }
         }
@@ -836,13 +840,18 @@ fn blended_part(mut part: ModelPart) -> ModelPart {
     part
 }
 
-/// How far the armour glow stands out of the model, in units.
+/// How far the first aura stands out of the model, in units; the second
+/// ring stands twice as far.
 const GLOW_INFLATE: f32 = 2.5;
+
+/// The most auras drawn around one player ([`auras`]): two rings keep
+/// it readable.
+pub const AURA_RINGS: usize = 2;
 
 /// A part of the armour glow: the model's triangles in the aura's
 /// material ([`crate::render::AURA_MATERIAL`]), coloured per vertex by
 /// [`armor_glow`].
-fn glow_part(mut part: ModelPart) -> ModelPart {
+pub fn glow_part(mut part: ModelPart) -> ModelPart {
     let white = Image { width: 1, height: 1, rgba: std::sync::Arc::new(vec![255; 4]) };
     part.material = Material {
         name: crate::render::AURA_MATERIAL.into(),
@@ -871,36 +880,37 @@ pub struct AuraLook {
     pub fast: bool,
 }
 
-/// The aura of a player drawn with `effects`, `mega` (a Rust server's
-/// `rs_mega`) and `armor` points (`rs_armor`), at `time` seconds; `None`
-/// for none. Priority: powerups first, as they matter most in a fight:
-/// the shield (`EF_RED`) red, strength (`EF_BLUE`) blue, both taking
-/// turns each half second; then megahealth pink; then the armour
-/// ([`armor_color`]).
-pub fn aura(effects: u32, mega: bool, armor: Option<f32>, time: f64) -> Option<AuraLook> {
-    let (shield, strength) = (Vec3::new(1.0, 0.1, 0.1), Vec3::new(0.2, 0.4, 1.0));
-    let powerup = match (effects & EF_RED != 0, effects & EF_BLUE != 0) {
-        (true, true) => Some(if (time * 2.0).rem_euclid(2.0) < 1.0 { shield } else { strength }),
-        (true, false) => Some(shield),
-        (false, true) => Some(strength),
-        (false, false) => None,
-    };
-    if let Some(color) = powerup {
-        return Some(AuraLook { color, fast: true });
+/// The auras of a player drawn with `effects`, `mega` (a Rust server's
+/// `rs_mega`) and `armor` points (`rs_armor`): at most [`AURA_RINGS`],
+/// the most important first (closest to the body). Order: powerups, as
+/// they matter most in a fight, the shield (`EF_RED`) red and strength
+/// (`EF_BLUE`) blue, pulsing fast; then megahealth pink; then the
+/// armour ([`armor_color`]).
+pub fn auras(effects: u32, mega: bool, armor: Option<f32>) -> Vec<AuraLook> {
+    let mut out = Vec::new();
+    if effects & EF_RED != 0 {
+        out.push(AuraLook { color: Vec3::new(1.0, 0.1, 0.1), fast: true });
+    }
+    if effects & EF_BLUE != 0 {
+        out.push(AuraLook { color: Vec3::new(0.2, 0.4, 1.0), fast: true });
     }
     if mega {
-        return Some(AuraLook { color: Vec3::new(1.0, 0.35, 0.75), fast: false });
+        out.push(AuraLook { color: Vec3::new(1.0, 0.35, 0.75), fast: false });
     }
-    let (color, strength) = armor_color(armor.filter(|a| *a > 0.0)?);
-    Some(AuraLook { color: color * strength, fast: false })
+    if let Some(a) = armor.filter(|a| *a > 0.0) {
+        let (color, strength) = armor_color(a);
+        out.push(AuraLook { color: color * strength, fast: false });
+    }
+    out.truncate(AURA_RINGS);
+    out
 }
 
 /// The aura over a model placed as `placed`, in `look`: each vertex
-/// pushed [`GLOW_INFLATE`] units out from `center` (the model's middle;
+/// pushed `inflate` units out from `center` (the model's middle;
 /// its normals do not all point outward), in the look's colour, with
 /// alpha 0 for a fast pulse and 255 for a slow one. The aura's shader
 /// (`fs_aura`) lights it by its outline, per pixel, and makes it pulse.
-fn armor_glow(placed: &[Vec<Vertex>], look: AuraLook, center: Vec3) -> Vec<Vec<Vertex>> {
+pub fn armor_glow(placed: &[Vec<Vertex>], look: AuraLook, center: Vec3, inflate: f32) -> Vec<Vec<Vertex>> {
     let c = look.color * 255.0;
     let color = [c.x.clamp(0.0, 255.0) as u8, c.y.clamp(0.0, 255.0) as u8, c.z.clamp(0.0, 255.0) as u8, if look.fast { 0 } else { 255 }];
     placed
@@ -910,7 +920,7 @@ fn armor_glow(placed: &[Vec<Vertex>], look: AuraLook, center: Vec3) -> Vec<Vec<V
                 .map(|v| {
                     let at = Vec3::from(v.position);
                     let out = (at - center).normalize_or_zero();
-                    Vertex { position: (at + out * GLOW_INFLATE).into(), color, ..*v }
+                    Vertex { position: (at + out * inflate).into(), color, ..*v }
                 })
                 .collect()
         })
@@ -973,8 +983,8 @@ mod tests {
         // Every vertex takes the armour's colour and stands out from the
         // middle (the shader lights the outline).
         let v = |position: [f32; 3]| Vertex { position, texcoord: [0.0; 2], lightmap_coord: [0.0; 2], normal: [0.0, 0.0, -1.0], color: [0; 4] };
-        let look = aura(0, false, Some(200.0), 0.0).unwrap();
-        let glow = armor_glow(&[vec![v([10.0, 0.0, 0.0]), v([0.0, -4.0, 0.0])]], look, Vec3::ZERO);
+        let look = auras(0, false, Some(200.0))[0];
+        let glow = armor_glow(&[vec![v([10.0, 0.0, 0.0]), v([0.0, -4.0, 0.0])]], look, Vec3::ZERO, GLOW_INFLATE);
         let (a, b) = (glow[0][0], glow[0][1]);
         assert_eq!((a.position, b.position), ([10.0 + GLOW_INFLATE, 0.0, 0.0], [0.0, -4.0 - GLOW_INFLATE, 0.0]));
         assert!(a.color == b.color && a.color[0] > 200 && a.color[1] < 150 && a.color[3] == 255, "{a:?}");
@@ -982,19 +992,23 @@ mod tests {
 
     #[test]
     fn powerups_outshine_megahealth_which_outshines_armour() {
-        let red = |l: Option<AuraLook>| l.is_some_and(|l| l.fast && l.color.x > 0.9 && l.color.z < 0.2);
-        let blue = |l: Option<AuraLook>| l.is_some_and(|l| l.fast && l.color.z > 0.9 && l.color.x < 0.3);
-        assert!(red(aura(EF_RED, true, Some(200.0), 0.0)));
-        assert!(blue(aura(EF_BLUE, true, Some(200.0), 0.0)));
-        // Both: taking turns each half second.
-        assert!(red(aura(EF_RED | EF_BLUE, false, None, 0.2)) && blue(aura(EF_RED | EF_BLUE, false, None, 0.7)));
-        let pink = aura(0, true, Some(200.0), 0.0).unwrap();
-        assert!(!pink.fast && pink.color.x > 0.9 && pink.color.z > 0.5 && pink.color.y < 0.5);
-        assert!(aura(0, false, Some(50.0), 0.0).is_some_and(|l| !l.fast && l.color.y > l.color.x));
-        assert_eq!((aura(0, false, None, 0.0), aura(0, false, Some(0.0), 0.0)), (None, None));
+        let red = |l: &AuraLook| l.fast && l.color.x > 0.9 && l.color.z < 0.2;
+        let blue = |l: &AuraLook| l.fast && l.color.z > 0.9 && l.color.x < 0.3;
+        let pink = |l: &AuraLook| !l.fast && l.color.x > 0.9 && l.color.z > 0.5 && l.color.y < 0.5;
+        let armour = |l: &AuraLook| !l.fast && l.color.y > l.color.x;
+        // Two rings at most, the most important inside.
+        let all = auras(EF_RED | EF_BLUE, true, Some(50.0));
+        assert!(all.len() == 2 && red(&all[0]) && blue(&all[1]));
+        let a = auras(EF_BLUE, true, Some(50.0));
+        assert!(blue(&a[0]) && pink(&a[1]));
+        let a = auras(0, true, Some(50.0));
+        assert!(pink(&a[0]) && armour(&a[1]));
+        let a = auras(EF_RED, false, Some(50.0));
+        assert!(red(&a[0]) && armour(&a[1]));
+        assert!(auras(0, false, None).is_empty() && auras(0, false, Some(0.0)).is_empty());
         // Their glow's alpha tells the shader the pace.
         let v = Vertex { position: [1.0, 0.0, 0.0], texcoord: [0.0; 2], lightmap_coord: [0.0; 2], normal: [1.0, 0.0, 0.0], color: [0; 4] };
-        assert_eq!(armor_glow(&[vec![v]], aura(EF_RED, false, None, 0.0).unwrap(), Vec3::ZERO)[0][0].color[3], 0);
+        assert_eq!(armor_glow(&[vec![v]], auras(EF_RED, false, None)[0], Vec3::ZERO, GLOW_INFLATE)[0][0].color[3], 0);
     }
 
     #[test]

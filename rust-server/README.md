@@ -229,12 +229,13 @@ default). The channel (`netchan.rs`) and the message reader and writer
     around them: a soft outline that breathes, green when low, yellow
     at 100, orange at 200. The entities are the bodies Rexuiz draws
     players with (`body`, and a split model's torso), not the players'
-    own. By the same rule, `rs_mega ENTITY...` names those with more
+    own. Up to two rings show around a player, the most important
+    inside. By the same rule, `rs_mega ENTITY...` names those with more
     health than players spawn with (`g_balance_health_start`, at least
     100): megahealth, a pink aura. The viewer draws the powerups from
     the effects every server sends, faster and over these: the shield
     (`EF_RED`) red, strength (`EF_BLUE`) blue. Older viewers ignore
-    `rs_mega`.
+    `rs_mega`. Your own top aura also outlines the weapon in hand.
     0 sends none, 1 teammates only (team games), 2 everyone, enemies
     included. The game's own code never sends other players' armour,
     so other clients see no difference.

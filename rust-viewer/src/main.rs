@@ -424,6 +424,10 @@ struct App {
     /// third the strength powerup adds (`g_powerup_strength_akimbo`,
     /// centred).
     left_weapons: Vec<Vec<(usize, Option<usize>)>>,
+    /// On a server, the aura copy of each first-person weapon copy (hand
+    /// or gun, [`App::view_weapons`] and [`App::left_weapons`]), by the
+    /// weapon copy's instance: your own aura around the weapon in hand.
+    view_auras: HashMap<usize, usize>,
     /// The parts of the first-person weapons' copies with colour masks
     /// (`_shirt`, `_pants`). They wear the colours of the player in view,
     /// as the game's view models do (`colormap` of `viewmodelforclient`).
@@ -664,16 +668,24 @@ fn net_buttons(keys: &Keys, fire: (bool, bool), held: u32) -> u32 {
         | bit(keys.down, client::buttons::CROUCH)
 }
 
+/// How far your aura stands out of the weapon in hand, in units: thin,
+/// as the weapon is a few units from the eye.
+const VIEW_AURA_INFLATE: f32 = 0.6;
+
 /// Hide every first-person weapon copy but the posed ones, which take
 /// their vertices.
 fn show_view_weapon(
     copies: &[(viewmodel::WeaponModel, usize, Option<usize>)],
     left: &[Vec<(usize, Option<usize>)>],
     flashes: &[(weapons::FlashModel, usize, usize, Vec<ModelPart>)],
+    auras: &HashMap<usize, usize>,
     posed: &[(usize, Vec<Vec<rexuiz_assets::bsp::Vertex>>)],
     renderer: &mut Renderer,
     visible: &mut [bool],
 ) {
+    for aura in auras.values() {
+        visible[*aura] = false;
+    }
     for (hand, gun) in copies.iter().map(|(_, h, g)| (h, g)).chain(left.iter().flatten().map(|(h, g)| (h, g))) {
         for i in std::iter::once(*hand).chain(*gun) {
             visible[i] = false;
@@ -780,6 +792,8 @@ impl App {
         // (`weapon_morph*`). A second one is the left hand of a pair of
         // the same weapon (`akimbo_weapon_frame`: its `view_ofs` mirrored).
         let mut hands: Vec<(Vec3, [f32; 3], Option<(weapons::ViewScene, f32)>)> = Vec::new();
+        // Your own aura around it, on a server.
+        let mut look = None;
         let (on_ground, speed) = match (&self.player, &self.net) {
             (_, Some(net)) => {
                 let s = &net.connection.joined.session;
@@ -834,6 +848,15 @@ impl App {
                     return Vec::new();
                 }
                 view.weapon = n.current;
+                // Your aura, as others see it ([`netview::auras`]): the
+                // powerups from the weapon's effects (`weapon_model_think`
+                // copies the body's `EF_RED` and `EF_BLUE`), megahealth
+                // from `rs_mega` naming your body (the model not drawn in
+                // first person, `RENDER_EXTERIORMODEL`), your armour from
+                // your stats (any server).
+                let effects = origins.first().and_then(|(n, _, _)| s.state.entities.get(n)).map_or(0, |e| e.effects);
+                let mega = s.state.entities.iter().any(|(k, e)| e.active && e.flags & netview::RENDER_EXTERIORMODEL != 0 && s.mega.contains(k));
+                look = netview::auras(effects, mega, Some(n.armor)).first().copied();
                 let speed = s.client_data.map_or(0.0, |d| Vec3::from(d.velocity).truncate().length());
                 (true, speed)
             }
@@ -880,6 +903,20 @@ impl App {
             if let Some(g) = extra_gun {
                 posed.push((*g, viewmodel::place(&self.map, &gun_parts, at(o), turned(a), eye)));
             }
+        }
+        // Your aura around each piece, thin this close to the eye.
+        if let Some(look) = look {
+            let auras: Vec<_> = posed
+                .iter()
+                .filter_map(|(copy, parts)| {
+                    let aura = *self.view_auras.get(copy)?;
+                    let (lo, hi) = parts.iter().flatten().fold((Vec3::splat(f32::MAX), Vec3::splat(f32::MIN)), |(lo, hi), v| {
+                        (lo.min(Vec3::from(v.position)), hi.max(Vec3::from(v.position)))
+                    });
+                    Some((aura, netview::armor_glow(parts, look, (lo + hi) / 2.0, VIEW_AURA_INFLATE)))
+                })
+                .collect();
+            posed.extend(auras);
         }
         // `weapon_attach_to_shotorg`: the flash on the `shot` bone, 5 units
         // out along it and turned about it, full bright.
@@ -2935,6 +2972,7 @@ impl App {
                     .flat_map(|(_, hand, gun)| std::iter::once(*hand).chain(*gun))
                     .chain(self.left_weapons.iter().flatten().flat_map(|(hand, gun)| std::iter::once(*hand).chain(*gun)))
                     .chain(self.flash_copies.iter().map(|c| c.2))
+                    .chain(self.view_auras.values().copied())
                     .collect();
                 renderer.mark_view_model(&view_copies);
                 renderer.load_pictures(&self.hud_pictures);
@@ -3368,7 +3406,7 @@ impl App {
                         self.profile.part("scene: decals");
                         recolor_view_weapons(&mut self.view_masks, self.view_palette.as_ref(), self.view_colors, &view_weapon, renderer);
                         self.profile.part("scene: recolor");
-                        show_view_weapon(&self.view_weapons, &self.left_weapons, &self.flash_copies, &view_weapon, renderer, &mut instances);
+                        show_view_weapon(&self.view_weapons, &self.left_weapons, &self.flash_copies, &self.view_auras, &view_weapon, renderer, &mut instances);
                         self.profile.part("scene: view weapon");
                         renderer.set_visible(Some(&faces), Some(&instances));
                         self.profile.part("scene: visible");
@@ -3396,7 +3434,7 @@ impl App {
                         place_beams(&self.beam_copies, &beam_list, self.camera.position, self.settings.overbright, renderer, &mut instances);
                         place_decals(self.decals.as_mut(), renderer, &mut instances);
                         recolor_view_weapons(&mut self.view_masks, self.view_palette.as_ref(), self.view_colors, &view_weapon, renderer);
-                        show_view_weapon(&self.view_weapons, &self.left_weapons, &self.flash_copies, &view_weapon, renderer, &mut instances);
+                        show_view_weapon(&self.view_weapons, &self.left_weapons, &self.flash_copies, &self.view_auras, &view_weapon, renderer, &mut instances);
                         renderer.set_visible(None, Some(&instances));
                         animate(&mut self.figures, &self.map, self.player_model.as_ref(), self.player_weapon.as_ref(), renderer, clock, &instances);
                     }
@@ -5186,6 +5224,33 @@ fn build_game(o: &Options, mut vfs: Vfs, map_name: Option<String>, connection: O
             view_weapons.push((model, hand_copy, gun_copy));
         }
     }
+    // On a server, an aura copy of each weapon copy (your own aura
+    // around the weapon in hand, [`App::pose_view_weapon`]).
+    let mut view_auras = HashMap::new();
+    if on_server {
+        let weapon_copies: Vec<usize> = view_weapons
+            .iter()
+            .flat_map(|(_, hand, gun)| std::iter::once(*hand).chain(*gun))
+            .chain(left_weapons.iter().flatten().flat_map(|(hand, gun): &(usize, Option<usize>)| std::iter::once(*hand).chain(*gun)))
+            .collect();
+        for copy in weapon_copies {
+            let mut start = 0;
+            let Some(m) = models.iter().position(|m| {
+                let here = copy < start + m.instances.len();
+                if !here {
+                    start += m.instances.len();
+                }
+                here
+            }) else {
+                continue;
+            };
+            let parts = models[m].parts.iter().cloned().map(netview::glow_part).collect();
+            let vertices = models[m].instances[copy - start].parts.clone();
+            let aura = models.iter().map(|m| m.instances.len()).sum::<usize>();
+            models.push(PlacedModel { parts, instances: vec![Instance { origin: [0.0; 3], spins: false, parts: vertices }] });
+            view_auras.insert(copy, aura);
+        }
+    }
     // The flash models, in every frame shown (`EF_ADDITIVE`: added to
     // what is behind, scaled by their alpha).
     let mut flash_copies = Vec::new();
@@ -5360,6 +5425,7 @@ fn build_game(o: &Options, mut vfs: Vfs, map_name: Option<String>, connection: O
         profile: profile::Profile::from_env(),
         view_anims: HashMap::new(),
         left_weapons,
+        view_auras,
         view_palette: rexuiz_assets::colormap::Colormap::load(&vfs),
         view_masks,
         view_colors: 0,
