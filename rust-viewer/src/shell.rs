@@ -2008,6 +2008,21 @@ fn editor_overlay(ctx: &egui::Context, view: &crate::EditorView) {
                 ui.colored_label(egui::Color32::from_rgb(255, 200, 40), crate::i18n::tr("Unsaved changes: Ctrl+S saves them into the .map."));
             }
             ui.label(selected.unwrap_or(crate::i18n::tr("Nothing selected: aim at an entity and click.")));
+            // Its properties, the first ones (the panel has them all).
+            if selected.is_some() && !view.keys.is_empty() {
+                const SHOWN: usize = 12;
+                egui::Grid::new("editor card keys").num_columns(2).spacing([12.0, 0.0]).show(ui, |ui| {
+                    for (k, v) in view.keys.iter().take(SHOWN) {
+                        ui.monospace(k);
+                        ui.monospace(if v.chars().count() > 48 { format!("{}…", v.chars().take(48).collect::<String>()) } else { v.clone() });
+                        ui.end_row();
+                    }
+                });
+                if view.keys.len() > SHOWN {
+                    ui.small(crate::i18n::trf("and {} more", &[&(view.keys.len() - SHOWN)]));
+                }
+                ui.small(crate::i18n::tr("N: edit them"));
+            }
             ui.small(crate::i18n::tr("Click, Enter: select · N: entities and keys · G: carry with the view · R, T: turn · Arrows, Page Up, Page Down: move · Insert: copy · Delete: delete · Backspace: undo · B: new box · Wheel, keypad + −: push the brush's cyan side"));
         });
     });

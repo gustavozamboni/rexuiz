@@ -646,7 +646,9 @@ standing on the floor (or just off the wall) on the grid, then
 selected. Below, the selection's keys can be edited, removed or added
 (`spawnflags`, `target`, `light`, `team`...); Apply writes them.
 
-A crosshair shows where you aim. What a click would select is outlined
+The card also lists the selection's keys (its entity's, for a brush),
+the first twelve; N opens the panel to edit them all. A crosshair shows
+where you aim. What a click would select is outlined
 thin and white beforehand, with its class beside the crosshair.
 
 Changes stay in memory until you save, with Ctrl+S or the panel's Save

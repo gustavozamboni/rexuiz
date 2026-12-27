@@ -635,6 +635,8 @@ pub struct EditorView {
     pub hover: Option<String>,
     /// Changes not saved into the `.map` yet.
     pub dirty: bool,
+    /// The keys of the selection's entity, but its class.
+    pub keys: Vec<(String, String)>,
 }
 
 /// The map's file changed on disk, for the map editor.
@@ -2530,7 +2532,8 @@ impl App {
             }
         };
         let (hover_edges, hover) = aimed.and_then(|a| Some((a, e.outline_of(a)?))).map_or((Vec::new(), None), |(a, (edges, text))| (project(edges), Some(short(a, text))));
-        Some(EditorView { edges, selected, hover_edges, hover, dirty: e.dirty })
+        let keys = e.keys().into_iter().filter(|(k, _)| !k.eq_ignore_ascii_case("classname")).collect();
+        Some(EditorView { edges, selected, hover_edges, hover, dirty: e.dirty, keys })
     }
 
     /// Where the crosshair meets the world: the point and the surface's
