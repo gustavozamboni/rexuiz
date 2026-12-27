@@ -1211,16 +1211,41 @@ fn read_entity(r: &mut Reader, p: Protocol, st: &mut EntityState) -> Option<Enti
     Some(Entity { kind, fields: e.out })
 }
 
-/// Whether the weapon list at `r` reads as the 2026-12 format (`new`:
-/// five low-ammo bytes first, ammunition types as int24) or the older
-/// one (types as coordinates): at least one weapon, each named like a
-/// weapon (`shotgun`: lowercase letters, digits, `_` or `-`), ended by
-/// a 0, nothing read past the end of the message.
-fn weapon_info_fits(mut r: Reader, p: Protocol, new: bool) -> bool {
-    if new {
-        for _ in 0..5 {
-            r.byte();
+/// The weapon list formats of `weapon_info_send`, newest first.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum WeaponInfo {
+    /// Rexuiz 2026-12-26 on: the four low-ammo levels and the warning
+    /// mode, then each weapon's ammunition type as an int24.
+    Warning,
+    /// Rexuiz 2026-12-24 (`a668b73f`, "low ammo"): the four levels
+    /// without the warning mode, types as int24.
+    Levels,
+    /// Before: no levels, types as coordinates.
+    Old,
+}
+
+impl WeaponInfo {
+    /// The level bytes before the list.
+    fn levels(self) -> usize {
+        match self {
+            Self::Warning => 5,
+            Self::Levels => 4,
+            Self::Old => 0,
         }
+    }
+}
+
+/// Whether the weapon list at `r` reads as `format`: at least one
+/// weapon, each named like a weapon (`shotgun`: lowercase letters,
+/// digits, `_` or `-`) with an ammunition type that is none or ammo
+/// flags only (`weapon_register`'s `ammotype`: `IT_FUEL`, `IT_SHELLS`,
+/// `IT_NAILS`, `IT_ROCKETS`, `IT_CELLS`), ended by a 0, nothing read past
+/// the end of the message. The type tells the formats apart: a list read
+/// one byte off takes a name's letter into it.
+fn weapon_info_fits(mut r: Reader, p: Protocol, format: WeaponInfo) -> bool {
+    const AMMO: i32 = 128 | 256 | 512 | 1024 | 2048;
+    for _ in 0..format.levels() {
+        r.byte();
     }
     for count in 0..=255 {
         let id = r.byte();
@@ -1231,15 +1256,14 @@ fn weapon_info_fits(mut r: Reader, p: Protocol, new: bool) -> bool {
             return count > 0;
         }
         r.byte();
-        if new {
-            int24(&mut r);
-        } else {
-            r.coord(p);
-        }
+        let items = match format {
+            WeaponInfo::Old => r.coord(p) as i32,
+            _ => int24(&mut r),
+        };
         let name = r.string();
         r.short();
         let named = !name.is_empty() && name.len() <= 32 && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-');
-        if r.bad || !named {
+        if r.bad || !named || items & !AMMO != 0 {
             return false;
         }
     }
@@ -1252,14 +1276,18 @@ fn main_init_read(e: &mut Rec) -> Option<()> {
     let sf = e.short("sendflags");
     if sf & 1 != 0 {
         // Rexuiz 2026-12 (`weapon_info_send`) puts the low-ammo levels
-        // and warning mode first and sends the ammunition types as
-        // int24; before, as coordinates. No version tells them apart:
-        // the new format is taken when it reads as a list of weapons.
-        let new = weapon_info_fits(e.r.clone(), e.p, true);
-        if new {
-            for n in ["weapon_ammo_shells_low", "weapon_ammo_rockets_low", "weapon_ammo_cells_low", "weapon_ammo_bullets_low", "weapon_ammo_warning"] {
-                e.byte(n);
-            }
+        // (and from the 26th the warning mode) first and sends the
+        // ammunition types as int24; before, as coordinates. No version
+        // tells them apart: the newest format that reads as a list of
+        // weapons is taken ([`weapon_info_fits`]).
+        let format = [WeaponInfo::Warning, WeaponInfo::Levels, WeaponInfo::Old]
+            .into_iter()
+            .find(|&f| weapon_info_fits(e.r.clone(), e.p, f))
+            .unwrap_or(WeaponInfo::Old);
+        let new = format != WeaponInfo::Old;
+        let names = ["weapon_ammo_shells_low", "weapon_ammo_rockets_low", "weapon_ammo_cells_low", "weapon_ammo_bullets_low", "weapon_ammo_warning"];
+        for n in &names[..format.levels()] {
+            e.byte(n);
         }
         let mut i = 0;
         while e.byte(&format!("weapon[{i}].id")) > 0 {
@@ -1447,23 +1475,21 @@ mod tests {
 
     /// The INIT entity's weapon list, sendflags 1, in the 2026-12 format
     /// (`new`) or the older one.
-    fn weapon_info(new: bool) -> Vec<u8> {
+    fn weapon_info(format: WeaponInfo) -> Vec<u8> {
         let p = Protocol::Dp7;
         let mut w = Writer::default();
         w.short(1);
-        if new {
-            for level in [5, 8, 10, 10, 2] {
-                w.byte(level);
-            }
+        for level in &[5, 8, 10, 10, 2][..format.levels()] {
+            w.byte(*level);
         }
-        for (id, name, items) in [(2, "shotgun", 256), (3, "uzi", 512)] {
+        for (id, name, items) in [(1, "laser", 0), (2, "shotgun", 256), (3, "uzi", 512)] {
             w.byte(id);
             w.byte(id);
-            if new {
+            if format == WeaponInfo::Old {
+                w.coord(items as f32, p);
+            } else {
                 w.short(items >> 8);
                 w.byte(items & 255);
-            } else {
-                w.coord(items as f32, p);
             }
             w.string(name);
             w.short(1);
@@ -1473,23 +1499,32 @@ mod tests {
     }
 
     #[test]
-    fn both_weapon_list_formats_are_read() {
-        for new in [true, false] {
-            let data = weapon_info(new);
-            assert!(weapon_info_fits(Reader::new(&data[2..]), Protocol::Dp7, new));
-            assert!(!weapon_info_fits(Reader::new(&data[2..]), Protocol::Dp7, !new), "{new}");
+    fn every_weapon_list_format_is_read() {
+        let formats = [WeaponInfo::Warning, WeaponInfo::Levels, WeaponInfo::Old];
+        for format in formats {
+            let data = weapon_info(format);
+            for other in formats {
+                assert_eq!(weapon_info_fits(Reader::new(&data[2..]), Protocol::Dp7, other), other == format, "{format:?} read as {other:?}");
+            }
             let mut r = Reader::new(&data);
             let mut e = Rec { r: &mut r, p: Protocol::Dp7, out: Vec::new() };
             main_init_read(&mut e).unwrap();
             let entity = Entity { kind: 0, fields: e.out };
             assert!(r.done() && !r.bad);
-            assert_eq!(entity.get("weapon[1].netname"), Some(&Value::Text("uzi".into())));
-            assert_eq!(entity.get("weapon_ammo_warning").is_some(), new);
-            if new {
-                assert_eq!(entity.get("weapon[1].items"), Some(&Value::Int(512)));
+            assert_eq!(entity.get("weapon[0].netname"), Some(&Value::Text("laser".into())));
+            assert_eq!(entity.get("weapon[2].netname"), Some(&Value::Text("uzi".into())));
+            assert_eq!(entity.get("weapon_ammo_warning").is_some(), format == WeaponInfo::Warning);
+            assert_eq!(entity.get("weapon_ammo_bullets_low").is_some(), format != WeaponInfo::Old);
+            if format != WeaponInfo::Old {
+                assert_eq!(entity.get("weapon[2].items"), Some(&Value::Int(512)));
                 assert_eq!(entity.get("weapon_ammo_rockets_low"), Some(&Value::Int(8)));
             }
         }
+        // The start of a real 2026-12-24 server's list (no warning byte):
+        // read five bytes off, the laser's type would take its `l`.
+        let real = [0, 0, 0, 0, 1, 1, 0, 0, 0, b'l', b'a', b's', b'e', b'r', 0, 0, 0, 2, 2, 1, 0, 0, b's', b'h', b'o', b't', b'g', b'u', b'n', 0, 1, 0, 0];
+        assert!(!weapon_info_fits(Reader::new(&real), Protocol::Dp7, WeaponInfo::Warning));
+        assert!(weapon_info_fits(Reader::new(&real), Protocol::Dp7, WeaponInfo::Levels));
     }
 
     fn read(kind: i32, w: &Writer) -> (Option<TempEvent>, bool) {
