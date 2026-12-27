@@ -16,6 +16,7 @@ pub mod image;
 pub mod iqm;
 pub mod items;
 pub mod map;
+pub mod mapfile;
 pub mod math;
 pub mod md3;
 pub mod mdl;

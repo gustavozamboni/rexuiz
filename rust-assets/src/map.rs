@@ -463,11 +463,40 @@ fn sub(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
 }
 
 impl Map {
+    /// The file `name` loads from: `maps/NAME.bsp`, or for a name ending
+    /// in `.map` the map's source, `maps/NAME.map` or else `NAME.map` at
+    /// the top of a game folder (a `.map` opened from anywhere, its
+    /// folder mounted). `None` when there is none.
+    pub fn source_name(vfs: &Vfs, name: &str) -> Option<String> {
+        if let Some(stem) = name.strip_suffix(".map") {
+            let stem = stem.trim_start_matches("maps/");
+            return [format!("maps/{stem}.map"), format!("{stem}.map")].into_iter().find(|p| vfs.exists(p));
+        }
+        let path = format!("maps/{}.bsp", name.trim_start_matches("maps/").trim_end_matches(".bsp"));
+        vfs.exists(&path).then_some(path)
+    }
+
+    /// Load map `name` (`maps/NAME.bsp`, see [`Map::source_name`]); a
+    /// `.map` source is turned into a BSP without compiling
+    /// ([`crate::mapfile::compile`]): no lightmaps, no visibility.
     pub fn load(vfs: &Vfs, shaders: &ShaderLibrary, name: &str) -> Result<Self> {
-        let name = name.trim_start_matches("maps/").trim_end_matches(".bsp").to_string();
-        let path = format!("maps/{name}.bsp");
+        let source = name.ends_with(".map");
+        let path = Self::source_name(vfs, name).with_context(|| format!("{name} not found"))?;
+        let name = name.trim_start_matches("maps/").trim_end_matches(".bsp").trim_end_matches(".map").to_string();
         let data = vfs.read(&path).with_context(|| format!("{path} not found"))?;
-        let bsp = Bsp::parse(&data).with_context(|| format!("cannot parse {path}"))?;
+        let bsp = if source {
+            let text = String::from_utf8_lossy(&data);
+            crate::mapfile::compile(&text, &mut |texture| {
+                let info = shaders.get(texture);
+                let (contents, flags) = crate::mapfile::surface(texture, info.map_or(&[], |i| &i.surfaceparms));
+                let size = image::load_for_shader(vfs, shaders, texture).map_or([64.0, 64.0], |i| [i.width as f32, i.height as f32]);
+                let drawn = info.is_none_or(|i| !i.nodraw) && flags & 0x80 == 0;
+                crate::mapfile::TextureInfo { contents, flags, size, drawn }
+            })
+            .with_context(|| format!("cannot read {path}"))?
+        } else {
+            Bsp::parse(&data).with_context(|| format!("cannot parse {path}"))?
+        };
         let world = World::build(&bsp);
         let entities = entities::parse(&bsp.entities);
         let materials: Vec<Material> = bsp

@@ -94,6 +94,10 @@ pub struct ShaderInfo {
     /// `animMap` frames of the image stage, and frames per second.
     pub anim_frames: Vec<String>,
     pub anim_frequency: f32,
+    /// Every `surfaceparm`, lower case (`nonsolid`, `playerclip`,
+    /// `water`...): what a map compiler makes of a surface's contents,
+    /// for a `.map` opened without compiling ([`crate::mapfile`]).
+    pub surfaceparms: Vec<String>,
 }
 
 #[derive(Debug, Default)]
@@ -249,7 +253,7 @@ impl ShaderLibrary {
                             }
                         }
                     }
-                    "surfaceparm" if depth == 1 => match args.first().map(|a| a.to_ascii_lowercase()).as_deref() {
+                    "surfaceparm" if depth == 1 => match args.first().map(|a| a.to_ascii_lowercase()).inspect(|p| info.surfaceparms.push(p.clone())).as_deref() {
                         Some("nodraw") => info.nodraw = true,
                         Some("sky") => info.sky = true,
                         Some("trans") if info.blend == Blend::Opaque => info.blend = Blend::Alpha,

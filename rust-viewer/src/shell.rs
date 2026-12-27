@@ -1839,6 +1839,20 @@ struct Live {
 }
 
 impl Live {
+    /// Whether the file reads as a map: a `.map` source that converts
+    /// (with any textures), a BSP that parses; a package is taken as it
+    /// is.
+    fn check(path: &std::path::Path) -> anyhow::Result<()> {
+        let lower = path.to_string_lossy().to_ascii_lowercase();
+        if lower.ends_with(".map") {
+            let text = std::fs::read_to_string(path)?;
+            rexuiz_assets::mapfile::compile(&text, &mut |_| rexuiz_assets::mapfile::TextureInfo { contents: 1, flags: 0, size: [64.0, 64.0], drawn: true })?;
+        } else if lower.ends_with(".bsp") {
+            rexuiz_assets::bsp::Bsp::parse(&std::fs::read(path)?)?;
+        }
+        Ok(())
+    }
+
     fn stamp(path: &std::path::Path) -> Option<(std::time::SystemTime, u64)> {
         let m = std::fs::metadata(path).ok()?;
         Some((m.modified().ok()?, m.len()))
@@ -2743,6 +2757,15 @@ impl Shell {
                     return;
                 }
                 let Some(game) = &self.game else { return };
+                // A file that does not read (a map saved half way, a
+                // typing error) leaves the game as it is, until the next
+                // change.
+                if let Err(e) = Live::check(&live.path) {
+                    eprintln!("{}: {e:#}; the map stays as it was", live.path.display());
+                    live.stamp = stamp;
+                    live.changed = None;
+                    return;
+                }
                 let c = game.camera_view();
                 println!("{} changed: loading {} again", live.path.display(), live.map);
                 self.options.camera_start = Some(c);
@@ -2765,7 +2788,7 @@ impl Shell {
             (Start::Join(_) | Start::Demo(_), Some((connection, vfs))) => crate::build_game(&self.options, vfs, None, Some(connection), mixer),
             (Start::Map(map), _) => crate::open_local(&self.options.dirs, &self.options.config.client_dlcs()).and_then(|vfs| {
                 // Live mode: watch the file the map came from.
-                let path = vfs.source_path(&format!("maps/{map}.bsp"));
+                let path = rexuiz_assets::map::Map::source_name(&vfs, &map).and_then(|name| vfs.source_path(&name));
                 let camera = self.live.take().map_or(self.options.camera_start, |l| l.camera_start);
                 self.live = path.map(|path| Live { stamp: Live::stamp(&path), map: map.clone(), path, checked: std::time::Instant::now(), changed: None, camera_start: camera });
                 let built = crate::build_game(&self.options, vfs, Some(map), None, mixer);

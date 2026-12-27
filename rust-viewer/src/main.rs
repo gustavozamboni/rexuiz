@@ -4245,6 +4245,20 @@ fn run(arguments: Vec<String>, event_loop: impl FnOnce() -> Result<EventLoop<()>
         dirs = rexuiz_assets::default_game_dirs();
     }
     anyhow::ensure!(!dirs.is_empty(), "no game data found; pass --data <dir>");
+    // A map's source opened from anywhere (realtime mode): its folder is
+    // mounted, the game folder above it when it is a `maps` folder, and
+    // the map is read from there ([`rexuiz_assets::map::Map::source_name`]).
+    if let Some(path) = map_name.as_deref().map(PathBuf::from).filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("map")) && p.is_file()) {
+        let path = path.canonicalize().unwrap_or(path);
+        let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+        let folder = path.parent().map(PathBuf::from).unwrap_or_default();
+        let folder = match folder.file_name() {
+            Some(n) if n.eq_ignore_ascii_case("maps") => folder.parent().map(PathBuf::from).unwrap_or(folder),
+            _ => folder,
+        };
+        dirs.push(folder);
+        map_name = Some(format!("{stem}.map"));
+    }
     if compress_textures {
         let target = if compress_etc2 { rexuiz_assets::compressed::Target::Etc2 } else { rexuiz_assets::compressed::Target::Bc };
         return compress_all_textures(&dirs, &saved, target);

@@ -600,6 +600,16 @@ file is taken once it has stayed the same for 0.4 s, so a compiler
 still writing it is waited for. Nothing to set; servers' maps are not
 watched.
 
+Realtime mode: open the map's source itself, `rexuiz-viewer
+path/to/maps/NAME.map` (its game folder, above `maps`, is mounted; a
+`.map` elsewhere has its own folder mounted), and every save in
+NetRadiant or a script shows within a second, with no compile:
+brushes, curved patches, entities and their models, textures and their
+alignment (`rexuiz_assets::mapfile`). Without the compiler there are
+no lightmaps (a plain sun and ambient light the faces), no visibility
+and no `misc_model` in the world. A save that does not read (half
+written, a typing error) prints why and leaves the map as it was.
+
 ## Hosting a game
 
 The main menu's Create tab is the game's Multiplayer › Create
