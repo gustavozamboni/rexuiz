@@ -464,7 +464,7 @@ Set the sound card to its surround profile in the system's sound settings too.	P
 Rust servers only	Solo servidores Rust
 Map editor	Editor de mapas
 Nothing selected: aim at an entity and click.	Nada seleccionado: apunta a una entidad y haz clic.
-Click, Enter: select · N: entities and keys · G: carry with the view · R, T: turn · Arrows, Page Up, Page Down: move · Insert: copy · Delete: delete · Backspace: undo	Clic, Intro: seleccionar · N: entidades y claves · G: llevar con la vista · R, T: girar · Flechas, Re Pág, Av Pág: mover · Insert: copiar · Supr: borrar · Retroceso: deshacer
+Click, Enter: select · N: entities and keys · G: carry with the view · R, T: turn · Arrows, Page Up, Page Down: move · Insert: copy · Delete: delete · Backspace: undo · B: new box · Wheel, keypad + −: push the brush's cyan side	Clic, Intro: seleccionar · N: entidades y claves · G: llevar con la vista · R, T: girar · Flechas, Re Pág, Av Pág: mover · Insert: copiar · Supr: borrar · Retroceso: deshacer · B: caja nueva · Rueda, teclado numérico + −: empujar la cara cian del bloque
 Add where the crosshair is:	Añadir donde está la mira:
 Spawns	Puntos de aparición
 Items	Objetos
@@ -473,3 +473,4 @@ Keys of the selection:	Claves de la selección:
 New key	Nueva clave
 Apply	Aplicar
 Close (N)	Cerrar (N)
+New box (B)	Caja nueva (B)

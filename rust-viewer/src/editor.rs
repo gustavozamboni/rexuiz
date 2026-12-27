@@ -4,7 +4,8 @@
 //! deleted; each change is written back into the `.map` text at once
 //! ([`rexuiz_assets::mapfile::set_key`] and the others: only the keys
 //! changed, the rest of the file as it was), and live mode loads the map
-//! again from it. Brush entities and brushes are not edited yet.
+//! again from it. Brushes are picked by the side aimed at, moved,
+//! carried, copied, deleted, resized by that side, and new boxes added.
 //!
 //! The computations (picking, moving on the grid) are here and tested;
 //! the keys, the drawing and the file are the viewer's
@@ -125,12 +126,21 @@ pub fn snap(v: Vec3) -> Vec3 {
     (v / GRID).round() * GRID
 }
 
-/// A whole number when it is one, else two decimals at most: how the
-/// editor writes numbers.
-fn number(x: f32) -> String {
-    let r = (x * 100.0).round() / 100.0;
-    if r.fract() == 0.0 { format!("{}", r as i64) } else { format!("{r}") }
+use mapfile::number;
+
+/// What the editor has selected.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Selected {
+    /// A point entity, by its number in the file (the worldspawn 0).
+    Point(usize),
+    /// A brush, by its number among the file's brushes
+    /// ([`mapfile::brush_spans`]), and the side aimed at when it was
+    /// picked: the one [`Editor::resize`] moves.
+    Brush { brush: usize, side: Option<usize> },
 }
+
+/// A new box brush's size, each way.
+pub const NEW_BOX: f32 = 64.0;
 
 /// The editor's state on one `.map`.
 pub struct Editor {
@@ -138,10 +148,16 @@ pub struct Editor {
     /// The file's text as last read or written.
     pub text: String,
     pub points: Vec<Point>,
-    /// The entity selected, by its number in the file.
-    pub selected: Option<usize>,
+    pub brushes: Vec<mapfile::BrushSpan>,
+    pub selected: Option<Selected>,
     /// Moving the selection with the view: its distance from the eye.
     pub grab: Option<f32>,
+    /// A brush's move not written yet (carried, nudged), and its centre
+    /// when the carrying started.
+    carry: Vec3,
+    carry_from: Vec3,
+    /// The texture of the last brush side picked: a new box's.
+    texture: Option<String>,
     /// Texts before each change, the last last.
     undo: Vec<String>,
 }
@@ -150,42 +166,89 @@ impl Editor {
     /// The editor on the `.map` at `path`. Errors: the file does not read.
     pub fn open(path: PathBuf) -> std::io::Result<Self> {
         let text = std::fs::read_to_string(&path)?;
-        Ok(Self { path, points: points(&text), text, selected: None, grab: None, undo: Vec::new() })
+        Ok(Self { path, points: points(&text), brushes: mapfile::brush_spans(&text), text, selected: None, grab: None, carry: Vec3::ZERO, carry_from: Vec3::ZERO, texture: None, undo: Vec::new() })
     }
 
+    /// The point entity selected.
     pub fn selection(&self) -> Option<&Point> {
-        self.points.iter().find(|p| Some(p.index) == self.selected)
+        let Some(Selected::Point(i)) = self.selected else { return None };
+        self.points.iter().find(|p| p.index == i)
     }
 
     fn selection_mut(&mut self) -> Option<&mut Point> {
-        let s = self.selected;
-        self.points.iter_mut().find(|p| Some(p.index) == s)
+        let Some(Selected::Point(i)) = self.selected else { return None };
+        self.points.iter_mut().find(|p| p.index == i)
     }
 
-    /// Select the nearest entity the view's ray hits, else the one
-    /// nearest the crosshair within [`PICK_CONE`] (none when there is
-    /// none); a grab ends where it is.
+    /// The brush selected, its side aimed at, and its move not written
+    /// yet.
+    pub fn brush(&self) -> Option<(&mapfile::BrushSpan, Option<usize>, Vec3)> {
+        let Some(Selected::Brush { brush, side }) = self.selected else { return None };
+        Some((self.brushes.get(brush)?, side, self.carry))
+    }
+
+    /// The entity the selection is or belongs to (a brush's: the
+    /// worldspawn, a door...).
+    pub fn entity(&self) -> Option<usize> {
+        match self.selected? {
+            Selected::Point(i) => Some(i),
+            Selected::Brush { brush, .. } => Some(self.brushes.get(brush)?.entity),
+        }
+    }
+
+    /// Keep a selection given back after a reload when it still is one.
+    pub fn select(&mut self, selected: Option<Selected>) {
+        self.selected = selected.filter(|s| match *s {
+            Selected::Point(i) => self.points.iter().any(|p| p.index == i),
+            Selected::Brush { brush, side } => self.brushes.get(brush).is_some_and(|b| side.is_none_or(|k| k < b.sides.len())),
+        });
+    }
+
+    /// Select what the view's ray meets first: an entity's box or a
+    /// brush (by the side it enters), else the entity nearest the
+    /// crosshair within [`PICK_CONE`] when nothing is before it; none
+    /// when there is nothing. A grab ends where it is.
     pub fn pick(&mut self, eye: Vec3, dir: Vec3) {
         self.grab = None;
-        let hit = self
+        self.carry = Vec3::ZERO;
+        let point = self
             .points
             .iter()
             .filter_map(|p| Some((ray_box(eye, dir, p.origin + p.mins, p.origin + p.maxs)?, p.index)))
-            .min_by(|a, b| a.0.total_cmp(&b.0))
-            .map(|(_, i)| i);
+            .min_by(|a, b| a.0.total_cmp(&b.0));
+        // Not the brush the eye is in.
+        let brush = self
+            .brushes
+            .iter()
+            .enumerate()
+            .filter_map(|(i, b)| b.ray(eye.into(), dir.into()).filter(|(t, _)| *t > 0.0).map(|(t, side)| (t, i, side)))
+            .min_by(|a, b| a.0.total_cmp(&b.0));
+        let wall = brush.map_or(f32::MAX, |b| b.0);
         let cone = PICK_CONE.to_radians().cos();
         let near = || {
             self.points
                 .iter()
                 .filter_map(|p| {
-                    let to = (p.origin + (p.mins + p.maxs) / 2.0 - eye).normalize_or_zero();
-                    let c = to.dot(dir);
-                    (c >= cone).then_some((c, p.index))
+                    let to = p.origin + (p.mins + p.maxs) / 2.0 - eye;
+                    let c = to.normalize_or_zero().dot(dir);
+                    (c >= cone && to.length() < wall).then_some((c, p.index))
                 })
                 .max_by(|a, b| a.0.total_cmp(&b.0))
                 .map(|(_, i)| i)
         };
-        self.selected = hit.or_else(near);
+        self.selected = match (point, brush) {
+            (Some((t, i)), _) if t <= wall => Some(Selected::Point(i)),
+            _ => near().map(Selected::Point).or(brush.map(|(_, brush, side)| Selected::Brush { brush, side: Some(side) })),
+        };
+        if let Some((b, Some(side), _)) = self.brush() {
+            self.texture = Some(b.sides[side].texture.clone());
+        }
+    }
+
+    /// A brush's centre: its corners' average.
+    fn centre(brush: &mapfile::BrushSpan) -> Vec3 {
+        let corners: Vec<Vec3> = brush.polygons().into_iter().flatten().flat_map(|(_, w)| w).map(Vec3::from).collect();
+        corners.iter().sum::<Vec3>() / corners.len().max(1) as f32
     }
 
     /// Start moving the selection with the view, at its distance; or end
@@ -194,29 +257,47 @@ impl Editor {
         if self.grab.take().is_some() {
             return true;
         }
-        let Some(p) = self.selection() else { return false };
-        self.grab = Some((p.origin - eye).length().max(64.0));
+        let at = if let Some(p) = self.selection() {
+            p.origin
+        } else if let Some((b, ..)) = self.brush() {
+            let c = Self::centre(b);
+            self.carry_from = c;
+            self.carry = Vec3::ZERO;
+            c
+        } else {
+            return false;
+        };
+        self.grab = Some((at - eye).length().max(64.0));
         self.undo_point();
         false
     }
 
-    /// While grabbed, the selection follows the view, on the grid.
+    /// While grabbed, the selection follows the view, on the grid (a
+    /// brush moves by whole grid steps).
     pub fn follow(&mut self, eye: Vec3, dir: Vec3) {
         let Some(distance) = self.grab else { return };
+        let to = eye + dir * distance;
         if let Some(p) = self.selection_mut() {
-            p.origin = snap(eye + dir * distance);
+            p.origin = snap(to);
+        } else if self.brush().is_some() {
+            self.carry = snap(to - self.carry_from);
         }
     }
 
-    /// Move the selection by `delta` (on the grid).
+    /// Move the selection by `delta` (an entity onto the grid).
     pub fn nudge(&mut self, delta: Vec3) -> bool {
         self.undo_point();
+        if self.brush().is_some() {
+            self.carry += delta;
+            return true;
+        }
         let Some(p) = self.selection_mut() else { return false };
         p.origin = snap(p.origin + delta);
         true
     }
 
-    /// Turn the selection by `degrees` about the vertical.
+    /// Turn the selected entity by `degrees` about the vertical (brushes
+    /// do not turn).
     pub fn turn(&mut self, degrees: f32) -> bool {
         self.undo_point();
         let Some(p) = self.selection_mut() else { return false };
@@ -224,9 +305,18 @@ impl Editor {
         true
     }
 
-    /// Write the selection's origin and angle into the text and the
-    /// file. Errors: the file cannot be written.
+    /// Write the selection's move into the text and the file: an
+    /// entity's origin and angle, a brush's points. Errors: the file
+    /// cannot be written.
     pub fn write_selection(&mut self) -> std::io::Result<()> {
+        if let Some((b, _, carry)) = self.brush() {
+            if carry == Vec3::ZERO {
+                return Ok(());
+            }
+            let text = mapfile::move_brush(&self.text, b, &|_| carry.into());
+            self.carry = Vec3::ZERO;
+            return self.save(text);
+        }
         let Some(p) = self.selection().cloned() else { return Ok(()) };
         let origin = format!("{} {} {}", number(p.origin.x), number(p.origin.y), number(p.origin.z));
         let mut text = mapfile::set_key(&self.text, p.index, "origin", Some(&origin)).unwrap_or_else(|| self.text.clone());
@@ -237,16 +327,35 @@ impl Editor {
         self.save(text)
     }
 
-    /// The selection's keys, in the file's order.
+    /// Push the selected brush's aimed side out (`units` > 0) or in
+    /// along its normal; refused (false) when the brush would vanish.
+    pub fn resize(&mut self, units: f32) -> std::io::Result<bool> {
+        let Some((b, Some(side), _)) = self.brush() else { return Ok(false) };
+        let Some((n, _)) = b.polygons().get(side).cloned().flatten() else { return Ok(false) };
+        let d: [f32; 3] = (Vec3::from(n) * units).into();
+        let text = mapfile::move_brush(&self.text, b, &|k| if k == side { d } else { [0.0; 3] });
+        // Every side still on the brush, and its side too.
+        let index = self.brushes.iter().position(|x| x.range == b.range);
+        let after = mapfile::brush_spans(&text);
+        let whole = index.and_then(|i| after.get(i)).is_some_and(|b| b.polygons().iter().filter(|p| p.is_some()).count() >= 4 && b.polygons()[side].is_some());
+        if !whole {
+            return Ok(false);
+        }
+        self.undo_point();
+        self.save(text)?;
+        Ok(true)
+    }
+
+    /// The keys of the selection's entity, in the file's order.
     pub fn keys(&self) -> Vec<(String, String)> {
-        let Some(index) = self.selected else { return Vec::new() };
+        let Some(index) = self.entity() else { return Vec::new() };
         mapfile::entity_spans(&self.text).into_iter().nth(index).map(|e| e.keys).unwrap_or_default()
     }
 
-    /// Give the selection exactly `keys`: those it has and `keys` lacks
-    /// go, the others are set (an empty key is skipped).
+    /// Give the selection's entity exactly `keys`: those it has and
+    /// `keys` lacks go, the others are set (an empty key is skipped).
     pub fn set_keys(&mut self, keys: &[(String, String)]) -> std::io::Result<()> {
-        let Some(index) = self.selected else { return Ok(()) };
+        let Some(index) = self.entity() else { return Ok(()) };
         let mut text = self.text.clone();
         for (k, _) in self.keys() {
             if !keys.iter().any(|(n, _)| n.eq_ignore_ascii_case(&k)) {
@@ -272,21 +381,77 @@ impl Editor {
         let (text, index) = mapfile::insert_entity(&self.text, &keys);
         self.undo_point();
         self.save(text)?;
-        self.selected = Some(index);
+        self.selected = Some(Selected::Point(index));
         Ok(())
     }
 
-    /// Delete the selection.
+    /// The texture a new box gets: the last one picked, else the
+    /// world's most used (not a `common/` one), else `common/caulk`.
+    pub fn box_texture(&self) -> String {
+        if let Some(t) = &self.texture {
+            return t.clone();
+        }
+        let mut count = std::collections::HashMap::<&str, usize>::new();
+        for side in self.brushes.iter().flat_map(|b| &b.sides) {
+            if !side.texture.starts_with("common/") {
+                *count.entry(&side.texture).or_default() += 1;
+            }
+        }
+        count.into_iter().max_by_key(|(t, n)| (*n, std::cmp::Reverse(*t))).map_or("common/caulk".into(), |(t, _)| t.to_string())
+    }
+
+    /// Add a [`NEW_BOX`] box brush to the world at `hit`, a point of a
+    /// surface facing `normal`: on a floor, under a ceiling or against a
+    /// wall, on the grid; select it, aimed at its top.
+    pub fn add_box(&mut self, hit: Vec3, normal: Vec3) -> std::io::Result<()> {
+        let half = Vec3::splat(NEW_BOX / 2.0);
+        let axis = normal.abs().max_element();
+        // Its centre half a box off the surface, on the grid across it.
+        let mut c = snap(hit);
+        for k in 0..3 {
+            if normal[k].abs() == axis && axis > 0.5 {
+                c[k] = hit[k].round() + normal[k].signum() * half[k];
+            }
+        }
+        let text = mapfile::insert_brush(&self.text, 0, &mapfile::box_brush((c - half).into(), (c + half).into(), &self.box_texture())).unwrap_or_else(|| self.text.clone());
+        self.undo_point();
+        self.save(text)?;
+        // The world's last brush.
+        let brush = self.brushes.iter().rposition(|b| b.entity == 0);
+        self.selected = brush.map(|brush| Selected::Brush { brush, side: Some(0) });
+        Ok(())
+    }
+
+    /// Delete the selection: an entity, or a brush (with its entity
+    /// when it was that entity's only one, not the world's).
     pub fn delete(&mut self) -> std::io::Result<()> {
-        let Some(index) = self.selected.take() else { return Ok(()) };
         self.grab = None;
-        let Some(text) = mapfile::remove_entity(&self.text, index) else { return Ok(()) };
+        self.carry = Vec3::ZERO;
+        let text = match self.selected.take() {
+            Some(Selected::Point(index)) => mapfile::remove_entity(&self.text, index),
+            Some(Selected::Brush { brush, .. }) => self.brushes.get(brush).map(|b| {
+                let alone = b.entity != 0 && self.brushes.iter().filter(|x| x.entity == b.entity).count() == 1;
+                if alone { mapfile::remove_entity(&self.text, b.entity).unwrap_or_else(|| self.text.clone()) } else { mapfile::remove_brush(&self.text, b) }
+            }),
+            None => None,
+        };
+        let Some(text) = text else { return Ok(()) };
         self.undo_point();
         self.save(text)
     }
 
-    /// Copy the selection, [`COPY_OFFSET`] along x, and select the copy.
+    /// Copy the selection, [`COPY_OFFSET`] along x, and select the copy
+    /// (a brush's copy in the same entity, right after it).
     pub fn duplicate(&mut self) -> std::io::Result<()> {
+        if let Some((b, side, _)) = self.brush() {
+            let copy = mapfile::moved_brush(&self.text, b, &|_| [COPY_OFFSET, 0.0, 0.0]);
+            let text = format!("{}{copy}{}", &self.text[..b.range.end], &self.text[b.range.end..]);
+            let Some(Selected::Brush { brush, .. }) = self.selected else { return Ok(()) };
+            self.undo_point();
+            self.save(text)?;
+            self.selected = Some(Selected::Brush { brush: brush + 1, side });
+            return Ok(());
+        }
         let Some(p) = self.selection().cloned() else { return Ok(()) };
         let Some(e) = mapfile::entity_spans(&self.text).into_iter().nth(p.index) else { return Ok(()) };
         let o = p.origin + Vec3::X * COPY_OFFSET;
@@ -298,7 +463,7 @@ impl Editor {
         let (text, index) = mapfile::insert_entity(&self.text, &keys);
         self.undo_point();
         self.save(text)?;
-        self.selected = Some(index);
+        self.selected = Some(Selected::Point(index));
         Ok(())
     }
 
@@ -306,6 +471,7 @@ impl Editor {
     pub fn undo(&mut self) -> std::io::Result<()> {
         let Some(text) = self.undo.pop() else { return Ok(()) };
         self.grab = None;
+        self.carry = Vec3::ZERO;
         let undo = std::mem::take(&mut self.undo);
         self.save(text)?;
         self.undo = undo;
@@ -327,8 +493,36 @@ impl Editor {
         std::fs::write(&part, &text)?;
         std::fs::rename(&part, &self.path)?;
         self.points = points(&text);
+        self.brushes = mapfile::brush_spans(&text);
         self.text = text;
+        let selected = self.selected;
+        self.select(selected);
         Ok(())
+    }
+
+    /// What to draw of the selection: its edges, those of the aimed
+    /// side marked; and what it is (class, size for a brush, place,
+    /// angle).
+    pub fn outline(&self) -> Option<(Vec<(Vec3, Vec3, bool)>, String)> {
+        if let Some(p) = self.selection() {
+            let edges = box_edges(p.origin + p.mins, p.origin + p.maxs).iter().map(|(a, b)| (*a, *b, false)).collect();
+            return Some((edges, format!("{}  ({}, {}, {})  {}°", p.classname, number(p.origin.x), number(p.origin.y), number(p.origin.z), number(p.angle))));
+        }
+        let (b, side, carry) = self.brush()?;
+        let mut edges = Vec::new();
+        let (mut lo, mut hi) = (Vec3::MAX, Vec3::MIN);
+        for (k, polygon) in b.polygons().into_iter().enumerate() {
+            let Some((_, w)) = polygon else { continue };
+            for (i, a) in w.iter().enumerate() {
+                let (a, c) = (Vec3::from(*a) + carry, Vec3::from(w[(i + 1) % w.len()]) + carry);
+                edges.push((a, c, Some(k) == side));
+                (lo, hi) = (lo.min(a), hi.max(a));
+            }
+        }
+        let class = mapfile::entity_spans(&self.text).get(b.entity).and_then(|e| e.get("classname").map(String::from)).unwrap_or_default();
+        let size = hi - lo;
+        let texture = side.and_then(|k| b.sides.get(k)).map_or("", |s| s.texture.as_str());
+        Some((edges, format!("{class}  {} × {} × {}  ({}, {}, {})  {texture}", number(size.x), number(size.y), number(size.z), number(lo.x), number(lo.y), number(lo.z))))
     }
 }
 
@@ -358,7 +552,7 @@ mod tests {
     const MAP: &str = "{\n\"classname\" \"worldspawn\"\n{\n( 0 0 0 ) ( 1 0 0 ) ( 0 1 0 ) a 0 0 0 1 1 0 0 0\n}\n}\n\
 {\n\"classname\" \"info_player_deathmatch\"\n\"origin\" \"0 0 24\"\n}\n\
 {\n\"classname\" \"item_health_mega\"\n\"origin\" \"200 0 0\"\n\"angle\" \"90\"\n}\n\
-{\n\"classname\" \"func_door\"\n\"origin\" \"0 0 0\"\n{\n( 0 0 0 ) ( 1 0 0 ) ( 0 1 0 ) a 0 0 0 1 1 0 0 0\n}\n}\n";
+{\n\"classname\" \"func_door\"\n{\n( 8 8 8 ) ( 8 8 0 ) ( 8 0 0 ) door 0 0 0 1 1 0 0 0\n( 0 8 8 ) ( 0 0 8 ) ( 0 0 0 ) door 0 0 0 1 1 0 0 0\n( 8 8 8 ) ( 0 8 8 ) ( 0 8 0 ) door 0 0 0 1 1 0 0 0\n( 8 0 8 ) ( 8 0 0 ) ( 0 0 0 ) door 0 0 0 1 1 0 0 0\n( 8 8 8 ) ( 8 0 8 ) ( 0 0 8 ) door 0 0 0 1 1 0 0 0\n( 8 8 0 ) ( 0 8 0 ) ( 0 0 0 ) door 0 0 0 1 1 0 0 0\n}\n}\n";
 
     #[test]
     fn point_entities_are_listed_and_picked() {
@@ -391,10 +585,10 @@ mod tests {
         std::fs::write(&path, MAP).unwrap();
         let mut e = Editor::open(path.clone()).unwrap();
         e.pick(Vec3::new(-300.0, 0.0, 16.0), Vec3::X);
-        assert_eq!(e.selected, Some(1));
+        assert_eq!(e.selected, Some(Selected::Point(1)));
         // A little off the box: still picked, the nearest to the aim.
         e.pick(Vec3::new(-300.0, 0.0, 16.0), Vec3::new(1.0, 0.04, 0.0).normalize());
-        assert_eq!(e.selected, Some(1));
+        assert_eq!(e.selected, Some(Selected::Point(1)));
         e.pick(Vec3::new(-300.0, 0.0, 16.0), Vec3::new(1.0, 0.5, 0.0).normalize());
         assert_eq!(e.selected, None);
         e.pick(Vec3::new(-300.0, 0.0, 16.0), Vec3::X);
@@ -412,20 +606,41 @@ mod tests {
         assert_eq!(points(&std::fs::read_to_string(&path).unwrap())[0].angle, 345.0);
         // Copied, deleted, undone back to the start.
         e.duplicate().unwrap();
-        assert_eq!(e.selected, Some(4));
+        assert_eq!(e.selected, Some(Selected::Point(4)));
         assert_eq!(e.points.len(), 3);
         e.delete().unwrap();
         assert_eq!(e.points.len(), 2);
         // Keys set and removed; an entity added.
-        e.selected = Some(2);
+        e.selected = Some(Selected::Point(2));
         let mut keys = e.keys();
         keys.retain(|(k, _)| k != "angle");
         keys.push(("spawnflags".into(), "1".into()));
         e.set_keys(&keys).unwrap();
         assert_eq!(e.keys(), vec![("spawnflags".to_string(), "1".to_string()), ("classname".into(), "item_health_mega".into()), ("origin".into(), "200 0 0".into())]);
-        e.add("light", Vec3::new(1.0, 2.0, 3.0)).unwrap();
+        e.add("light", Vec3::new(1.0, 200.0, 3.0)).unwrap();
         assert_eq!(e.keys()[2], ("light".to_string(), "300".to_string()));
-        for _ in 0..6 {
+        // A brush: the door's, picked by its side facing the eye.
+        e.pick(Vec3::new(-300.0, 4.0, 4.0), Vec3::X);
+        assert_eq!(e.selected, Some(Selected::Brush { brush: 1, side: Some(1) }));
+        assert_eq!(e.keys()[0], ("classname".to_string(), "func_door".to_string()));
+        // Pushed out 8 toward the eye, then moved up 16 and copied.
+        assert!(e.resize(GRID).unwrap());
+        assert!(e.nudge(Vec3::Z * 16.0));
+        e.write_selection().unwrap();
+        e.duplicate().unwrap();
+        assert_eq!(e.brushes.len(), 3);
+        let (edges, text) = e.outline().unwrap();
+        assert_eq!(edges.iter().filter(|e| e.2).count(), 4);
+        assert!(text.starts_with("func_door  16 × 8 × 8  (56, 0, 16)"), "{text}");
+        // A box added on the floor (z 0, seen from above): its bottom
+        // on it, centred on the grid; deleting it leaves the world.
+        e.add_box(Vec3::new(101.0, 99.0, 0.0), Vec3::Z).unwrap();
+        assert_eq!(e.brushes.len(), 4);
+        let (_, text) = e.outline().unwrap();
+        assert!(text.starts_with("worldspawn  64 × 64 × 64  (72, 64, 0)  door"), "{text}");
+        e.delete().unwrap();
+        assert_eq!(e.brushes.len(), 3);
+        for _ in 0..11 {
             e.undo().unwrap();
         }
         assert_eq!(std::fs::read_to_string(&path).unwrap(), MAP);

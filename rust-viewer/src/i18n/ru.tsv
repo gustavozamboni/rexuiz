@@ -464,7 +464,7 @@ Set the sound card to its surround profile in the system's sound settings too.	�
 Rust servers only	Только серверы Rust
 Map editor	Редактор карт
 Nothing selected: aim at an entity and click.	Ничего не выбрано: наведитесь на объект и щёлкните.
-Click, Enter: select · N: entities and keys · G: carry with the view · R, T: turn · Arrows, Page Up, Page Down: move · Insert: copy · Delete: delete · Backspace: undo	Щелчок, Enter: выбрать · N: объекты и ключи · G: нести вместе с видом · R, T: повернуть · Стрелки, Page Up, Page Down: сдвинуть · Insert: копировать · Delete: удалить · Backspace: отменить
+Click, Enter: select · N: entities and keys · G: carry with the view · R, T: turn · Arrows, Page Up, Page Down: move · Insert: copy · Delete: delete · Backspace: undo · B: new box · Wheel, keypad + −: push the brush's cyan side	Щелчок, Enter: выбрать · N: объекты и ключи · G: нести вместе с видом · R, T: повернуть · Стрелки, Page Up, Page Down: сдвинуть · Insert: копировать · Delete: удалить · Backspace: отменить · B: новый блок · Колесо, цифровые + −: сдвинуть голубую грань браша
 Add where the crosshair is:	Добавить туда, куда смотрит прицел:
 Spawns	Точки появления
 Items	Предметы
@@ -473,3 +473,4 @@ Keys of the selection:	Ключи выбранного:
 New key	Новый ключ
 Apply	Применить
 Close (N)	Закрыть (N)
+New box (B)	Новый блок (B)

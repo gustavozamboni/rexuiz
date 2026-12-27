@@ -1675,6 +1675,8 @@ enum Action {
     /// The map editor's panel: give the selection these keys.
     EditorKeys(Vec<(String, String)>),
     EditorClose,
+    /// The map editor's panel: a new box brush where the crosshair is.
+    EditorBox,
     /// Vote for a map vote's slot ([`crate::mapvote`]).
     VoteMap(usize),
     /// Leave the game for the main menu.
@@ -1827,7 +1829,7 @@ const DEMO_SPEEDS: [f32; 6] = [0.25, 0.5, 1.0, 1.5, 2.0, 4.0];
 #[derive(Default)]
 struct EditorPanel {
     /// The selection the keys are of.
-    selected: Option<usize>,
+    selected: Option<crate::editor::Selected>,
     /// Its keys as the file has them, to see a change made elsewhere.
     shown: Vec<(String, String)>,
     /// Its keys being edited.
@@ -1852,6 +1854,9 @@ fn editor_panel(ctx: &egui::Context, panel: &mut EditorPanel, actions: &mut Vec<
                 });
             }
         });
+        if ui.button(crate::i18n::tr("New box (B)")).clicked() {
+            actions.push(Action::EditorBox);
+        }
         ui.separator();
         if panel.selected.is_none() {
             ui.label(crate::i18n::tr("Nothing selected: aim at an entity and click."));
@@ -1890,18 +1895,20 @@ fn editor_panel(ctx: &egui::Context, panel: &mut EditorPanel, actions: &mut Vec<
 /// The map editor over the game ([`crate::editor`]): the selection's box
 /// (`edges` from -1 to 1, y up), a card with what is selected and the
 /// keys.
-fn editor_overlay(ctx: &egui::Context, edges: &[([f32; 2], [f32; 2])], selected: Option<&str>) {
+fn editor_overlay(ctx: &egui::Context, edges: &[([f32; 2], [f32; 2], bool)], selected: Option<&str>) {
     let screen = ctx.content_rect();
     let to_screen = |p: [f32; 2]| egui::pos2(screen.min.x + (p[0] + 1.0) / 2.0 * screen.width(), screen.min.y + (1.0 - p[1]) / 2.0 * screen.height());
     let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Background, egui::Id::unique("editor box")));
-    for (a, b) in edges {
-        painter.line_segment([to_screen(*a), to_screen(*b)], egui::Stroke::new(2.0, egui::Color32::from_rgb(255, 200, 40)));
+    // A brush's aimed side over its other edges, in cyan.
+    for (a, b, side) in edges.iter().filter(|e| !e.2).chain(edges.iter().filter(|e| e.2)) {
+        let colour = if *side { egui::Color32::from_rgb(60, 220, 255) } else { egui::Color32::from_rgb(255, 200, 40) };
+        painter.line_segment([to_screen(*a), to_screen(*b)], egui::Stroke::new(2.0, colour));
     }
     egui::Area::new(egui::Id::unique("map editor")).anchor(egui::Align2::LEFT_BOTTOM, egui::vec2(8.0, -8.0)).interactable(false).show(ctx, |ui| {
         egui::Frame::popup(ui.style()).show(ui, |ui| {
             ui.strong(crate::i18n::tr("Map editor"));
             ui.label(selected.unwrap_or(crate::i18n::tr("Nothing selected: aim at an entity and click.")));
-            ui.small(crate::i18n::tr("Click, Enter: select · N: entities and keys · G: carry with the view · R, T: turn · Arrows, Page Up, Page Down: move · Insert: copy · Delete: delete · Backspace: undo"));
+            ui.small(crate::i18n::tr("Click, Enter: select · N: entities and keys · G: carry with the view · R, T: turn · Arrows, Page Up, Page Down: move · Insert: copy · Delete: delete · Backspace: undo · B: new box · Wheel, keypad + −: push the brush's cyan side"));
         });
     });
 }
@@ -1925,7 +1932,7 @@ struct Live {
     /// reload starts at the camera's place).
     camera_start: Option<[f32; 5]>,
     /// The map editor's selection, given back after the reload.
-    selected: Option<usize>,
+    selected: Option<crate::editor::Selected>,
 }
 
 impl Live {
@@ -2548,6 +2555,11 @@ impl Shell {
             Action::EditorKeys(keys) => {
                 if let Some(game) = &mut self.game {
                     game.editor_apply_keys(&keys);
+                }
+            }
+            Action::EditorBox => {
+                if let Some(game) = &mut self.game {
+                    game.editor_add_box();
                 }
             }
             Action::EditorClose => {

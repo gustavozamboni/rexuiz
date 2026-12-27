@@ -140,53 +140,60 @@ impl Entity {
 /// The text's tokens: `{ } ( )` alone, quoted strings without their
 /// quotes, words; `//` comments to the end of the line.
 fn tokens(text: &str) -> Vec<String> {
+    spanned_tokens(text).into_iter().map(|(t, _)| t).collect()
+}
+
+/// [`tokens`] with where each is in the text, in bytes (a quoted
+/// string's quotes included).
+fn spanned_tokens(text: &str) -> Vec<(String, std::ops::Range<usize>)> {
     let mut out = Vec::new();
-    let mut chars = text.chars().peekable();
-    while let Some(&c) = chars.peek() {
+    let mut chars = text.char_indices().peekable();
+    let at = |c: Option<&(usize, char)>| c.map_or(text.len(), |(i, _)| *i);
+    while let Some(&(start, c)) = chars.peek() {
         if c.is_whitespace() {
             chars.next();
         } else if c == '/' {
             chars.next();
-            if chars.peek() == Some(&'/') {
-                for c in chars.by_ref() {
+            if chars.peek().map(|(_, c)| *c) == Some('/') {
+                for (_, c) in chars.by_ref() {
                     if c == '\n' {
                         break;
                     }
                 }
             } else {
                 let mut word = String::from('/');
-                while let Some(&c) = chars.peek() {
+                while let Some(&(_, c)) = chars.peek() {
                     if c.is_whitespace() {
                         break;
                     }
                     word.push(c);
                     chars.next();
                 }
-                out.push(word);
+                out.push((word, start..at(chars.peek())));
             }
         } else if c == '"' {
             chars.next();
             let mut s = String::new();
-            for c in chars.by_ref() {
+            for (_, c) in chars.by_ref() {
                 if c == '"' {
                     break;
                 }
                 s.push(c);
             }
-            out.push(s);
+            out.push((s, start..at(chars.peek())));
         } else if "{}()".contains(c) {
             chars.next();
-            out.push(c.to_string());
+            out.push((c.to_string(), start..start + 1));
         } else {
             let mut word = String::new();
-            while let Some(&c) = chars.peek() {
+            while let Some(&(_, c)) = chars.peek() {
                 if c.is_whitespace() || "{}()\"".contains(c) {
                     break;
                 }
                 word.push(c);
                 chars.next();
             }
-            out.push(word);
+            out.push((word, start..at(chars.peek())));
         }
     }
     out
@@ -619,6 +626,13 @@ type Pending = Vec<(usize, Side, V3)>;
 /// plane or is cut away), with its plane.
 fn brush_windings(sides: &[Side]) -> Vec<Option<((V3, f32), Vec<V3>)>> {
     let planes: Vec<Option<(V3, f32)>> = sides.iter().map(|s| plane_of(&s.points)).collect();
+    plane_windings(&planes)
+}
+
+/// Each plane's polygon on the convex brush the planes bound (what is
+/// behind all of them); `None` for a plane not on it, or the later of
+/// two same planes.
+fn plane_windings(planes: &[Option<(V3, f32)>]) -> Vec<Option<((V3, f32), Vec<V3>)>> {
     planes
         .iter()
         .enumerate()
@@ -894,6 +908,248 @@ pub fn insert_entity(text: &str, keys: &[(String, String)]) -> (String, usize) {
     (out, count)
 }
 
+/// A whole number when it is one, else two decimals at most: how edits
+/// write numbers into a `.map`.
+pub fn number(x: f32) -> String {
+    let r = (x * 100.0).round() / 100.0;
+    if r.fract() == 0.0 { format!("{}", r as i64) } else { format!("{r}") }
+}
+
+/// One brush side as a `.map` text has it, for editing in place.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SideSpan {
+    /// Its three plane points; the plane's normal (p0 - p1) x (p2 - p1)
+    /// points out of the brush.
+    pub points: [[f32; 3]; 3],
+    /// Where each point's `( x y z )` is, in bytes.
+    pub at: [std::ops::Range<usize>; 3],
+    /// Its texture as written (no `textures/` added).
+    pub texture: String,
+}
+
+/// One brush of a `.map` text ([`brush_spans`]): its entity (counted
+/// from 0, the worldspawn first), its bytes from `{` to `}` and the line
+/// after, its sides. Patches are not brushes.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BrushSpan {
+    pub entity: usize,
+    pub range: std::ops::Range<usize>,
+    pub sides: Vec<SideSpan>,
+}
+
+impl BrushSpan {
+    /// Each side's polygon on the brush, `None` for a side that is not
+    /// on it (or of three points in a line); the normal of each is its
+    /// plane's, outward.
+    pub fn polygons(&self) -> Vec<Option<(V3, Vec<V3>)>> {
+        let planes: Vec<Option<(V3, f32)>> = self.sides.iter().map(|s| plane_of(&s.points)).collect();
+        plane_windings(&planes).into_iter().map(|w| w.map(|((n, _), w)| (n, w))).collect()
+    }
+
+    /// Where a ray from `eye` along `dir` enters the brush, as a
+    /// distance, and the side it enters by; `None` when it misses or
+    /// the brush is behind (from inside, the side it leaves by at 0).
+    pub fn ray(&self, eye: V3, dir: V3) -> Option<(f32, usize)> {
+        let (mut near, mut far, mut side) = (0.0f32, f32::MAX, None);
+        let mut exit = None;
+        for (i, s) in self.sides.iter().enumerate() {
+            let Some((n, d)) = plane_of(&s.points) else { continue };
+            let (dn, dist) = (dot(dir, n), dot(eye, n) - d);
+            if dn.abs() < 1e-9 {
+                if dist > 0.0 {
+                    return None;
+                }
+                continue;
+            }
+            let t = -dist / dn;
+            if dn < 0.0 {
+                if t > near || side.is_none() && dist > 0.0 {
+                    near = near.max(t);
+                    side = Some(i);
+                }
+            } else if t < far {
+                far = t;
+                exit = Some(i);
+            }
+        }
+        (near <= far && far > 0.0).then_some((near, side.or(exit)?))
+    }
+}
+
+/// The brushes of a `.map` text, in order; patches and Doom 3 blocks are
+/// skipped, a text cut short ends the list.
+pub fn brush_spans(text: &str) -> Vec<BrushSpan> {
+    let t = spanned_tokens(text);
+    let word = |i: usize| t.get(i).map(|(w, _)| w.as_str());
+    let line_end = |mut end: usize| {
+        let b = text.as_bytes();
+        while b.get(end).is_some_and(|c| *c == b' ' || *c == b'\t' || *c == b'\r') {
+            end += 1;
+        }
+        if b.get(end) == Some(&b'\n') { end + 1 } else { end }
+    };
+    let mut out = Vec::new();
+    let (mut i, mut entity) = (0, 0);
+    while i < t.len() {
+        if word(i) != Some("{") {
+            i += 1;
+            continue;
+        }
+        i += 1;
+        loop {
+            match word(i) {
+                None => return out,
+                Some("}") => {
+                    i += 1;
+                    break;
+                }
+                Some("{") => {
+                    let start = t[i].1.start;
+                    i += 1;
+                    let primitives = word(i) == Some("brushDef");
+                    if matches!(word(i), Some("patchDef2" | "patchDef3" | "patchDef2WS" | "brushDef3")) {
+                        // Past the block and its closing brace.
+                        let mut depth = 1;
+                        while depth > 0 {
+                            match word(i) {
+                                None => return out,
+                                Some("{") => depth += 1,
+                                Some("}") => depth -= 1,
+                                _ => {}
+                            }
+                            i += 1;
+                        }
+                        continue;
+                    }
+                    if primitives {
+                        i += 2;
+                    }
+                    let mut sides = Vec::new();
+                    while word(i) == Some("(") {
+                        let mut points = [[0.0; 3]; 3];
+                        let mut at = [0..0, 0..0, 0..0];
+                        for k in 0..3 {
+                            if word(i) != Some("(") || word(i + 4) != Some(")") {
+                                return out;
+                            }
+                            for (x, j) in points[k].iter_mut().zip(1..4) {
+                                *x = word(i + j).and_then(|w| w.parse().ok()).unwrap_or(0.0);
+                            }
+                            at[k] = t[i].1.start..t[i + 4].1.end;
+                            i += 5;
+                        }
+                        // The texture matrix of brush primitives.
+                        if primitives && word(i) == Some("(") {
+                            let mut depth = 0;
+                            loop {
+                                match word(i) {
+                                    None => return out,
+                                    Some("(") => depth += 1,
+                                    Some(")") => depth -= 1,
+                                    _ => {}
+                                }
+                                i += 1;
+                                if depth == 0 {
+                                    break;
+                                }
+                            }
+                        }
+                        let texture = word(i).unwrap_or_default().to_string();
+                        i += 1;
+                        while word(i).is_some_and(|w| w != "(" && w != "}") {
+                            i += 1;
+                        }
+                        sides.push(SideSpan { points, at, texture });
+                    }
+                    if word(i) != Some("}") {
+                        return out;
+                    }
+                    i += 1;
+                    if primitives {
+                        if word(i) != Some("}") {
+                            return out;
+                        }
+                        i += 1;
+                    }
+                    out.push(BrushSpan { entity, range: start..line_end(t[i - 1].1.end), sides });
+                }
+                Some(_) => i += 2,
+            }
+        }
+        entity += 1;
+    }
+    out
+}
+
+/// The text of `brush` with side `k`'s points moved by `delta(k)`.
+pub fn moved_brush(text: &str, brush: &BrushSpan, delta: &dyn Fn(usize) -> V3) -> String {
+    let mut out = String::new();
+    let mut at = brush.range.start;
+    for (k, side) in brush.sides.iter().enumerate() {
+        let d = delta(k);
+        for (p, r) in side.points.iter().zip(&side.at) {
+            out.push_str(&text[at..r.start]);
+            out.push_str(&format!("( {} {} {} )", number(p[0] + d[0]), number(p[1] + d[1]), number(p[2] + d[2])));
+            at = r.end;
+        }
+    }
+    out.push_str(&text[at..brush.range.end]);
+    out
+}
+
+/// `text` with `brush` moved: side `k`'s points by `delta(k)` (all by
+/// the same to move it, one side's along its normal to resize it).
+pub fn move_brush(text: &str, brush: &BrushSpan, delta: &dyn Fn(usize) -> V3) -> String {
+    format!("{}{}{}", &text[..brush.range.start], moved_brush(text, brush, delta), &text[brush.range.end..])
+}
+
+/// `text` without `brush`.
+pub fn remove_brush(text: &str, brush: &BrushSpan) -> String {
+    format!("{}{}", &text[..brush.range.start], &text[brush.range.end..])
+}
+
+/// `text` with `brush_text` (a whole `{ ... }` brush) at the end of
+/// entity `entity`, before its closing brace; `None` when there is no
+/// such entity.
+pub fn insert_brush(text: &str, entity: usize, brush_text: &str) -> Option<String> {
+    let e = entity_spans(text).into_iter().nth(entity)?;
+    let close = text[..e.range.end].rfind('}')?;
+    let mut out = String::with_capacity(text.len() + brush_text.len() + 1);
+    out.push_str(&text[..close]);
+    if !out.ends_with('\n') {
+        out.push('\n');
+    }
+    out.push_str(brush_text);
+    if !brush_text.ends_with('\n') {
+        out.push('\n');
+    }
+    out.push_str(&text[close..]);
+    Some(out)
+}
+
+/// A box brush from `lo` to `hi` in the old format, `texture` (as a
+/// `.map` writes it, without `textures/`) at half scale on every side.
+pub fn box_brush(lo: V3, hi: V3, texture: &str) -> String {
+    let side = |n: V3, p: V3| {
+        let helper = if n[2].abs() < 0.9 { [0.0, 0.0, 1.0] } else { [1.0, 0.0, 0.0] };
+        let u = unit(cross(helper, n)).unwrap_or([1.0, 0.0, 0.0]);
+        let v = cross(n, u);
+        let p0 = add(p, scale(u, 64.0));
+        let p2 = add(p, scale(v, 64.0));
+        let f = |v: V3| format!("( {} {} {} )", number(v[0]), number(v[1]), number(v[2]));
+        format!("{} {} {} {texture} 0 0 0 0.5 0.5 0 0 0\n", f(p0), f(p), f(p2))
+    };
+    format!(
+        "{{\n{}{}{}{}{}{}}}\n",
+        side([0.0, 0.0, 1.0], hi),
+        side([0.0, 0.0, -1.0], lo),
+        side([1.0, 0.0, 0.0], hi),
+        side([-1.0, 0.0, 0.0], lo),
+        side([0.0, 1.0, 0.0], hi),
+        side([0.0, -1.0, 0.0], lo)
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -903,26 +1159,49 @@ mod tests {
         TextureInfo { contents, flags, size: [64.0, 64.0], drawn: flags & SURF_NODRAW == 0 }
     }
 
-    /// A box from `lo` to `hi` in the old format, as `bocachica.py`
-    /// writes its brushes (normal = (p0 - p1) x (p2 - p1), outward).
     fn cube(lo: V3, hi: V3, tex: &str) -> String {
-        let side = |n: V3, p: V3| {
-            let helper = if n[2].abs() < 0.9 { [0.0, 0.0, 1.0] } else { [1.0, 0.0, 0.0] };
-            let u = unit(cross(helper, n)).unwrap();
-            let v = cross(n, u);
-            let p0 = add(p, scale(u, 64.0));
-            let p2 = add(p, scale(v, 64.0));
-            format!("( {} {} {} ) ( {} {} {} ) ( {} {} {} ) {tex} 0 0 0 0.5 0.5 0 0 0\n", p0[0], p0[1], p0[2], p[0], p[1], p[2], p2[0], p2[1], p2[2])
-        };
-        format!(
-            "{{\n{}{}{}{}{}{}}}\n",
-            side([0.0, 0.0, 1.0], hi),
-            side([0.0, 0.0, -1.0], lo),
-            side([1.0, 0.0, 0.0], hi),
-            side([-1.0, 0.0, 0.0], lo),
-            side([0.0, 1.0, 0.0], hi),
-            side([0.0, -1.0, 0.0], lo)
-        )
+        box_brush(lo, hi, tex)
+    }
+
+    #[test]
+    fn brushes_are_found_moved_resized_and_removed() {
+        let prim = "{\nbrushDef\n{\n( 0 0 64 ) ( 0 64 64 ) ( 64 0 64 ) ( ( 0.01 0 0 ) ( 0 0.01 0 ) ) a/b 0 0 0\n}\n}\n";
+        let text = format!(
+            "// c\n{{\n\"classname\" \"worldspawn\"\n{}{{\npatchDef2\n{{\nx\n( 3 3 0 0 0 )\n(\n( ( 0 0 0 0 0 ) ( 0 0 0 0 0 ) ( 0 0 0 0 0 ) )\n( ( 0 0 0 0 0 ) ( 0 0 0 0 0 ) ( 0 0 0 0 0 ) )\n( ( 0 0 0 0 0 ) ( 0 0 0 0 0 ) ( 0 0 0 0 0 ) )\n)\n}}\n}}\n{prim}}}\n{{\n\"classname\" \"func_door\"\n{}}}\n",
+            box_brush([-64.0, -64.0, -16.0], [64.0, 64.0, 0.0], "base/floor"),
+            box_brush([0.0, 0.0, 0.0], [8.0, 8.0, 8.0], "door")
+        );
+        let b = brush_spans(&text);
+        assert_eq!(b.len(), 3);
+        assert_eq!((b[0].entity, b[1].entity, b[2].entity), (0, 0, 1));
+        assert_eq!(b[0].sides.len(), 6);
+        assert_eq!(b[1].sides[0].texture, "a/b");
+        assert_eq!(&text[b[1].range.clone()], prim);
+        // The floor: six polygons of four corners; aimed at from above,
+        // entered by its top at 100 units.
+        assert!(b[0].polygons().iter().all(|p| p.as_ref().is_some_and(|(_, w)| w.len() == 4)));
+        let (t, side) = b[0].ray([0.0, 0.0, 100.0], [0.0, 0.0, -1.0]).unwrap();
+        assert_eq!((t, b[0].sides[side].points[1][2]), (100.0, 0.0));
+        assert!(b[0].ray([0.0, 0.0, 100.0], [0.0, 0.0, 1.0]).is_none());
+        // Moved up 8: still the same brush, its box 8 higher; the rest as
+        // written.
+        let moved = move_brush(&text, &b[0], &|_| [0.0, 0.0, 8.0]);
+        let m = brush_spans(&moved);
+        assert_eq!(m.len(), 3);
+        assert_eq!(compile(&moved, &mut info).unwrap().models[0].maxs, [64.0, 64.0, 8.0]);
+        assert!(moved.starts_with("// c\n"));
+        // Its top pushed up 16 more.
+        let top = side;
+        let taller = move_brush(&moved, &m[0], &|k| if k == top { [0.0, 0.0, 16.0] } else { [0.0; 3] });
+        assert_eq!(compile(&taller, &mut info).unwrap().models[0].mins[2], -8.0);
+        assert_eq!(compile(&taller, &mut info).unwrap().models[0].maxs[2], 24.0);
+        // Removed, then a box added to the door.
+        let fewer = remove_brush(&text, &b[1]);
+        assert_eq!(brush_spans(&fewer).len(), 2);
+        let more = insert_brush(&fewer, 1, &box_brush([16.0; 3], [24.0; 3], "door")).unwrap();
+        let more = brush_spans(&more);
+        assert_eq!((more.len(), more[2].entity), (3, 1));
+        assert_eq!(number(0.5), "0.5");
     }
 
     #[test]

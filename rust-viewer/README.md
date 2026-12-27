@@ -625,6 +625,8 @@ a card at the bottom left says what it is, where and its angle. Then:
 | Delete | delete it |
 | Backspace | undo, 50 steps |
 | N | open or close the panel (the mouse is free while it is open) |
+| B | a new 64-unit box brush where the crosshair is |
+| Wheel, keypad + and − | push the selected brush's aimed side out or in, 8 units |
 
 The panel adds an entity where the crosshair meets the world: pick a
 spawn, weapon, item, light or car from its groups and it is placed
@@ -634,8 +636,17 @@ selected. Below, the selection's keys can be edited, removed or added
 
 Each change goes into the `.map` at once, only the keys changed (the rest
 of the file stays as written, comments included), and the map loads
-again with the selection kept. Brushes and brush entities (doors,
-lifts) are not edited yet: edit them in NetRadiant, the view follows.
+again with the selection kept. Brushes are selected the same way:
+their edges show in yellow and the side aimed at in cyan, the card
+gives their entity (`worldspawn`, `func_door`...), size, lowest corner
+and that side's texture, and the panel edits their entity's keys. G,
+the arrows, Page Up and Page Down move them, Insert copies one into the
+same entity, Delete deletes it (with its entity when it was that
+entity's only brush), and the wheel resizes it by its cyan side. A new
+box takes the texture of the last side picked. Textures do not follow
+a moved side (no texture lock), patches are not edited, and anything
+else (cutting, rotating, vertex editing) is still NetRadiant's: the
+view follows its saves.
 
 ## Hosting a game
 

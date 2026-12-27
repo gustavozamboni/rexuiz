@@ -1578,8 +1578,8 @@ impl App {
                             }
                         } else {
                             e.pick(eye, dir);
-                            match e.selection() {
-                                Some(p) => println!("map editor: {} selected (entity {})", p.classname, p.index),
+                            match e.outline() {
+                                Some((_, what)) => println!("map editor: selected {what}"),
                                 None => println!("map editor: nothing selected"),
                             }
                         }
@@ -2396,9 +2396,20 @@ impl App {
         // Along the view, flattened to the nearest axis.
         let ahead = if dir.x.abs() > dir.y.abs() { Vec3::X * dir.x.signum() } else { Vec3::Y * dir.y.signum() };
         let left = Vec3::Z.cross(ahead);
-        if code == KeyCode::KeyN {
-            self.editor_panel_request = true;
-            return true;
+        match code {
+            KeyCode::KeyN => {
+                self.editor_panel_request = true;
+                return true;
+            }
+            KeyCode::KeyB => {
+                self.editor_add_box();
+                return true;
+            }
+            KeyCode::NumpadAdd | KeyCode::NumpadSubtract => {
+                self.editor_resize(if code == KeyCode::NumpadAdd { 1.0 } else { -1.0 });
+                return true;
+            }
+            _ => {}
         }
         let Some(e) = &mut self.editor else { return false };
         let result = match code {
@@ -2441,23 +2452,74 @@ impl App {
         true
     }
 
-    /// What the map editor shows over the game: the selection's box as
-    /// edges on the screen (from -1 to 1, y up), and its description.
-    pub fn editor_view(&self) -> Option<(Vec<([f32; 2], [f32; 2])>, Option<String>)> {
+    /// What the map editor shows over the game: the selection's edges
+    /// on the screen (from -1 to 1, y up; cut where they pass behind
+    /// the eye), those of a brush's aimed side marked, and what it is.
+    pub fn editor_view(&self) -> Option<(Vec<([f32; 2], [f32; 2], bool)>, Option<String>)> {
         if !self.editing() {
             return None;
         }
         let e = self.editor.as_ref()?;
-        let Some(p) = e.selection() else { return Some((Vec::new(), None)) };
+        let Some((edges, text)) = e.outline() else { return Some((Vec::new(), None)) };
         let aspect = self.renderer.as_ref().map_or(16.0 / 9.0, |r| r.aspect());
         let view_proj = self.camera.view_proj(aspect);
-        let project = |v: Vec3| {
-            let c = view_proj * v.extend(1.0);
-            (c.w > 1.0).then(|| [c.x / c.w, c.y / c.w])
-        };
-        let edges = editor::box_edges(p.origin + p.mins, p.origin + p.maxs).iter().filter_map(|(a, b)| Some((project(*a)?, project(*b)?))).collect();
+        const NEAR_W: f32 = 1.0;
+        let edges = edges
+            .into_iter()
+            .filter_map(|(a, b, side)| {
+                let (mut ca, mut cb) = (view_proj * a.extend(1.0), view_proj * b.extend(1.0));
+                if ca.w < NEAR_W && cb.w < NEAR_W {
+                    return None;
+                }
+                // The part in front of the eye.
+                if ca.w < NEAR_W {
+                    ca = ca + (cb - ca) * ((NEAR_W - ca.w) / (cb.w - ca.w));
+                } else if cb.w < NEAR_W {
+                    cb = cb + (ca - cb) * ((NEAR_W - cb.w) / (ca.w - cb.w));
+                }
+                Some(([ca.x / ca.w, ca.y / ca.w], [cb.x / cb.w, cb.y / cb.w], side))
+            })
+            .collect();
         let grabbed = if e.grab.is_some() { " ✋" } else { "" };
-        Some((edges, Some(format!("{}  ({}, {}, {})  {}°{grabbed}", p.classname, p.origin.x, p.origin.y, p.origin.z, p.angle))))
+        Some((edges, Some(format!("{text}{grabbed}"))))
+    }
+
+    /// Where the crosshair meets the world: the point and the surface's
+    /// normal; `None` past 8192 units.
+    fn aimed_surface(&self) -> Option<(Vec3, Vec3)> {
+        let (eye, dir) = (self.camera.position, self.camera.forward());
+        let t = self.movers.trace_mask(&self.map.collision, eye, eye + dir * 8192.0, Vec3::ZERO, Vec3::ZERO, CONTENTS_SOLID);
+        (t.fraction < 1.0).then(|| (Vec3::from(t.end), Vec3::from(t.normal)))
+    }
+
+    /// Add a box brush where the crosshair meets the world (256 units
+    /// ahead, standing there, when it meets nothing near), and select it.
+    pub fn editor_add_box(&mut self) {
+        let (eye, dir) = (self.camera.position, self.camera.forward());
+        let (hit, normal) = self.aimed_surface().unwrap_or((eye + dir * 256.0, Vec3::Z));
+        if let Some(e) = &mut self.editor
+            && let Err(err) = e.add_box(hit, normal)
+        {
+            eprintln!("map editor: cannot write {}: {err}", e.path.display());
+        }
+    }
+
+    /// Push the selected brush's aimed side out (`steps` > 0) or in, by
+    /// grid steps; whether there was one to push.
+    fn editor_resize(&mut self, steps: f32) -> bool {
+        if !self.editing() {
+            return false;
+        }
+        let Some(e) = &mut self.editor else { return false };
+        if e.brush().is_none() {
+            return false;
+        }
+        match e.resize(steps * editor::GRID) {
+            Ok(true) => {}
+            Ok(false) => println!("map editor: the brush would vanish"),
+            Err(err) => eprintln!("map editor: cannot write {}: {err}", e.path.display()),
+        }
+        true
     }
 
     /// N pressed in the map editor, once.
@@ -2467,7 +2529,7 @@ impl App {
 
     /// For the editor's panel: the selection (its number in the file),
     /// its class and keys; `None` when the editor is not at work.
-    pub fn editor_keys(&self) -> Option<(Option<usize>, Vec<(String, String)>)> {
+    pub fn editor_keys(&self) -> Option<(Option<editor::Selected>, Vec<(String, String)>)> {
         if !self.editing() {
             return None;
         }
@@ -2488,8 +2550,7 @@ impl App {
     /// units ahead when it meets nothing near), and select it.
     pub fn editor_add(&mut self, class: &str) {
         let (eye, dir) = (self.camera.position, self.camera.forward());
-        let t = self.movers.trace_mask(&self.map.collision, eye, eye + dir * 8192.0, Vec3::ZERO, Vec3::ZERO, CONTENTS_SOLID);
-        let origin = if t.fraction < 1.0 { editor::place(class, Vec3::from(t.end), Vec3::from(t.normal)) } else { editor::snap(eye + dir * 256.0) };
+        let origin = self.aimed_surface().map_or_else(|| editor::snap(eye + dir * 256.0), |(hit, normal)| editor::place(class, hit, normal));
         if let Some(e) = &mut self.editor {
             match e.add(class, origin) {
                 Ok(()) => println!("map editor: {class} added at {origin}"),
@@ -2499,13 +2560,13 @@ impl App {
     }
 
     /// The editor's selection, kept over a reload of the map.
-    pub fn editor_selected(&self) -> Option<usize> {
+    pub fn editor_selected(&self) -> Option<editor::Selected> {
         self.editor.as_ref()?.selected
     }
 
-    pub fn set_editor_selected(&mut self, selected: Option<usize>) {
+    pub fn set_editor_selected(&mut self, selected: Option<editor::Selected>) {
         if let Some(e) = &mut self.editor {
-            e.selected = selected.filter(|s| e.points.iter().any(|p| p.index == *s));
+            e.select(selected);
         }
     }
 
@@ -3502,6 +3563,10 @@ impl App {
                     winit::event::MouseScrollDelta::LineDelta(_, y) => y,
                     winit::event::MouseScrollDelta::PixelDelta(p) => p.y as f32,
                 };
+                // The map editor's wheel pushes a brush's side.
+                if y != 0.0 && self.editor_resize(y.signum()) {
+                    return;
+                }
                 if let Some(name) = config::wheel_name(y) {
                     self.bound(name, true, false);
                     self.bound(name, false, false);

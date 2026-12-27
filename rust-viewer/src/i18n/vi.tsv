@@ -464,7 +464,7 @@ Set the sound card to its surround profile in the system's sound settings too.	H
 Rust servers only	Chỉ máy chủ Rust
 Map editor	Trình sửa bản đồ
 Nothing selected: aim at an entity and click.	Chưa chọn gì: hãy nhắm vào một thực thể và nhấp chuột.
-Click, Enter: select · N: entities and keys · G: carry with the view · R, T: turn · Arrows, Page Up, Page Down: move · Insert: copy · Delete: delete · Backspace: undo	Nhấp, Enter: chọn · N: thực thể và khóa · G: mang theo góc nhìn · R, T: xoay · Mũi tên, Page Up, Page Down: di chuyển · Insert: sao chép · Delete: xóa · Backspace: hoàn tác
+Click, Enter: select · N: entities and keys · G: carry with the view · R, T: turn · Arrows, Page Up, Page Down: move · Insert: copy · Delete: delete · Backspace: undo · B: new box · Wheel, keypad + −: push the brush's cyan side	Nhấp, Enter: chọn · N: thực thể và khóa · G: mang theo góc nhìn · R, T: xoay · Mũi tên, Page Up, Page Down: di chuyển · Insert: sao chép · Delete: xóa · Backspace: hoàn tác · B: hộp mới · Con lăn, bàn phím số + −: đẩy mặt xanh lơ của khối
 Add where the crosshair is:	Thêm vào chỗ tâm ngắm:
 Spawns	Điểm xuất hiện
 Items	Vật phẩm
@@ -473,3 +473,4 @@ Keys of the selection:	Khóa của lựa chọn:
 New key	Khóa mới
 Apply	Áp dụng
 Close (N)	Đóng (N)
+New box (B)	Hộp mới (B)
