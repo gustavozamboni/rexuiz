@@ -889,7 +889,8 @@ impl App {
                 hands = origins.iter().take(1 + EXTRA_HANDS).map(|(n, o, a)| (*o, *a, scenes.get(n).copied())).collect();
                 let n = nethud::status(&s.stats.0, &s.weapon_list, s.state.clock.time as f32);
                 let shown = matches!(nethud::view_mode(&s.stats.0, s.own_entity), nethud::ViewMode::Playing | nethud::ViewMode::Following(_));
-                if !shown || n.health <= 0.0 || n.current.is_empty() || self.third_person {
+                // In a vehicle the view is its chase camera: no gun.
+                if !shown || n.health <= 0.0 || n.current.is_empty() || self.third_person || s.physics.vehicle.is_some() {
                     return Vec::new();
                 }
                 view.weapon = n.current;
