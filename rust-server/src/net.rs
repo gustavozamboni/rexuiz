@@ -174,6 +174,18 @@ pub fn os_line(players: &[(u32, Option<rexuiz_assets::os::Os>)]) -> String {
     line
 }
 
+/// The entities that draw player `player`: its `body` and that body's
+/// torso (`weaponentity`, a split model's upper half) when the game has
+/// those fields (`read(entity, field)`, 0 for none), else the player.
+fn drawn_bodies(player: u32, read: impl Fn(u32, Option<u32>) -> u32, body: Option<u32>, torso: Option<u32>) -> Vec<u32> {
+    let b = read(player, body);
+    if b == 0 {
+        return vec![player];
+    }
+    let t = read(b, torso);
+    if t == 0 { vec![b] } else { vec![b, t] }
+}
+
 /// The `rs_build` command: `ENTITY:BUILD` for each player in `players`
 /// (entity, build number) whose Rust viewer has a number.
 pub fn build_line(players: &[(u32, Option<u32>)]) -> String {
@@ -1978,16 +1990,24 @@ impl Engine {
         let mode = self.console.cvars.number("sv_armor_glow") as i32;
         let teamplay = self.console.cvars.number("teamplay") > 0.0;
         let f = self.fields;
+        // Rexuiz draws a player with another entity, its `body`
+        // (`player_body_spawn`), and the torso of a split model with the
+        // body's `weaponentity`; the player's own entity has no model.
+        let game_field = |name: &str| vm.progs.field(name).map(|d| d.ofs);
+        let (body, torso) = (game_field("body"), game_field("weaponentity"));
         let players: Vec<ArmorGlowPlayer> = (0..self.clients.len())
             .filter(|&slot| self.clients[slot].active && self.clients[slot].spawned)
-            .map(|slot| {
+            .flat_map(|slot| {
                 let e = slot as u32 + 1;
-                ArmorGlowPlayer {
+                let player = ArmorGlowPlayer {
                     entity: e,
                     team: vm.field_float(e, f.team),
                     armor: vm.field_float(e, f.armorvalue),
                     alive: vm.string(vm.field_int(e, f.classname)) == b"player" && vm.field_float(e, f.health) > 0.0 && vm.field_float(e, f.deadflag) == 0.0,
-                }
+                };
+                drawn_bodies(e, |entity, field| field.map_or(0, |ofs| vm.field_int(entity, ofs).max(0) as u32), body, torso)
+                    .into_iter()
+                    .map(move |entity| ArmorGlowPlayer { entity, ..player })
             })
             .collect();
         let realtime = self.realtime;
@@ -2434,6 +2454,15 @@ mod tests {
         assert_eq!(os_line(&[(1, Some(Os::Linux)), (2, None), (3, Some(Os::Android))]), "rs_os 1:linux 3:android");
         assert_eq!(os_line(&[]), "rs_os");
         assert_eq!(build_line(&[(1, Some(885)), (2, None)]), "rs_build 1:885");
+        // A Rexuiz player glows on its body (and torso), not on itself.
+        let fields = |entity: u32, field: Option<u32>| match (entity, field) {
+            (3, Some(10)) => 125,
+            (125, Some(11)) => 126,
+            _ => 0,
+        };
+        assert_eq!(drawn_bodies(3, fields, Some(10), Some(11)), [125, 126]);
+        assert_eq!(drawn_bodies(3, fields, None, None), [3]);
+        assert_eq!(drawn_bodies(4, fields, Some(10), Some(11)), [4]);
     }
 
     #[test]
