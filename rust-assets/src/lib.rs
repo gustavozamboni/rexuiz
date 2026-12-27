@@ -15,6 +15,7 @@ pub mod gltf;
 pub mod image;
 pub mod iqm;
 pub mod items;
+pub mod lightbake;
 pub mod map;
 pub mod mapfile;
 pub mod math;

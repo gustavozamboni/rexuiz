@@ -478,13 +478,14 @@ impl Map {
 
     /// Load map `name` (`maps/NAME.bsp`, see [`Map::source_name`]); a
     /// `.map` source is turned into a BSP without compiling
-    /// ([`crate::mapfile::compile`]): no lightmaps, no visibility.
+    /// ([`crate::mapfile::compile`]): no visibility, lightmaps baked at
+    /// once from its lights ([`crate::lightbake`]) when it has any.
     pub fn load(vfs: &Vfs, shaders: &ShaderLibrary, name: &str) -> Result<Self> {
         let source = name.ends_with(".map");
         let path = Self::source_name(vfs, name).with_context(|| format!("{name} not found"))?;
         let name = name.trim_start_matches("maps/").trim_end_matches(".bsp").trim_end_matches(".map").to_string();
         let data = vfs.read(&path).with_context(|| format!("{path} not found"))?;
-        let bsp = if source {
+        let mut bsp = if source {
             let text = String::from_utf8_lossy(&data);
             crate::mapfile::compile(&text, &mut |texture| {
                 let info = shaders.get(texture);
@@ -497,23 +498,48 @@ impl Map {
         } else {
             Bsp::parse(&data).with_context(|| format!("cannot parse {path}"))?
         };
-        let world = World::build(&bsp);
+        let mut world = World::build(&bsp);
         let entities = entities::parse(&bsp.entities);
         let materials: Vec<Material> = bsp
             .shaders
             .iter()
             .map(|s| Material::load(vfs, shaders, &s.name, &s.name))
             .collect();
-        let lightmaps = image::load_lightmaps(vfs, &name, &bsp);
         let sky_box = Self::find_sky_box(vfs, &materials, &entities);
-        let mut collision = Collision::new(&bsp, &world);
-        // Brush entities that never move block like the world.
-        for entity in entities.iter().filter(|e| matches!(e.classname(), "func_wall" | "func_clientwall")) {
-            if let Some(index) = entity.get("model").and_then(|m| m.strip_prefix('*')).and_then(|m| m.parse().ok()) {
-                collision.add_model(&bsp, index);
+        let collision = Self::collision(&bsp, &world, &entities);
+        // A `.map`: its own lights baked, roughly as the compiler would.
+        if source {
+            use crate::lightbake;
+            let suns = bsp.shaders.iter().filter_map(|s| shaders.get(&s.name)?.sun).map(lightbake::Sun::from_shader).collect();
+            let mut lighting = lightbake::Lighting::from_entities(&entities, suns);
+            lighting.lights.extend(lightbake::surface_lights(&bsp, &|i| bsp.shaders.get(i).and_then(|s| shaders.get(&s.name)).map_or(0.0, |s| s.surface_light)));
+            if lighting.is_lit() {
+                let start = std::time::Instant::now();
+                let baked = lightbake::bake_map(&name, &mut bsp, &collision, &lighting, Self::world_collision);
+                world = World::build(&bsp);
+                let refining = if baked.stale { ", refining in the background" } else { "" };
+                println!("{name}: {} lights, {} suns, {} luxels baked ({} kept) in {} ms{refining}", lighting.lights.len(), lighting.suns.len(), baked.luxels, baked.reused, start.elapsed().as_millis());
             }
         }
+        let lightmaps = image::load_lightmaps(vfs, &name, &bsp);
         Ok(Self { name, bsp, world, entities, materials, lightmaps, sky_box, collision })
+    }
+
+    /// What blocks in the world: its brushes and curves, and the brush
+    /// entities that never move.
+    fn collision(bsp: &Bsp, world: &World, entities: &[Entity]) -> Collision {
+        let mut collision = Collision::new(bsp, world);
+        for entity in entities.iter().filter(|e| matches!(e.classname(), "func_wall" | "func_clientwall")) {
+            if let Some(index) = entity.get("model").and_then(|m| m.strip_prefix('*')).and_then(|m| m.parse().ok()) {
+                collision.add_model(bsp, index);
+            }
+        }
+        collision
+    }
+
+    /// [`Map::collision`] from the BSP alone.
+    fn world_collision(bsp: &Bsp) -> Collision {
+        Self::collision(bsp, &World::build(bsp), &entities::parse(&bsp.entities))
     }
 
     /// The sky box named by the first sky shader with `skyparms`, else by a

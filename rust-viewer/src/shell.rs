@@ -2945,6 +2945,19 @@ impl Shell {
             return;
         }
         live.checked = std::time::Instant::now();
+        // The full lighting of a `.map` baked in the background: loaded
+        // again, now from it (the file as it is).
+        if rexuiz_assets::lightbake::take_refined()
+            && let Some(game) = &self.game
+        {
+            let c = game.camera_view();
+            live.selected = game.editor_selected();
+            println!("{}: lighting refined, loading {} again", live.path.display(), live.map);
+            self.options.camera_start = Some(c);
+            let map = live.map.clone();
+            self.act(Action::Map(map), event_loop);
+            return;
+        }
         let stamp = Live::stamp(&live.path);
         match live.changed {
             _ if stamp == live.stamp => live.changed = None,

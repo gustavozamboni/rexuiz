@@ -605,9 +605,20 @@ path/to/maps/NAME.map` (its game folder, above `maps`, is mounted; a
 `.map` elsewhere has its own folder mounted), and every save in
 NetRadiant or a script shows within a second, with no compile:
 brushes, curved patches, entities and their models, textures and their
-alignment (`rexuiz_assets::mapfile`). Without the compiler there are
-no lightmaps (a plain sun and ambient light the faces), no visibility
-and no `misc_model` in the world. A save that does not read (half
+alignment (`rexuiz_assets::mapfile`). Without the compiler there is no
+visibility and no `misc_model` in the world, and the lighting is
+approximate (`rexuiz_assets::lightbake`): lightmaps are baked at load
+from the map's own lights, close to q3map2's defaults. These are the
+`light` entities (`light`, `_color`, linear with `spawnflags 1`), the
+`q3map_surfacelight` surfaces, the sky shader's `q3map_sun`, and the
+worldspawn's `_ambient`, `_minlight` and `_lightmapscale`, all with
+shadows. There are no bounces, no light grid for models and no spot
+cones. A map with none of these keeps a plain sun and ambient. Boca
+Chica bakes in about 3 seconds on 12 threads. After that, each save bakes
+only the faces it changed (and those a moved light reaches) in well
+under a second; moving an entity bakes nothing. When geometry changed,
+the shadows of the faces kept may be out of date, so a full bake runs
+in the background and the map loads again once it is done. A save that does not read (half
 written, a typing error) prints why and leaves the map as it was.
 
 The map editor works in realtime mode while you fly (F switches walking

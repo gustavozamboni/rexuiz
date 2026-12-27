@@ -98,6 +98,12 @@ pub struct ShaderInfo {
     /// `water`...): what a map compiler makes of a surface's contents,
     /// for a `.map` opened without compiling ([`crate::mapfile`]).
     pub surfaceparms: Vec<String>,
+    /// `q3map_sun` / `q3map_sunExt`: red, green, blue, intensity, yaw and
+    /// elevation (degrees), for a `.map`'s approximate lighting
+    /// ([`crate::lightbake`]).
+    pub sun: Option<[f32; 6]>,
+    /// `q3map_surfacelight`: the light its surfaces give, 0 for none.
+    pub surface_light: f32,
 }
 
 #[derive(Debug, Default)]
@@ -270,6 +276,10 @@ impl ShaderLibrary {
                             info.sky_box = Some(base.clone());
                         }
                     }
+                    "q3map_sun" | "q3map_sunext" if depth == 1 && args.len() >= 6 => {
+                        info.sun = Some(std::array::from_fn(number));
+                    }
+                    "q3map_surfacelight" if depth == 1 => info.surface_light = number(0),
                     "deformvertexes" if depth == 1 => {
                         if args.first().is_some_and(|a| a.eq_ignore_ascii_case("autosprite")) {
                             info.autosprite = true;
