@@ -925,6 +925,33 @@ pub struct SideSpan {
     pub at: [std::ops::Range<usize>; 3],
     /// Its texture as written (no `textures/` added).
     pub texture: String,
+    /// Its texture's numbers and where each is: the old format's shift
+    /// s, t, rotation, scale s, t; brush primitives' matrix rows (s then
+    /// t, three each).
+    pub params: Vec<(f32, std::ops::Range<usize>)>,
+    /// Brush primitives (else the old format).
+    pub primitives: bool,
+}
+
+impl SideSpan {
+    /// Its texture's numbers with the texture kept where it is on the
+    /// side once its points move by `d` (texture lock): the shift (old
+    /// format) or the matrix's offsets (primitives) take the move back.
+    pub fn locked_params(&self, d: V3) -> Vec<f32> {
+        let mut v: Vec<f32> = self.params.iter().map(|(x, _)| *x).collect();
+        let Some((n, _)) = plane_of(&self.points) else { return v };
+        if self.primitives && v.len() == 6 {
+            let (x, y) = axis_base(n);
+            let (u, w) = (dot(d, x), dot(d, y));
+            v[2] -= v[0] * u + v[1] * w;
+            v[5] -= v[3] * u + v[4] * w;
+        } else if !self.primitives && v.len() == 5 {
+            let vecs = quake_vecs(n, [v[0], v[1], v[2], v[3], v[4]]);
+            v[0] -= dot(d, [vecs[0][0], vecs[0][1], vecs[0][2]]);
+            v[1] -= dot(d, [vecs[1][0], vecs[1][1], vecs[1][2]]);
+        }
+        v
+    }
 }
 
 /// One brush of a `.map` text ([`brush_spans`]): its entity (counted
@@ -1038,6 +1065,12 @@ pub fn brush_spans(text: &str) -> Vec<BrushSpan> {
                             at[k] = t[i].1.start..t[i + 4].1.end;
                             i += 5;
                         }
+                        let mut params = Vec::new();
+                        let mut number_at = |i: usize| {
+                            if let Some(x) = word(i).and_then(|w| w.parse::<f32>().ok()) {
+                                params.push((x, t[i].1.clone()));
+                            }
+                        };
                         // The texture matrix of brush primitives.
                         if primitives && word(i) == Some("(") {
                             let mut depth = 0;
@@ -1046,7 +1079,7 @@ pub fn brush_spans(text: &str) -> Vec<BrushSpan> {
                                     None => return out,
                                     Some("(") => depth += 1,
                                     Some(")") => depth -= 1,
-                                    _ => {}
+                                    _ => number_at(i),
                                 }
                                 i += 1;
                                 if depth == 0 {
@@ -1056,10 +1089,15 @@ pub fn brush_spans(text: &str) -> Vec<BrushSpan> {
                         }
                         let texture = word(i).unwrap_or_default().to_string();
                         i += 1;
+                        if !primitives {
+                            for k in 0..5 {
+                                number_at(i + k);
+                            }
+                        }
                         while word(i).is_some_and(|w| w != "(" && w != "}") {
                             i += 1;
                         }
-                        sides.push(SideSpan { points, at, texture });
+                        sides.push(SideSpan { points, at, texture, params, primitives });
                     }
                     if word(i) != Some("}") {
                         return out;
@@ -1081,15 +1119,28 @@ pub fn brush_spans(text: &str) -> Vec<BrushSpan> {
     out
 }
 
-/// The text of `brush` with side `k`'s points moved by `delta(k)`.
+/// The text of `brush` with side `k`'s points moved by `delta(k)`, its
+/// texture kept in place ([`SideSpan::locked_params`]).
 pub fn moved_brush(text: &str, brush: &BrushSpan, delta: &dyn Fn(usize) -> V3) -> String {
     let mut out = String::new();
     let mut at = brush.range.start;
     for (k, side) in brush.sides.iter().enumerate() {
         let d = delta(k);
-        for (p, r) in side.points.iter().zip(&side.at) {
+        let mut edits: Vec<(std::ops::Range<usize>, String)> =
+            side.points.iter().zip(&side.at).map(|(p, r)| (r.clone(), format!("( {} {} {} )", number(p[0] + d[0]), number(p[1] + d[1]), number(p[2] + d[2])))).collect();
+        if d != [0.0; 3] {
+            // Texture numbers keep more decimals: a matrix's are small.
+            for ((old, r), new) in side.params.iter().zip(side.locked_params(d)) {
+                if new != *old {
+                    let new = if side.primitives { format!("{}", (new as f64 * 1e6).round() / 1e6) } else { number(new) };
+                    edits.push((r.clone(), new));
+                }
+            }
+        }
+        edits.sort_by_key(|(r, _)| r.start);
+        for (r, new) in edits {
             out.push_str(&text[at..r.start]);
-            out.push_str(&format!("( {} {} {} )", number(p[0] + d[0]), number(p[1] + d[1]), number(p[2] + d[2])));
+            out.push_str(&new);
             at = r.end;
         }
     }
@@ -1202,6 +1253,31 @@ mod tests {
         let more = brush_spans(&more);
         assert_eq!((more.len(), more[2].entity), (3, 1));
         assert_eq!(number(0.5), "0.5");
+    }
+
+    #[test]
+    fn moved_brushes_keep_their_textures_in_place() {
+        let prim = "{\nbrushDef\n{\n( 0 0 64 ) ( 0 64 64 ) ( 64 0 64 ) ( ( 0.01 0.002 0.1 ) ( -0.003 0.02 0.2 ) ) a/b 0 0 0\n( 0 0 0 ) ( 64 0 0 ) ( 0 64 0 ) ( ( 0.01 0 0 ) ( 0 0.01 0 ) ) a/b 0 0 0\n( 0 0 0 ) ( 0 0 64 ) ( 64 0 64 ) ( ( 0.01 0 0 ) ( 0 0.01 0 ) ) a/b 0 0 0\n( 64 64 0 ) ( 64 64 64 ) ( 0 64 64 ) ( ( 0.01 0 0 ) ( 0 0.01 0 ) ) a/b 0 0 0\n( 0 0 0 ) ( 0 64 0 ) ( 0 64 64 ) ( ( 0.01 0 0 ) ( 0 0.01 0 ) ) a/b 0 0 0\n( 64 64 0 ) ( 64 0 0 ) ( 64 0 64 ) ( ( 0.01 0 0 ) ( 0 0.01 0 ) ) a/b 0 0 0\n}\n}\n";
+        let old = box_brush([0.0; 3], [64.0; 3], "base/floor").replacen("0 0 0 0.5 0.5", "5 -3 30 0.5 0.25", 1);
+        for brush in [old.as_str(), prim] {
+            let text = format!("{{\n\"classname\" \"worldspawn\"\n{brush}}}\n");
+            let d = [24.0, -40.0, 16.0];
+            let moved = move_brush(&text, &brush_spans(&text)[0], &|_| d);
+            let (a, b) = (compile(&text, &mut info).unwrap(), compile(&moved, &mut info).unwrap());
+            assert_eq!(a.faces.len(), 6);
+            // Each corner, moved, has the texture coordinates it had.
+            for (f, g) in a.faces.iter().zip(&b.faces) {
+                for k in 0..f.vertex_count as usize {
+                    let (v, w) = (&a.vertices[f.first_vertex as usize + k], &b.vertices[g.first_vertex as usize + k]);
+                    assert_eq!(add(v.position, d), w.position);
+                    for c in 0..2 {
+                        let diff = v.texcoord[c] - w.texcoord[c];
+                        // The same, or a whole number of repeats off.
+                        assert!((diff - diff.round()).abs() < 1e-3, "{brush}: {:?} vs {:?}", v.texcoord, w.texcoord);
+                    }
+                }
+            }
+        }
     }
 
     #[test]

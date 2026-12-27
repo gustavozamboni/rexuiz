@@ -643,8 +643,8 @@ and that side's texture, and the panel edits their entity's keys. G,
 the arrows, Page Up and Page Down move them, Insert copies one into the
 same entity, Delete deletes it (with its entity when it was that
 entity's only brush), and the wheel resizes it by its cyan side. A new
-box takes the texture of the last side picked. Textures do not follow
-a moved side (no texture lock), patches are not edited, and anything
+box takes the texture of the last side picked. Textures stay in place
+on a moved or resized brush (texture lock), patches are not edited, and anything
 else (cutting, rotating, vertex editing) is still NetRadiant's: the
 view follows its saves.
 
