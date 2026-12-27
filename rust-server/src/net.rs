@@ -158,6 +158,8 @@ pub struct ArmorGlowPlayer {
     pub entity: u32,
     pub team: f32,
     pub armor: f32,
+    /// Health points, for `rs_mega`.
+    pub health: f32,
     pub alive: bool,
 }
 
@@ -213,18 +215,38 @@ pub fn build_line(players: &[(u32, Option<u32>)]) -> String {
 /// the same non-zero team, the viewer included), 2 everyone.
 pub fn armor_glow_line(players: &[ArmorGlowPlayer], viewer: f32, mode: i32, teamplay: bool) -> String {
     let mut line = String::from("rs_armor");
-    for p in players {
-        let seen = match mode {
-            2 => true,
-            1 => teamplay && viewer != 0.0 && p.team == viewer,
-            _ => false,
-        };
+    for p in players.iter().filter(|p| glow_seen(p, viewer, mode, teamplay)) {
         let armor = ((p.armor / 5.0).round() * 5.0) as i32;
-        if seen && p.alive && armor > 0 {
+        if armor > 0 {
             line.push_str(&format!(" {}:{armor}", p.entity));
         }
     }
     line
+}
+
+/// The `rs_mega` command for a viewer of team `viewer`: the entities of
+/// the living players it may see (as [`armor_glow_line`]) with more
+/// than `above` health points, megahealth's mark: the caller passes the
+/// health players spawn with (`g_balance_health_start`), at least 100,
+/// so nobody glows just for having spawned.
+pub fn mega_line(players: &[ArmorGlowPlayer], viewer: f32, mode: i32, teamplay: bool, above: f32) -> String {
+    let mut line = String::from("rs_mega");
+    for p in players.iter().filter(|p| glow_seen(p, viewer, mode, teamplay) && p.health > above) {
+        line.push_str(&format!(" {}", p.entity));
+    }
+    line
+}
+
+/// Whether a viewer of team `viewer` may see `p` glow: alive, and by
+/// `sv_armor_glow` (`mode`): 0 nobody, 1 teammates in a team game, 2
+/// everyone.
+fn glow_seen(p: &ArmorGlowPlayer, viewer: f32, mode: i32, teamplay: bool) -> bool {
+    let seen = match mode {
+        2 => true,
+        1 => teamplay && viewer != 0.0 && p.team == viewer,
+        _ => false,
+    };
+    seen && p.alive
 }
 
 /// A person's connection (`netconn_t`): the peer and the channel to it.
@@ -2012,6 +2034,7 @@ impl Engine {
                     entity: e,
                     team: vm.field_float(e, f.team),
                     armor: vm.field_float(e, f.armorvalue),
+                    health: vm.field_float(e, f.health),
                     alive: vm.string(vm.field_int(e, f.classname)) == b"player" && vm.field_float(e, f.health) > 0.0 && vm.field_float(e, f.deadflag) == 0.0,
                 };
                 drawn_bodies(e, |entity, field| field.map_or(0, |ofs| vm.field_int(entity, ofs).max(0) as u32), body, torso)
@@ -2019,6 +2042,8 @@ impl Engine {
                     .map(move |entity| ArmorGlowPlayer { entity, ..player })
             })
             .collect();
+        // Megahealth shows as more health than players spawn with.
+        let above = self.console.cvars.number("g_balance_health_start").max(100.0);
         let realtime = self.realtime;
         for slot in 0..self.clients.len() {
             let c = &self.clients[slot];
@@ -2026,7 +2051,7 @@ impl Engine {
                 continue;
             }
             let viewer = vm.field_float(slot as u32 + 1, f.team);
-            let line = armor_glow_line(&players, viewer, mode, teamplay);
+            let line = format!("{}\n{}", armor_glow_line(&players, viewer, mode, teamplay), mega_line(&players, viewer, mode, teamplay, above));
             let since = realtime - c.armor_glow_time;
             if (line != c.armor_glow && since >= ARMOR_GLOW_INTERVAL) || since >= ARMOR_GLOW_RESEND {
                 self.client_commands(slot, format!("\n{line}\n").as_bytes());
@@ -2486,7 +2511,7 @@ mod tests {
 
     #[test]
     fn the_armour_glow_tells_whom_the_server_lets_see() {
-        let p = |entity, team, armor, alive| ArmorGlowPlayer { entity, team, armor, alive };
+        let p = |entity, team, armor, alive| ArmorGlowPlayer { entity, team, armor, health: 100.0, alive };
         let players = [p(1, 5.0, 150.0, true), p(2, 14.0, 52.0, true), p(3, 5.0, 0.0, true), p(4, 5.0, 100.0, false)];
         // Teammates: team 5 sees itself and its mates, rounded to 5;
         // none without armour, none dead.
@@ -2498,6 +2523,17 @@ mod tests {
         // Everyone, enemies too; or nobody.
         assert_eq!(armor_glow_line(&players, 0.0, 2, false), "rs_armor 1:150 2:50");
         assert_eq!(armor_glow_line(&players, 5.0, 0, true), "rs_armor");
+    }
+
+    #[test]
+    fn megahealth_shows_above_the_start_health() {
+        let p = |entity, team, health, alive| ArmorGlowPlayer { entity, team, armor: 0.0, health, alive };
+        let players = [p(1, 5.0, 151.0, true), p(2, 14.0, 150.0, true), p(3, 14.0, 200.0, true), p(4, 5.0, 200.0, false)];
+        // Over the 150 they spawn with, alive; 150 itself is a fresh spawn.
+        assert_eq!(mega_line(&players, 0.0, 2, false, 150.0), "rs_mega 1 3");
+        // Seen by the same rule as the armour.
+        assert_eq!(mega_line(&players, 14.0, 1, true, 150.0), "rs_mega 3");
+        assert_eq!(mega_line(&players, 14.0, 0, true, 150.0), "rs_mega");
     }
 
     #[test]

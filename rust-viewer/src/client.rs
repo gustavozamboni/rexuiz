@@ -966,6 +966,10 @@ pub struct Session {
     /// The players' armour by entity, from a Rust server's `rs_armor`
     /// (`sv_armor_glow`): the players this client may see glow by it.
     pub armor_glow: std::collections::HashMap<u32, f32>,
+    /// The players with megahealth by entity, from a Rust server's
+    /// `rs_mega` (more health than they spawn with), seen by the same
+    /// rule as `armor_glow`; the whole list each time.
+    pub mega: std::collections::HashSet<u32>,
     /// The Rust server's `rs_os`: the players' systems, by entity (slot
     /// + 1), for the scoreboard; the whole list each time.
     pub player_os: std::collections::HashMap<u32, rexuiz_assets::os::Os>,
@@ -1121,6 +1125,7 @@ impl Session {
                         })
                         .collect();
                 }
+                "rs_mega" => self.mega = words[1..].iter().filter_map(|w| w.parse().ok()).collect(),
                 "rs_os" => {
                     self.player_os = words[1..]
                         .iter()
@@ -1152,6 +1157,7 @@ impl Session {
                         self.signon = 0;
                     }
                     self.armor_glow.clear();
+                    self.mega.clear();
                     self.player_os.clear();
                     self.player_build.clear();
                 }
@@ -2122,9 +2128,11 @@ mod tests {
         s.stuff("rs_armor 3:150 5:x 7:25");
         s.stuff("rs_armor 3:100 9:-5 4:50");
         assert_eq!(s.armor_glow, std::collections::HashMap::from([(3, 100.0), (4, 50.0)]));
+        s.stuff("rs_mega 3 x 8");
+        assert_eq!(s.mega, std::collections::HashSet::from([3, 8]));
         s.signon = 1;
         s.stuff("reconnect");
-        assert!(s.armor_glow.is_empty());
+        assert!(s.armor_glow.is_empty() && s.mega.is_empty());
         // The players' systems, likewise; unknown names are skipped.
         s.stuff("rs_os 1:linux 2:beos 3:android");
         s.stuff("rs_build 1:885 3:x");

@@ -3281,7 +3281,7 @@ impl App {
                             let mut view = netview::View::new(s.view_entity, self.camera.position, self.camera.pitch, self.camera.yaw);
                             view.chase = self.third_person;
                             let mut upload = std::time::Duration::ZERO;
-                            let (placed, retextures) = net.models.place(&s.state, &s.scores, &view, &self.map, &s.armor_glow, |i, parts| {
+                            let (placed, retextures) = net.models.place(&s.state, &s.scores, &view, &self.map, &s.armor_glow, &s.mega, |i, parts| {
                                 let t = Instant::now();
                                 renderer.update_instance(i, parts);
                                 upload += t.elapsed();

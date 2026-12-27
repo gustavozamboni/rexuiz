@@ -40,6 +40,10 @@ const RENDER_EXTERIORMODEL: i32 = 8;
 /// `EF_FULLBRIGHT`: the entity is not lit (no `RENDER_LIGHT`), drawn at
 /// its textures' own brightness; the game's items have it.
 const EF_FULLBRIGHT: u32 = 512;
+/// `EF_BLUE`: Rexuiz's strength powerup (`powerup_strength_player_effects`).
+const EF_BLUE: u32 = 64;
+/// `EF_RED`: Rexuiz's shield powerup (`powerup_invincible_player_effects`).
+const EF_RED: u32 = 128;
 
 /// The vertex colour of an unlit model: models draw at `colour ×
 /// overbright` (`world.wgsl`), so 1 at the default overbright factor 2
@@ -574,8 +578,9 @@ impl NetModels {
     /// every copy's placement, the caller showing the placed ones and
     /// hiding the rest, and the parts to retexture for a set of copies
     /// that changed looks. An entity past its model's copies is not drawn.
-    /// Players in `armor` (entity to armour, a Rust server's
-    /// `rs_armor`) also get a glow shell ([`armor_glow`]).
+    /// Players get an aura ([`aura`]): for the shield and strength from
+    /// their effects (any server), for megahealth from `mega` and for
+    /// armour from `armor` (a Rust server's `rs_mega` and `rs_armor`).
     pub fn place(
         &mut self,
         state: &crate::client::ParseState,
@@ -583,6 +588,7 @@ impl NetModels {
         view: &View,
         map: &Map,
         armor: &HashMap<u32, f32>,
+        mega: &std::collections::HashSet<u32>,
         mut update: impl FnMut(usize, &[Vec<Vertex>]),
     ) -> (Vec<Placement>, Vec<Retexture>) {
         let entities = &state.entities;
@@ -657,12 +663,13 @@ impl NetModels {
             }
             update(copy, &placed);
             out.push((copy, Some((origin, lo, hi))));
-            if let (Some(&a), Some((_, first, pool))) = (armor.get(&n), model.glow) {
+            let look = aura(e.effects, mega.contains(&n), armor.get(&n).copied(), time);
+            if let (Some(look), Some((_, first, pool))) = (look, model.glow) {
                 let used = glows_used.entry(index).or_default();
                 if *used < pool && e.alpha >= 255 {
                     let glow = first + *used;
                     *used += 1;
-                    update(glow, &armor_glow(&placed, a, (lo + hi) / 2.0));
+                    update(glow, &armor_glow(&placed, look, (lo + hi) / 2.0));
                     out.push((glow, Some((origin, lo - Vec3::splat(GLOW_INFLATE), hi + Vec3::splat(GLOW_INFLATE)))));
                 }
             }
@@ -847,24 +854,55 @@ fn glow_part(mut part: ModelPart) -> ModelPart {
 }
 
 /// The armour glow's colour for `armor` points: green when low, yellow
-/// at 100, red at 200 (the most Rexuiz gives) and over; and its
-/// strength, from a faint 0.35 to 1 at 100 points.
+/// at 100, orange at 200 (the most Rexuiz gives) and over, red being the
+/// shield's; and its strength, from a faint 0.35 to 1 at 100 points.
 pub fn armor_color(armor: f32) -> (Vec3, f32) {
-    let (green, yellow, red) = (Vec3::new(0.2, 1.0, 0.2), Vec3::new(1.0, 0.9, 0.15), Vec3::new(1.0, 0.2, 0.1));
+    let (green, yellow, orange) = (Vec3::new(0.2, 1.0, 0.2), Vec3::new(1.0, 0.9, 0.15), Vec3::new(1.0, 0.45, 0.05));
     let t = (armor / 100.0).clamp(0.0, 2.0);
-    let color = if t <= 1.0 { green.lerp(yellow, t) } else { yellow.lerp(red, t - 1.0) };
+    let color = if t <= 1.0 { green.lerp(yellow, t) } else { yellow.lerp(orange, t - 1.0) };
     (color, 0.35 + 0.65 * t.min(1.0))
 }
 
-/// The armour glow over a model placed as `placed`, for `armor` points:
-/// each vertex pushed [`GLOW_INFLATE`] units out from `center` (the
-/// model's middle; its normals do not all point outward), in the
-/// armour's colour ([`armor_color`]) and strength. The aura's shader
-/// (`fs_aura`) lights it by its outline, per pixel, and makes it breathe.
-fn armor_glow(placed: &[Vec<Vertex>], armor: f32, center: Vec3) -> Vec<Vec<Vertex>> {
-    let (color, strength) = armor_color(armor);
-    let c = color * strength * 255.0;
-    let color = [c.x.min(255.0) as u8, c.y.min(255.0) as u8, c.z.min(255.0) as u8, 255];
+/// An aura's look: colour (0 to 1 per channel, strength included) and
+/// whether it pulses fast (a powerup) rather than breathing (armour).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AuraLook {
+    pub color: Vec3,
+    pub fast: bool,
+}
+
+/// The aura of a player drawn with `effects`, `mega` (a Rust server's
+/// `rs_mega`) and `armor` points (`rs_armor`), at `time` seconds; `None`
+/// for none. Priority: powerups first, as they matter most in a fight:
+/// the shield (`EF_RED`) red, strength (`EF_BLUE`) blue, both taking
+/// turns each half second; then megahealth pink; then the armour
+/// ([`armor_color`]).
+pub fn aura(effects: u32, mega: bool, armor: Option<f32>, time: f64) -> Option<AuraLook> {
+    let (shield, strength) = (Vec3::new(1.0, 0.1, 0.1), Vec3::new(0.2, 0.4, 1.0));
+    let powerup = match (effects & EF_RED != 0, effects & EF_BLUE != 0) {
+        (true, true) => Some(if (time * 2.0).rem_euclid(2.0) < 1.0 { shield } else { strength }),
+        (true, false) => Some(shield),
+        (false, true) => Some(strength),
+        (false, false) => None,
+    };
+    if let Some(color) = powerup {
+        return Some(AuraLook { color, fast: true });
+    }
+    if mega {
+        return Some(AuraLook { color: Vec3::new(1.0, 0.35, 0.75), fast: false });
+    }
+    let (color, strength) = armor_color(armor.filter(|a| *a > 0.0)?);
+    Some(AuraLook { color: color * strength, fast: false })
+}
+
+/// The aura over a model placed as `placed`, in `look`: each vertex
+/// pushed [`GLOW_INFLATE`] units out from `center` (the model's middle;
+/// its normals do not all point outward), in the look's colour, with
+/// alpha 0 for a fast pulse and 255 for a slow one. The aura's shader
+/// (`fs_aura`) lights it by its outline, per pixel, and makes it pulse.
+fn armor_glow(placed: &[Vec<Vertex>], look: AuraLook, center: Vec3) -> Vec<Vec<Vertex>> {
+    let c = look.color * 255.0;
+    let color = [c.x.clamp(0.0, 255.0) as u8, c.y.clamp(0.0, 255.0) as u8, c.z.clamp(0.0, 255.0) as u8, if look.fast { 0 } else { 255 }];
     placed
         .iter()
         .map(|p| {
@@ -926,19 +964,37 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_armour_glow_goes_green_to_red_and_lights_the_rim() {
+    fn the_armour_glow_goes_green_to_orange_and_lights_the_rim() {
         let (low, faint) = armor_color(10.0);
         let (mid, _) = armor_color(100.0);
         let (full, strong) = armor_color(200.0);
-        assert!(low.y > low.x && mid.x > 0.9 && mid.y > 0.8 && full.x > full.y);
+        assert!(low.y > low.x && mid.x > 0.9 && mid.y > 0.8 && full.x > full.y && full.y > 0.3);
         assert!(faint < strong && strong == 1.0 && armor_color(500.0) == armor_color(200.0));
         // Every vertex takes the armour's colour and stands out from the
         // middle (the shader lights the outline).
         let v = |position: [f32; 3]| Vertex { position, texcoord: [0.0; 2], lightmap_coord: [0.0; 2], normal: [0.0, 0.0, -1.0], color: [0; 4] };
-        let glow = armor_glow(&[vec![v([10.0, 0.0, 0.0]), v([0.0, -4.0, 0.0])]], 200.0, Vec3::ZERO);
+        let look = aura(0, false, Some(200.0), 0.0).unwrap();
+        let glow = armor_glow(&[vec![v([10.0, 0.0, 0.0]), v([0.0, -4.0, 0.0])]], look, Vec3::ZERO);
         let (a, b) = (glow[0][0], glow[0][1]);
         assert_eq!((a.position, b.position), ([10.0 + GLOW_INFLATE, 0.0, 0.0], [0.0, -4.0 - GLOW_INFLATE, 0.0]));
-        assert!(a.color == b.color && a.color[0] > 200 && a.color[1] < 80, "{a:?}");
+        assert!(a.color == b.color && a.color[0] > 200 && a.color[1] < 150 && a.color[3] == 255, "{a:?}");
+    }
+
+    #[test]
+    fn powerups_outshine_megahealth_which_outshines_armour() {
+        let red = |l: Option<AuraLook>| l.is_some_and(|l| l.fast && l.color.x > 0.9 && l.color.z < 0.2);
+        let blue = |l: Option<AuraLook>| l.is_some_and(|l| l.fast && l.color.z > 0.9 && l.color.x < 0.3);
+        assert!(red(aura(EF_RED, true, Some(200.0), 0.0)));
+        assert!(blue(aura(EF_BLUE, true, Some(200.0), 0.0)));
+        // Both: taking turns each half second.
+        assert!(red(aura(EF_RED | EF_BLUE, false, None, 0.2)) && blue(aura(EF_RED | EF_BLUE, false, None, 0.7)));
+        let pink = aura(0, true, Some(200.0), 0.0).unwrap();
+        assert!(!pink.fast && pink.color.x > 0.9 && pink.color.z > 0.5 && pink.color.y < 0.5);
+        assert!(aura(0, false, Some(50.0), 0.0).is_some_and(|l| !l.fast && l.color.y > l.color.x));
+        assert_eq!((aura(0, false, None, 0.0), aura(0, false, Some(0.0), 0.0)), (None, None));
+        // Their glow's alpha tells the shader the pace.
+        let v = Vertex { position: [1.0, 0.0, 0.0], texcoord: [0.0; 2], lightmap_coord: [0.0; 2], normal: [1.0, 0.0, 0.0], color: [0; 4] };
+        assert_eq!(armor_glow(&[vec![v]], aura(EF_RED, false, None, 0.0).unwrap(), Vec3::ZERO)[0][0].color[3], 0);
     }
 
     #[test]
