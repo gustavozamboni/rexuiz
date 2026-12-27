@@ -220,6 +220,10 @@ pub struct Client {
     /// What the client said it is (`clientversion`), such as
     /// `rexuiz-rs-b818` for the Rust viewer; empty until then.
     pub version: String,
+    /// The players' armour last sent to this Rust viewer (`rs_armor`,
+    /// [`crate::net::armor_glow_line`]), and when, in real seconds.
+    pub armor_glow: String,
+    pub armor_glow_time: f64,
     /// A file being sent over the game connection (`download_file`).
     pub download: Option<crate::net::Download>,
     /// What it was sent of the entities and stats.

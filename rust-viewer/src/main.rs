@@ -3228,7 +3228,7 @@ impl App {
                             let s = &net.connection.joined.session;
                             let view = netview::View::new(s.view_entity, self.camera.position, self.camera.pitch, self.camera.yaw);
                             let (placed, retextures) =
-                                net.models.place(&s.state, &s.scores, &view, &self.map, |i, parts| renderer.update_instance(i, parts));
+                                net.models.place(&s.state, &s.scores, &view, &self.map, &s.armor_glow, |i, parts| renderer.update_instance(i, parts));
                             // Copies that changed skins or colours.
                             for (model, part, image) in &retextures {
                                 renderer.set_part_image(*model, *part, image);
@@ -3838,6 +3838,9 @@ fn run(arguments: Vec<String>, event_loop: impl FnOnce() -> Result<EventLoop<()>
                 }
                 let hud = nethud::status(&s.stats.0, &s.weapon_list, s.state.clock.time as f32);
                 println!("server weapons: {:?}", s.weapon_list.iter().map(|(i, n)| format!("{i} {n}")).collect::<Vec<_>>());
+                let mut glow: Vec<_> = s.armor_glow.iter().map(|(e, a)| format!("{e}:{a}")).collect();
+                glow.sort();
+                println!("armour glow (rs_armor): {glow:?}");
                 println!("HUD: {hud:?}");
                 let model_names = s.info.as_ref().map(|i| i.models.as_slice()).unwrap_or_default();
                 let mut static_models: Vec<&str> = s.statics.iter().filter_map(|b| model_names.get((b.model as usize).wrapping_sub(1)).map(String::as_str)).collect();

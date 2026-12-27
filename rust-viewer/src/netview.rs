@@ -278,6 +278,9 @@ struct NetModel {
     skins: Vec<Vec<SkinPart>>,
     /// Some part has a colour mask.
     colored: bool,
+    /// The armour glow's copies ([`glow_part`]): the renderer's model,
+    /// the first copy's number and how many; none for sprites.
+    glow: Option<(usize, usize, usize)>,
 }
 
 impl NetModel {
@@ -490,7 +493,14 @@ impl NetModels {
                     models.push(crate::render::PlacedModel { parts: blended, instances });
                     variants.push(Variant { model: models.len() - 1, first, pool: ghost_pool, look: Look::default(), ghost: true });
                 }
-                NetModel { shape, variants, skins, colored }
+                // The armour glow's copies, as many as the ghost's.
+                let glow = (!matches!(shape, Shape::Sprite(_))).then(|| {
+                    let first = models.iter().map(|m| m.instances.len()).sum::<usize>();
+                    let instances = (0..pool).map(|_| crate::render::Instance { origin: [0.0; 3], spins: false, parts: base.clone() }).collect();
+                    models.push(crate::render::PlacedModel { parts: parts.iter().cloned().map(glow_part).collect(), instances });
+                    (models.len() - 1, first, pool)
+                });
+                NetModel { shape, variants, skins, colored, glow }
             }));
         }
         Self { models: out, names: std::iter::once(String::new()).chain(names.iter().cloned()).collect(), palette: Colormap::load(vfs), started: HashMap::new() }
@@ -540,12 +550,15 @@ impl NetModels {
     /// every copy's placement, the caller showing the placed ones and
     /// hiding the rest, and the parts to retexture for a set of copies
     /// that changed looks. An entity past its model's copies is not drawn.
+    /// Players in `armor` (entity to armour, a Rust server's
+    /// `rs_armor`) also get a glow shell ([`armor_glow`]).
     pub fn place(
         &mut self,
         state: &crate::client::ParseState,
         scores: &[Score],
         view: &View,
         map: &Map,
+        armor: &HashMap<u32, f32>,
         mut update: impl FnMut(usize, &[Vec<Vertex>]),
     ) -> (Vec<Placement>, Vec<Retexture>) {
         let entities = &state.entities;
@@ -583,6 +596,8 @@ impl NetModels {
         }
         numbers.sort_unstable();
         let (copies, retextures) = self.assign(entities, &numbers, scores);
+        // Glow copies used so far, by model index.
+        let mut glows_used: HashMap<usize, usize> = HashMap::new();
         for (n, (index, v, slot)) in numbers.into_iter().zip(copies) {
             if slot == usize::MAX {
                 continue;
@@ -617,11 +632,21 @@ impl NetModels {
             }
             update(copy, &placed);
             out.push((copy, Some((origin, lo, hi))));
+            if let (Some(&a), Some((_, first, pool))) = (armor.get(&n), model.glow) {
+                let used = glows_used.entry(index).or_default();
+                if *used < pool && e.alpha >= 255 {
+                    let glow = first + *used;
+                    *used += 1;
+                    update(glow, &armor_glow(&placed, a, view.origin));
+                    out.push((glow, Some((origin, lo - Vec3::splat(GLOW_INFLATE), hi + Vec3::splat(GLOW_INFLATE)))));
+                }
+            }
         }
         let shown: std::collections::HashSet<usize> = out.iter().map(|(c, _)| *c).collect();
         for model in self.models.iter().flatten() {
-            for v in &model.variants {
-                for copy in v.first..v.first + v.pool {
+            let glow = model.glow.map(|(_, first, pool)| first..first + pool);
+            for copies in model.variants.iter().map(|v| v.first..v.first + v.pool).chain(glow) {
+                for copy in copies {
                     if !shown.contains(&copy) {
                         out.push((copy, None));
                     }
@@ -775,6 +800,59 @@ fn blended_part(mut part: ModelPart) -> ModelPart {
     part
 }
 
+/// How far the armour glow stands out of the model, in units.
+const GLOW_INFLATE: f32 = 1.5;
+
+/// A part of the armour glow: the model's triangles in a white, additive
+/// material, coloured per vertex by [`armor_glow`].
+fn glow_part(mut part: ModelPart) -> ModelPart {
+    let white = Image { width: 1, height: 1, rgba: std::sync::Arc::new(vec![255; 4]) };
+    part.material = Material {
+        name: "rexuiz-rs/armor_glow".into(),
+        info: Some(ShaderInfo { name: "rexuiz-rs/armor_glow".into(), blend: Blend::Additive, ..Default::default() }),
+        image: Some(white),
+        frames: Vec::new(),
+    };
+    part
+}
+
+/// The armour glow's colour for `armor` points: green when low, yellow
+/// at 100, red at 200 (the most Rexuiz gives) and over; and its
+/// strength, from a faint 0.35 to 1 at 100 points.
+pub fn armor_color(armor: f32) -> (Vec3, f32) {
+    let (green, yellow, red) = (Vec3::new(0.2, 1.0, 0.2), Vec3::new(1.0, 0.9, 0.15), Vec3::new(1.0, 0.2, 0.1));
+    let t = (armor / 100.0).clamp(0.0, 2.0);
+    let color = if t <= 1.0 { green.lerp(yellow, t) } else { yellow.lerp(red, t - 1.0) };
+    (color, 0.35 + 0.65 * t.min(1.0))
+}
+
+/// The armour glow over a model placed as `placed`, for `armor` points,
+/// seen from `eye`: each vertex pushed out along its normal by
+/// [`GLOW_INFLATE`], brightest where the surface turns away from the eye
+/// (a rim around the model), barely there where it faces it.
+fn armor_glow(placed: &[Vec<Vertex>], armor: f32, eye: Vec3) -> Vec<Vec<Vertex>> {
+    let (color, strength) = armor_color(armor);
+    placed
+        .iter()
+        .map(|p| {
+            p.iter()
+                .map(|v| {
+                    let (position, normal) = (Vec3::from(v.position), Vec3::from(v.normal));
+                    let facing = normal.dot((eye - position).normalize_or_zero()).abs();
+                    let rim = (1.0 - facing).powi(2);
+                    // 128 is 1 at the default overbright factor.
+                    let c = color * strength * (0.1 + 0.9 * rim) * f32::from(FULLBRIGHT_COLOR);
+                    Vertex {
+                        position: (position + normal * GLOW_INFLATE).into(),
+                        color: [c.x.min(255.0) as u8, c.y.min(255.0) as u8, c.z.min(255.0) as u8, 255],
+                        ..*v
+                    }
+                })
+                .collect()
+        })
+        .collect()
+}
+
 /// Whether an entity is drawn at all: active, with a model, not
 /// `EF_NODRAW`, not fully transparent.
 fn drawn(e: &NetEntity) -> bool {
@@ -822,6 +900,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_armour_glow_goes_green_to_red_and_lights_the_rim() {
+        let (low, faint) = armor_color(10.0);
+        let (mid, _) = armor_color(100.0);
+        let (full, strong) = armor_color(200.0);
+        assert!(low.y > low.x && mid.x > 0.9 && mid.y > 0.8 && full.x > full.y);
+        assert!(faint < strong && strong == 1.0 && armor_color(500.0) == armor_color(200.0));
+        // A vertex facing the eye barely glows, one seen edge-on glows
+        // fully; both stand out along their normals.
+        let v = |normal: [f32; 3]| Vertex { position: [0.0; 3], texcoord: [0.0; 2], lightmap_coord: [0.0; 2], normal, color: [0; 4] };
+        let glow = armor_glow(&[vec![v([1.0, 0.0, 0.0]), v([0.0, 1.0, 0.0])]], 200.0, Vec3::new(100.0, 0.0, 0.0));
+        let (facing, edge) = (glow[0][0], glow[0][1]);
+        assert_eq!((facing.position, edge.position), ([GLOW_INFLATE, 0.0, 0.0], [0.0, GLOW_INFLATE, 0.0]));
+        assert!(edge.color[0] > 100 && facing.color[0] < 20, "{edge:?} {facing:?}");
+    }
+
+    #[test]
     fn pools_brush_models_and_axes() {
         assert_eq!((pool_size(0), pool_size(5), pool_size(100)), (4, 10, 64));
         assert_eq!((brush_model("*12"), brush_model("models/a.md3"), brush_model("*")), (Some(12), None, None));
@@ -849,6 +943,7 @@ mod tests {
                 .collect(),
             skins: (0..skins).map(|n| vec![part(n)]).collect(),
             colored,
+            glow: None,
         }
     }
 

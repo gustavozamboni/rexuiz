@@ -147,6 +147,40 @@ const MOVEFLAG_VALID: i32 = 0x8000_0000_u32 as i32;
 /// `FL_ONGROUND`.
 const FL_ONGROUND: i32 = 512;
 
+/// Seconds at least between two armour glow updates to a client, and at
+/// most between two (`send_armor_glow`).
+const ARMOR_GLOW_INTERVAL: f64 = 0.2;
+const ARMOR_GLOW_RESEND: f64 = 5.0;
+
+/// A player as the armour glow sees it: entity, `team`, `armorvalue`,
+/// and whether it is a living player (`classname` "player").
+pub struct ArmorGlowPlayer {
+    pub entity: u32,
+    pub team: f32,
+    pub armor: f32,
+    pub alive: bool,
+}
+
+/// The `rs_armor` command for a viewer of team `viewer`: `ENTITY:ARMOR`
+/// for each living player with armour it may see, the armour rounded to
+/// 5. `mode` is `sv_armor_glow`: 0 nobody, 1 teammates (in a team game,
+/// the same non-zero team, the viewer included), 2 everyone.
+pub fn armor_glow_line(players: &[ArmorGlowPlayer], viewer: f32, mode: i32, teamplay: bool) -> String {
+    let mut line = String::from("rs_armor");
+    for p in players {
+        let seen = match mode {
+            2 => true,
+            1 => teamplay && viewer != 0.0 && p.team == viewer,
+            _ => false,
+        };
+        let armor = ((p.armor / 5.0).round() * 5.0) as i32;
+        if seen && p.alive && armor > 0 {
+            line.push_str(&format!(" {}:{armor}", p.entity));
+        }
+    }
+    line
+}
+
 /// A person's connection (`netconn_t`): the peer and the channel to it.
 #[derive(Debug, Clone)]
 pub struct Connection {
@@ -1882,6 +1916,7 @@ impl Engine {
     pub fn send_client_messages(&mut self, vm: &mut Vm) -> Result<()> {
         self.flush_broadcast();
         self.update_to_reliable_messages(vm);
+        self.send_armor_glow(vm);
         let mut prepared = false;
         for slot in 0..self.clients.len() {
             let c = &self.clients[slot];
@@ -1901,6 +1936,48 @@ impl Engine {
         }
         self.cleanup_entities(vm);
         Ok(())
+    }
+
+    /// The Rust viewer's armour glow (`sv_armor_glow`, an extra of this
+    /// server): each `rexuiz-rs` client in the game is told, in a
+    /// `rs_armor` command, the armour of the living players it may see,
+    /// rounded to 5. Sent when that changes, at most every
+    /// [`ARMOR_GLOW_INTERVAL`] seconds, and again every
+    /// [`ARMOR_GLOW_RESEND`] seconds (a new map clears the viewer's).
+    /// Other clients get nothing: the game's own code never sends other
+    /// players' armour.
+    fn send_armor_glow(&mut self, vm: &Vm) {
+        let mode = self.console.cvars.number("sv_armor_glow") as i32;
+        let teamplay = self.console.cvars.number("teamplay") > 0.0;
+        let f = self.fields;
+        let players: Vec<ArmorGlowPlayer> = (0..self.clients.len())
+            .filter(|&slot| self.clients[slot].active && self.clients[slot].spawned)
+            .map(|slot| {
+                let e = slot as u32 + 1;
+                ArmorGlowPlayer {
+                    entity: e,
+                    team: vm.field_float(e, f.team),
+                    armor: vm.field_float(e, f.armorvalue),
+                    alive: vm.string(vm.field_int(e, f.classname)) == b"player" && vm.field_float(e, f.health) > 0.0 && vm.field_float(e, f.deadflag) == 0.0,
+                }
+            })
+            .collect();
+        let realtime = self.realtime;
+        for slot in 0..self.clients.len() {
+            let c = &self.clients[slot];
+            if !c.active || !c.begun || c.connection.is_none() || !c.version.starts_with("rexuiz-rs") {
+                continue;
+            }
+            let viewer = vm.field_float(slot as u32 + 1, f.team);
+            let line = armor_glow_line(&players, viewer, mode, teamplay);
+            let since = realtime - c.armor_glow_time;
+            if (line != c.armor_glow && since >= ARMOR_GLOW_INTERVAL) || since >= ARMOR_GLOW_RESEND {
+                self.client_commands(slot, format!("\n{line}\n").as_bytes());
+                let c = &mut self.clients[slot];
+                c.armor_glow = line;
+                c.armor_glow_time = realtime;
+            }
+        }
     }
 
     /// `SV_CleanupEnts`: muzzle flashes last one frame.
@@ -2162,6 +2239,22 @@ impl Network {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_armour_glow_tells_whom_the_server_lets_see() {
+        let p = |entity, team, armor, alive| ArmorGlowPlayer { entity, team, armor, alive };
+        let players = [p(1, 5.0, 150.0, true), p(2, 14.0, 52.0, true), p(3, 5.0, 0.0, true), p(4, 5.0, 100.0, false)];
+        // Teammates: team 5 sees itself and its mates, rounded to 5;
+        // none without armour, none dead.
+        assert_eq!(armor_glow_line(&players, 5.0, 1, true), "rs_armor 1:150");
+        assert_eq!(armor_glow_line(&players, 14.0, 1, true), "rs_armor 2:50");
+        // No teams, no team: nobody is a mate.
+        assert_eq!(armor_glow_line(&players, 5.0, 1, false), "rs_armor");
+        assert_eq!(armor_glow_line(&players, 0.0, 1, true), "rs_armor");
+        // Everyone, enemies too; or nobody.
+        assert_eq!(armor_glow_line(&players, 0.0, 2, false), "rs_armor 1:150 2:50");
+        assert_eq!(armor_glow_line(&players, 5.0, 0, true), "rs_armor");
+    }
 
     #[test]
     fn patterns_match_as_the_engine_does() {

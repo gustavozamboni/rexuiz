@@ -223,6 +223,13 @@ default). The channel (`netchan.rs`) and the message reader and writer
     packets of their own, about 800 KB/s instead of the engine's 40.
     A lost block shows as a gap in the acknowledgements; sending goes
     back to it. 0 keeps the engine's pace.
+  - `sv_armor_glow` (1): the armour of the players a Rust viewer may
+    see, sent as `rs_armor ENTITY:ARMOR...` (rounded to 5, on a change
+    at most 5 times a second, and every 5 s), for the viewer's glow
+    shell around them (green when low, yellow at 100, red at 200).
+    0 sends none, 1 teammates only (team games), 2 everyone, enemies
+    included. The game's own code never sends other players' armour,
+    so other clients see no difference.
 - **Map changes:** `changelevel NAME` (what Rexuiz's map rotation and
   votes queue with `localcmd`) keeps everyone: `SetChangeParms` saves
   each player's parameters and `serverflags`. `map NAME` drops everyone

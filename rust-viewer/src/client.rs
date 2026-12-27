@@ -947,6 +947,9 @@ pub struct Session {
     /// (`g_weapon_ammo_warning`: 0 none, 1 big, 2 centred message);
     /// `None` from a server older than Rexuiz 2026-12.
     pub ammo_levels: Option<([f32; 4], i32)>,
+    /// The players' armour by entity, from a Rust server's `rs_armor`
+    /// (`sv_armor_glow`): the players this client may see glow by it.
+    pub armor_glow: std::collections::HashMap<u32, f32>,
     /// `main_init_read`'s flags byte, once sent: 16 says the secondary
     /// fire is not a client choice (`input_button_attack2_allowed` is
     /// false: the Nex's secondary does not zoom).
@@ -1085,6 +1088,17 @@ impl Session {
                     let name = self.download.take().map(|d| d.name).unwrap_or_default();
                     self.download_end = Some(DownloadEnd::Failed(name, "stopped by the server".into()));
                 }
+                // The Rust server's armour glow: `ENTITY:ARMOR` pairs, the
+                // whole list each time.
+                "rs_armor" => {
+                    self.armor_glow = words[1..]
+                        .iter()
+                        .filter_map(|w| {
+                            let (e, a) = w.split_once(':')?;
+                            Some((e.parse().ok()?, a.parse::<f32>().ok().filter(|a| a.is_finite() && *a > 0.0)?))
+                        })
+                        .collect();
+                }
                 "set" | "seta" if words.len() >= 3 => {
                     self.cvars.insert(words[1].clone(), words[2].clone());
                 }
@@ -1097,6 +1111,7 @@ impl Session {
                     if self.signon != 0 {
                         self.signon = 0;
                     }
+                    self.armor_glow.clear();
                 }
                 "pingplreport" => {
                     let arg = |i: usize| words.get(i).map_or("", String::as_str);
@@ -2055,6 +2070,14 @@ mod tests {
     #[test]
     fn files_download_over_the_game_connection() {
         let mut s = Session::new(PlayerInfo::default());
+        // A Rust server's armour glow list replaces the last one; junk
+        // pairs are skipped, and a new level forgets it.
+        s.stuff("rs_armor 3:150 5:x 7:25");
+        s.stuff("rs_armor 3:100 9:-5 4:50");
+        assert_eq!(s.armor_glow, std::collections::HashMap::from([(3, 100.0), (4, 50.0)]));
+        s.signon = 1;
+        s.stuff("reconnect");
+        assert!(s.armor_glow.is_empty());
         s.stuff("\ncl_downloadbegin 6 maps.pk3\n");
         assert!(s.reliable.0.ends_with(b"\x04sv_startdownload\0"));
         let block = |start: i32, data: &[u8]| {
