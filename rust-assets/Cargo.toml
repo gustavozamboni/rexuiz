@@ -9,7 +9,7 @@ bcdec_rs = "0.2.1"
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "tga", "png"] }
 lewton = "0.10.2"
 opus-pure = "0.2.7"
-symphonia = { version = "0.6.1", default-features = false, features = ["mp3", "flac", "id3v2"] }
+symphonia = { version = "0.6.1", default-features = false, features = ["mp1", "mp2", "mp3", "flac", "pcm", "adpcm", "aac", "alac", "wav", "aiff", "caf", "isomp4", "ogg", "id3v1", "id3v2", "ape"] }
 texpresso = "2.0.2"
 texture2ddecoder = "0.1.2"
 ureq = "3"

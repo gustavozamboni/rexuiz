@@ -16,7 +16,7 @@ use rexuiz_assets::vfs::Vfs;
 
 /// Where a track's samples come from.
 enum Source {
-    /// Ogg Vorbis, decoded a packet at a time.
+    /// Any other format, decoded a packet at a time.
     Ogg(OggStream),
     /// A WAV file, decoded whole (the game has none as music), and the
     /// next frame to hand out.
@@ -78,18 +78,20 @@ pub struct Track {
 }
 
 impl Track {
-    /// `path` of `vfs` as a track (`.wav` decoded whole, anything else
-    /// streamed: Ogg Vorbis, or beyond DarkPlaces Ogg Opus, FLAC and MP3),
-    /// or `None` if it cannot be read.
+    /// `path` of `vfs` as a track (a WAV DarkPlaces reads decoded whole,
+    /// anything else streamed: Ogg Vorbis, or beyond DarkPlaces every
+    /// format of [`rexuiz_assets::sound`]), or `None` if it cannot be
+    /// read.
     /// It starts `start` seconds in (`cd loop N START`, the radio joining
     /// a track already playing); past its end, a looping track wraps and
     /// the others have ended.
     pub fn open(vfs: &Vfs, path: &str, name: &str, looping: bool, start: f32) -> Option<Self> {
         let data = vfs.read(path)?;
-        let source = if path.to_ascii_lowercase().ends_with(".wav") {
-            Source::Whole(Arc::new(rexuiz_assets::sound::parse_wav(&data)?), false)
-        } else {
-            Source::Ogg(OggStream::new(Arc::from(data))?)
+        // A WAV DarkPlaces reads is decoded whole, as there; any other
+        // file (other WAVs included) streams.
+        let source = match rexuiz_assets::sound::parse_wav(&data) {
+            Some(sound) => Source::Whole(Arc::new(sound), false),
+            None => Source::Ogg(OggStream::new(Arc::from(data))?),
         };
         let mut track = Self { path: path.to_string(), name: name.to_string(), looping, source, buffer: Vec::new(), position: 0.0, ended: false };
         track.skip(start);

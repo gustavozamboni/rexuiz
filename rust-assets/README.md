@@ -58,12 +58,18 @@
   skins) is looked for in `override/`, then `textures/`, then as is, like
   `imageformats_nopath`. Internal or external lightmaps
   (`maps/<map>/lm_NNNN`);
-- sounds (`sound.rs`): PCM WAV and Ogg Vorbis as DarkPlacesRM, and
-  FLAC and MP3 (`symphonia`, MPL-2.0) and Ogg Opus (`opus-pure`,
-  BSD-3-Clause, at 48 kHz), one or two channels, decoded whole or a
-  packet at a time for music (`Stream`). A `.wav` name falls back to
-  `.ogg`, then `.flac`, `.opus` and `.mp3`; loop tags are read from Ogg
-  Vorbis only;
+- sounds (`sound.rs`): PCM WAV and Ogg Vorbis as DarkPlacesRM; beyond
+  it, Ogg Opus (`opus-pure`, BSD-3-Clause, at 48 kHz, surround and
+  output gain included) and, with `symphonia` (MPL-2.0), FLAC (also in
+  Ogg), MP3/MP2/MP1, AAC and ALAC (MP4/M4A, CAF), AIFF and every other
+  WAV (24/32-bit, float, A-law, mu-law, ADPCM, extensible). Decoded whole
+  or a packet at a time for music (`Stream`). Surround is mixed down to
+  stereo (ITU-R BS.775 weights, LFE left out, scaled not to clip). Loop
+  points: `LOOP_START`/`LOOPSTART`/`LOOPPOINT` tags in every tagged
+  format (Vorbis comments, ID3 `TXXX`, APE, MP4), WAV `cue ` and `smpl`.
+  A `.wav` name falls back to `.ogg`, then `sound::MORE_EXTENSIONS`.
+  Limits: Symphonia's AAC decoder reads mono and stereo only (no 5.1
+  AAC, no HE-AAC); Opus and AAC in MKV/WebM are not read;
 - compressed textures (`compressed.rs`): DDS (DXT1/3/5, ATI1/2, the DX10
   header's BC1 to BC5 and BC7, uncompressed 24 and 32-bit) and KTX2 (the
   same BC formats and RGBA8, without supercompression), with their
