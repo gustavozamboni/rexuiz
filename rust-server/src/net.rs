@@ -1088,6 +1088,11 @@ impl Engine {
             self.print("Begin not valid -- already begun\n".to_string());
         } else {
             c.begun = true;
+            // A Rust client said so before `begin`; Rexuiz's client game
+            // says it once it starts: a few seconds to hear it.
+            if self.world.as_ref().is_some_and(|w| w.rust_client_only) && !c.bot {
+                c.rust_check_at = self.realtime + RUST_CLIENT_GRACE;
+            }
             if self.loadgame && self.clients.iter().all(|c| !c.active || c.spawned) {
                 self.print("Loaded game, everyone rejoined - unpausing\n".to_string());
                 self.paused = false;
@@ -2151,6 +2156,47 @@ impl Engine {
         s
     }
 
+    /// On a map only the Rust client draws (`World::rust_client_only`), a
+    /// client that has not said it is one (`clientversion rexuiz-rs...`)
+    /// within [`RUST_CLIENT_GRACE`] of `begin` is told where to get it and
+    /// dropped. Bots are never checked.
+    pub fn check_rust_clients(&mut self, vm: &mut Vm) -> Result<()> {
+        for slot in 0..self.clients.len() {
+            let c = &mut self.clients[slot];
+            if c.rust_drop_at != 0.0 && self.realtime >= c.rust_drop_at {
+                c.rust_drop_at = 0.0;
+                let map = self.world.as_ref().map_or(String::new(), |w| w.name.clone());
+                let name = c.name.clone();
+                self.print(format!("{name} has no Rust client: sent away from {map}\n"));
+                self.drop_client(vm, slot, false)?;
+                continue;
+            }
+            if c.rust_check_at == 0.0 || self.realtime < c.rust_check_at {
+                continue;
+            }
+            c.rust_check_at = 0.0;
+            if c.version.starts_with("rexuiz-rs") {
+                continue;
+            }
+            let map = self.world.as_ref().map_or(String::new(), |w| w.name.clone());
+            let text = rust_client_message(&map);
+            let realtime = self.realtime;
+            let Some(conn) = c.connection.as_mut() else { continue };
+            // In the console, and on screen until the client is dropped.
+            put(&mut conn.channel.reliable, |w| {
+                w.byte(svc::PRINT);
+                w.string(&format!("\n{text}\n"));
+                w.byte(svc::CENTERPRINT);
+                w.string(&text);
+            });
+            if let Some(packets) = conn.channel.send(realtime, &[], false) {
+                self.outbox.extend(packets.into_iter().map(|p| (conn.address, p)));
+            }
+            c.rust_drop_at = realtime + RUST_CLIENT_READ_TIME;
+        }
+        Ok(())
+    }
+
     /// `NetConn_ServerFrame`'s timeouts: a client not heard from in time
     /// is dropped.
     pub fn check_timeouts(&mut self, vm: &mut Vm) -> Result<()> {
@@ -2163,6 +2209,22 @@ impl Engine {
         }
         Ok(())
     }
+}
+
+/// Seconds after `begin` for a client on a `rust_client_only` map to say it
+/// is a Rust client.
+pub const RUST_CLIENT_GRACE: f64 = 4.0;
+
+/// Seconds the message stays on screen before the client is dropped.
+pub const RUST_CLIENT_READ_TIME: f64 = 8.0;
+
+/// Where the Rust client is published.
+pub const RUST_CLIENT_URL: &str = "https://github.com/gustavozamboni/rexuiz/releases";
+
+/// What a client without the Rust client is told on a `rust_client_only`
+/// map. English: the server does not know the player's language.
+pub fn rust_client_message(map: &str) -> String {
+    format!("The map {map} needs the Rust client of Rexuiz.\nGet it at {RUST_CLIENT_URL}")
 }
 
 /// The largest unreliable message a client keeps (`unreliablemsg_data`).
@@ -2292,6 +2354,7 @@ impl Server {
     pub fn host_frame(&mut self, realtime: f64, frame_time: f64) -> Result<()> {
         self.engine.realtime = realtime;
         self.engine.check_timeouts(&mut self.vm)?;
+        self.engine.check_rust_clients(&mut self.vm)?;
         if frame_time > 0.0 {
             self.frame(frame_time)?;
         }
@@ -2711,6 +2774,81 @@ mod tests {
 
     #[test]
     #[ignore = "needs Rexuiz's data in ~/Rexuiz/data"]
+    fn a_map_for_the_rust_client_sends_other_clients_away() {
+        let mut files = rexuiz_assets::vfs::Vfs::new();
+        for dir in rexuiz_assets::default_game_dirs() {
+            files.mount_game_dir(&dir).unwrap();
+        }
+        let mut server = Server::new(files, 4).unwrap();
+        server.spawn("accident").unwrap();
+        server.engine.world.as_mut().unwrap().rust_client_only = true;
+        let connectionless = |text: &str| [&CONNECTIONLESS[..], text.as_bytes()].concat();
+        // Two clients: DarkPlaces with Rexuiz's client game, and ours.
+        let players: [(SocketAddr, &str); 2] = [("127.0.0.1:5555".parse().unwrap(), "rexuiz"), ("127.0.0.1:5556".parse().unwrap(), "rexuiz-rs-b914")];
+        let mut channels = Vec::new();
+        for (me, _) in players {
+            server.packet(me, &connectionless("getchallenge")).unwrap();
+            let (_, reply) = server.engine.outbox.pop().unwrap();
+            let reply = String::from_utf8_lossy(&reply[4..]).trim_end_matches('\0').to_string();
+            let challenge = reply.strip_prefix("challenge ").unwrap().to_string();
+            server.packet(me, &connectionless(&format!("connect\\protocol\\darkplaces 3\\challenge\\{challenge}"))).unwrap();
+            server.engine.outbox.clear();
+            channels.push((Channel::new(0.0), Vec::<Vec<u8>>::new()));
+        }
+        let mut now = 0.0;
+        let mut run = |server: &mut Server, channels: &mut Vec<(Channel, Vec<Vec<u8>>)>, seconds: f64| {
+            for _ in 0..(seconds / 0.05) as usize {
+                now += 0.05;
+                for (i, (channel, _)) in channels.iter_mut().enumerate() {
+                    for p in channel.send(now, &[], false).unwrap() {
+                        server.packet(players[i].0, &p).unwrap();
+                    }
+                }
+                server.host_frame(now, 0.05).unwrap();
+                for (to, p) in std::mem::take(&mut server.engine.outbox) {
+                    // Others (a master server's heartbeat) are not ours.
+                    let Some(i) = players.iter().position(|(a, _)| *a == to) else { continue };
+                    let (channel, messages) = &mut channels[i];
+                    let r = channel.receive(now, &p);
+                    for back in r.send {
+                        server.packet(to, &back).unwrap();
+                    }
+                    messages.extend(r.message);
+                }
+            }
+        };
+        run(&mut server, &mut channels, 2.0);
+        // The sign-on, then each says what it is, as each client does.
+        // The game drops a client that never answers its cvar requests: a
+        // made-up answer.
+        for command in ["sentcvar _cl_id rust-server-test", "prespawn", "spawn", "begin", "clientversion"] {
+            for (i, (channel, _)) in channels.iter_mut().enumerate() {
+                let text = if command == "clientversion" { format!("clientversion {}", players[i].1) } else { command.to_string() };
+                put(&mut channel.reliable, |w| {
+                    w.byte(clc::STRINGCMD);
+                    w.string(&text);
+                });
+            }
+            run(&mut server, &mut channels, 1.0);
+        }
+        assert!(server.engine.clients[0].begun && server.engine.clients[1].begun);
+        let told = |messages: &[Vec<u8>]| {
+            let text = rust_client_message("accident");
+            messages.iter().any(|m| m.windows(text.len()).any(|w| w == text.as_bytes()))
+        };
+        // After the grace: told, still there to read it.
+        run(&mut server, &mut channels, RUST_CLIENT_GRACE);
+        assert!(told(&channels[0].1) && !told(&channels[1].1));
+        assert!(server.engine.clients[0].active);
+        // Then dropped; ours plays on.
+        run(&mut server, &mut channels, RUST_CLIENT_READ_TIME + 0.5);
+        assert!(!server.engine.clients[0].active, "the DarkPlaces client is dropped");
+        assert!(server.engine.clients[1].active && server.engine.clients[1].begun, "the Rust client stays");
+        assert!(channels[0].1.iter().any(|m| m.contains(&(svc::DISCONNECT as u8))));
+    }
+
+    #[test]
+    #[ignore = "needs Rexuiz's data in ~/Rexuiz/data"]
     fn a_client_joins_a_real_map() {
         let mut files = rexuiz_assets::vfs::Vfs::new();
         for dir in rexuiz_assets::default_game_dirs() {
@@ -2742,7 +2880,10 @@ mod tests {
                 }
                 server.host_frame(now, 0.05).unwrap();
                 for (to, p) in std::mem::take(&mut server.engine.outbox) {
-                    assert_eq!(to, me);
+                    // A master server's heartbeat is not for the client.
+                    if to != me {
+                        continue;
+                    }
                     let r = channel.receive(now, &p);
                     for back in r.send {
                         server.packet(me, &back).unwrap();

@@ -265,6 +265,14 @@ default). The channel (`netchan.rs`) and the message reader and writer
   and the build numbers in `rs_build ENTITY:BUILD...`,
   on a change at most 5 times a second, and every 5 s) for an `os`
   column on its scoreboard. 0 sends none.
+- **Maps for the Rust client:** a map whose worldspawn sets
+  `"rust_client_only" "1"` (tools/maps/bocachica) uses what only the Rust
+  client draws. A client that has not said it is one
+  (`clientversion rexuiz-rs...`) `RUST_CLIENT_GRACE` (4 s) after `begin`
+  is told where to get it (`svc_print` and `svc_centerprint`), then
+  dropped `RUST_CLIENT_READ_TIME` (8 s) later. Bots are never checked; a
+  map without the key changes nothing. To let everyone in, remove the key
+  from the map.
 - **Map changes:** `changelevel NAME` (what Rexuiz's map rotation and
   votes queue with `localcmd`) keeps everyone: `SetChangeParms` saves
   each player's parameters and `serverflags`. `map NAME` drops everyone

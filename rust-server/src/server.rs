@@ -170,6 +170,12 @@ pub struct Client {
     pub prespawned: bool,
     pub spawned: bool,
     pub begun: bool,
+    /// When a client that has begun on a `rust_client_only` map must have
+    /// said it is a Rust client (`realtime`, seconds); 0 when not waiting.
+    pub rust_check_at: f64,
+    /// When such a client, told where to get the Rust client, is dropped
+    /// (`realtime`, seconds); 0 when not.
+    pub rust_drop_at: f64,
     /// `sendsignon`: 1 while the server info is on its way, 2 until
     /// `prespawn` (no reliable data goes then), 0 after.
     pub send_signon: u8,
@@ -265,6 +271,10 @@ pub struct World {
     pub collision: Collision,
     /// Each submodel's brushes (`*1`...), index 0 unused.
     pub submodels: Vec<Collision>,
+    /// The map's worldspawn sets `"rust_client_only" "1"`: it uses what
+    /// only the Rust client draws, and other clients are sent away with
+    /// a message (see `Engine::check_rust_clients`).
+    pub rust_client_only: bool,
 }
 
 /// The engine state the built-ins use.
@@ -1261,7 +1271,11 @@ impl Server {
         let entities = bsp.entities.clone();
         let world_bounds = bsp.models.first().map_or(([0.0; 3], [0.0; 3]), |m| (m.mins, m.maxs));
         let e = &mut self.engine;
-        e.world = Some(World { name: name.into(), bsp, collision, submodels });
+        let rust_client_only = rexuiz_assets::entities::parse(&entities)
+            .first()
+            .and_then(|w| w.get("rust_client_only"))
+            .is_some_and(|v| v.trim().parse::<f32>().is_ok_and(|v| v != 0.0));
+        e.world = Some(World { name: name.into(), bsp, collision, submodels, rust_client_only });
         e.time = 1.0;
         e.start_time = 1.0;
         e.loading = true;
