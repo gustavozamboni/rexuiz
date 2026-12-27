@@ -98,14 +98,14 @@ enum Pass {
     Aura,
     Filter,
     /// A `dp_camera` surface: the view of its `func_camera`, drawn first
-    /// into [`CameraTarget`], read at the surface's place on the screen
-    /// (DarkPlacesRM's `MATERIALFLAG_CAMERA`, drawn as its refraction
-    /// texture). Not drawn without a camera view ([`Renderer::set_camera_view`]).
+    /// into [`CameraTarget`] (DarkPlacesRM's `MATERIALFLAG_CAMERA`). Not
+    /// drawn without a camera view ([`Renderer::set_camera_view`]).
     Camera,
 }
 
-/// Where a `dp_camera` view is drawn: at half the world's size, as
-/// DarkPlacesRM's `r_water_resolutionmultiplier` 0.5.
+/// Where a `dp_camera` view is drawn: a square of half the world's
+/// smaller side, as DarkPlacesRM's `r_water_resolutionmultiplier` 0.5,
+/// its texture laid on the surface by the surface's own coordinates.
 struct CameraTarget {
     size: (u32, u32),
     /// Drawn into (multisampled when the world is), resolved into `color`.
@@ -1566,7 +1566,6 @@ impl Renderer {
 
     /// Draw the world, then `pics` over it on a console `console_width`
     /// units wide.
-    #[allow(clippy::too_many_arguments)]
     /// The `func_camera` view to show on `dp_camera` surfaces this frame:
     /// its view-projection, the sky's (no translation) and the eye;
     /// `None` hides those surfaces.
@@ -1664,6 +1663,7 @@ impl Renderer {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn render(
         &mut self,
         view_proj: glam::Mat4,
@@ -1751,15 +1751,14 @@ impl Renderer {
             }
             self.msaa.as_ref().expect("made above").1.clone()
         });
-        // The camera surfaces read the screen: its size, in the world's
-        // uniform (`extra.zw`, one over the width and height).
-        let uniform = CameraUniform { extra: [uniform.extra[0], uniform.extra[1], 1.0 / width as f32, 1.0 / height as f32], ..uniform };
         self.queue.write_buffer(&self.camera_buffer, 0, bytemuck::bytes_of(&uniform));
         let mut encoder = self.device.create_command_encoder(&Default::default());
         // A `dp_camera` surface in sight: its camera's view first.
         let camera_view = self.camera_view.filter(|_| self.batches.iter().any(|b| b.pass == Pass::Camera && !b.runs.is_empty()));
         if let Some((view_proj, sky_view_proj, eye)) = camera_view {
-            let size = ((width / 2).max(1), (height / 2).max(1));
+            // Square, as its 90° view: half the screen's height.
+            let side = (width.min(height) / 2).max(1);
+            let size = (side, side);
             if self.camera_target.as_ref().is_none_or(|t| t.size != size) {
                 self.camera_target = Some(self.camera_target(size));
             }

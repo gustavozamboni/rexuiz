@@ -193,12 +193,24 @@ impl Camera {
     }
 }
 
+/// Where a `func_camera` looks from ([`func_camera_view`]).
+struct CameraPoint {
+    eye: Vec3,
+    forward: Vec3,
+    up: Vec3,
+    /// The brush model (`*N`) of the entity a `misc_follow` makes the
+    /// camera's target follow: the camera moves with it, by its origin.
+    leader: Option<String>,
+}
+
 /// The view of the map's first `func_camera`: its target's origin,
 /// looking along its `angles` (plus `mangle`), as `func_camera_transform`
-/// (`makevectors`: pitch positive down, then roll); the eye, forward and
-/// up. `None` without a camera or its target. A moving target is seen
-/// where the map places it.
-fn func_camera_view(entities: &[rexuiz_assets::entities::Entity]) -> Option<(Vec3, Vec3, Vec3)> {
+/// (`makevectors`: pitch positive down, then roll). `None` without a
+/// camera or its target. DarkPlacesRM's clients get the target's place
+/// once (`func_camera_send`); ours also moves it with the brush entity a
+/// `misc_follow` ties it to ([`CameraPoint::leader`]), whose map origin
+/// is 0, as `misc_follow_init` finds it before the entity moves.
+fn func_camera_view(entities: &[rexuiz_assets::entities::Entity]) -> Option<CameraPoint> {
     let vector = |e: &rexuiz_assets::entities::Entity, key: &str| -> Option<Vec3> {
         let v: Vec<f32> = e.get(key)?.split_whitespace().filter_map(|x| x.parse().ok()).collect();
         Some(Vec3::new(*v.first()?, *v.get(1)?, *v.get(2)?))
@@ -210,7 +222,15 @@ fn func_camera_view(entities: &[rexuiz_assets::entities::Entity]) -> Option<(Vec
     let mut angles = vector(target, "angles").or_else(|| target.get("angle").and_then(|a| a.parse().ok()).map(|yaw| Vec3::new(0.0, yaw, 0.0))).unwrap_or(Vec3::ZERO);
     angles += vector(target, "mangle").unwrap_or(Vec3::ZERO) + vector(camera, "mangle").unwrap_or(Vec3::ZERO);
     let (forward, up) = angle_vectors(angles);
-    Some((eye, forward, up))
+    let leader = entities
+        .iter()
+        .find(|e| e.classname() == "misc_follow" && e.get("target") == Some(name))
+        .and_then(|f| f.get("killtarget"))
+        .and_then(|k| entities.iter().find(|e| e.get("targetname") == Some(k)))
+        .and_then(|e| e.get("model"))
+        .filter(|m| m.starts_with('*'))
+        .map(str::to_owned);
+    Some(CameraPoint { eye, forward, up, leader })
 }
 
 /// Quake's `AngleVectors` (pitch, yaw, roll in degrees): forward and up.
@@ -450,7 +470,7 @@ struct App {
     own_figure: Option<usize>,
     /// The map's `func_camera` view, found at the first frame: eye,
     /// forward and up ([`func_camera_view`]).
-    camera_point: std::cell::OnceCell<Option<(Vec3, Vec3, Vec3)>>,
+    camera_point: std::cell::OnceCell<Option<CameraPoint>>,
     /// The view on its way to what changed in the map: from, to (place,
     /// yaw, pitch), and how far along (0 to 1).
     camera_flight: Option<((Vec3, f32, f32), (Vec3, f32, f32), f32)>,
@@ -3917,23 +3937,53 @@ impl App {
                         ..self.camera
                     };
                     let view_proj = drawn.view_proj(aspect);
+                    // `dp_camera` surfaces: their camera's view, square and
+                    // 90° wide (`frustum_x` and `frustum_y` 1), as
+                    // DarkPlacesRM's `R_Water_ProcessPlanes`.
+                    let point = self.camera_point.get_or_init(|| func_camera_view(&self.map.entities));
+                    // A camera that follows a brush entity rides with it:
+                    // that entity's origin from the server, as the models
+                    // that follow it (`misc_follow`).
+                    let ride = point.as_ref().and_then(|p| p.leader.as_deref()).and_then(|leader| {
+                        let s = &self.net.as_ref()?.connection.joined.session;
+                        let names = s.info.as_ref().map(|i| i.models.as_slice()).unwrap_or_default();
+                        let (&n, _) = s.state.entities.iter().find(|(_, e)| e.active && names.get((e.model as usize).wrapping_sub(1)).is_some_and(|m| m == leader))?;
+                        s.state.placed(n).map(|(origin, _)| Vec3::from(origin))
+                    });
+                    let camera_view = point.as_ref().map(|p| (p.eye + ride.unwrap_or(Vec3::ZERO), p.forward, p.up)).map(|(eye, forward, up)| {
+                        let wide = std::f32::consts::FRAC_PI_2;
+                        (
+                            perspective(wide, 1.0, 4.0, 65536.0) * look_to(eye, forward, up),
+                            perspective(wide, 1.0, 1.0, 1000.0) * look_to(Vec3::ZERO, forward, up),
+                            eye,
+                        )
+                    });
                     // Cluster visibility and the view frustum change with every
                     // camera move, so the visible set is rebuilt each frame.
                     if self.culling {
                         let cluster = self.map.bsp.cluster_at(self.camera.position.into());
                         let planes = frustum_planes(view_proj);
                         let bsp = &self.map.bsp;
-                        let faces = bsp.visible_faces(cluster, |leaf| box_in_frustum(&planes, ivec(leaf.mins), ivec(leaf.maxs)));
+                        let mut faces = bsp.visible_faces(cluster, |leaf| box_in_frustum(&planes, ivec(leaf.mins), ivec(leaf.maxs)));
                         self.profile.part("scene: faces");
-                        let any_cluster = cluster < 0 || bsp.visibility.bits.is_empty();
-                        let mut instances: Vec<bool> = self
-                            .instance_bounds
-                            .iter()
-                            .map(|b| {
-                                (any_cluster || b.cluster < 0 || bsp.visibility.can_see(cluster, b.cluster))
-                                    && box_in_frustum(&planes, b.mins, b.maxs)
-                            })
-                            .collect();
+                        let seen = |cluster: i32, planes: &[glam::Vec4; 6], b: &InstanceBounds| {
+                            (cluster < 0 || bsp.visibility.bits.is_empty() || b.cluster < 0 || bsp.visibility.can_see(cluster, b.cluster))
+                                && box_in_frustum(planes, b.mins, b.maxs)
+                        };
+                        let mut instances: Vec<bool> = self.instance_bounds.iter().map(|b| seen(cluster, &planes, b)).collect();
+                        // What the `func_camera` sees too, for its screens
+                        // (drawn in both views, the depth test sorting it).
+                        if let Some((camera_proj, _, eye)) = camera_view {
+                            let cluster = bsp.cluster_at(eye.into());
+                            let planes = frustum_planes(camera_proj);
+                            let more = bsp.visible_faces(cluster, |leaf| box_in_frustum(&planes, ivec(leaf.mins), ivec(leaf.maxs)));
+                            for (face, more) in faces.iter_mut().zip(more) {
+                                *face |= more;
+                            }
+                            for (shown, b) in instances.iter_mut().zip(&self.instance_bounds) {
+                                *shown = *shown || seen(cluster, &planes, b);
+                            }
+                        }
                         if let Some(own) = self.own_figure.and_then(|i| self.figures.get(i)) {
                             for i in std::iter::once(own.instance).chain(own.weapon_instance) {
                                 instances[i] &= own_shown;
@@ -3997,16 +4047,7 @@ impl App {
                     self.profile.part("scene");
                     let time = self.started.elapsed().as_secs_f32();
                     self.settings.eye = drawn.position;
-                    // `dp_camera` surfaces: their camera's view, with the
-                    // player's field of view, as DarkPlacesRM.
-                    let point = *self.camera_point.get_or_init(|| func_camera_view(&self.map.entities));
-                    renderer.set_camera_view(point.map(|(eye, forward, up)| {
-                        (
-                            perspective(drawn.fov_y, aspect, 4.0, 65536.0) * look_to(eye, forward, up),
-                            perspective(drawn.fov_y, aspect, 1.0, 1000.0) * look_to(Vec3::ZERO, forward, up),
-                            eye,
-                        )
-                    }));
+                    renderer.set_camera_view(camera_view);
                     renderer.render(view_proj, drawn.sky_view_proj(aspect), time, &self.settings, &lights, &pics, console_width, overlay);
                     self.profile.part("draw");
                     self.profile.add("of which GPU wait", renderer.acquire_wait);
@@ -6588,6 +6629,24 @@ fn animate(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_func_camera_looks_from_its_target_and_rides_with_what_it_follows() {
+        let entities = rexuiz_assets::entities::parse(
+            r#"{ "classname" "worldspawn" }
+            { "classname" "func_train" "targetname" "ship" "model" "*3" }
+            { "classname" "func_camera" "target" "cam" "model" "*4" }
+            { "classname" "target_position" "targetname" "cam" "origin" "10 20 30" "angles" "90 0 0" }
+            { "classname" "misc_follow" "killtarget" "ship" "target" "cam" }"#,
+        );
+        let point = func_camera_view(&entities).expect("a camera");
+        assert_eq!(point.eye, Vec3::new(10.0, 20.0, 30.0));
+        // Pitch 90: straight down, as `makevectors`.
+        assert!((point.forward - Vec3::NEG_Z).length() < 1e-5, "{}", point.forward);
+        assert_eq!(point.leader.as_deref(), Some("*3"));
+        // Without a target, no view.
+        assert!(func_camera_view(&rexuiz_assets::entities::parse(r#"{ "classname" "func_camera" }"#)).is_none());
+    }
+
     use super::*;
 
     #[test]
