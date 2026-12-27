@@ -3841,6 +3841,9 @@ fn run(arguments: Vec<String>, event_loop: impl FnOnce() -> Result<EventLoop<()>
                 let mut glow: Vec<_> = s.armor_glow.iter().map(|(e, a)| format!("{e}:{a}")).collect();
                 glow.sort();
                 println!("armour glow (rs_armor): {glow:?}");
+                for p in &s.paks {
+                    println!("package asked: {} for {:?} at {}", p.name, p.files, p.url);
+                }
                 println!("HUD: {hud:?}");
                 let model_names = s.info.as_ref().map(|i| i.models.as_slice()).unwrap_or_default();
                 let mut static_models: Vec<&str> = s.statics.iter().filter_map(|b| model_names.get((b.model as usize).wrapping_sub(1)).map(String::as_str)).collect();
