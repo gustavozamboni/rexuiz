@@ -637,7 +637,7 @@ impl Engine {
         };
         let alias = !lower.ends_with(".bsp") && !lower.ends_with(".spr") && !lower.ends_with(".spr32");
         let framegroups = self.files.read(&format!("{name}.framegroups")).map(|b| String::from_utf8_lossy(&b).into_owned());
-        let tags = rexuiz_assets::tags::TagModel::parse(&data, framegroups.as_deref()).map(std::sync::Arc::new);
+        let tags = rexuiz_assets::tags::TagModel::parse_files(&data, framegroups.as_deref(), name, &|n| self.files.read(n)).map(std::sync::Arc::new);
         Some(Model { alias, tags, ..Model::with_bounds(name, None, mins, maxs) })
     }
 
@@ -836,7 +836,8 @@ impl Server {
     pub fn new(files: Vfs, max_clients: u32) -> Result<Self> {
         let data = files.read("progs.dat").context("no progs.dat in the game data")?;
         let progs = Progs::parse(&data).context("cannot read progs.dat")?;
-        let vm = Vm::new(progs, offsets::ENGINE_FIELDS, offsets::ENGINE_GLOBALS, EDICTS_START);
+        let mut vm = Vm::new(progs, offsets::ENGINE_FIELDS, offsets::ENGINE_GLOBALS, EDICTS_START);
+        crate::builtins::replace_functions(&mut vm);
         let fields = Fields::find(&vm.progs);
         let globals = Globals::find(&vm.progs);
         let mut cvars = Cvars::engine();
@@ -1165,6 +1166,7 @@ impl Server {
         let data = self.engine.files.read("progs.dat").context("no progs.dat in the game data")?;
         let progs = Progs::parse(&data).context("cannot read progs.dat")?;
         self.vm = Vm::new(progs, offsets::ENGINE_FIELDS, offsets::ENGINE_GLOBALS, EDICTS_START);
+        crate::builtins::replace_functions(&mut self.vm);
         let e = &mut self.engine;
         e.program += 1;
         e.engine_strings.clear();
@@ -1582,6 +1584,28 @@ mod real {
             vfs.mount_game_dir(std::path::Path::new(&dir)).unwrap();
         }
         vfs
+    }
+
+    /// The game's `player_model_path_check` answered by the Rust server:
+    /// glTF player models pass with `sv_rust_gltf_playermodels` 1 only,
+    /// the game's other rules still apply.
+    #[test]
+    #[ignore = "needs Rexuiz's data in ~/Rexuiz/data"]
+    fn gltf_player_models_pass_the_games_check() {
+        let mut server = Server::new(game_files(), 4).unwrap();
+        let f = server.vm.progs.function("player_model_path_check").expect("the game checks player models");
+        let check = |server: &mut Server, path: &str| {
+            let s = server.vm.temp_string(path.as_bytes());
+            server.vm.set_int(crate::progs::OFS_PARM0, s);
+            server.call(f, None).unwrap();
+            server.vm.float(crate::progs::OFS_RETURN) != 0.0
+        };
+        for (path, expected) in [("models/player/carni.zym", true), ("models/player/ual.glb", true), ("models/player/ual.gltf", true), ("models/player/UAL.glb", false), ("models/player/ual_lod1.glb", false), ("models/player/carni_head.zym", false)] {
+            assert_eq!(check(&mut server, path), expected, "{path}");
+        }
+        server.engine.console.cvars.set("sv_rust_gltf_playermodels", "0");
+        assert!(!check(&mut server, "models/player/ual.glb"));
+        assert!(check(&mut server, "models/player/carni.zym"));
     }
 
     #[test]

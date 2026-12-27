@@ -461,3 +461,4 @@ Speaker order	Lautsprecherreihenfolge
 Windows, macOS, Android	Windows, macOS, Android
 Linux (ALSA)	Linux (ALSA)
 Set the sound card to its surround profile in the system's sound settings too.	Stelle die Soundkarte auch in den Toneinstellungen des Systems auf ihr Surround-Profil.
+Rust servers only	Nur Rust-Server

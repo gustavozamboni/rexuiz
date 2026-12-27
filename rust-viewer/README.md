@@ -1150,9 +1150,13 @@ without them is drawn in its rest pose. Beyond DarkPlaces, glTF 2.0
 models (`.gltf` with its files, or `.glb`) load wherever a model does:
 items, weapons, map and mod models, and `--player-model`
 (`rexuiz_assets::gltf` gives the details). Rexuiz's QuakeC only accepts
-player models named `.zym`, `.dpm`, `.md3`, `.psk` or `.iqm`, so the
-Model menu still lists those; `tools/blender/gltf_to_iqm.py` converts a
-glTF character.
+player models named `.zym`, `.dpm`, `.md3`, `.psk` or `.iqm`; the Rust
+server also takes glTF ones (`sv_rust_gltf_playermodels`), so the Model
+menu lists them too, marked "Rust servers only": a `models/player/*.glb`
+or `.gltf` without a selector `.txt` appears under its file name. On a
+DarkPlaces server the game falls back to its default model;
+`tools/blender/gltf_to_iqm.py` converts a glTF character into an IQM
+every server takes.
 
 A player stands at each spawn point (`info_player_*`) and plays its idle
 animation. In third person, your own model follows the rules of

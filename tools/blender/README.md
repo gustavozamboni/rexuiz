@@ -3,9 +3,11 @@
 ## `gltf_to_iqm.py`: a glTF character into a Rexuiz player model
 
 The Rust viewer and server also read glTF models directly
-(`rust-assets/src/gltf.rs`). A player model still needs this
-conversion: Rexuiz's QuakeC accepts only `.zym`, `.dpm`, `.md3`, `.psk`
-and `.iqm` names for player models, and DarkPlaces reads no glTF.
+(`rust-assets/src/gltf.rs`), and the Rust server accepts glTF player
+models (`sv_rust_gltf_playermodels`). For DarkPlaces servers and
+players, a player model still needs this conversion: Rexuiz's QuakeC
+accepts only `.zym`, `.dpm`, `.md3`, `.psk` and `.iqm` names, and
+DarkPlaces reads no glTF.
 
 Converts a rigged glTF character, with an animation library made for the
 same skeleton, into an IQM (version 2) player model that DarkPlaces and the

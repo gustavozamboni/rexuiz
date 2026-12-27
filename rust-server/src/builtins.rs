@@ -375,7 +375,7 @@ impl Builtins for Engine {
     fn call(&mut self, vm: &mut Vm, number: u32) -> Result<()> {
         // In four parts, each saying whether it knows the number: one
         // match over them all makes a very large function.
-        if self.builtins_quake(vm, number)? || self.builtins_strings(vm, number)? || self.builtins_extensions(vm, number)? || self.builtins_later(vm, number)? {
+        if self.builtins_quake(vm, number)? || self.builtins_strings(vm, number)? || self.builtins_extensions(vm, number)? || self.builtins_later(vm, number)? || self.builtins_rust(vm, number)? {
             Ok(())
         } else {
             bail!("No such builtin #{number}; most likely cause: outdated engine build")
@@ -383,7 +383,38 @@ impl Builtins for Engine {
     }
 }
 
+/// The game's own functions the Rust server answers itself, as built-ins
+/// numbered from [`RUST_BUILTINS`], far past the engine's.
+const REPLACED: [(&str, u32); 1] = [("player_model_path_check", RUST_BUILTINS)];
+
+/// The first number of the Rust server's own built-ins.
+pub const RUST_BUILTINS: u32 = 1 << 16;
+
+/// Make the program call the Rust server for the functions of
+/// [`REPLACED`] (when it has them), after each load of `progs.dat`.
+pub fn replace_functions(vm: &mut Vm) {
+    for (name, number) in REPLACED {
+        vm.replace_with_builtin(name, number);
+    }
+}
+
 impl Engine {
+    /// The game's functions answered here ([`REPLACED`]).
+    fn builtins_rust(&mut self, vm: &mut Vm, number: u32) -> Result<bool> {
+        match number {
+            // `float player_model_path_check(string modelpath)`
+            // (`menu-server/player.qc`): the game's rules, with glTF models
+            // also accepted while `sv_rust_gltf_playermodels` is 1.
+            RUST_BUILTINS => {
+                let path = String::from_utf8_lossy(vm.parm_string(0)).into_owned();
+                let gltf = self.console.cvars.number("sv_rust_gltf_playermodels") != 0.0;
+                vm.set_return_float(if rexuiz_assets::playermodel::path_allowed_with(&path, gltf) { 1.0 } else { 0.0 });
+            }
+            _ => return Ok(false),
+        }
+        Ok(true)
+    }
+
     /// The built-ins of the original Quake ones and the first extensions (1 to 109).
     #[allow(unused_variables)]
     fn builtins_quake(&mut self, vm: &mut Vm, number: u32) -> Result<bool> {

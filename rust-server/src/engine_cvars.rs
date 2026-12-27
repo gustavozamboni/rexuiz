@@ -431,6 +431,11 @@ pub const ENGINE_CVARS: &[(&str, &str, bool, bool)] = &[
     // client each frame, in packets of their own (the engine sends one
     // block a frame, about 40 KB/s); 0 for the engine's pace.
     ("sv_rust_downloadblocks", "16", false, false),
+    // Not the engine's: 1 lets players use glTF models (`.gltf`, `.glb`)
+    // as player models: the server answers the game's
+    // `player_model_path_check` with its rules plus those formats. Only
+    // the Rust viewer draws them; 0 keeps the game's own rule.
+    ("sv_rust_gltf_playermodels", "1", false, false),
     ("sv_rust_warmup", "1", false, false),
     ("sv_sound_land", "demon/dland2.wav", false, false),
     ("sv_sound_watersplash", "misc/h2ohit1.wav", false, false),

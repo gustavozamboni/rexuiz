@@ -356,6 +356,11 @@ fn player_model_settings(ui: &mut egui::Ui, c: &mut crate::config::Config, dirs:
                         None => ui.add(egui::Button::new(&title).selected(chosen).min_size(egui::vec2(64.0, 88.0))).clicked(),
                     };
                     ui.label(egui::RichText::new(&title).small());
+                    // glTF: drawn by the Rust viewer only, kept by Rust
+                    // servers only.
+                    if rexuiz_assets::playermodel::rust_only(&m.model) {
+                        ui.label(egui::RichText::new(crate::i18n::tr("Rust servers only")).small().weak());
+                    }
                     clicked
                 });
             picked.response.on_hover_text(format!("{}\n\n{}", m.description, m.model));

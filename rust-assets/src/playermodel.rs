@@ -25,13 +25,41 @@ pub struct PlayerModel {
     pub description: String,
 }
 
+/// The player model formats Rexuiz's QuakeC accepts.
+pub const QC_EXTENSIONS: [&str; 5] = [".zym", ".dpm", ".md3", ".psk", ".iqm"];
+
+/// The ones the Rust server and viewer add ([`crate::gltf`]): DarkPlaces
+/// reads neither.
+pub const GLTF_EXTENSIONS: [&str; 2] = [".gltf", ".glb"];
+
 /// `player_model_path_check` (`1vs1/qcsrc/menu-server/player.qc`): a path
 /// the game accepts for `_cl_playermodel`: lower case, a model format the
-/// engine reads (`.zym`, `.dpm`, `.md3`, `.psk`, `.iqm`), no spaces.
+/// engine reads (`.zym`, `.dpm`, `.md3`, `.psk`, `.iqm`), no spaces, not a
+/// level of detail (`_lod1`, `_lod2`), a part (`_torso`, `_head`) or a
+/// `_compiled`/`_decompiled` copy, and under `models/player/` when it has
+/// a directory.
 pub fn path_allowed(path: &str) -> bool {
+    path_allowed_with(path, false)
+}
+
+/// [`path_allowed`], with glTF ([`GLTF_EXTENSIONS`]) also accepted when
+/// `gltf` is set (`sv_rust_gltf_playermodels` on the Rust server). The
+/// QuakeC reads the suffixes at fixed places from the end, as if every
+/// extension had 4 characters; here they are read before the extension,
+/// which is the same for those.
+pub fn path_allowed_with(path: &str, gltf: bool) -> bool {
+    let Some(extension) = QC_EXTENSIONS.iter().chain(if gltf { &GLTF_EXTENSIONS[..] } else { &[] }).find(|e| path.ends_with(*e)) else { return false };
+    let stem = &path[..path.len() - extension.len()];
     path == path.to_lowercase()
-        && [".zym", ".dpm", ".md3", ".psk", ".iqm"].iter().any(|e| path.ends_with(e))
         && !path.contains(' ')
+        && !["_lod1", "_lod2", "_torso", "_head", "_decompiled", "_compiled"].iter().any(|s| stem.ends_with(s))
+        // `strstrofs(path, "/") > 0`: a path starting with `/` passes.
+        && (path.find('/').is_none_or(|i| i == 0) || path.starts_with("models/player/"))
+}
+
+/// Whether a player model is one only Rust servers and viewers take.
+pub fn rust_only(path: &str) -> bool {
+    GLTF_EXTENSIONS.iter().any(|e| path.ends_with(e))
 }
 
 /// One selector file's text; `None` when a line before the description
@@ -48,13 +76,26 @@ pub fn parse(text: &str) -> Option<PlayerModel> {
 }
 
 /// The selector's entries, in file name order (the menu's `search_begin`
-/// order), keeping those whose model the game accepts and exists.
+/// order), keeping those whose model the game accepts and exists; glTF
+/// models included ([`rust_only`] tells them apart).
+/// A glTF model without a selector file gets an entry of its own, titled
+/// by its file name, without picture.
 pub fn list(vfs: &Vfs) -> Vec<PlayerModel> {
-    vfs.list("models/player/", ".txt")
+    let mut models: Vec<PlayerModel> = vfs
+        .list("models/player/", ".txt")
         .iter()
         .filter_map(|name| parse(&String::from_utf8_lossy(&vfs.read(name)?)))
-        .filter(|m| path_allowed(&m.model) && vfs.exists(&m.model))
-        .collect()
+        .filter(|m| path_allowed_with(&m.model, true) && vfs.exists(&m.model))
+        .collect();
+    for extension in GLTF_EXTENSIONS {
+        for model in vfs.list("models/player/", extension) {
+            if path_allowed_with(&model, true) && !models.iter().any(|m| m.model == model) {
+                let title = model.rsplit('/').next().unwrap_or(&model).trim_end_matches(extension).to_string();
+                models.push(PlayerModel { title, image: String::new(), skin: 0, model, description: String::new() });
+            }
+        }
+    }
+    models
 }
 
 #[cfg(test)]
@@ -80,5 +121,16 @@ mod tests {
         assert!(!path_allowed("models/player/Carni.zym"));
         assert!(!path_allowed("models/player/carni.txt"));
         assert!(!path_allowed("models/player/my model.dpm"));
+        // The QuakeC's other rules.
+        assert!(!path_allowed("models/player/carni_lod1.zym"));
+        assert!(!path_allowed("models/player/carni_torso.md3"));
+        assert!(!path_allowed("models/other/carni.zym"));
+        assert!(path_allowed("carni.zym"));
+        // glTF only when asked, with the same rules.
+        assert!(!path_allowed("models/player/ual.glb"));
+        assert!(path_allowed_with("models/player/ual.glb", true) && path_allowed_with("models/player/ual.gltf", true));
+        assert!(!path_allowed_with("models/player/ual_lod1.gltf", true));
+        assert!(!path_allowed_with("models/player/UAL.glb", true));
+        assert!(rust_only("models/player/ual.glb") && !rust_only("models/player/carni.zym"));
     }
 }

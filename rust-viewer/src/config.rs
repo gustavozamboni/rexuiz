@@ -965,7 +965,9 @@ impl Config {
     /// accepts it ([`rexuiz_assets::playermodel::path_allowed`]); the
     /// menu's Model choice sets it with `_cl_playerskin`.
     pub fn player_model(&self) -> Option<String> {
-        self.game_cvar("_cl_playermodel").filter(|m| rexuiz_assets::playermodel::path_allowed(m))
+        // glTF too: the Rust server takes it (`sv_rust_gltf_playermodels`);
+        // a DarkPlaces server's game falls back to its default.
+        self.game_cvar("_cl_playermodel").filter(|m| rexuiz_assets::playermodel::path_allowed_with(m, true))
     }
 
     /// `_cl_rate`, bytes a second: the player's, else the game's `rate`

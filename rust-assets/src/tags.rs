@@ -105,13 +105,19 @@ impl TagModel {
     /// `.framegroups` file) for a skeletal model's scenes; `None` for a
     /// model without tags or bones.
     pub fn parse(data: &[u8], framegroups: Option<&str>) -> Option<Self> {
+        Self::parse_files(data, framegroups, "", &|_| None)
+    }
+
+    /// [`Self::parse`] for the model at `path`, whose other files `read`
+    /// gives: a glTF's buffers beside it.
+    pub fn parse_files(data: &[u8], framegroups: Option<&str>, path: &str, read: &dyn Fn(&str) -> Option<Vec<u8>>) -> Option<Self> {
         if data.starts_with(b"IDP3") {
             let (names, frames) = md3_tags(data)?;
             return (!names.is_empty()).then_some(Self::Md3 { names, frames });
         }
         // An IQM's joints are its tags too.
         if data.starts_with(b"DARKPLACESMODEL") || data.starts_with(b"ZYMOTICMODEL") || crate::iqm::is_animated(data) || crate::gltf::is_gltf(data) {
-            let model = SkeletalModel::parse(data).ok()?;
+            let model = if crate::gltf::is_gltf(data) { crate::gltf::parse(data, path, read, false).ok()?.skeleton } else { SkeletalModel::parse(data).ok()? };
             if model.bone_names.is_empty() {
                 return None;
             }

@@ -223,6 +223,15 @@ default). The channel (`netchan.rs`) and the message reader and writer
     packets of their own, about 800 KB/s instead of the engine's 40.
     A lost block shows as a gap in the acknowledgements; sending goes
     back to it. 0 keeps the engine's pace.
+  - `sv_rust_gltf_playermodels` (1): glTF player models (`.gltf`,
+    `.glb`, under `models/player/` on the server) are accepted. The
+    server answers the game's `player_model_path_check` itself
+    (`builtins::replace_functions`, a built-in numbered from
+    `RUST_BUILTINS`): the game's rules (lower case, no spaces, no
+    `_lod1`/`_lod2`/`_torso`/`_head`/`_compiled` models, under
+    `models/player/`) plus those two formats. Only Rust viewers draw
+    them; a DarkPlaces player sees the model missing. 0 keeps the game's
+    own rule.
   - `sv_armor_glow` (1): the armour of the players a Rust viewer may
     see, sent as `rs_armor ENTITY:ARMOR...` (rounded to 5, on a change
     at most 5 times a second, and every 5 s), for the viewer's aura

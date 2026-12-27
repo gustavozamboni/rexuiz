@@ -461,3 +461,4 @@ Speaker order	Thứ tự loa
 Windows, macOS, Android	Windows, macOS, Android
 Linux (ALSA)	Linux (ALSA)
 Set the sound card to its surround profile in the system's sound settings too.	Hãy đặt cả card âm thanh sang cấu hình âm thanh vòm trong cài đặt âm thanh của hệ thống.
+Rust servers only	Chỉ máy chủ Rust

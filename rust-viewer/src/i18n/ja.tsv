@@ -461,3 +461,4 @@ Speaker order	スピーカーの順序
 Windows, macOS, Android	Windows, macOS, Android
 Linux (ALSA)	Linux (ALSA)
 Set the sound card to its surround profile in the system's sound settings too.	システムのサウンド設定でも、サウンドカードをサラウンドのプロファイルにしてください。
+Rust servers only	Rustサーバーのみ

@@ -461,3 +461,4 @@ Speaker order	Hoparlör sırası
 Windows, macOS, Android	Windows, macOS, Android
 Linux (ALSA)	Linux (ALSA)
 Set the sound card to its surround profile in the system's sound settings too.	Ses kartını sistemin ses ayarlarında da surround profiline ayarlayın.
+Rust servers only	Yalnızca Rust sunucuları

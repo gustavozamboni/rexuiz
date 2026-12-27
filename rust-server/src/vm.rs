@@ -182,6 +182,15 @@ impl Vm {
         }
     }
 
+    /// Make the program's function `name` call built-in `number` instead
+    /// of its own code: how the Rust server answers some of the game's
+    /// functions itself. `false` when the program has no such function.
+    pub fn replace_with_builtin(&mut self, name: &str, number: u32) -> bool {
+        let Some(i) = self.progs.function(name) else { return false };
+        self.progs.functions[i].first_statement = -(number as i32);
+        true
+    }
+
     /// Note a warning (`VM_Warning`): the last 64 are kept.
     pub fn warn(&mut self, text: String) {
         if self.warnings.len() == 64 {

@@ -36,8 +36,10 @@
   image of that name overrides it. Not read: morph targets, cubic
   spline tangents (keys followed linearly), alpha modes, other maps, and
   a non-uniform or changing joint scale. Rexuiz's QuakeC refuses player
-  model names other than `.zym`, `.dpm`, `.md3`, `.psk` and `.iqm`, so a
-  player model for servers is still converted to IQM;
+  model names other than `.zym`, `.dpm`, `.md3`, `.psk` and `.iqm`;
+  `playermodel::path_allowed_with` adds glTF for the Rust server
+  (`sv_rust_gltf_playermodels`), and a player model for every server is
+  still converted to IQM;
 - Quake 1 models (`mdl.rs`, `IDPO`), recognised by their first bytes
   since several `.mdl` files of the game are MD3s: first pose and first
   skin, as in DarkPlacesRM's `Mod_IDP0_Load` (seam vertices, the 162

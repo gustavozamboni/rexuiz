@@ -461,3 +461,4 @@ Speaker order	Ordine degli altoparlanti
 Windows, macOS, Android	Windows, macOS, Android
 Linux (ALSA)	Linux (ALSA)
 Set the sound card to its surround profile in the system's sound settings too.	Imposta anche la scheda audio sul suo profilo surround nelle impostazioni audio del sistema.
+Rust servers only	Solo server Rust
