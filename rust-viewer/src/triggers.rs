@@ -383,6 +383,13 @@ mod real_map {
     }
 
     #[test]
+    #[ignore = "needs a map named by TRIGGER_MAP"]
+    fn any_maps_triggers_work() {
+        // `TRIGGER_MAP`: a map to try, such as a new one.
+        every_trigger_acts(&std::env::var("TRIGGER_MAP").unwrap());
+    }
+
+    #[test]
     #[ignore = "needs the Rexuiz game data"]
     fn accident_teleporters_and_silvercity_jump_pads_work() {
         every_trigger_acts("accident");

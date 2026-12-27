@@ -1,0 +1,7 @@
+title Boca Chica
+description A launch pad: the tower with its chopstick arms, and a ship stacked on its super heavy booster
+author rexuiz-rs
+has weapons
+type dm 30 20
+type tdm 50 20 2
+size -5120 -5120 -512 9728 5120 5760

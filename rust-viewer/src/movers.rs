@@ -993,6 +993,20 @@ mod real_map {
     #[ignore = "needs the Rexuiz game data"]
     fn lifts_carry_a_player_up_and_come_back_down() {
         for name in ["accident", "basementctf", "dieselpower", "strength"] {
+            lifts_work(name);
+        }
+    }
+
+    #[test]
+    #[ignore = "needs a map named by LIFT_MAP"]
+    fn any_maps_lifts_work() {
+        // `LIFT_MAP`: a map to try, such as a new one.
+        lifts_work(&std::env::var("LIFT_MAP").unwrap());
+    }
+
+    /// Ride every lift of map `name` up, step off, and see it come back.
+    fn lifts_work(name: &str) {
+        {
             let map = load(name);
             let mut movers = Movers::new(&map);
             let plats: Vec<usize> = (0..movers.movers.len())
