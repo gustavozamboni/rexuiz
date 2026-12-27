@@ -55,8 +55,12 @@ SCENES = [
     ("backleft", "Jog_Fwd_Loop", True, True, False),
 ]
 
-# Bones renamed to the names the game attaches weapons to.
-RENAME = {"hand_r": "bip01 r hand", "hand_l": "bip01 l hand"}
+# Weapon sockets: joints added under the hands, named as the game looks
+# them up. A weapon model points along its +X, and the game attaches it
+# with no offset, so each socket is turned to face the body's forward with
+# +Z up in the first frame of SOCKET_SCENE; it then follows the hand.
+SOCKETS = {"hand_r": "bip01 r hand", "hand_l": "bip01 l hand"}
+SOCKET_SCENE = "idle"
 
 
 def main():
@@ -139,10 +143,24 @@ def main():
         for f in numbers:
             scene.frame_set(f)
             world = [rigid(pb.matrix) for pb in arm.pose.bones]
+            if scene_name == SOCKET_SCENE and f == numbers[0]:
+                socket_world = world
             frames.append([local(world[i], world[p] if p >= 0 else None) for i, p in enumerate(parents)])
         anims.append((scene_name, first, len(numbers), fps, loop))
     scene.frame_set(0)
     arm.animation_data.action = None
+
+    # The sockets: constant joints after the others.
+    names = [b.name for b in bones]
+    for hand, socket in SOCKETS.items():
+        if hand not in index:
+            continue
+        rot = socket_world[index[hand]][1].inverted()
+        names.append(socket)
+        parents.append(index[hand])
+        joints.append((Vector((0.0, 0.0, 0.0)), rot))
+        for f in frames:
+            f.append((Vector((0.0, 0.0, 0.0)), rot))
 
     # Meshes: unique (position, uv, normal) per corner, up to 4 joints.
     os.makedirs(os.path.join(out_dir, "models", "player"), exist_ok=True)
@@ -205,13 +223,13 @@ def main():
             print("no base colour image for", m.name)
         mesh_records.append((text(m.name.lower()), text(material), first_vertex, len(positions) - first_vertex, first_triangle, len(triangles) - first_triangle))
 
-    joint_names = [text(RENAME.get(b.name, b.name)) for b in bones]
+    joint_names = [text(n) for n in names]
     anim_names = [text(a[0]) for a in anims]
 
     # Pose channels: offset and scale for 16-bit values, a channel in the
     # mask only when it moves.
     channels = []
-    for j in range(len(bones)):
+    for j in range(len(names)):
         values = [[o.x, o.y, o.z, r.x, r.y, r.z, r.w, 1.0, 1.0, 1.0] for (o, r) in (f[j] for f in frames)]
         offsets, scales, mask = [], [], 0
         for c in range(10):
@@ -262,15 +280,15 @@ def main():
     ofs_bw = ofs_bi + 4 * n
     ofs_tri = ofs_bw + 4 * n
     ofs_joints = ofs_tri + 12 * len(triangles)
-    ofs_poses = ofs_joints + 48 * len(bones)
-    ofs_anims = ofs_poses + 88 * len(bones)
+    ofs_poses = ofs_joints + 48 * len(names)
+    ofs_anims = ofs_poses + 88 * len(names)
     ofs_frames = ofs_anims + 20 * len(anims)
     ofs_bounds = ofs_frames + 2 * len(frame_data)
     size = ofs_bounds + 32 * len(frames)
 
     out.extend(b"INTERQUAKEMODEL\0")
     u32(2, size, 0, len(texts), ofs_text, len(mesh_records), ofs_meshes, 5, n, ofs_arrays, len(triangles), ofs_tri, 0,
-        len(bones), ofs_joints, len(bones), ofs_poses, len(anims), ofs_anims, len(frames), num_channels, ofs_frames, ofs_bounds, 0, 0, 0, 0)
+        len(names), ofs_joints, len(names), ofs_poses, len(anims), ofs_anims, len(frames), num_channels, ofs_frames, ofs_bounds, 0, 0, 0, 0)
     out.extend(texts)
     for rec in mesh_records:
         u32(*rec)
@@ -307,7 +325,7 @@ def main():
     path = os.path.join(out_dir, "models", "player", name + ".iqm")
     with open(path, "wb") as f:
         f.write(out)
-    print(f"IQM {path}: {len(bones)} joints, {n} vertices, {len(triangles)} triangles, {len(anims)} animations, {len(frames)} frames at {fps} fps, scale {scale:.2f}")
+    print(f"IQM {path}: {len(names)} joints, {n} vertices, {len(triangles)} triangles, {len(anims)} animations, {len(frames)} frames at {fps} fps, scale {scale:.2f}")
 
 
 main()

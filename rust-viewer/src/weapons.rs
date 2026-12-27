@@ -1940,7 +1940,8 @@ pub const DLC_SOUNDS: &[&str] = &[
     "misc/arc2.wav",
 ];
 
-const PRIORITY: [&str; 21] = [
+/// Every weapon, in the order a new one is preferred.
+pub const PRIORITY: [&str; 21] = [
     "minstanex",
     "rocketlauncher",
     "fireball",

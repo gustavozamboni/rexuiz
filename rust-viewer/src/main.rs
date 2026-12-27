@@ -262,7 +262,10 @@ const PLAYER_MODEL: &str = "models/player/marine.zym";
 /// The weapon players hold: they spawn with the laser and the shotgun
 /// (`g_start_weapon_*` in `1vs1/cfg`) and hold the shotgun.
 const PLAYER_WEAPON: &str = "shotgun";
-/// Longest gap between two poses of one animated copy, in seconds.
+/// Shortest gap between two poses of an animated copy that stays in
+/// place, in seconds. One that moved or turned is posed every frame: its
+/// place is in its vertices, and a skipped frame left it a frame behind
+/// (a figure shaking as it jumped, every other frame at 60 fps).
 const POSE_INTERVAL: f32 = 1.0 / 60.0;
 
 /// Body animations by framegroup number, from `player_body_animation_setup`
@@ -318,9 +321,21 @@ fn say(sounds: &mut audio::Sounds, at: Vec3, line: Option<&'static str>) {
     }
 }
 
+/// One weapon model your own figure can hold: name, parts, instance.
+type OwnWeapon = (&'static str, Vec<ModelPart>, usize);
+
+/// The weapon copies to hide: your figure's pool copy and the copies of
+/// the weapons not in its hand (`held`, an instance).
+fn unheld(own_weapons: &[OwnWeapon], pool: Option<usize>, held: Option<usize>) -> impl Iterator<Item = usize> + '_ {
+    own_weapons.iter().map(|w| w.2).chain(pool).filter(move |i| Some(*i) != held)
+}
+
 struct Figure {
     /// Index in the renderer's instance order.
     instance: usize,
+    /// The weapon in its hand from [`App::own_weapons`], if not the
+    /// shared one (your own figure only).
+    held: Option<usize>,
     /// The weapon in its hand, in the same order.
     weapon_instance: Option<usize>,
     origin: Vec3,
@@ -329,8 +344,9 @@ struct Figure {
     scene: usize,
     /// Animation clock when `scene` started, in seconds.
     started: f32,
-    /// Clock of the last pose sent, if any.
-    posed: Option<f32>,
+    /// Clock of the last pose sent, if any, and where it stood then
+    /// (origin and yaw, baked into the vertices).
+    posed: Option<(f32, Vec3, f32)>,
     /// Its solid box in `map.collision`, if it has one.
     solid: Option<usize>,
     /// Clock until which a pain animation plays (`pain_finished`).
@@ -388,6 +404,12 @@ struct App {
     /// The player model, if it loaded, and the weapon it holds.
     player_model: Option<AnimatedModel>,
     player_weapon: Option<(Vec<ModelPart>, usize)>,
+    /// A copy of each weapon your own figure can hold, shown in its hand
+    /// in third person: (weapon, parts, instance).
+    own_weapons: Vec<OwnWeapon>,
+    /// The copy your figure holds in the shared pool, hidden while one of
+    /// [`App::own_weapons`] is in hand.
+    own_pool_weapon: Option<usize>,
     figures: Vec<Figure>,
     /// Your own figure in `figures`, shown in third person.
     own_figure: Option<usize>,
@@ -2932,6 +2954,14 @@ impl App {
                 };
                 f.origin = player.origin;
                 f.yaw = self.camera.yaw.to_degrees();
+                // The weapon in your hand, once it is up.
+                if let Some(h) = self.own_weapons.iter().position(|w| w.0 == self.arsenal.current) {
+                    if f.held != Some(h) {
+                        f.held = Some(h);
+                        f.weapon_instance = Some(self.own_weapons[h].2);
+                        f.posed = None;
+                    }
+                }
                 if scene != f.scene {
                     f.scene = scene;
                     f.started = self.started.elapsed().as_secs_f32();
@@ -3441,7 +3471,8 @@ impl App {
                                 instances[i] &= own_shown;
                             }
                         }
-                        for i in self.items.hidden().chain(self.figures.iter().filter(|f| f.hidden).flat_map(Figure::instances)) {
+                        let held = self.own_figure.and_then(|i| self.figures.get(i)).and_then(|f| f.weapon_instance);
+                        for i in self.items.hidden().chain(self.figures.iter().filter(|f| f.hidden).flat_map(Figure::instances)).chain(unheld(&self.own_weapons, self.own_pool_weapon, held)) {
                             instances[i] = false;
                         }
                         for (i, _) in net_placed.iter().filter(|(_, p)| p.is_none()) {
@@ -3465,7 +3496,7 @@ impl App {
                         self.profile.part("scene: view weapon");
                         renderer.set_visible(Some(&faces), Some(&instances));
                         self.profile.part("scene: visible");
-                        animate(&mut self.figures, &self.map, self.player_model.as_ref(), self.player_weapon.as_ref(), renderer, clock, &instances);
+                        animate(&mut self.figures, &self.map, self.player_model.as_ref(), self.player_weapon.as_ref(), &self.own_weapons, renderer, clock, &instances);
                         self.profile.part("scene: animate");
                     } else {
                         // Without culling everything is drawn but your own
@@ -3476,7 +3507,8 @@ impl App {
                                 instances[i] = own_shown;
                             }
                         }
-                        for i in self.items.hidden().chain(self.figures.iter().filter(|f| f.hidden).flat_map(Figure::instances)) {
+                        let held = self.own_figure.and_then(|i| self.figures.get(i)).and_then(|f| f.weapon_instance);
+                        for i in self.items.hidden().chain(self.figures.iter().filter(|f| f.hidden).flat_map(Figure::instances)).chain(unheld(&self.own_weapons, self.own_pool_weapon, held)) {
                             instances[i] = false;
                         }
                         for (i, _) in net_placed.iter().filter(|(_, p)| p.is_none()) {
@@ -3491,7 +3523,7 @@ impl App {
                         recolor_view_weapons(&mut self.view_masks, self.view_palette.as_ref(), self.view_colors, &view_weapon, renderer);
                         show_view_weapon(&self.view_weapons, &self.left_weapons, &self.flash_copies, &self.view_auras, &view_weapon, renderer, &mut instances);
                         renderer.set_visible(None, Some(&instances));
-                        animate(&mut self.figures, &self.map, self.player_model.as_ref(), self.player_weapon.as_ref(), renderer, clock, &instances);
+                        animate(&mut self.figures, &self.map, self.player_model.as_ref(), self.player_weapon.as_ref(), &self.own_weapons, renderer, clock, &instances);
                     }
                     self.culled_last_frame = Some(self.culling);
                     self.profile.part("scene");
@@ -4922,13 +4954,13 @@ fn build_game(o: &Options, mut vfs: Vfs, map_name: Option<String>, connection: O
         None
     };
     let mut player_weapon = None;
+    let mut own_weapons: Vec<OwnWeapon> = Vec::new();
+    let mut own_pool_weapon = None;
     let weapon_parts = player_model.as_ref().and_then(|model| {
         // `weapon_model_attach_to_player`: the hand bone of a skeletal
         // player, `tag_weapon` otherwise; `o_` model if any, else `v_`.
         model.skeleton.bone("bip01 r hand").or_else(|| model.skeleton.bone("tag_weapon"))?;
-        let outside = format!("models/weapons/o_{weapon_name}.md3");
-        let path = if vfs.read(&outside).is_some() { outside } else { format!("models/weapons/v_{weapon_name}.md3") };
-        load_model(&vfs, &shaders, &path).map_err(|e| eprintln!("{e:#}")).ok()
+        held_weapon_model(&vfs, &shaders, &weapon_name)
     });
     if let Some(model) = &player_model {
         let (base, bones) = model.pose_with_bones(anim::IDLE, 0.0);
@@ -4983,6 +5015,7 @@ fn build_game(o: &Options, mut vfs: Vfs, map_name: Option<String>, connection: O
             figures.push(Figure {
                 instance: 0,
                 weapon_instance: None,
+                held: None,
                 origin,
                 yaw,
                 scene: anim::IDLE,
@@ -5041,6 +5074,16 @@ fn build_game(o: &Options, mut vfs: Vfs, map_name: Option<String>, connection: O
                 });
             }
             models.push(placed);
+            // Yours holds the weapon in your hand: one copy of each.
+            own_pool_weapon = figures[own].weapon_instance;
+            let f = &figures[own];
+            for name in weapons::PRIORITY {
+                let Some(parts) = held_weapon_model(&vfs, &shaders, name) else { continue };
+                let first = models.iter().map(|m| m.instances.len()).sum::<usize>();
+                let parts_placed = map.place_vertices(attach(&parts, &bones[hand]).iter().map(Vec::as_slice), f.origin.into(), f.yaw);
+                own_weapons.push((name, parts.clone(), first));
+                models.push(PlacedModel { parts, instances: vec![Instance { origin: f.origin.into(), spins: false, parts: parts_placed }] });
+            }
         }
         own_figure = Some(own);
         // The standing players are solid, with the player box of
@@ -5445,6 +5488,8 @@ fn build_game(o: &Options, mut vfs: Vfs, map_name: Option<String>, connection: O
         map,
         player_model,
         player_weapon,
+        own_weapons,
+        own_pool_weapon,
         figures,
         own_figure,
         third_person: false,
@@ -5892,14 +5937,25 @@ fn place_portals(
     }
 }
 
-/// Pose the visible figures whose last pose is older than
-/// [`POSE_INTERVAL`], lit by the light grid where they stand, and move
-/// the weapon in each hand along.
+/// The model a player holds for `weapon`: `models/weapons/o_<weapon>.md3`
+/// if there is one, else the first-person `v_` model
+/// (`weapon_model_exterior_dlc_reset`); `None` when neither loads.
+fn held_weapon_model(vfs: &Vfs, shaders: &ShaderLibrary, weapon: &str) -> Option<Vec<ModelPart>> {
+    let outside = format!("models/weapons/o_{weapon}.md3");
+    let path = if vfs.read(&outside).is_some() { outside } else { format!("models/weapons/v_{weapon}.md3") };
+    vfs.read(&path)?;
+    load_model(vfs, shaders, &path).map_err(|e| eprintln!("{e:#}")).ok()
+}
+
+/// Pose the visible figures that moved or turned, or whose last pose is
+/// older than [`POSE_INTERVAL`], lit by the light grid where they stand,
+/// and move the weapon in each hand along.
 fn animate(
     figures: &mut [Figure],
     map: &Map,
     model: Option<&AnimatedModel>,
     weapon: Option<&(Vec<ModelPart>, usize)>,
+    own_weapons: &[OwnWeapon],
     renderer: &mut Renderer,
     clock: f32,
     visible: &[bool],
@@ -5908,18 +5964,20 @@ fn animate(
     let shown = |i: usize| visible.get(i).copied().unwrap_or(false);
     for f in figures.iter_mut() {
         let weapon_shown = f.weapon_instance.is_some_and(shown);
-        if !(shown(f.instance) || weapon_shown) || f.posed.is_some_and(|t| clock - t < POSE_INTERVAL) {
+        let still = |(t, origin, yaw): (f32, Vec3, f32)| clock - t < POSE_INTERVAL && origin == f.origin && yaw == f.yaw;
+        if !(shown(f.instance) || weapon_shown) || f.posed.is_some_and(still) {
             continue;
         }
         let (posed, bones) = model.pose_with_bones(f.scene, clock - f.started);
         let placed = map.place_vertices(posed.iter().map(Vec::as_slice), f.origin.into(), f.yaw);
         renderer.update_instance(f.instance, &placed);
         if let (Some((parts, hand)), Some(instance)) = (weapon, f.weapon_instance) {
+            let parts = f.held.and_then(|h| own_weapons.get(h)).map_or(parts, |w| &w.1);
             let held = attach(parts, &bones[*hand]);
             let placed = map.place_vertices(held.iter().map(Vec::as_slice), f.origin.into(), f.yaw);
             renderer.update_instance(instance, &placed);
         }
-        f.posed = Some(clock);
+        f.posed = Some((clock, f.origin, f.yaw));
     }
 }
 

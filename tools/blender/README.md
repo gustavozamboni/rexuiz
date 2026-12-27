@@ -22,8 +22,11 @@ materials. Checked with Blender 5.1.
   running in every direction, dead), each taken from an action of the
   library (`SCENES` in the script; the names are those of Quaternius'
   Universal Animation Library). Backward runs play an action reversed.
-- **Weapon bones:** `hand_r` and `hand_l` are renamed `bip01 r hand` and
-  `bip01 l hand`, where the game attaches weapons.
+- **Weapon sockets:** joints `bip01 r hand` and `bip01 l hand`, where the
+  game attaches weapons, are added under `hand_r` and `hand_l`. The game
+  points a weapon along its joint's X axis with no offset, so each socket
+  is turned to face forward, Z up, in the first idle frame; it then
+  follows the hand.
 - **Limits:** joint scales are dropped (DarkPlaces ignores them), each
   vertex keeps its 4 strongest joints, and the bounds are the rest pose's,
   a fifth wider, for every frame.
