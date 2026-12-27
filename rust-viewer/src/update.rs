@@ -14,8 +14,9 @@
 //!
 //! `rust-viewer/release.sh` publishes the Linux x86_64 binary and the APK
 //! (signed with the publisher's key); the `Viewer packages` workflow then
-//! adds the other platforms' files and their lines. Until it has, a
-//! viewer whose file is not listed keeps checking without an offer.
+//! adds the other platforms' files and their lines, and only then marks
+//! the release latest: until it has, the viewers keep reading the
+//! previous release, which lists their file.
 //!
 //! GitHub serves the newest release's files at a fixed address
 //! (`releases/latest/download/NAME`), so at launch the viewer reads that

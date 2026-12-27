@@ -10,7 +10,9 @@ name: Viewer packages
 # Each platform's files go up to the release as soon as they are built.
 # Their names and SHA-256 are added to rexuiz-viewer-version.txt, which
 # the installed viewers read (rust-viewer/src/update.rs), at the end:
-# a viewer is offered a file only once it is there. The compiled
+# a viewer is offered a file only once it is there. The release is
+# marked latest last, so viewers never meet one without their file
+# (release.sh leaves it unmarked). The compiled
 # dependencies are cached between runs (Swatinem/rust-cache).
 
 on:
@@ -210,3 +212,18 @@ jobs:
           done
           cat rexuiz-viewer-version.txt
           gh release upload "$TAG" --repo "$REPO" --clobber rexuiz-viewer-version.txt
+      - name: Mark the release latest
+        # rust-viewer/release.sh publishes it unmarked, so the installed
+        # viewers (which read releases/latest) keep the previous release,
+        # whose files are all there, until this one's are. A run that
+        # ends after a newer build's leaves that one latest.
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          latest=$(gh release view --repo "$REPO" --json tagName -q .tagName || true)
+          if [ "${latest#viewer-b}" -ge "${TAG#viewer-b}" ] 2>/dev/null; then
+            echo "$latest is already latest"
+          else
+            gh release edit "$TAG" --repo "$REPO" --latest
+          fi

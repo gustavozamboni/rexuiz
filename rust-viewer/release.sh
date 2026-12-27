@@ -79,8 +79,12 @@ if [ -n "${DRY_RUN:-}" ]; then
     exit 0
 fi
 # gh uploads the files to a draft and publishes it after: viewers never
-# see a release whose files are missing.
-gh release create "$TAG" --repo "$REPO" --target "$COMMIT" --latest \
+# see a release whose files are missing. It is not marked latest: the
+# installed viewers read the latest release's version file, and a .deb,
+# AppImage, Windows or macOS viewer would find no file of its own there
+# until the Viewer packages workflow has added them; its publish job
+# marks the release latest once it has.
+gh release create "$TAG" --repo "$REPO" --target "$COMMIT" --latest=false \
     --title "Rexuiz viewer build $REXUIZ_BUILD" --notes-file "$OUT/notes.md" \
     "$OUT/rexuiz-viewer-linux-x86_64" "$OUT/rexuiz-viewer.apk" "$OUT/rexuiz-viewer-version.txt"
 git fetch -q --tags origin
