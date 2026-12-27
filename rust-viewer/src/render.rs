@@ -427,6 +427,10 @@ impl Gpu {
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("rexuiz-viewer"),
             required_features: if specific { wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES } else { wgpu::Features::empty() },
+            // The adapter's own largest buffer, not WebGPU's 256 MiB: a
+            // map with a thousand models (coop's monsters) needs more
+            // vertices than that in one buffer.
+            required_limits: wgpu::Limits { max_buffer_size: adapter.limits().max_buffer_size, ..Default::default() },
             ..Default::default()
         }))?;
 

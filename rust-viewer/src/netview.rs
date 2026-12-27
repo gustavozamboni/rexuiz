@@ -521,7 +521,11 @@ impl NetModels {
                 }
                 // The auras' copies: [`AURA_RINGS`] for every copy of the
                 // model in any look, so that every player drawn can glow.
-                let glow = (!matches!(shape, Shape::Sprite(_))).then(|| {
+                // Only for the models with colour masks, as players' are
+                // (the bodies and torsos `rs_armor` names, the weapons
+                // they hold): a coop map's monsters and props would fill
+                // the vertex buffer for nothing.
+                let glow = (colored && !matches!(shape, Shape::Sprite(_))).then(|| {
                     let first = models.iter().map(|m| m.instances.len()).sum::<usize>();
                     let glow_pool = count * pool * AURA_RINGS;
                     let instances = (0..glow_pool).map(|_| crate::render::Instance { origin: [0.0; 3], spins: false, parts: base.clone() }).collect();
