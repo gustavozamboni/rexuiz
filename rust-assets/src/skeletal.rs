@@ -1,8 +1,9 @@
-//! Skeletal models of Rexuiz's players, in DarkPlacesRM's two formats:
-//! ZYM ("ZYMOTICMODEL" type 1, `Mod_ZYMOTICMODEL_Load`) and DPM
-//! ("DARKPLACESMODEL" type 2, `Mod_DARKPLACESMODEL_Load`). As in the
-//! engine, the format comes from the first bytes, not the extension:
-//! Rexuiz ships DPM files named `.zym`.
+//! Skeletal models of Rexuiz's players, in DarkPlacesRM's formats: ZYM
+//! ("ZYMOTICMODEL" type 1, `Mod_ZYMOTICMODEL_Load`), DPM
+//! ("DARKPLACESMODEL" type 2, `Mod_DARKPLACESMODEL_Load`) and IQM
+//! ([`crate::iqm::parse_skeletal`]). As in the engine, the format comes
+//! from the first bytes, not the extension: Rexuiz ships DPM files named
+//! `.zym`.
 //!
 //! Every number is big-endian. A pose gives every bone a 3x4 matrix
 //! relative to its parent. A ZYM vertex hangs off one bone; a DPM vertex
@@ -24,6 +25,9 @@ pub struct Scene {
 
 #[derive(Debug, Clone)]
 pub struct Surface {
+    /// The name `<model>_<skin>.skin` files give a shader to: the shader
+    /// itself in ZYM and DPM, the mesh's name in IQM.
+    pub name: String,
     pub shader: String,
     /// Triangles, already turned to the winding used by the renderer.
     pub triangles: Vec<[u32; 3]>,
@@ -104,10 +108,13 @@ const RENDER: usize = 6;
 const SHADERS: usize = 7;
 
 impl SkeletalModel {
-    /// Parse a ZYM or DPM model, chosen by its first bytes.
+    /// Parse a ZYM, DPM or IQM model, chosen by its first bytes.
     pub fn parse(data: &[u8]) -> Result<Self> {
         if data.starts_with(b"DARKPLACESMODEL\0") {
             return Self::parse_dpm(data);
+        }
+        if crate::iqm::is_iqm(data) {
+            return crate::iqm::parse_skeletal(data);
         }
         Self::parse_zym(data)
     }
@@ -201,7 +208,8 @@ impl SkeletalModel {
                 triangles.push([index(2)?, index(1)?, index(0)?]);
                 at += 12;
             }
-            surfaces.push(Surface { shader: r.name(shaders_at + s * 32)?, triangles });
+            let shader = r.name(shaders_at + s * 32)?;
+            surfaces.push(Surface { name: shader.clone(), shader, triangles });
         }
         ensure!(at == render_at + render_len, "render list has the wrong size");
         Ok(Self { parents, bone_names, poses, pose_count, vertices, texcoords, surfaces, scenes })
@@ -284,7 +292,8 @@ impl SkeletalModel {
                 };
                 triangles.push([index(2)?, index(1)?, index(0)?]);
             }
-            surfaces.push(Surface { shader: r.name(at)?, triangles });
+            let shader = r.name(at)?;
+            surfaces.push(Surface { name: shader.clone(), shader, triangles });
         }
         // DarkPlacesRM rescales child bones by the length of the root's
         // first row, for old exporters. Every Rexuiz player has 1; refuse

@@ -306,7 +306,7 @@ pub fn load_animated_model_skin(vfs: &Vfs, shaders: &ShaderLibrary, path: &str, 
         .map(|surface| {
             let image = skin
                 .iter()
-                .find(|(s, _)| s.eq_ignore_ascii_case(&surface.shader))
+                .find(|(s, _)| s.eq_ignore_ascii_case(&surface.name))
                 .map_or(surface.shader.clone(), |(_, image)| image.clone());
             let shader_name = image.rsplit_once('.').filter(|(_, ext)| !ext.contains('/')).map_or(image.as_str(), |(b, _)| b);
             let material = Material::load(vfs, shaders, shader_name, &image);

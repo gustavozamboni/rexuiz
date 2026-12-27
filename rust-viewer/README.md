@@ -1097,6 +1097,13 @@ flying. O changes the overbright factor (×2 by default, then ×4 and ×1),
 L shows the lighting alone, V turns visibility culling on or off, T
 switches to third person.
 
+Skeletal models come in DarkPlaces' three formats, told apart by their
+header and not their extension: ZYM, DPM and IQM (Inter-Quake Model,
+version 2, which Blender exports). An IQM with joints and frames or
+animations plays them like the others, its vertices following up to 4
+joints each, and its joints are tags for attached models; an IQM
+without them is drawn in its rest pose.
+
 A player stands at each spawn point (`info_player_*`) and plays its idle
 animation. In third person, your own model follows the rules of
 `player_body_animation_update` (`body.qc`): running, strafing, walking

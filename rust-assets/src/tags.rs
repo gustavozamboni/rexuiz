@@ -109,7 +109,8 @@ impl TagModel {
             let (names, frames) = md3_tags(data)?;
             return (!names.is_empty()).then_some(Self::Md3 { names, frames });
         }
-        if data.starts_with(b"DARKPLACESMODEL") || data.starts_with(b"ZYMOTICMODEL") {
+        // An IQM's joints are its tags too.
+        if data.starts_with(b"DARKPLACESMODEL") || data.starts_with(b"ZYMOTICMODEL") || crate::iqm::is_animated(data) {
             let model = SkeletalModel::parse(data).ok()?;
             if model.bone_names.is_empty() {
                 return None;

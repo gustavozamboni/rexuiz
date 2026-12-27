@@ -509,7 +509,11 @@ impl NetModels {
                         None
                     }
                 }
-            } else if lower.ends_with(".zym") || lower.ends_with(".dpm") {
+            } else if lower.ends_with(".zym")
+                || lower.ends_with(".dpm")
+                // An IQM with a skeleton, whatever its extension.
+                || vfs.read_head(name, rexuiz_assets::iqm::HEADER_SIZE).is_some_and(|d| rexuiz_assets::iqm::is_animated(&d))
+            {
                 match load_animated_model_skin(vfs, shaders, name, 0) {
                     Ok(m) => {
                         let base = m.pose(0, 0.0);

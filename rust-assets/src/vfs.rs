@@ -232,17 +232,32 @@ impl Vfs {
 
     /// Read a whole file, or `None` when no mounted source has it.
     pub fn read(&self, name: &str) -> Option<Vec<u8>> {
-        self.read_following(name, SYMLINK_LEVELS)
+        self.read_following(name, SYMLINK_LEVELS, None)
     }
 
-    /// [`Vfs::read`] with `levels` symbolic links left to follow.
-    fn read_following(&self, name: &str, levels: u32) -> Option<Vec<u8>> {
+    /// The first `bytes` bytes of a file (all of it when shorter), to
+    /// tell its format by its header without reading and unpacking the
+    /// rest; `None` when no mounted source has it.
+    pub fn read_head(&self, name: &str, bytes: usize) -> Option<Vec<u8>> {
+        self.read_following(name, SYMLINK_LEVELS, Some(bytes))
+    }
+
+    /// [`Vfs::read`] with `levels` symbolic links left to follow, up to
+    /// `limit` bytes (a link itself is read whole).
+    fn read_following(&self, name: &str, levels: u32, limit: Option<usize>) -> Option<Vec<u8>> {
         let name = name.trim_start_matches('/');
         let lower = name.to_ascii_lowercase();
         for source in self.sources.iter().rev() {
             match source {
                 Source::Dir(dir) => {
-                    if let Some(data) = find_loose(dir, name).and_then(|p| std::fs::read(p).ok()) {
+                    let read = |p: PathBuf| match limit {
+                        Some(n) => std::fs::File::open(p).ok().and_then(|f| {
+                            let mut data = Vec::new();
+                            f.take(n as u64).read_to_end(&mut data).ok().map(|_| data)
+                        }),
+                        None => std::fs::read(p).ok(),
+                    };
+                    if let Some(data) = find_loose(dir, name).and_then(read) {
                         return Some(data);
                     }
                 }
@@ -259,8 +274,12 @@ impl Vfs {
                     };
                     // `(mode & 0120000) == 0120000`, as DarkPlacesRM tests.
                     let symlink = entry.unix_mode().is_some_and(|m| m & 0o120000 == 0o120000);
-                    let mut data = Vec::with_capacity(entry.size() as usize);
-                    if let Err(e) = entry.read_to_end(&mut data) {
+                    let wanted = match limit {
+                        Some(n) if !symlink => n.min(entry.size() as usize),
+                        _ => entry.size() as usize,
+                    };
+                    let mut data = Vec::with_capacity(wanted);
+                    if let Err(e) = (&mut entry).take(wanted as u64).read_to_end(&mut data) {
                         eprintln!("cannot read {name} in {}: {e}", path.display());
                         crate::image::note_error(|| format!("reading {name}: {e}"));
                         continue;
@@ -277,7 +296,7 @@ impl Vfs {
                         return None;
                     }
                     let target = link_target(name, &String::from_utf8_lossy(&data))?;
-                    return self.read_following(&target, levels - 1);
+                    return self.read_following(&target, levels - 1, limit);
                 }
             }
         }
@@ -439,6 +458,8 @@ mod tests {
         vfs.mount_pk3(&path).unwrap();
         assert_eq!(vfs.read("gfx/link.tga").as_deref(), Some(&b"data"[..]));
         assert_eq!(vfs.read("gfx/loop.tga"), None);
+        // A head through a link: the link read whole, the target cut.
+        assert_eq!(vfs.read_head("gfx/link.tga", 2).as_deref(), Some(&b"da"[..]));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -456,6 +477,10 @@ mod tests {
         assert_eq!(vfs.read("MAPS/TWO.BSP").as_deref(), Some(&b"b"[..]));
         assert_eq!(vfs.read("maps/three.bsp").as_deref(), Some(&b"loose"[..]));
         assert!(vfs.read("maps/missing.bsp").is_none());
+        // Only the start, or all of a shorter file, from both sources.
+        assert_eq!(vfs.read_head("maps/three.bsp", 3).as_deref(), Some(&b"loo"[..]));
+        assert_eq!(vfs.read_head("maps/two.bsp", 10).as_deref(), Some(&b"b"[..]));
+        assert!(vfs.read_head("maps/missing.bsp", 4).is_none());
         assert_eq!(vfs.list("maps/", ".bsp"), ["maps/One.bsp", "maps/Three.bsp", "maps/two.bsp"]);
         std::fs::remove_dir_all(&dir).unwrap();
     }
