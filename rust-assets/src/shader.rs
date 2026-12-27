@@ -188,6 +188,11 @@ impl ShaderLibrary {
         self.shaders.get(&name.to_ascii_lowercase())
     }
 
+    /// Every shader, in no order.
+    pub fn iter(&self) -> impl Iterator<Item = &ShaderInfo> {
+        self.shaders.values()
+    }
+
     pub fn len(&self) -> usize {
         self.shaders.len()
     }

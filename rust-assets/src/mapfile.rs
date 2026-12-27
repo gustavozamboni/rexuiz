@@ -923,8 +923,9 @@ pub struct SideSpan {
     pub points: [[f32; 3]; 3],
     /// Where each point's `( x y z )` is, in bytes.
     pub at: [std::ops::Range<usize>; 3],
-    /// Its texture as written (no `textures/` added).
+    /// Its texture as written (no `textures/` added), and where.
     pub texture: String,
+    pub texture_at: std::ops::Range<usize>,
     /// Its texture's numbers and where each is: the old format's shift
     /// s, t, rotation, scale s, t; brush primitives' matrix rows (s then
     /// t, three each).
@@ -1088,6 +1089,7 @@ pub fn brush_spans(text: &str) -> Vec<BrushSpan> {
                             }
                         }
                         let texture = word(i).unwrap_or_default().to_string();
+                        let texture_at = t.get(i).map_or(0..0, |t| t.1.clone());
                         i += 1;
                         if !primitives {
                             for k in 0..5 {
@@ -1097,7 +1099,7 @@ pub fn brush_spans(text: &str) -> Vec<BrushSpan> {
                         while word(i).is_some_and(|w| w != "(" && w != "}") {
                             i += 1;
                         }
-                        sides.push(SideSpan { points, at, texture, params, primitives });
+                        sides.push(SideSpan { points, at, texture, texture_at, params, primitives });
                     }
                     if word(i) != Some("}") {
                         return out;
@@ -1152,6 +1154,25 @@ pub fn moved_brush(text: &str, brush: &BrushSpan, delta: &dyn Fn(usize) -> V3) -
 /// the same to move it, one side's along its normal to resize it).
 pub fn move_brush(text: &str, brush: &BrushSpan, delta: &dyn Fn(usize) -> V3) -> String {
     format!("{}{}{}", &text[..brush.range.start], moved_brush(text, brush, delta), &text[brush.range.end..])
+}
+
+/// `text` with the sides `sides` of `brush` given `texture` (a name
+/// without `textures/`; added back on a side that had it written).
+pub fn retexture(text: &str, brush: &BrushSpan, sides: &[usize], texture: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 64);
+    let mut at = 0;
+    for (k, side) in brush.sides.iter().enumerate() {
+        if !sides.contains(&k) || side.texture_at.is_empty() {
+            continue;
+        }
+        let name = texture.trim_start_matches("textures/");
+        let name = if side.texture.starts_with("textures/") { format!("textures/{name}") } else { name.to_string() };
+        out.push_str(&text[at..side.texture_at.start]);
+        out.push_str(&name);
+        at = side.texture_at.end;
+    }
+    out.push_str(&text[at..]);
+    out
 }
 
 /// `text` without `brush`.
@@ -1253,6 +1274,12 @@ mod tests {
         let more = brush_spans(&more);
         assert_eq!((more.len(), more[2].entity), (3, 1));
         assert_eq!(number(0.5), "0.5");
+        // Its sides given another texture: one, then all.
+        let one = retexture(&text, &b[0], &[0], "base/wall");
+        assert_eq!(brush_spans(&one)[0].sides.iter().filter(|s| s.texture == "base/wall").count(), 1);
+        let all = retexture(&text, &b[1], &[0], "textures/base/wall");
+        assert_eq!(brush_spans(&all)[1].sides[0].texture, "base/wall");
+        assert_eq!(all.len(), text.len() + 6);
     }
 
     #[test]

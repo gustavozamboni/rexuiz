@@ -1677,6 +1677,9 @@ enum Action {
     EditorClose,
     /// The map editor's panel: a new box brush where the crosshair is.
     EditorBox,
+    /// The map editor's panel: this texture on the brush's aimed side,
+    /// or on all its sides.
+    EditorTexture(String, bool),
     /// Vote for a map vote's slot ([`crate::mapvote`]).
     VoteMap(usize),
     /// Leave the game for the main menu.
@@ -1834,11 +1837,35 @@ struct EditorPanel {
     shown: Vec<(String, String)>,
     /// Its keys being edited.
     keys: Vec<(String, String)>,
+    /// The texture list's filter, and whether a pick goes on every side.
+    filter: String,
+    whole: bool,
+    /// Thumbnails made (`None`: no picture), by picture name.
+    thumbnails: std::collections::HashMap<String, Option<egui::TextureHandle>>,
+}
+
+/// A thumbnail's size in points, and how many are made in a frame at
+/// most (the rest the next frames).
+const THUMBNAIL: f32 = 64.0;
+const THUMBNAILS_PER_FRAME: usize = 6;
+
+/// `image` cut down to `size` pixels a side at most (nearest pixel).
+fn thumbnail_pixels(image: &rexuiz_assets::image::Image, size: u32) -> egui::ColorImage {
+    let (w, h) = (image.width.clamp(1, size), image.height.clamp(1, size));
+    let mut rgba = Vec::with_capacity((w * h * 4) as usize);
+    for y in 0..h {
+        for x in 0..w {
+            let (sx, sy) = (x * image.width / w, y * image.height / h);
+            let i = ((sy * image.width + sx) * 4) as usize;
+            rgba.extend_from_slice(image.rgba.get(i..i + 4).unwrap_or(&[255, 0, 255, 255]));
+        }
+    }
+    egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &rgba)
 }
 
 /// The map editor's panel ([`EditorPanel`]): the palette of entities to
 /// add where the crosshair is, and the selection's keys to edit.
-fn editor_panel(ctx: &egui::Context, panel: &mut EditorPanel, actions: &mut Vec<Action>) {
+fn editor_panel(ctx: &egui::Context, panel: &mut EditorPanel, game: &crate::App, actions: &mut Vec<Action>) {
     egui::Window::new(crate::i18n::tr("Map editor")).id(egui::Id::unique("editor panel")).anchor(egui::Align2::RIGHT_TOP, egui::vec2(-8.0, 8.0)).resizable(false).collapsible(false).show(ctx, |ui| {
         ui.label(crate::i18n::tr("Add where the crosshair is:"));
         egui::ScrollArea::vertical().id_salt("palette").max_height(220.0).show(ui, |ui| {
@@ -1865,9 +1892,9 @@ fn editor_panel(ctx: &egui::Context, panel: &mut EditorPanel, actions: &mut Vec<
             let mut remove = None;
             egui::Grid::new("editor keys").num_columns(3).show(ui, |ui| {
                 for (i, (k, v)) in panel.keys.iter_mut().enumerate() {
-                    ui.add(egui::TextEdit::singleline(k).desired_width(110.0));
-                    ui.add(egui::TextEdit::singleline(v).desired_width(170.0));
-                    if ui.small_button("✕").clicked() {
+                    ui.add_sized([120.0, 20.0], egui::TextEdit::singleline(k));
+                    ui.add_sized([180.0, 20.0], egui::TextEdit::singleline(v));
+                    if ui.small_button("X").clicked() {
                         remove = Some(i);
                     }
                     ui.end_row();
@@ -1882,6 +1909,51 @@ fn editor_panel(ctx: &egui::Context, panel: &mut EditorPanel, actions: &mut Vec<
                 }
                 if ui.button(crate::i18n::tr("Apply")).clicked() {
                     actions.push(Action::EditorKeys(panel.keys.clone()));
+                }
+            });
+        }
+        // A brush: its aimed side's texture, and the others to choose.
+        if let Some(current) = game.editor_side_texture() {
+            ui.separator();
+            ui.horizontal(|ui| {
+                ui.label(crate::i18n::tr("Texture:"));
+                ui.monospace(&current);
+            });
+            ui.horizontal(|ui| {
+                ui.add(egui::TextEdit::singleline(&mut panel.filter).hint_text(crate::i18n::tr("Filter")).desired_width(160.0));
+                ui.checkbox(&mut panel.whole, crate::i18n::tr("Every side"));
+            });
+            let filter = panel.filter.to_ascii_lowercase();
+            let list: Vec<&(String, String)> = game.editor_textures().iter().filter(|(n, _)| n.to_ascii_lowercase().contains(&filter)).collect();
+            let per_row = 5;
+            let mut made = 0;
+            egui::ScrollArea::vertical().id_salt("textures").max_height(THUMBNAIL * 3.5).show_rows(ui, THUMBNAIL + 6.0, list.len().div_ceil(per_row), |ui, rows| {
+                for row in rows {
+                    ui.horizontal(|ui| {
+                        for (name, image) in list.iter().skip(row * per_row).take(per_row) {
+                            let thumbnail = match panel.thumbnails.get(image) {
+                                Some(t) => t.clone(),
+                                None if made < THUMBNAILS_PER_FRAME => {
+                                    made += 1;
+                                    let t = game.editor_picture(image).map(|i| ctx.load_texture(image.as_str(), thumbnail_pixels(&i, THUMBNAIL as u32), egui::TextureOptions::LINEAR));
+                                    panel.thumbnails.insert(image.clone(), t.clone());
+                                    t
+                                }
+                                None => {
+                                    ctx.request_repaint();
+                                    None
+                                }
+                            };
+                            let size = egui::vec2(THUMBNAIL, THUMBNAIL);
+                            let response = match &thumbnail {
+                                Some(t) => ui.add(egui::Button::image(egui::Image::new(t).fit_to_exact_size(size)).selected(**name == current)),
+                                None => ui.add_sized(size, egui::Button::new(egui::RichText::new(name.rsplit('/').next().unwrap_or(name)).small()).selected(**name == current)),
+                            };
+                            if response.on_hover_text(name.as_str()).clicked() {
+                                actions.push(Action::EditorTexture(name.clone(), panel.whole));
+                            }
+                        }
+                    });
                 }
             });
         }
@@ -2557,6 +2629,11 @@ impl Shell {
                     game.editor_apply_keys(&keys);
                 }
             }
+            Action::EditorTexture(texture, whole) => {
+                if let Some(game) = &mut self.game {
+                    game.editor_set_texture(&texture, whole);
+                }
+            }
             Action::EditorBox => {
                 if let Some(game) = &mut self.game {
                     game.editor_add_box();
@@ -3040,7 +3117,7 @@ impl Shell {
                     panel.keys.clone_from(&keys);
                     panel.shown = keys;
                 }
-                editor_panel(&ctx, panel, &mut actions);
+                editor_panel(&ctx, panel, game, &mut actions);
             }
             // Whether you observe, follow a player or are dead, at the top.
             if let Some(note) = game.mode_note() {

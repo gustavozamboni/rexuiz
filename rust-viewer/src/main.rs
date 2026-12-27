@@ -2522,6 +2522,31 @@ impl App {
         true
     }
 
+    /// The textures the map editor offers: name, picture.
+    pub fn editor_textures(&self) -> &[(String, String)] {
+        self.editor.as_ref().map_or(&[], |e| &e.textures)
+    }
+
+    /// A texture's picture from the game's files (the map's folder too).
+    pub fn editor_picture(&self, image: &str) -> Option<rexuiz_assets::image::Image> {
+        rexuiz_assets::image::load(self.sounds.files(), image)
+    }
+
+    /// The map editor's selected brush's aimed side's texture.
+    pub fn editor_side_texture(&self) -> Option<String> {
+        let (b, side, _) = self.editor.as_ref()?.brush()?;
+        Some(b.sides.get(side?)?.texture.clone())
+    }
+
+    /// Give the selected brush's aimed side (or all its sides) `texture`.
+    pub fn editor_set_texture(&mut self, texture: &str, whole: bool) {
+        if let Some(e) = &mut self.editor
+            && let Err(err) = e.set_texture(texture, whole)
+        {
+            eprintln!("map editor: cannot write {}: {err}", e.path.display());
+        }
+    }
+
     /// N pressed in the map editor, once.
     pub fn take_editor_panel_request(&mut self) -> bool {
         std::mem::take(&mut self.editor_panel_request)
@@ -5124,7 +5149,11 @@ fn build_game(o: &Options, mut vfs: Vfs, map_name: Option<String>, connection: O
         .ends_with(".map")
         .then(|| Map::source_name(&vfs, &map_name).and_then(|n| vfs.source_path(&n)))
         .flatten()
-        .and_then(|path| editor::Editor::open(path).inspect_err(|e| eprintln!("map editor: {e}")).ok());
+        .and_then(|path| editor::Editor::open(path).inspect_err(|e| eprintln!("map editor: {e}")).ok())
+        .map(|mut e| {
+            e.textures = editor::texture_list(&vfs, &shaders);
+            e
+        });
     // `rm 1`: the flak and the pry axe in place of the super shotgun and
     // the chainsaw, before anything reads the item classes.
     for entity in &mut map.entities {

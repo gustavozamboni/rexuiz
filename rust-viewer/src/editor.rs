@@ -139,6 +139,29 @@ pub enum Selected {
     Brush { brush: usize, side: Option<usize> },
 }
 
+/// The textures a brush can take: each `textures/SET/NAME` picture and
+/// each shader named so, by name without `textures/` and the picture
+/// that shows it (a shader's first image), sorted; `common/` ones too.
+pub fn texture_list(vfs: &rexuiz_assets::vfs::Vfs, shaders: &rexuiz_assets::ShaderLibrary) -> Vec<(String, String)> {
+    let mut list = std::collections::BTreeMap::new();
+    for path in vfs.search("textures/*/*", true).unwrap_or_default() {
+        let Some((stem, ext)) = path.rsplit_once('.') else { continue };
+        if ["jpg", "tga", "png", "dds"].contains(&ext.to_ascii_lowercase().as_str())
+            && let Some(name) = stem.strip_prefix("textures/")
+        {
+            list.entry(name.to_ascii_lowercase()).or_insert((name.to_string(), stem.to_string()));
+        }
+    }
+    for shader in shaders.iter() {
+        let Some(name) = shader.name.strip_prefix("textures/") else { continue };
+        if name.contains('/') && !shader.sky {
+            let image = shader.image.as_deref().map_or(shader.name.clone(), |i| i.rsplit_once('.').map_or(i, |(stem, _)| stem).to_string());
+            list.insert(name.to_ascii_lowercase(), (name.to_string(), image));
+        }
+    }
+    list.into_values().collect()
+}
+
 /// A new box brush's size, each way.
 pub const NEW_BOX: f32 = 64.0;
 
@@ -156,8 +179,10 @@ pub struct Editor {
     /// when the carrying started.
     carry: Vec3,
     carry_from: Vec3,
-    /// The texture of the last brush side picked: a new box's.
+    /// The texture of the last brush side picked or given: a new box's.
     texture: Option<String>,
+    /// What [`texture_list`] found, for the panel (set by the viewer).
+    pub textures: Vec<(String, String)>,
     /// Texts before each change, the last last.
     undo: Vec<String>,
 }
@@ -166,7 +191,7 @@ impl Editor {
     /// The editor on the `.map` at `path`. Errors: the file does not read.
     pub fn open(path: PathBuf) -> std::io::Result<Self> {
         let text = std::fs::read_to_string(&path)?;
-        Ok(Self { path, points: points(&text), brushes: mapfile::brush_spans(&text), text, selected: None, grab: None, carry: Vec3::ZERO, carry_from: Vec3::ZERO, texture: None, undo: Vec::new() })
+        Ok(Self { path, points: points(&text), brushes: mapfile::brush_spans(&text), text, selected: None, grab: None, carry: Vec3::ZERO, carry_from: Vec3::ZERO, texture: None, textures: Vec::new(), undo: Vec::new() })
     }
 
     /// The point entity selected.
@@ -422,6 +447,20 @@ impl Editor {
         Ok(())
     }
 
+    /// Give the selected brush's aimed side `texture` (every side when
+    /// `whole`); it becomes a new box's too.
+    pub fn set_texture(&mut self, texture: &str, whole: bool) -> std::io::Result<()> {
+        self.texture = Some(texture.to_string());
+        let Some((b, side, _)) = self.brush() else { return Ok(()) };
+        let sides: Vec<usize> = if whole { (0..b.sides.len()).collect() } else { side.into_iter().collect() };
+        let text = mapfile::retexture(&self.text, b, &sides, texture);
+        if text == self.text {
+            return Ok(());
+        }
+        self.undo_point();
+        self.save(text)
+    }
+
     /// Delete the selection: an entity, or a brush (with its entity
     /// when it was that entity's only one, not the world's).
     pub fn delete(&mut self) -> std::io::Result<()> {
@@ -634,13 +673,16 @@ mod tests {
         assert!(text.starts_with("func_door  16 × 8 × 8  (56, 0, 16)"), "{text}");
         // A box added on the floor (z 0, seen from above): its bottom
         // on it, centred on the grid; deleting it leaves the world.
+        e.set_texture("base/wall", false).unwrap();
+        assert!(e.outline().unwrap().1.ends_with("base/wall"));
+        e.set_texture("base/door", true).unwrap();
         e.add_box(Vec3::new(101.0, 99.0, 0.0), Vec3::Z).unwrap();
         assert_eq!(e.brushes.len(), 4);
         let (_, text) = e.outline().unwrap();
-        assert!(text.starts_with("worldspawn  64 × 64 × 64  (72, 64, 0)  door"), "{text}");
+        assert!(text.starts_with("worldspawn  64 × 64 × 64  (72, 64, 0)  base/door"), "{text}");
         e.delete().unwrap();
         assert_eq!(e.brushes.len(), 3);
-        for _ in 0..11 {
+        for _ in 0..13 {
             e.undo().unwrap();
         }
         assert_eq!(std::fs::read_to_string(&path).unwrap(), MAP);
