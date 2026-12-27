@@ -240,7 +240,15 @@ struct FaceLight {
     luxels: Vec<V3>,
     lo: V3,
     hi: V3,
+    /// Lit at [`ROUGH`] times the luxel size, for a quick look after a
+    /// light changed: a full bake makes it again.
+    rough: bool,
 }
+
+/// How much larger the luxels of a face lit again for a changed light
+/// are, so the change shows at once (16 times fewer luxels); the full
+/// bake follows in the background ([`bake_map`]).
+pub const ROUGH: f32 = 4.0;
 
 /// The corners of face `index`.
 fn corners(bsp: &Bsp, index: usize) -> Vec<V3> {
@@ -303,7 +311,7 @@ fn light_face(bsp: &Bsp, index: usize, collision: &Collision, lighting: &Lightin
             luxels.push(lighting.at(collision, p, n));
         }
     }
-    Some(FaceLight { face: index, axes, min, sample, size, luxels, lo, hi })
+    Some(FaceLight { face: index, axes, min, sample, size, luxels, lo, hi, rough: false })
 }
 
 /// What a bake leaves for the next one ([`bake`]): the lighting and each
@@ -320,8 +328,9 @@ pub struct Baked {
     /// Luxels lit now, and taken from the earlier bake.
     pub luxels: usize,
     pub reused: usize,
-    /// Faces were taken from an earlier bake of other geometry: their
-    /// shadows may be out of date (a full bake fixes them).
+    /// Faces were taken from an earlier bake of other geometry (their
+    /// shadows may be out of date), or lit roughly for a light that
+    /// changed ([`ROUGH`]): a full bake fixes them.
     pub stale: bool,
     pub cache: BakeCache,
 }
@@ -337,7 +346,9 @@ fn reaches(l: &PointLight, lo: V3, hi: V3) -> bool {
 ///
 /// With `previous`, a face made as before keeps its luxels unless a
 /// light that changed reaches it; the suns, the ambient and the luxel
-/// size must be the same, else nothing is kept. `None` when `cancel`
+/// size must be the same, else nothing is kept. Faces a changed light
+/// reaches are lit roughly ([`ROUGH`]) then, and the bake is stale.
+/// `None` when `cancel`
 /// answers true before the end (checked between faces).
 pub fn bake(bsp: &mut Bsp, collision: &Collision, lighting: &Lighting, previous: Option<&BakeCache>, cancel: &(dyn Fn() -> bool + Sync)) -> Option<Baked> {
     let planar: Vec<usize> = bsp.faces.iter().enumerate().filter(|(_, f)| f.kind == FaceKind::Polygon && f.vertex_count >= 3).map(|(i, _)| i).collect();
@@ -351,9 +362,15 @@ pub fn bake(bsp: &mut Bsp, collision: &Collision, lighting: &Lighting, previous:
         let f = previous?.faces.get(&keys[k])?;
         (!changed.iter().any(|l| reaches(l, f.lo, f.hi))).then(|| FaceLight { face: planar[k], ..f.clone() })
     };
+    let shared: &Bsp = bsp;
+    // A light changed: what it reaches, roughly first.
+    let rough_lighting = (!changed.is_empty()).then(|| Lighting { sample: lighting.sample * ROUGH, ..lighting.clone() });
+    let light = |face: usize| match &rough_lighting {
+        Some(rough) => light_face(shared, face, collision, rough).map(|f| FaceLight { rough: true, ..f }),
+        None => light_face(shared, face, collision, lighting),
+    };
     let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
     let next = std::sync::atomic::AtomicUsize::new(0);
-    let shared: &Bsp = bsp;
     let (mut lit, reused): (Vec<FaceLight>, usize) = std::thread::scope(|scope| {
         let workers: Vec<_> = (0..threads)
             .map(|_| {
@@ -368,7 +385,7 @@ pub fn bake(bsp: &mut Bsp, collision: &Collision, lighting: &Lighting, previous:
                             reused += f.luxels.len();
                             out.push(f);
                         } else {
-                            out.extend(light_face(shared, planar[k], collision, lighting));
+                            out.extend(light(planar[k]));
                         }
                     }
                     (out, reused)
@@ -409,7 +426,7 @@ pub fn bake(bsp: &mut Bsp, collision: &Collision, lighting: &Lighting, previous:
     // Other geometry: a face missing from the earlier bake or gone from
     // it (faces made alike share one entry).
     let unique: std::collections::HashSet<u64> = keys.iter().copied().collect();
-    let stale = reused > 0 && previous.is_some_and(|p| p.faces.len() != unique.len() || unique.iter().any(|k| !p.faces.contains_key(k)));
+    let stale = lit.iter().any(|f| f.rough) || reused > 0 && previous.is_some_and(|p| p.faces.len() != unique.len() || unique.iter().any(|k| !p.faces.contains_key(k)));
     let mut cache = BakeCache { lighting: lighting.clone(), faces: std::collections::HashMap::new() };
     for (f, k) in lit.iter().filter_map(|f| Some((f, keys[planar.iter().position(|p| *p == f.face)?]))) {
         cache.faces.insert(k, f.clone());
@@ -456,6 +473,9 @@ pub fn bake(bsp: &mut Bsp, collision: &Collision, lighting: &Lighting, previous:
 /// of the same map; and the loads, counted.
 static LAST: std::sync::Mutex<Option<(String, BakeCache)>> = std::sync::Mutex::new(None);
 static LOADS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// Tenths of a second the background bake waits first (the game being
+/// built meanwhile wants the cores).
+const REFINE_DELAY_STEPS: u32 = 10;
 /// A full bake finished in the background for this load (its number).
 static REFINED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
@@ -478,9 +498,17 @@ pub fn bake_map(name: &str, bsp: &mut Bsp, collision: &Collision, lighting: &Lig
     if baked.stale {
         let (name, lighting) = (name.to_string(), lighting.clone());
         std::thread::spawn(move || {
+            let newer = || LOADS.load(Ordering::SeqCst) != load;
+            // After the game this load is for is built: the bake takes
+            // every core.
+            for _ in 0..REFINE_DELAY_STEPS {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                if newer() {
+                    return;
+                }
+            }
             let mut bsp = unlit;
             let collision = collision_for(&bsp);
-            let newer = || LOADS.load(Ordering::SeqCst) != load;
             if let Some(full) = bake(&mut bsp, &collision, &lighting, None, &newer) {
                 let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
                 if !newer() {
@@ -548,7 +576,10 @@ mod tests {
         let mut moved = lighting.clone();
         moved.lights[0].origin = [-64.0, 0.0, 32.0];
         let relit = bake(&mut unlit.clone(), &collision, &moved, Some(&baked.cache), &|| false).unwrap();
-        assert!(relit.luxels > 0 && !relit.stale);
+        // Roughly, then: 16 times fewer luxels at most, and stale.
+        assert!(relit.luxels > 0 && relit.luxels * 8 < baked.luxels && relit.stale);
+        let full = bake(&mut unlit.clone(), &collision, &moved, None, &|| false).unwrap();
+        assert!(!full.stale && full.luxels == baked.luxels);
         assert!(bake(&mut unlit.clone(), &collision, &lighting, None, &|| true).is_none());
         assert!(bsp.faces.iter().all(|f| f.lightmap >= 0));
         assert!(bsp.vertices.iter().all(|v| (0.0..=1.0).contains(&v.lightmap_coord[0]) && (0.0..=1.0).contains(&v.lightmap_coord[1])));
