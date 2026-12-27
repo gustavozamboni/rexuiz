@@ -10,7 +10,7 @@
 //!   (`cl_showspeed_z 1`: the whole speed) in `cl_showspeed_unit`, 30
 //!   units big, centred at `cl_showspeed_position` (0.7) of the height.
 //! - Its accelerometer (`sbar_acceleration_draw`): a bar from the centre,
-//!   `atan(acceleration × 0.0004 × scale) / π × 400` wide, green speeding
+//!   `atan(acceleration × 0.0004 × scale) / π × 400` wide, light green speeding
 //!   up and red slowing down.
 //! - Its pressed keys (`sbar_pressedkeys_draw`, `STAT_PRESSED_KEYS`): the
 //!   movement keys, jump, crouch and both attacks of the player you watch
@@ -157,17 +157,18 @@ pub fn speedometer(text: &str, size: f32, position: f32, width: f32) -> Vec<Pic>
 /// The accelerometer's bar for `acceleration` units/s², `scale`
 /// (`cl_showacceleration_scale` 5), `size` high (40), `alpha` (0.5), its
 /// middle at `position` (0.6) of the height; nothing at 0.
-pub fn accelerometer(acceleration: f32, scale: f32, size: f32, alpha: f32, position: f32, width: f32) -> Option<Pic> {
+/// `custom` is `cl_showacceleration_color` when
+/// `cl_showacceleration_color_custom` is on.
+pub fn accelerometer(acceleration: f32, scale: f32, size: f32, alpha: f32, position: f32, width: f32, custom: Option<Vec3>) -> Option<Pic> {
     if acceleration == 0.0 || !acceleration.is_finite() {
         return None;
     }
     let bar = (acceleration * 0.0004 * scale).atan() / std::f32::consts::PI * 400.0;
     let top = Vec2::new(width / 2.0, position * CONSOLE_HEIGHT - size / 2.0);
-    let color = if acceleration < 0.0 {
-        Vec3::new(1.0, 0.5, 0.5) - Vec3::new(0.0, 0.5, 0.5) * (-acceleration * 0.2).clamp(0.0, 1.0)
-    } else {
-        Vec3::new(0.5, 1.0, 0.5) - Vec3::new(0.5, 0.0, 0.5) * (acceleration * 0.2).clamp(0.0, 1.0)
-    };
+    // Rexuiz 2026-12: a light red or green, drawn twice over itself
+    // (the alpha of two layers, 1 - (1 - a)²).
+    let color = custom.unwrap_or(if acceleration < 0.0 { Vec3::new(1.0, 0.25, 0.25) } else { Vec3::new(0.25, 1.0, 0.25) });
+    let alpha = 1.0 - (1.0 - alpha) * (1.0 - alpha);
     Some(if acceleration > 0.0 {
         pic(GRADIENT, top, Vec2::new(bar, size), color, alpha)
     } else {
@@ -227,14 +228,18 @@ mod tests {
 
     #[test]
     fn the_accelerometer_grows_both_ways() {
-        let up = accelerometer(1000.0, 5.0, 40.0, 0.5, 0.6, 640.0).unwrap();
+        let up = accelerometer(1000.0, 5.0, 40.0, 0.5, 0.6, 640.0, None).unwrap();
         // atan(2) / π × 400 ≈ 141 units right of the centre, green.
         assert!((up.size.x - 2.0f32.atan() / std::f32::consts::PI * 400.0).abs() < 1e-3);
         assert_eq!(up.pos.x, 320.0);
         assert!(up.color.y > up.color.x);
-        let down = accelerometer(-1000.0, 5.0, 40.0, 0.5, 0.6, 640.0).unwrap();
+        let down = accelerometer(-1000.0, 5.0, 40.0, 0.5, 0.6, 640.0, None).unwrap();
         assert!((down.pos.x + down.size.x - 320.0).abs() < 1e-3 && down.color.x > down.color.y);
-        assert!(accelerometer(0.0, 5.0, 40.0, 0.5, 0.6, 640.0).is_none());
+        assert!(accelerometer(0.0, 5.0, 40.0, 0.5, 0.6, 640.0, None).is_none());
+        // Two layers of 0.5.
+        assert_eq!((up.color, up.alpha), (Vec3::new(0.25, 1.0, 0.25), 0.75));
+        let red = Vec3::new(1.0, 0.0, 0.0);
+        assert_eq!(accelerometer(1000.0, 5.0, 40.0, 0.5, 0.6, 640.0, Some(red)).unwrap().color, red);
     }
 
     #[test]

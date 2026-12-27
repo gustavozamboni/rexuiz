@@ -445,3 +445,7 @@ LOW AMMO	MERMİ AZ
 NO AMMO	MERMİ YOK
 ^3Low^7 ammo	Mermi ^3az^7
 ^1No^7 ammo	Mermi ^1yok^7
+Low ammo warning	Az mermi uyarısı
+When the server asks	Sunucu istediğinde
+Under the crosshair	Nişangahın altında
+Centred message	Ortada mesaj

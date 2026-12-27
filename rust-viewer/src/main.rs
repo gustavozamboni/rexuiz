@@ -1251,6 +1251,11 @@ impl App {
                         c.game_number("cl_showacceleration_alpha", 0.5),
                         c.game_number("cl_showacceleration_position", 0.6),
                         console_width,
+                        (c.game_number("cl_showacceleration_color_custom", 0.0) != 0.0).then(|| {
+                            let rgb = c.game_cvar("cl_showacceleration_color").unwrap_or_default();
+                            let mut v = rgb.split_whitespace().map(|n| n.parse::<f32>().unwrap_or(0.0));
+                            Vec3::new(v.next().unwrap_or(1.0), v.next().unwrap_or(0.0), v.next().unwrap_or(0.0))
+                        }),
                     ));
                 }
             }

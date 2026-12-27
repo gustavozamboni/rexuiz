@@ -445,3 +445,7 @@ LOW AMMO	AMUNISI MENIPIS
 NO AMMO	AMUNISI HABIS
 ^3Low^7 ammo	Amunisi ^3menipis^7
 ^1No^7 ammo	Amunisi ^1habis^7
+Low ammo warning	Peringatan amunisi
+When the server asks	Saat server memintanya
+Under the crosshair	Di bawah bidikan
+Centred message	Pesan di tengah

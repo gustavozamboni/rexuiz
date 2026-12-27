@@ -445,3 +445,7 @@ LOW AMMO	MUNITIONS FAIBLES
 NO AMMO	PLUS DE MUNITIONS
 ^3Low^7 ammo	^3Peu^7 de munitions
 ^1No^7 ammo	^1Plus^7 de munitions
+Low ammo warning	Alerte de munitions
+When the server asks	Quand le serveur le demande
+Under the crosshair	Sous le viseur
+Centred message	Message centré

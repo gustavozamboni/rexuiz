@@ -445,3 +445,7 @@ LOW AMMO	탄약 부족
 NO AMMO	탄약 없음
 ^3Low^7 ammo	탄약 ^3부족^7
 ^1No^7 ammo	탄약 ^1없음^7
+Low ammo warning	탄약 부족 경고
+When the server asks	서버가 요청할 때
+Under the crosshair	조준선 아래
+Centred message	가운데 메시지

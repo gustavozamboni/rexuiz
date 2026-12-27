@@ -755,6 +755,10 @@ fn interface_settings(ui: &mut egui::Ui, c: &mut crate::config::Config) {
                 ui.label(crate::i18n::tr("Pressed keys"));
                 game_choice(ui, c, "cl_showpressedkeys", &[(0, "Never"), (1, "When spectating"), (2, "Always")], 1.0);
                 ui.end_row();
+                // Rexuiz 2026-12 (`sbar_ammo_warning`, its game settings).
+                ui.label(crate::i18n::tr("Low ammo warning"));
+                game_choice(ui, c, "sbar_ammo_warning", &[(-1, "Never"), (0, "When the server asks"), (1, "Under the crosshair"), (2, "Centred message")], 0.0);
+                ui.end_row();
                 // The game's HUD & Waypoints dialog (`dialog_hud.qc`): the
                 // waypoint sprites ([`crate::markers`]).
                 ui.label(crate::i18n::tr("Waypoints")).on_hover_text(crate::i18n::tr("cl_hidewaypoints: 1 hides the fixed ones (bases, control points), 2 all"));

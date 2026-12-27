@@ -123,6 +123,9 @@ impl Chat {
 /// (DarkPlaces' default), then it fades over a quarter of a second.
 pub const CENTER_TIME: f32 = 2.0;
 
+/// `PRINT_CENTER_MAX_LINES`.
+const CENTER_LINES: usize = 16;
+
 /// The centred messages (`print_center.qc`, its plain path): the lines
 /// shown, and until when.
 #[derive(Debug, Default)]
@@ -136,7 +139,8 @@ impl Center {
     /// Show `message` at `now`. Leading and trailing new lines go; a
     /// message whose every line already shows only keeps them longer
     /// (the idle countdown repeats); one within half a second of the last
-    /// adds its lines under it, another replaces them. 30 lines at most.
+    /// adds its lines under it, another replaces them. 16 lines at most
+    /// (Rexuiz 2026-12): the oldest go from the top.
     pub fn show(&mut self, message: &str, now: f32) {
         let message = message.trim_matches('\n');
         if message.is_empty() {
@@ -146,13 +150,14 @@ impl Center {
         if !self.lines.is_empty() && self.last + 0.5 <= now {
             self.lines.clear();
         }
-        let new: Vec<&str> = message.split('\n').collect();
-        if !self.lines.is_empty() && new.iter().all(|l| self.lines.iter().any(|s| s == l)) {
+        let new: Vec<&str> = message.split('\n').take(CENTER_LINES).collect();
+        if new.len() <= self.lines.len() && new.iter().all(|l| self.lines.iter().any(|s| s == l)) {
             self.expire = now + CENTER_TIME;
             return;
         }
         self.lines.extend(new.into_iter().map(String::from));
-        self.lines.truncate(30);
+        let over = self.lines.len().saturating_sub(CENTER_LINES);
+        self.lines.drain(..over);
         self.expire = now + CENTER_TIME;
         self.last = now;
     }
@@ -326,6 +331,17 @@ pub fn shown(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_oldest_centred_lines_make_room() {
+        let mut c = Center::default();
+        let many: Vec<String> = (0..20).map(|i| i.to_string()).collect();
+        c.show(&many.join("\n"), 0.0);
+        assert_eq!(c.shown(0.0).0.len(), 16);
+        c.show("new", 0.1);
+        let (lines, _) = c.shown(0.1);
+        assert_eq!((lines.len(), lines[0].as_str(), lines[15].as_str()), (16, "1", "new"));
+    }
 
     #[test]
     fn the_ammo_warnings_replace_each_other() {

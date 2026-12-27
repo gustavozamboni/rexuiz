@@ -146,7 +146,7 @@ pub fn load(vfs: &rexuiz_assets::Vfs) -> usize {
 /// (`CVAR_CACHE_DEF` in `client/cvar_list.qc`, made only when no config
 /// set them) and the engine's (`crosshair*` in `sbar.c` and `view.c`,
 /// `voipvolume` in `snd_main.c`).
-const BUILT_IN: [(&str, &str); 94] = [
+const BUILT_IN: [(&str, &str); 96] = [
     // `CVAR_CACHE_DEF(_radio, 1)`: the radio plays the server's tracks.
     ("_radio", "1"),
     // The viewer's: the menus play `menu_cdtrack`.
@@ -213,6 +213,8 @@ const BUILT_IN: [(&str, &str); 94] = [
     ("sbar_nadget2_background", "0"),
     ("cl_showacceleration_width", "400"),
     ("cl_showacceleration_offset", "0"),
+    ("cl_showacceleration_color_custom", "0"),
+    ("cl_showacceleration_color", "1 0 0"),
     ("cl_showspeed_offset", "0"),
     ("cl_nopogostick", "0"),
     ("cl_weapon_wheel", "1"),
