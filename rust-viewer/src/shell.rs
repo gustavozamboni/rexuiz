@@ -1551,6 +1551,11 @@ struct Ui {
     ctx: egui::Context,
     state: egui_winit::State,
     painter: egui_wgpu::Renderer,
+    /// Texture changes of frames not drawn (no surface frame: a resize,
+    /// macOS's first Retina frames), applied with the next one drawn.
+    /// Dropped, a later partial update of the font atlas would find no
+    /// texture and egui-wgpu panic.
+    pending: egui::TexturesDelta,
 }
 
 /// A join running in its thread: what it says it does, and its result.
@@ -3169,7 +3174,9 @@ impl Shell {
         ui.state.handle_platform_output(&window, output.platform_output);
         let primitives = ui.ctx.tessellate(output.shapes, output.pixels_per_point);
         let pixels_per_point = output.pixels_per_point;
-        let textures = output.textures_delta;
+        // With those of frames not drawn, oldest first.
+        let mut textures = std::mem::take(&mut ui.pending);
+        textures.append(output.textures_delta);
         let painter = &mut ui.painter;
         let mut textures_applied = false;
         if self.game.is_none()
@@ -3237,8 +3244,13 @@ impl Shell {
                 }
             }
         }
-        for id in &textures.free {
-            ui.painter.free_texture(id);
+        if textures_applied {
+            for id in &textures.free {
+                ui.painter.free_texture(id);
+            }
+        } else {
+            // Nothing drawn (in a game too): kept for the next frame.
+            ui.pending = textures;
         }
         if self.load.is_some() {
             self.load_shown = true;
@@ -4330,7 +4342,7 @@ impl ApplicationHandler for Shell {
         let max_texture = gpu.device.limits().max_texture_dimension_2d as usize;
         let state = egui_winit::State::new(ctx.clone(), egui::ViewportId::ROOT, &window, Some(window.scale_factor() as f32), None, Some(max_texture));
         let painter = egui_wgpu::Renderer::new(&gpu.device, gpu.config.format, egui_wgpu::RendererOptions::default());
-        self.ui = Some(Ui { ctx, state, painter });
+        self.ui = Some(Ui { ctx, state, painter, pending: egui::TexturesDelta::default() });
         // The saved fullscreen mode, now that the window has a screen.
         if self.options.fullscreen && self.menus.display.mode.is_some() {
             window.set_fullscreen(Some(fullscreen(&window, &self.menus.display)));
