@@ -1220,6 +1220,8 @@ impl Renderer {
 
         // The sky box surrounds the camera, behind everything: drawn first,
         // without depth, with a view matrix that has no translation.
+        // Seen from inside: two-sided, whatever the last passes were.
+        one_sided.set(false);
         let sky = map.sky_box.as_ref().filter(|_| quality.sky).map(|images| {
             let mut sky_vertices = Vec::with_capacity(24);
             let mut sky_indices: Vec<u32> = Vec::with_capacity(36);
