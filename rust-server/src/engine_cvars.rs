@@ -421,6 +421,9 @@ pub const ENGINE_CVARS: &[(&str, &str, bool, bool)] = &[
     // The Rust viewer's armour glow: which players' armour its viewers
     // are told (0 none, 1 teammates, 2 everyone, enemies too).
     ("sv_armor_glow", "1", false, false),
+    // The Rust viewer's scoreboard: the systems its viewers tell
+    // (`rs_os`) are passed on to the Rust viewers; 0 passes none.
+    ("sv_client_os", "1", false, false),
     // Not the engine's: the extra download blocks sent to a `rexuiz-rs`
     // client each frame, in packets of their own (the engine sends one
     // block a frame, about 40 KB/s); 0 for the engine's pace.

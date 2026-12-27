@@ -111,6 +111,7 @@ mod shots;
 mod speakers;
 mod triggers;
 mod viewmodel;
+mod osicons;
 mod profile;
 mod weapons;
 
@@ -1032,7 +1033,8 @@ impl App {
                 net.pinged = time;
             }
             let s = &net.connection.joined.session;
-            let scores = nethud::scoreboard(&s.score_labels, &s.flag_subpath, &s.player_scores, &s.scores, (s.view_entity as usize).wrapping_sub(1));
+            let mut scores = nethud::scoreboard(&s.score_labels, &s.flag_subpath, &s.player_scores, &s.scores, (s.view_entity as usize).wrapping_sub(1));
+            nethud::with_os(&mut scores, &s.player_os);
             // The flags shown, read when first needed: the flag package
             // (`flagicons_v2`, ~400 pictures) comes with the server.
             if let Some(folder) = &scores.flags {
@@ -3962,16 +3964,18 @@ fn run(arguments: Vec<String>, event_loop: impl FnOnce() -> Result<EventLoop<()>
                 let sprites: Vec<&String> = model_names.iter().filter(|m| m.to_ascii_lowercase().contains(".spr")).collect();
                 println!("sprite models: {sprites:?}");
                 println!("score labels: {:?}", s.score_labels.iter().filter(|l| !l.is_empty()).collect::<Vec<_>>());
-                let board = nethud::scoreboard(&s.score_labels, &s.flag_subpath, &s.player_scores, &s.scores, (s.view_entity as usize).wrapping_sub(1));
+                let mut board = nethud::scoreboard(&s.score_labels, &s.flag_subpath, &s.player_scores, &s.scores, (s.view_entity as usize).wrapping_sub(1));
+                nethud::with_os(&mut board, &s.player_os);
                 for (i, p) in board.players.iter().enumerate() {
                     println!(
-                        "scoreboard #{}{}: {} bot {} cv {:?} cn {:?} kills {} deaths {} suicides {} score {} ping {:?} pl {}{}",
+                        "scoreboard #{}{}: {} bot {} cv {:?} cn {:?} os {:?} kills {} deaths {} suicides {} score {} ping {:?} pl {}{}",
                         board.numbers[i],
                         if i == board.own { " (you)" } else { "" },
                         p.name,
                         p.bot,
                         p.version,
                         p.country,
+                        p.os.map(rexuiz_assets::os::Os::name),
                         p.score.kills,
                         p.score.deaths,
                         p.score.suicides,

@@ -705,6 +705,9 @@ pub struct PlayerInfo {
     pub record: Option<std::path::PathBuf>,
     /// `cl_autodemo`: `cl_autodemo_nameformat`, a new demo for each level.
     pub autodemo: Option<String>,
+    /// The system told in the `clientversion` ([`client_version`]);
+    /// `None` with `cl_share_os 0`.
+    pub os: Option<rexuiz_assets::os::Os>,
 }
 
 impl Default for PlayerInfo {
@@ -722,6 +725,7 @@ impl Default for PlayerInfo {
             downloads: crate::dlc::Limits::default(),
             record: None,
             autodemo: None,
+            os: rexuiz_assets::os::Os::current(),
         }
     }
 }
@@ -859,16 +863,24 @@ pub fn commands(text: &str) -> Vec<Vec<String>> {
 /// they did before the client sent a name.
 pub const CLIENT_NAME: &str = "rexuiz-rs";
 
-/// The name sent: [`CLIENT_NAME`] and the build number of `build`
-/// ([`crate::update::BUILD`]), as `rexuiz-rs-b798`; the bare name for a
-/// build without a number. One word, as the server's command takes
-/// exactly one (`tokens == 2`): a number with spaces or quotes is left
-/// out.
-pub fn client_version(build: Option<&str>) -> String {
-    match build.map(str::trim).filter(|b| !b.is_empty() && b.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'.' || c == b'-')) {
+/// The name sent: [`CLIENT_NAME`], the build number of `build`
+/// ([`crate::update::BUILD`]) and the system `os`, as
+/// `rexuiz-rs-b798-linux`; without a number for a build without one,
+/// without a system with `cl_share_os 0`. One word, as the server's
+/// command takes exactly one (`tokens == 2`): a number with spaces or
+/// quotes is left out. Rexuiz's game takes any such name for an unknown
+/// client (`CLIENT_VERSION_UNKNOWN`); a Rust server reads the system
+/// ([`rexuiz_assets::os::Os::from_client_version`]).
+pub fn client_version(build: Option<&str>, os: Option<rexuiz_assets::os::Os>) -> String {
+    let mut name = match build.map(str::trim).filter(|b| !b.is_empty() && b.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'.' || c == b'-')) {
         Some(b) => format!("{CLIENT_NAME}-b{b}"),
         None => CLIENT_NAME.to_string(),
+    };
+    if let Some(os) = os {
+        name.push('-');
+        name.push_str(os.name());
     }
+    name
 }
 
 /// `SIGNONS`: the stage of a client in the game.
@@ -950,6 +962,9 @@ pub struct Session {
     /// The players' armour by entity, from a Rust server's `rs_armor`
     /// (`sv_armor_glow`): the players this client may see glow by it.
     pub armor_glow: std::collections::HashMap<u32, f32>,
+    /// The Rust server's `rs_os`: the players' systems, by entity (slot
+    /// + 1), for the scoreboard; the whole list each time.
+    pub player_os: std::collections::HashMap<u32, rexuiz_assets::os::Os>,
     /// `main_init_read`'s flags byte, once sent: 16 says the secondary
     /// fire is not a client choice (`input_button_attack2_allowed` is
     /// false: the Nex's secondary does not zoom).
@@ -1099,6 +1114,15 @@ impl Session {
                         })
                         .collect();
                 }
+                "rs_os" => {
+                    self.player_os = words[1..]
+                        .iter()
+                        .filter_map(|w| {
+                            let (e, os) = w.split_once(':')?;
+                            Some((e.parse().ok()?, rexuiz_assets::os::Os::from_name(os)?))
+                        })
+                        .collect();
+                }
                 "set" | "seta" if words.len() >= 3 => {
                     self.cvars.insert(words[1].clone(), words[2].clone());
                 }
@@ -1112,6 +1136,7 @@ impl Session {
                         self.signon = 0;
                     }
                     self.armor_glow.clear();
+                    self.player_os.clear();
                 }
                 "pingplreport" => {
                     let arg = |i: usize| words.get(i).map_or("", String::as_str);
@@ -1238,7 +1263,7 @@ impl Session {
             // (`CSQC_Init`); the server keeps it until the player's scores
             // exist (`client_version_set_delayed`).
             3 => {
-                self.command(&format!("clientversion {}", client_version(crate::update::BUILD)));
+                self.command(&format!("clientversion {}", client_version(crate::update::BUILD, self.player.os)));
                 self.command("begin");
             }
             _ => {}
@@ -2078,6 +2103,12 @@ mod tests {
         s.signon = 1;
         s.stuff("reconnect");
         assert!(s.armor_glow.is_empty());
+        // The players' systems, likewise; unknown names are skipped.
+        s.stuff("rs_os 1:linux 2:beos 3:android");
+        assert_eq!(s.player_os, std::collections::HashMap::from([(1, rexuiz_assets::os::Os::Linux), (3, rexuiz_assets::os::Os::Android)]));
+        s.signon = 1;
+        s.stuff("reconnect");
+        assert!(s.player_os.is_empty());
         s.stuff("\ncl_downloadbegin 6 maps.pk3\n");
         assert!(s.reliable.0.ends_with(b"\x04sv_startdownload\0"));
         let block = |start: i32, data: &[u8]| {
@@ -2266,9 +2297,13 @@ mod tests {
 
     #[test]
     fn the_client_name_carries_the_build_number() {
-        assert_eq!(client_version(Some("798")), "rexuiz-rs-b798");
-        assert_eq!(client_version(Some(" 798\n")), "rexuiz-rs-b798");
-        assert_eq!((client_version(None), client_version(Some("")), client_version(Some("7 9"))), ("rexuiz-rs".into(), "rexuiz-rs".into(), "rexuiz-rs".into()));
+        assert_eq!(client_version(Some("798"), None), "rexuiz-rs-b798");
+        assert_eq!(client_version(Some(" 798\n"), None), "rexuiz-rs-b798");
+        assert_eq!((client_version(None, None), client_version(Some(""), None), client_version(Some("7 9"), None)), ("rexuiz-rs".into(), "rexuiz-rs".into(), "rexuiz-rs".into()));
+        use rexuiz_assets::os::Os;
+        assert_eq!(client_version(Some("885"), Some(Os::Windows)), "rexuiz-rs-b885-windows");
+        assert_eq!(client_version(None, Some(Os::Android)), "rexuiz-rs-android");
+        assert_eq!(Os::from_client_version(&client_version(Some("885"), Some(Os::Macos))), Some(Os::Macos));
     }
 
     #[test]
@@ -2292,7 +2327,7 @@ mod tests {
         s.reliable.0.clear();
         s.receive(&[svc::SIGNONNUM as u8, 2]);
         s.receive(&[svc::SIGNONNUM as u8, 3]);
-        assert_eq!(s.reliable.0, format!("\x04spawn\0\x04clientversion {}\0\x04begin\0", client_version(crate::update::BUILD)).as_bytes());
+        assert_eq!(s.reliable.0, format!("\x04spawn\0\x04clientversion {}\0\x04begin\0", client_version(crate::update::BUILD, s.player.os)).as_bytes());
         // The first entity frame (number 9, move sequence 0, no entity)
         // ends the sign-on.
         s.move_sequence = 5;

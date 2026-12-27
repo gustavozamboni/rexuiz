@@ -229,6 +229,14 @@ pub fn country_code(field: i32) -> String {
 /// `CLIENT_VERSION_BOT` in the `cv` score field.
 const CLIENT_VERSION_BOT: i32 = 7;
 
+/// The systems a Rust server told (`rs_os`, by entity: slot + 1) on the
+/// scoreboard's players.
+pub fn with_os(scores: &mut crate::scoreboard::Scores, os: &std::collections::HashMap<u32, rexuiz_assets::os::Os>) {
+    for (player, number) in scores.players.iter_mut().zip(&scores.numbers) {
+        player.os = u32::try_from(*number).ok().and_then(|n| os.get(&n)).copied();
+    }
+}
+
 /// The scoreboard's rows from the server's scores (`score_player_read`,
 /// labelled by `score_info_read`), the slots' names and colours, and your
 /// slot (`player_localentnum - 1`): the players with a slot, in slot
@@ -286,6 +294,7 @@ pub fn scoreboard(
             ping: row.map(|_| info.map_or(0, |i| i.ping)),
             packet_loss: info.map_or(0, |i| i.packet_loss),
             spectator: row.is_none() || team.is_some_and(|t| t < 0),
+            os: None,
         });
     }
     scores

@@ -17,6 +17,7 @@ pub mod math;
 pub mod md3;
 pub mod mdl;
 pub mod netchan;
+pub mod os;
 pub mod protocol;
 pub mod shader;
 pub mod skeletal;

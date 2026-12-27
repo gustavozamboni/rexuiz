@@ -146,7 +146,7 @@ pub fn load(vfs: &rexuiz_assets::Vfs) -> usize {
 /// (`CVAR_CACHE_DEF` in `client/cvar_list.qc`, made only when no config
 /// set them) and the engine's (`crosshair*` in `sbar.c` and `view.c`,
 /// `voipvolume` in `snd_main.c`).
-const BUILT_IN: [(&str, &str); 96] = [
+const BUILT_IN: [(&str, &str); 97] = [
     // `CVAR_CACHE_DEF(_radio, 1)`: the radio plays the server's tracks.
     ("_radio", "1"),
     // The viewer's: the menus play `menu_cdtrack`.
@@ -241,6 +241,10 @@ const BUILT_IN: [(&str, &str); 96] = [
     // (`g_weapon_ammo_warning`), 1 a tag under the crosshair, 2 a
     // centred message, -1 none.
     ("sbar_ammo_warning", "0"),
+    // The Rust viewer: 1 tells servers the system it runs on (in its
+    // `clientversion`), which a Rust server shows on the scoreboard of
+    // other Rust viewers; 0 tells none.
+    ("cl_share_os", "1"),
     ("crosshair", "0"),
     ("crosshair_color_red", "1"),
     ("crosshair_color_green", "0"),

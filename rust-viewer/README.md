@@ -67,8 +67,10 @@ voice". The server limits how often a voice plays
 ## Client name and country flags
 
 At the last sign-on stage the viewer tells the server its name:
-`cmd clientversion rexuiz-rs-bN`, N being the build number (`rexuiz-rs`
-alone for a build without one; `client_version` in `client.rs`). Rexuiz's
+`cmd clientversion rexuiz-rs-bN-SYSTEM`, N being the build number and
+SYSTEM `linux`, `windows`, `macos` or `android` (without `-bN` for a
+build without a number, without `-SYSTEM` with `cl_share_os 0`;
+`client_version` in `client.rs`). Rexuiz's
 own client game does the same with `newrexuiz`, `rexuiz`, `nexuiz` or
 `oldnexuiz`. The server logs the name ("Game client for PLAYER:
 rexuiz-rs-b798") and keeps it in the `cv` score field. That field knows only
@@ -81,6 +83,14 @@ letter of our own needs one of the two spare values of
 The scoreboard's `cv` column shows each player's letter as Rexuiz
 draws it: R+ (green), R, N+, N (red), B for bots and U. The column goes
 away when the server hides it (`sv_clientversion_hidden 1`).
+
+A Rust server passes the systems it heard on to the Rust viewers
+(`rs_os ENTITY:SYSTEM...`, `sv_client_os 1`), and an `os` column after
+`cn` shows each one's icon (`osicons.rs`: a penguin, four tiles, an
+apple, a robot's head, drawn by the viewer). The column is there only
+when a player's system is known: on other servers, and for other
+clients and bots, there is none. `cl_share_os 0` keeps your own system
+to yourself.
 
 With `sv_ip2country 1` the server sends each player's country, and a
 `cn` column shows its flag between `cv` and the name. Spectators show it

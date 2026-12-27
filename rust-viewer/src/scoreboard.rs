@@ -36,7 +36,7 @@ pub const ICONS: [&str; 3] = ["gfx/sb_playercolor_base", "gfx/sb_playercolor_shi
 
 /// The pictures the scoreboard draws.
 pub fn pictures() -> Vec<String> {
-    [FONT, TABLE_HEADER, TABLE_BACKGROUND].into_iter().chain(ICONS).map(String::from).collect()
+    [FONT, TABLE_HEADER, TABLE_BACKGROUND].into_iter().chain(ICONS).map(String::from).chain(crate::osicons::pictures()).collect()
 }
 
 /// One player's scores (`SP_KILLS`, `SP_DEATHS`, `SP_SUICIDES` and
@@ -139,6 +139,9 @@ pub struct Player {
     /// Listed under the table as a spectator (`TEAM_COLOR_SPECTATOR`):
     /// only the name, ping and client version show.
     pub spectator: bool,
+    /// The system its viewer runs on, when a Rust server tells it
+    /// (`rs_os`): the `os` column's icon ([`crate::osicons`]).
+    pub os: Option<rexuiz_assets::os::Os>,
 }
 
 impl Player {
@@ -155,6 +158,7 @@ impl Player {
             ping: Some(0),
             packet_loss: 0,
             spectator: false,
+            os: None,
         }
     }
 }
@@ -387,6 +391,7 @@ enum Field {
     PacketLoss,
     Version,
     Country,
+    Os,
     Name,
     Separator,
     Kills,
@@ -397,13 +402,15 @@ enum Field {
 }
 
 /// The default layout's columns in a deathmatch, with their titles:
-/// `ping pl ?cv ?cn name | ...`, the `?` columns there only when the
-/// server has their fields ([`Scores::hide_version`], [`Scores::flags`]).
-const COLUMNS: [(&str, Field); 11] = [
+/// `ping pl ?cv ?cn ?os name | ...`, the `?` columns there only when the
+/// server has their fields ([`Scores::hide_version`], [`Scores::flags`]);
+/// `os` (not Rexuiz's) when a player's system is known ([`Player::os`]).
+const COLUMNS: [(&str, Field); 12] = [
     ("ping", Field::Ping),
     ("pl", Field::PacketLoss),
     ("cv", Field::Version),
     ("cn", Field::Country),
+    ("os", Field::Os),
     ("name", Field::Name),
     ("|", Field::Separator),
     ("kills", Field::Kills),
@@ -468,6 +475,8 @@ fn cell(field: Field, player: &Player, number: usize, time: f32) -> Cell {
         }
         // Drawn as a picture; the text is the country code.
         Field::Country => plain(player.country.clone(), Vec3::ONE),
+        // Drawn as a picture.
+        Field::Os => plain(String::new(), Vec3::ONE),
         Field::Name => Cell {
             text: format!("{}^0#{number}", player.name),
             color: Vec3::ONE,
@@ -608,6 +617,7 @@ impl Scoreboard {
             .filter(|(_, f)| match f {
                 Field::Version => !scores.hide_version,
                 Field::Country => scores.flags.is_some(),
+                Field::Os => scores.players.iter().any(|p| p.os.is_some()),
                 _ => true,
             })
             .collect();
@@ -754,6 +764,7 @@ impl Scoreboard {
             }
             Field::BestWeapon => (cell.text.clone(), font.width("XXXXXX", false)),
             Field::Country => (cell.text.clone(), font.width("XX", false)),
+            Field::Os => (String::new(), font.width("XX", false)),
             _ => (cell.text.clone(), font.width(&cell.text, false)),
         };
         let needed = len + margin + icon;
@@ -789,7 +800,7 @@ impl Scoreboard {
             let lead = if right { 0.0 } else { fs.x };
             // A spectator shows only its name, ping, client version and
             // flag (on the right of the separator, name and ping).
-            let shown = matches!(field, Field::Name | Field::Ping) || (!right && matches!(field, Field::Version | Field::Country));
+            let shown = matches!(field, Field::Name | Field::Ping) || (!right && matches!(field, Field::Version | Field::Country | Field::Os));
             if player.spectator && !shown {
                 return size;
             }
@@ -811,6 +822,12 @@ impl Scoreboard {
                             name = flag_picture(folder, "", v.time);
                         }
                         pen.pic(&name, pos - Vec2::new(len * fs.x + lead, 0.0), Vec2::new(1.5, 1.0) * fs.x, Vec3::ONE, 1.0, Region::Whole);
+                    }
+                }
+                // The system's icon, a cell's height square.
+                Field::Os => {
+                    if let Some(os) = player.os {
+                        pen.pic(&crate::osicons::picture(os), pos - Vec2::new(len * fs.x + lead, 0.0), Vec2::splat(fs.y), Vec3::ONE, 1.0, Region::Whole);
                     }
                 }
                 // The icon 2 by 1 cells, then the figure 2 cells on.

@@ -241,6 +241,11 @@ default). The channel (`netchan.rs`) and the message reader and writer
   masters then ask `getinfo`; the answer names the game `Nexuiz`, as
   DarkPlacesRM's does, so that Rexuiz's clients (`getservers Nexuiz 3`)
   find it.
+- **Players' systems:** a Rust viewer ends its `clientversion` with its
+  system (`rexuiz-rs-b885-linux`); with `sv_client_os 1` (the default)
+  the server sends each Rust viewer the list (`rs_os ENTITY:SYSTEM...`,
+  on a change at most 5 times a second, and every 5 s) for an `os`
+  column on its scoreboard. 0 sends none.
 - **Map changes:** `changelevel NAME` (what Rexuiz's map rotation and
   votes queue with `localcmd`) keeps everyone: `SetChangeParms` saves
   each player's parameters and `serverflags`. `map NAME` drops everyone

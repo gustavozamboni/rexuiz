@@ -291,6 +291,9 @@ const EMBEDDED_CROSSHAIRS: [(&str, u32, u32, &[&str]); 7] = [
 /// A built-in picture of the engine (`draw_generatepic`), for names no
 /// file provides.
 pub fn embedded(name: &str) -> Option<rexuiz_assets::image::Image> {
+    if let Some(icon) = crate::osicons::embedded(name) {
+        return Some(icon);
+    }
     if name == FILL {
         return Some(rexuiz_assets::image::Image { width: 1, height: 1, rgba: std::sync::Arc::new(vec![255; 4]) });
     }

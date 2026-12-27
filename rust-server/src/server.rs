@@ -224,6 +224,13 @@ pub struct Client {
     /// [`crate::net::armor_glow_line`]), and when, in real seconds.
     pub armor_glow: String,
     pub armor_glow_time: f64,
+    /// Its system, when a Rust viewer tells it in its `clientversion`
+    /// ([`rexuiz_assets::os::Os::from_client_version`]).
+    pub os: Option<rexuiz_assets::os::Os>,
+    /// The players' systems last sent to this Rust viewer (`rs_os`,
+    /// [`crate::net::os_line`]), and when, in real seconds.
+    pub os_sent: String,
+    pub os_time: f64,
     /// A file being sent over the game connection (`download_file`).
     pub download: Option<crate::net::Download>,
     /// What it was sent of the entities and stats.

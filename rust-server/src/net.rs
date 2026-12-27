@@ -161,6 +161,19 @@ pub struct ArmorGlowPlayer {
     pub alive: bool,
 }
 
+/// The `rs_os` command: `ENTITY:SYSTEM` (`linux`, `windows`, `macos`,
+/// `android`) for each player in `players` (entity, system) whose
+/// system is known, the whole list each time.
+pub fn os_line(players: &[(u32, Option<rexuiz_assets::os::Os>)]) -> String {
+    let mut line = String::from("rs_os");
+    for (entity, os) in players {
+        if let Some(os) = os {
+            line.push_str(&format!(" {entity}:{}", os.name()));
+        }
+    }
+    line
+}
+
 /// The `rs_armor` command for a viewer of team `viewer`: `ENTITY:ARMOR`
 /// for each living player with armour it may see, the armour rounded to
 /// 5. `mode` is `sv_armor_glow`: 0 nobody, 1 teammates (in a team game,
@@ -1213,6 +1226,7 @@ impl Engine {
                     // clients; the game hears it too.
                     if let Some(version) = lower.strip_prefix("clientversion ").or_else(|| lower.strip_prefix("cmd clientversion ")) {
                         self.clients[slot].version = version.trim().trim_matches('"').to_string();
+                        self.clients[slot].os = rexuiz_assets::os::Os::from_client_version(&self.clients[slot].version);
                     }
                     if lower.starts_with("spawn") || lower.starts_with("begin") || lower.starts_with("prespawn") {
                         self.client_command(vm, slot, &text)?;
@@ -1917,6 +1931,7 @@ impl Engine {
         self.flush_broadcast();
         self.update_to_reliable_messages(vm);
         self.send_armor_glow(vm);
+        self.send_os();
         let mut prepared = false;
         for slot in 0..self.clients.len() {
             let c = &self.clients[slot];
@@ -1976,6 +1991,33 @@ impl Engine {
                 let c = &mut self.clients[slot];
                 c.armor_glow = line;
                 c.armor_glow_time = realtime;
+            }
+        }
+    }
+
+    /// `rs_os`: send each Rust viewer the systems of the players whose
+    /// viewer tells it (`sv_client_os`, 1; 0 sends none), for its
+    /// scoreboard: on a change, at most every [`ARMOR_GLOW_INTERVAL`]
+    /// seconds, and again every [`ARMOR_GLOW_RESEND`] seconds.
+    fn send_os(&mut self) {
+        let players: Vec<(u32, Option<rexuiz_assets::os::Os>)> = if self.console.cvars.number("sv_client_os") == 0.0 {
+            Vec::new()
+        } else {
+            self.clients.iter().enumerate().filter(|(_, c)| c.active).map(|(slot, c)| (slot as u32 + 1, c.os)).collect()
+        };
+        let line = os_line(&players);
+        let realtime = self.realtime;
+        for slot in 0..self.clients.len() {
+            let c = &self.clients[slot];
+            if !c.active || !c.begun || c.connection.is_none() || !c.version.starts_with("rexuiz-rs") {
+                continue;
+            }
+            let since = realtime - c.os_time;
+            if (line != c.os_sent && since >= ARMOR_GLOW_INTERVAL) || since >= ARMOR_GLOW_RESEND {
+                self.client_commands(slot, format!("\n{line}\n").as_bytes());
+                let c = &mut self.clients[slot];
+                c.os_sent.clone_from(&line);
+                c.os_time = realtime;
             }
         }
     }
@@ -2371,6 +2413,13 @@ mod tests {
         assert_eq!(master_address("1.2.3.4"), "1.2.3.4:27950");
         assert_eq!(master_address("2001:db8::1"), "[2001:db8::1]:27950");
         assert_eq!(master_address("[2001:db8::1]:27001"), "[2001:db8::1]:27001");
+    }
+
+    #[test]
+    fn the_systems_line_names_the_players_whose_viewer_tells_it() {
+        use rexuiz_assets::os::Os;
+        assert_eq!(os_line(&[(1, Some(Os::Linux)), (2, None), (3, Some(Os::Android))]), "rs_os 1:linux 3:android");
+        assert_eq!(os_line(&[]), "rs_os");
     }
 
     #[test]
