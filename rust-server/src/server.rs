@@ -482,7 +482,10 @@ impl Engine {
             let f = self.fields;
             let c = &self.clients[n as usize - 1];
             let (colors, name, model, skin) = (c.colors, c.name.clone(), c.player_model.clone(), c.player_skin.clone());
-            let address = c.connection.as_ref().map_or_else(|| "null/botclient".to_string(), |c| c.address.to_string());
+            // `netaddress`: the address without its port, as
+            // `LHNETADDRESS_ToString(..., false)` writes it (Rexuiz's
+            // country lookup sends it as it is).
+            let address = c.connection.as_ref().map_or_else(|| "null/botclient".to_string(), |c| c.address.ip().to_string());
             vm.set_field_float(n, f.colormap, n as f32);
             vm.set_field_float(n, f.team, ((colors & 15) + 1) as f32);
             // The client's own values, so they are not taken for changes.
