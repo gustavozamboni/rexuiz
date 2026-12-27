@@ -4,6 +4,7 @@
 //! This library returns decisions without changing cvars, entities, or the map.
 
 mod clock;
+pub mod damage;
 pub mod health;
 mod match_flow;
 mod overtime;

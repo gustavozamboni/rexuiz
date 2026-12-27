@@ -80,8 +80,11 @@ They read their arguments with `Vm::parm*` and answer with
 ## The game's rules in Rust
 
 `rules.rs` lists QuakeC functions the VM runs as Rust code instead
-(`vm::Rule`), their arithmetic in the `rexuiz-game` crate, which the
-viewer's offline game shares. `progs.dat` is not changed: a call to such
+(`vm::Rule`), their logic in the `rexuiz-game` crate, which the viewer's
+offline game shares. These functions change nothing: their result comes
+from their arguments and from the entity fields and globals the rule
+names, read through `vm::RuleCtx` (a program lacking one keeps its
+QuakeC). `progs.dat` is not changed: a call to such
 a function runs the Rust rule, which reads the arguments where the
 function would (the first 8 in `OFS_PARM0`…, the next in FTEQCC's
 `EXTPARM#0`…) and gives its result. A `progs.dat` whose function is
@@ -96,14 +99,21 @@ rule gives no result for.
   - `sv_rust_rot_regen`: `player_calc_rot_regen` (`server/player.qc`),
     health, armour and jetpack fuel moving towards their stable values
     each frame.
+  - `sv_rust_teams`: `team_is_different_teams` (`server/team.qc`),
+    whether two entities are foes, asked on every hit, kill and pickup.
+  - `sv_rust_tenacity`: `rm_buffs_tenacity_damage`
+    (`server/rm/buffs.qc`), the damage a player with the Tenacity buff
+    takes.
 - `rust_rules` lists the rules with their mode and their counts since
   the map started: calls, results Rust gave, differences, calls without
   a Rust result.
 
-Each rule is checked against Rexuiz's own `progs.dat` by an ignored test
-(the same bits for 1,530 argument sets for `player_calc_rot_regen`), and
-in play: on `aggressor` with 3 bots, 8,704 calls compared, no
-difference.
+Each rule is checked against Rexuiz's own `progs.dat` by ignored tests:
+the same bits for 1,530 argument sets of `player_calc_rot_regen`, every
+pair of 3 entities in and out of team games (`-0.0` included) for
+`team_is_different_teams`, and 600 cases of buffs, death types (weapons,
+splash, nadgets, the special ones) and damage for the Tenacity. And in
+play, compared on `aggressor` with 3 bots: no difference.
 
 ## The world
 

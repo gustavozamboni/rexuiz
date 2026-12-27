@@ -1,7 +1,8 @@
 # Match rules in Rust
 
 `health.rs` holds the health and armour arithmetic of `server/player.qc`
-(`player_calc_rot_regen`, `player_damage`'s armour split), bit for bit
+(`player_calc_rot_regen`, `player_damage`'s armour split), and
+`damage.rs` who may hurt whom and the Tenacity buff's share, bit for bit
 QuakeC's. The Rust server runs it in place of the QuakeC functions (see
 [its README](../rust-server/README.md), "The game's rules in Rust"), and
 the viewer's offline game uses it too. The crate is a C library for
