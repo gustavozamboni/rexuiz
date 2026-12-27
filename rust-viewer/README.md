@@ -80,9 +80,12 @@ now. Items lose their glow colour for a client it doesn't know
 letter of our own needs one of the two spare values of
 `client-server/client.qh` upstream.
 
-The scoreboard's `cv` column shows each player's letter as Rexuiz
-draws it: R+ (green), R, N+, N (red), B for bots and U. The column goes
-away when the server hides it (`sv_clientversion_hidden 1`).
+The scoreboard's `cv` column names each player's client in Rexuiz's
+colours for its letters: Rexuiz+ (green, Rexuiz's R+), Rexuiz, Nexuiz+,
+Nexuiz (red), Bot and ? (U). The game sends no version number for those
+clients, only these kinds. A Rust viewer shows as Rust and its build
+(`Rust b885`, orange) where a Rust server tells it (`rs_build`). The
+column goes away when the server hides it (`sv_clientversion_hidden 1`).
 
 A Rust server passes the systems it heard on to the Rust viewers
 (`rs_os ENTITY:SYSTEM...`, `sv_client_os 1`), and an `os` column after

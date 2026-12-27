@@ -229,11 +229,19 @@ pub fn country_code(field: i32) -> String {
 /// `CLIENT_VERSION_BOT` in the `cv` score field.
 const CLIENT_VERSION_BOT: i32 = 7;
 
-/// The systems a Rust server told (`rs_os`, by entity: slot + 1) on the
-/// scoreboard's players.
-pub fn with_os(scores: &mut crate::scoreboard::Scores, os: &std::collections::HashMap<u32, rexuiz_assets::os::Os>) {
+/// The systems and builds a Rust server told (`rs_os`, `rs_build`, by
+/// entity: slot + 1) on the scoreboard's players: a player in either is
+/// a Rust viewer.
+pub fn with_rust(
+    scores: &mut crate::scoreboard::Scores,
+    os: &std::collections::HashMap<u32, rexuiz_assets::os::Os>,
+    builds: &std::collections::HashMap<u32, u32>,
+) {
     for (player, number) in scores.players.iter_mut().zip(&scores.numbers) {
-        player.os = u32::try_from(*number).ok().and_then(|n| os.get(&n)).copied();
+        let n = u32::try_from(*number).unwrap_or(0);
+        player.os = os.get(&n).copied();
+        let build = builds.get(&n).copied();
+        player.rust = (player.os.is_some() || build.is_some()).then_some(build);
     }
 }
 
@@ -295,6 +303,7 @@ pub fn scoreboard(
             packet_loss: info.map_or(0, |i| i.packet_loss),
             spectator: row.is_none() || team.is_some_and(|t| t < 0),
             os: None,
+            rust: None,
         });
     }
     scores

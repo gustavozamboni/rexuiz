@@ -142,6 +142,9 @@ pub struct Player {
     /// The system its viewer runs on, when a Rust server tells it
     /// (`rs_os`): the `os` column's icon ([`crate::osicons`]).
     pub os: Option<rexuiz_assets::os::Os>,
+    /// Its Rust viewer: `Some` when a Rust server tells its system or
+    /// build (`rs_os`, `rs_build`), with the build number when it has one.
+    pub rust: Option<Option<u32>>,
 }
 
 impl Player {
@@ -159,6 +162,7 @@ impl Player {
             packet_loss: 0,
             spectator: false,
             os: None,
+            rust: None,
         }
     }
 }
@@ -430,17 +434,26 @@ struct Cell {
     weapon: Option<String>,
 }
 
-/// `sbar_field_get`'s `SP_CLIENTVERSION`: the letter and colour of a
-/// `CLIENT_VERSION_*` value (`client-server/client.qh`).
-fn version_cell(version: i32) -> (&'static str, Vec3) {
-    match version {
-        4 => ("R+", Vec3::new(0.25, 1.0, 0.25)),
-        3 => ("R", Vec3::new(0.75, 0.75, 0.25)),
-        2 => ("N+", Vec3::new(0.75, 0.5, 0.25)),
-        1 => ("N", Vec3::new(1.0, 0.25, 0.25)),
-        7 => ("B", Vec3::new(0.5, 0.5, 1.0)),
-        _ => ("U", Vec3::splat(0.5)),
+/// `sbar_field_get`'s `SP_CLIENTVERSION`, named in full: the client and
+/// colour of a `CLIENT_VERSION_*` value (`client-server/client.qh`), in
+/// Rexuiz's colours (its letters R+, R, N+, N, B, U). `rust` is a Rust
+/// viewer's build ([`Player::rust`]), shown in place of the unknown
+/// client the game counts it as. The game sends no version number for
+/// other clients, only these kinds.
+fn version_cell(version: i32, rust: Option<Option<u32>>) -> (String, Vec3) {
+    if let Some(build) = rust {
+        let text = build.map_or_else(|| "Rust".to_string(), |b| format!("Rust b{b}"));
+        return (text, Vec3::new(1.0, 0.6, 0.25));
     }
+    let (text, color) = match version {
+        4 => ("Rexuiz+", Vec3::new(0.25, 1.0, 0.25)),
+        3 => ("Rexuiz", Vec3::new(0.75, 0.75, 0.25)),
+        2 => ("Nexuiz+", Vec3::new(0.75, 0.5, 0.25)),
+        1 => ("Nexuiz", Vec3::new(1.0, 0.25, 0.25)),
+        7 => ("Bot", Vec3::new(0.5, 0.5, 1.0)),
+        _ => ("?", Vec3::splat(0.5)),
+    };
+    (text.to_string(), color)
 }
 
 fn cell(field: Field, player: &Player, number: usize, time: f32) -> Cell {
@@ -470,8 +483,8 @@ fn cell(field: Field, player: &Player, number: usize, time: f32) -> Cell {
         },
         Field::Version => {
             // A local game's players: bots, and you as a Rexuiz client.
-            let (text, color) = version_cell(player.version.unwrap_or(if player.bot { 7 } else { 4 }));
-            plain(text.into(), color)
+            let (text, color) = version_cell(player.version.unwrap_or(if player.bot { 7 } else { 4 }), player.rust);
+            plain(text, color)
         }
         // Drawn as a picture; the text is the country code.
         Field::Country => plain(player.country.clone(), Vec3::ONE),
@@ -794,7 +807,9 @@ impl Scoreboard {
             let size = board.sizes[i];
             let c = cell(field, player, number, v.time);
             let (text, len, icon, margin) = board.fit(i, &c, v, width);
-            *wanted += if field == Field::Name { (pen.font.width(&c.text, false) + margin + icon + 1.0).max(title_width) } else { title_width };
+            // Each column as wide as its title or its contents (the `cv`
+            // column's client names are wider than its title).
+            *wanted += if field == Field::Name { (pen.font.width(&c.text, false) + margin + icon + 1.0).max(title_width) } else { (len + margin + icon + 1.0).max(title_width) };
             // Left columns: `pos` is past the column; right ones: at its
             // right edge.
             let lead = if right { 0.0 } else { fs.x };
@@ -934,12 +949,13 @@ mod tests {
             n if ICONS.contains(&n) => Some(Vec2::new(32.0, 16.0)),
             _ => None,
         };
-        let view = View { font: &font, picture_size: &size, map: "dance", description: "", width: 800.0, time: 0.0, background: Vec3::new(0.0, 0.25, 0.17), background_team: 0.5 };
+        let view = View { font: &font, picture_size: &size, map: "dance", description: "", width: 1067.0, time: 0.0, background: Vec3::new(0.0, 0.25, 0.17), background_team: 0.5 };
         let mut board = Scoreboard::default();
         let first = board.draw(&s, &view);
-        // At first 400 units wide, centred.
+        // At first 400 units wide, centred on a 16:9 console (600 units
+        // high): the client names of the `cv` column need its width.
         let header = first.iter().find(|p| p.name == TABLE_HEADER).unwrap();
-        assert_eq!(header.pos.x, 200.0 - 1.0);
+        assert_eq!(header.pos.x, (1067.0 - 400.0) / 2.0 - 1.0);
         assert_eq!(header.size.x, 402.0);
         let pics = board.draw(&s, &view);
         let names: Vec<f32> = pics
@@ -968,6 +984,15 @@ mod tests {
         let header = pics.iter().find(|p| p.name == TABLE_HEADER).unwrap();
         assert!(header.size.x >= 402.0);
         assert!(pics.iter().any(|p| p.name == TABLE_BACKGROUND && matches!(p.region, Region::Corner(_))));
+    }
+
+    #[test]
+    fn the_client_column_names_the_game_and_a_rust_viewers_build() {
+        let text = |v: i32, rust: Option<Option<u32>>| version_cell(v, rust).0;
+        assert_eq!([text(4, None), text(3, None), text(2, None), text(1, None), text(7, None), text(0, None)], ["Rexuiz+", "Rexuiz", "Nexuiz+", "Nexuiz", "Bot", "?"]);
+        // A Rust viewer counts as unknown for the game: its build shows.
+        assert_eq!(text(0, Some(Some(885))), "Rust b885");
+        assert_eq!(text(0, Some(None)), "Rust");
     }
 
     #[test]

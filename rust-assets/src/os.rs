@@ -44,6 +44,14 @@ impl Os {
     }
 }
 
+/// The build number in a Rust viewer's `clientversion`
+/// (`rexuiz-rs-b885-linux`: 885), `None` for another client or a build
+/// without one.
+pub fn build_from_client_version(version: &str) -> Option<u32> {
+    let rest = version.strip_prefix("rexuiz-rs-b")?;
+    rest.split('-').next()?.parse().ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -59,5 +67,13 @@ mod tests {
             assert_eq!(Os::from_name(os.name()), Some(os));
         }
         assert!(Os::current().is_some());
+    }
+
+    #[test]
+    fn the_build_is_read_from_a_rust_viewers_version() {
+        assert_eq!(build_from_client_version("rexuiz-rs-b885-linux"), Some(885));
+        assert_eq!(build_from_client_version("rexuiz-rs-b885"), Some(885));
+        assert_eq!(build_from_client_version("rexuiz-rs-linux"), None);
+        assert_eq!(build_from_client_version("rexuiz"), None);
     }
 }

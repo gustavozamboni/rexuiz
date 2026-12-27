@@ -227,6 +227,9 @@ pub struct Client {
     /// Its system, when a Rust viewer tells it in its `clientversion`
     /// ([`rexuiz_assets::os::Os::from_client_version`]).
     pub os: Option<rexuiz_assets::os::Os>,
+    /// Its build number, when a Rust viewer has one
+    /// ([`rexuiz_assets::os::build_from_client_version`]).
+    pub build: Option<u32>,
     /// The players' systems last sent to this Rust viewer (`rs_os`,
     /// [`crate::net::os_line`]), and when, in real seconds.
     pub os_sent: String,

@@ -174,6 +174,18 @@ pub fn os_line(players: &[(u32, Option<rexuiz_assets::os::Os>)]) -> String {
     line
 }
 
+/// The `rs_build` command: `ENTITY:BUILD` for each player in `players`
+/// (entity, build number) whose Rust viewer has a number.
+pub fn build_line(players: &[(u32, Option<u32>)]) -> String {
+    let mut line = String::from("rs_build");
+    for (entity, build) in players {
+        if let Some(build) = build {
+            line.push_str(&format!(" {entity}:{build}"));
+        }
+    }
+    line
+}
+
 /// The `rs_armor` command for a viewer of team `viewer`: `ENTITY:ARMOR`
 /// for each living player with armour it may see, the armour rounded to
 /// 5. `mode` is `sv_armor_glow`: 0 nobody, 1 teammates (in a team game,
@@ -1227,6 +1239,7 @@ impl Engine {
                     if let Some(version) = lower.strip_prefix("clientversion ").or_else(|| lower.strip_prefix("cmd clientversion ")) {
                         self.clients[slot].version = version.trim().trim_matches('"').to_string();
                         self.clients[slot].os = rexuiz_assets::os::Os::from_client_version(&self.clients[slot].version);
+                        self.clients[slot].build = rexuiz_assets::os::build_from_client_version(&self.clients[slot].version);
                     }
                     if lower.starts_with("spawn") || lower.starts_with("begin") || lower.starts_with("prespawn") {
                         self.client_command(vm, slot, &text)?;
@@ -1995,17 +2008,17 @@ impl Engine {
         }
     }
 
-    /// `rs_os`: send each Rust viewer the systems of the players whose
-    /// viewer tells it (`sv_client_os`, 1; 0 sends none), for its
-    /// scoreboard: on a change, at most every [`ARMOR_GLOW_INTERVAL`]
-    /// seconds, and again every [`ARMOR_GLOW_RESEND`] seconds.
+    /// `rs_os` and `rs_build`: send each Rust viewer the systems and
+    /// build numbers of the players whose Rust viewer tells them
+    /// (`sv_client_os`, 1; 0 sends none), for its scoreboard: on a
+    /// change, at most every [`ARMOR_GLOW_INTERVAL`] seconds, and again
+    /// every [`ARMOR_GLOW_RESEND`] seconds.
     fn send_os(&mut self) {
-        let players: Vec<(u32, Option<rexuiz_assets::os::Os>)> = if self.console.cvars.number("sv_client_os") == 0.0 {
-            Vec::new()
-        } else {
-            self.clients.iter().enumerate().filter(|(_, c)| c.active).map(|(slot, c)| (slot as u32 + 1, c.os)).collect()
-        };
-        let line = os_line(&players);
+        let share = self.console.cvars.number("sv_client_os") != 0.0;
+        let active = || self.clients.iter().enumerate().filter(move |(_, c)| share && c.active);
+        let systems: Vec<(u32, Option<rexuiz_assets::os::Os>)> = active().map(|(slot, c)| (slot as u32 + 1, c.os)).collect();
+        let builds: Vec<(u32, Option<u32>)> = active().map(|(slot, c)| (slot as u32 + 1, c.build)).collect();
+        let line = format!("{}\n{}", os_line(&systems), build_line(&builds));
         let realtime = self.realtime;
         for slot in 0..self.clients.len() {
             let c = &self.clients[slot];
@@ -2420,6 +2433,7 @@ mod tests {
         use rexuiz_assets::os::Os;
         assert_eq!(os_line(&[(1, Some(Os::Linux)), (2, None), (3, Some(Os::Android))]), "rs_os 1:linux 3:android");
         assert_eq!(os_line(&[]), "rs_os");
+        assert_eq!(build_line(&[(1, Some(885)), (2, None)]), "rs_build 1:885");
     }
 
     #[test]

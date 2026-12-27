@@ -883,6 +883,9 @@ pub fn client_version(build: Option<&str>, os: Option<rexuiz_assets::os::Os>) ->
     name
 }
 
+/// The ignored server commands kept ([`Session::ignored`]).
+const IGNORED_KEPT: usize = 64;
+
 /// `SIGNONS`: the stage of a client in the game.
 pub const SIGNONS: i32 = 4;
 
@@ -916,7 +919,8 @@ pub struct Session {
     /// Seeded with the engine's values of those it reads; one not here
     /// is answered as missing, as the engine does for an unknown cvar.
     pub cvars: std::collections::HashMap<String, String>,
-    /// Commands from the server this port does not run, in order.
+    /// Commands from the server this port does not run, in order: the
+    /// last [`IGNORED_KEPT`], for a report.
     pub ignored: Vec<String>,
     /// The entity states the readers keep.
     pub state: ParseState,
@@ -965,6 +969,9 @@ pub struct Session {
     /// The Rust server's `rs_os`: the players' systems, by entity (slot
     /// + 1), for the scoreboard; the whole list each time.
     pub player_os: std::collections::HashMap<u32, rexuiz_assets::os::Os>,
+    /// The Rust server's `rs_build`: the build numbers of the players'
+    /// Rust viewers, by entity, for the scoreboard's `cv` column.
+    pub player_build: std::collections::HashMap<u32, u32>,
     /// `main_init_read`'s flags byte, once sent: 16 says the secondary
     /// fire is not a client choice (`input_button_attack2_allowed` is
     /// false: the Nex's secondary does not zoom).
@@ -1123,6 +1130,15 @@ impl Session {
                         })
                         .collect();
                 }
+                "rs_build" => {
+                    self.player_build = words[1..]
+                        .iter()
+                        .filter_map(|w| {
+                            let (e, build) = w.split_once(':')?;
+                            Some((e.parse().ok()?, build.parse().ok()?))
+                        })
+                        .collect();
+                }
                 "set" | "seta" if words.len() >= 3 => {
                     self.cvars.insert(words[1].clone(), words[2].clone());
                 }
@@ -1137,6 +1153,7 @@ impl Session {
                     }
                     self.armor_glow.clear();
                     self.player_os.clear();
+                    self.player_build.clear();
                 }
                 "pingplreport" => {
                     let arg = |i: usize| words.get(i).map_or("", String::as_str);
@@ -1170,6 +1187,11 @@ impl Session {
                     None => self.ignored.push(words.join(" ")),
                 },
                 _ => self.ignored.push(words.join(" ")),
+            }
+            // A server may repeat a command forever (a Rust server's
+            // lists, for an older viewer): only the last ones are kept.
+            if self.ignored.len() > IGNORED_KEPT {
+                self.ignored.drain(..self.ignored.len() - IGNORED_KEPT);
             }
         }
     }
@@ -2105,10 +2127,17 @@ mod tests {
         assert!(s.armor_glow.is_empty());
         // The players' systems, likewise; unknown names are skipped.
         s.stuff("rs_os 1:linux 2:beos 3:android");
+        s.stuff("rs_build 1:885 3:x");
+        assert_eq!(s.player_build, std::collections::HashMap::from([(1, 885)]));
         assert_eq!(s.player_os, std::collections::HashMap::from([(1, rexuiz_assets::os::Os::Linux), (3, rexuiz_assets::os::Os::Android)]));
         s.signon = 1;
         s.stuff("reconnect");
-        assert!(s.player_os.is_empty());
+        assert!(s.player_os.is_empty() && s.player_build.is_empty());
+        // Unknown commands: only the last ones are kept.
+        for i in 0..200 {
+            s.stuff(&format!("rs_future {i}"));
+        }
+        assert_eq!((s.ignored.len(), s.ignored.last().map(String::as_str)), (IGNORED_KEPT, Some("rs_future 199")));
         s.stuff("\ncl_downloadbegin 6 maps.pk3\n");
         assert!(s.reliable.0.ends_with(b"\x04sv_startdownload\0"));
         let block = |start: i32, data: &[u8]| {

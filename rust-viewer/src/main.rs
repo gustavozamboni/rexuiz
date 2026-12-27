@@ -1034,7 +1034,7 @@ impl App {
             }
             let s = &net.connection.joined.session;
             let mut scores = nethud::scoreboard(&s.score_labels, &s.flag_subpath, &s.player_scores, &s.scores, (s.view_entity as usize).wrapping_sub(1));
-            nethud::with_os(&mut scores, &s.player_os);
+            nethud::with_rust(&mut scores, &s.player_os, &s.player_build);
             // The flags shown, read when first needed: the flag package
             // (`flagicons_v2`, ~400 pictures) comes with the server.
             if let Some(folder) = &scores.flags {
@@ -3965,15 +3965,16 @@ fn run(arguments: Vec<String>, event_loop: impl FnOnce() -> Result<EventLoop<()>
                 println!("sprite models: {sprites:?}");
                 println!("score labels: {:?}", s.score_labels.iter().filter(|l| !l.is_empty()).collect::<Vec<_>>());
                 let mut board = nethud::scoreboard(&s.score_labels, &s.flag_subpath, &s.player_scores, &s.scores, (s.view_entity as usize).wrapping_sub(1));
-                nethud::with_os(&mut board, &s.player_os);
+                nethud::with_rust(&mut board, &s.player_os, &s.player_build);
                 for (i, p) in board.players.iter().enumerate() {
                     println!(
-                        "scoreboard #{}{}: {} bot {} cv {:?} cn {:?} os {:?} kills {} deaths {} suicides {} score {} ping {:?} pl {}{}",
+                        "scoreboard #{}{}: {} bot {} cv {:?} rust {:?} cn {:?} os {:?} kills {} deaths {} suicides {} score {} ping {:?} pl {}{}",
                         board.numbers[i],
                         if i == board.own { " (you)" } else { "" },
                         p.name,
                         p.bot,
                         p.version,
+                        p.rust,
                         p.country,
                         p.os.map(rexuiz_assets::os::Os::name),
                         p.score.kills,
