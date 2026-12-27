@@ -1844,6 +1844,10 @@ pub struct Shell {
     /// What to do once the window is open.
     start: Option<Start>,
     window: Option<Arc<Window>>,
+    /// The window left its video mode for borderless fullscreen when it
+    /// lost the focus ([`Shell::screen_mode_on_focus`]), to take it back
+    /// with the focus.
+    mode_left: bool,
     /// The GPU, while no game draws with it.
     gpu: Option<Gpu>,
     ui: Option<Ui>,
@@ -1906,6 +1910,7 @@ impl Shell {
             demo_speed: 1.0,
             start: Some(start),
             window: None,
+            mode_left: false,
             gpu: None,
             ui: None,
             game: None,
@@ -4285,6 +4290,43 @@ fn wide_button(ui: &mut egui::Ui, text: &str) -> egui::Response {
     ui.add_sized([ui.available_width(), 32.0], egui::Button::new(crate::i18n::tr_owned(text)))
 }
 
+impl Shell {
+    /// The screen's mode follows the focus: a video mode chosen for
+    /// fullscreen (exclusive) is left for borderless fullscreen at the
+    /// desktop's resolution when the window loses the focus (switching
+    /// to another window, Alt+Tab), and taken again when it comes back.
+    /// On X11 the screen keeps a mode set by a program (XRandR) until
+    /// someone sets another; winit puts the desktop's back only when the
+    /// window itself leaves exclusive fullscreen.
+    fn screen_mode_on_focus(&mut self, focused: bool) {
+        let Some(window) = &self.window else { return };
+        match (focused, window.fullscreen()) {
+            (false, Some(Fullscreen::Exclusive(_))) => {
+                window.set_fullscreen(Some(Fullscreen::Borderless(None)));
+                self.mode_left = true;
+            }
+            (true, Some(Fullscreen::Borderless(_))) if self.mode_left => {
+                window.set_fullscreen(Some(fullscreen(window, &self.menus.display)));
+                self.mode_left = false;
+            }
+            // Out of fullscreen meanwhile: nothing to take back.
+            (true, _) => self.mode_left = false,
+            _ => {}
+        }
+    }
+
+    /// Give the screen the desktop's mode back before the window goes
+    /// (Quit, closing the window, an error): leaving exclusive
+    /// fullscreen is what restores it ([`Shell::screen_mode_on_focus`]).
+    fn restore_screen_mode(&self) {
+        if let Some(window) = &self.window
+            && matches!(window.fullscreen(), Some(Fullscreen::Exclusive(_)))
+        {
+            window.set_fullscreen(None);
+        }
+    }
+}
+
 impl ApplicationHandler for Shell {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         // Back from the background (Android): the same window, with a
@@ -4384,6 +4426,10 @@ impl ApplicationHandler for Shell {
         }
     }
 
+    fn exiting(&mut self, _: &ActiveEventLoop) {
+        self.restore_screen_mode();
+    }
+
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
         // A phone's Back button (no physical code) does what Esc does: the
         // game menu, the chat line, the console, a bind waiting.
@@ -4427,6 +4473,9 @@ impl ApplicationHandler for Shell {
                 self.menus.binding = None;
                 return;
             }
+        }
+        if let WindowEvent::Focused(focused) = event {
+            self.screen_mode_on_focus(focused);
         }
         match &event {
             WindowEvent::CloseRequested => {
