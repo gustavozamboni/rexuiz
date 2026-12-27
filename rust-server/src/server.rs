@@ -348,6 +348,11 @@ pub struct Engine {
     pub csqc: Option<crate::net::CsqcProgs>,
     /// Packets to send, and where.
     pub outbox: Vec<(std::net::SocketAddr, Vec<u8>)>,
+    /// The `extResponse` packets received (`sv_net_extresponse`), oldest
+    /// first, each `"ADDRESS" TEXT`, at most [`crate::net::EXTRESPONSE_MAX`]:
+    /// the program reads them with `getextresponse` (Rexuiz's country
+    /// lookup, `ip2c.qc`).
+    pub extresponses: std::collections::VecDeque<String>,
     /// `serverflags` kept between maps (`svs.serverflags`), 0 after `map`.
     pub server_flags: f32,
     /// `checkclient`'s player, when it was picked, and the clusters its
@@ -870,6 +875,7 @@ impl Server {
             sending: Default::default(),
             csqc: None,
             outbox: Vec::new(),
+            extresponses: Default::default(),
             server_flags: 0.0,
             loadgame: false,
             web: Default::default(),

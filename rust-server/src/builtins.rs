@@ -1725,10 +1725,29 @@ impl Engine {
                 }
                 vm.set_return_float(if vm.progs.function(&name).is_some() { 1.0 } else { 0.0 });
             }
-            // getextresponse: nothing received
-            624 => vm.set_return(0),
-            // net_sendpacket: no network yet
-            801 => vm.set_return_float(0.0),
+            // getextresponse: the oldest `extResponse` packet received,
+            // `"ADDRESS" TEXT`, or the null string.
+            624 => match self.extresponses.pop_front() {
+                Some(text) => vm.set_return_string(text.as_bytes()),
+                None => vm.set_return(0),
+            },
+            // net_sendpacket(ADDRESS, DATA): DATA as a connectionless
+            // packet from the server's socket; 1 when sent, 0 for a bad
+            // address (warned).
+            801 => {
+                let (address, data) = (lossy(vm.parm_string(0)), vm.parm_string(1).to_vec());
+                let port = self.console.cvars.number("port") as u16;
+                match crate::net::packet_address(&address, port) {
+                    Some(to) => {
+                        self.outbox.push((to, [&b"\xff\xff\xff\xff"[..], &data].concat()));
+                        vm.set_return_float(1.0);
+                    }
+                    None => {
+                        self.print(format!("VM_net_sendpacket: bad address: {address}\n"));
+                        vm.set_return_float(0.0);
+                    }
+                }
+            }
             _ => return Ok(false),
         }
         Ok(true)

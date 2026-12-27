@@ -186,6 +186,15 @@ fn drawn_bodies(player: u32, read: impl Fn(u32, Option<u32>) -> u32, body: Optio
     if t == 0 { vec![b] } else { vec![b, t] }
 }
 
+/// `NET_EXTRESPONSE_MAX`: the `extResponse` packets kept unread.
+pub const EXTRESPONSE_MAX: usize = 16;
+
+/// `VM_net_sendpacket`'s address: `HOST:PORT` (a numeric address; the
+/// port is `default_port` when left out), `None` when unreadable.
+pub fn packet_address(text: &str, default_port: u16) -> Option<SocketAddr> {
+    text.parse().ok().or_else(|| text.parse::<std::net::IpAddr>().ok().map(|ip| SocketAddr::new(ip, default_port)))
+}
+
 /// The `rs_build` command: `ENTITY:BUILD` for each player in `players`
 /// (entity, build number) whose Rust viewer has a number.
 pub fn build_line(players: &[(u32, Option<u32>)]) -> String {
@@ -2233,6 +2242,13 @@ impl Server {
             reply(e, "accept");
             let timeout = f64::from(e.console.cvars.number("net_connecttimeout"));
             e.connect_client(vm, slot, Some(Connection::new(from, realtime, timeout)))?;
+        } else if let Some(rest) = text.strip_prefix("extResponse ") {
+            // Kept for the program (`getextresponse`), the oldest dropped
+            // past the limit.
+            if e.extresponses.len() >= EXTRESPONSE_MAX {
+                e.extresponses.pop_front();
+            }
+            e.extresponses.push_back(format!("\"{from}\" {rest}"));
         } else if let Some(rest) = text.strip_prefix("getinfo").or_else(|| text.strip_prefix("getstatus")) {
             let full = text.starts_with("getstatus");
             let challenge = rest.trim();
@@ -2454,6 +2470,9 @@ mod tests {
         assert_eq!(os_line(&[(1, Some(Os::Linux)), (2, None), (3, Some(Os::Android))]), "rs_os 1:linux 3:android");
         assert_eq!(os_line(&[]), "rs_os");
         assert_eq!(build_line(&[(1, Some(885)), (2, None)]), "rs_build 1:885");
+        assert_eq!(packet_address("108.61.164.188:16886", 26000), "108.61.164.188:16886".parse().ok());
+        assert_eq!(packet_address("10.0.0.1", 26000), "10.0.0.1:26000".parse().ok());
+        assert_eq!(packet_address("not an address", 26000), None);
         // A Rexuiz player glows on its body (and torso), not on itself.
         let fields = |entity: u32, field: Option<u32>| match (entity, field) {
             (3, Some(10)) => 125,
