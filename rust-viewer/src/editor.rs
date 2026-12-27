@@ -330,6 +330,25 @@ impl Editor {
         true
     }
 
+    /// Turn the selected brush `quarters` quarter turns (counter-clockwise
+    /// seen from above) about the vertical through the middle of its box,
+    /// its textures with it; not while it is carried. Whether there was
+    /// one to turn. The middle stays where it is, so turning back gives
+    /// the brush as it was; a brush of an odd number of grid steps one
+    /// way ends half a step off the grid.
+    pub fn turn_brush(&mut self, quarters: i32) -> std::io::Result<bool> {
+        let Some((b, _, _)) = self.brush() else { return Ok(false) };
+        if self.grab.is_some() {
+            return Ok(true);
+        }
+        let corners = b.polygons().into_iter().flatten().flat_map(|(_, w)| w).map(Vec3::from);
+        let (lo, hi) = corners.fold((Vec3::MAX, Vec3::MIN), |(lo, hi), c| (lo.min(c), hi.max(c)));
+        let text = mapfile::turn_brush(&self.text, b, ((lo + hi) / 2.0).into(), quarters);
+        self.undo_point();
+        self.save(text)?;
+        Ok(true)
+    }
+
     /// Write the selection's move into the text and the file: an
     /// entity's origin and angle, a brush's points. Errors: the file
     /// cannot be written.
@@ -664,6 +683,12 @@ mod tests {
         assert_eq!(e.keys()[0], ("classname".to_string(), "func_door".to_string()));
         // Pushed out 8 toward the eye, then moved up 16 and copied.
         assert!(e.resize(GRID).unwrap());
+        // Turned a quarter and back: as it was.
+        let before = e.text.clone();
+        assert!(e.turn_brush(1).unwrap());
+        assert_ne!(e.text, before);
+        assert!(e.turn_brush(-1).unwrap());
+        assert_eq!(e.text, before);
         assert!(e.nudge(Vec3::Z * 16.0));
         e.write_selection().unwrap();
         e.duplicate().unwrap();
@@ -682,7 +707,7 @@ mod tests {
         assert!(text.starts_with("worldspawn  64 × 64 × 64  (72, 64, 0)  base/door"), "{text}");
         e.delete().unwrap();
         assert_eq!(e.brushes.len(), 3);
-        for _ in 0..13 {
+        for _ in 0..15 {
             e.undo().unwrap();
         }
         assert_eq!(std::fs::read_to_string(&path).unwrap(), MAP);

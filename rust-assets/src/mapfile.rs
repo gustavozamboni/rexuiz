@@ -1121,22 +1121,19 @@ pub fn brush_spans(text: &str) -> Vec<BrushSpan> {
     out
 }
 
-/// The text of `brush` with side `k`'s points moved by `delta(k)`, its
-/// texture kept in place ([`SideSpan::locked_params`]).
-pub fn moved_brush(text: &str, brush: &BrushSpan, delta: &dyn Fn(usize) -> V3) -> String {
+/// The text of `brush` with each side's points and texture numbers as
+/// `side(k, side)` gives them (`None`: the numbers as they are).
+fn rewritten_brush(text: &str, brush: &BrushSpan, side: &dyn Fn(usize, &SideSpan) -> ([V3; 3], Option<Vec<f32>>)) -> String {
     let mut out = String::new();
     let mut at = brush.range.start;
-    for (k, side) in brush.sides.iter().enumerate() {
-        let d = delta(k);
-        let mut edits: Vec<(std::ops::Range<usize>, String)> =
-            side.points.iter().zip(&side.at).map(|(p, r)| (r.clone(), format!("( {} {} {} )", number(p[0] + d[0]), number(p[1] + d[1]), number(p[2] + d[2])))).collect();
-        if d != [0.0; 3] {
-            // Texture numbers keep more decimals: a matrix's are small.
-            for ((old, r), new) in side.params.iter().zip(side.locked_params(d)) {
-                if new != *old {
-                    let new = if side.primitives { format!("{}", (new as f64 * 1e6).round() / 1e6) } else { number(new) };
-                    edits.push((r.clone(), new));
-                }
+    for (k, s) in brush.sides.iter().enumerate() {
+        let (points, params) = side(k, s);
+        let mut edits: Vec<(std::ops::Range<usize>, String)> = points.iter().zip(&s.at).map(|(p, r)| (r.clone(), format!("( {} {} {} )", number(p[0]), number(p[1]), number(p[2])))).collect();
+        for ((old, r), new) in s.params.iter().zip(params.unwrap_or_default()) {
+            if new != *old {
+                // A matrix's numbers are small: more decimals.
+                let new = if s.primitives { format!("{}", (new as f64 * 1e6).round() / 1e6) } else { number(new) };
+                edits.push((r.clone(), new));
             }
         }
         edits.sort_by_key(|(r, _)| r.start);
@@ -1148,6 +1145,77 @@ pub fn moved_brush(text: &str, brush: &BrushSpan, delta: &dyn Fn(usize) -> V3) -
     }
     out.push_str(&text[at..brush.range.end]);
     out
+}
+
+/// The text of `brush` with side `k`'s points moved by `delta(k)`, its
+/// texture kept in place ([`SideSpan::locked_params`]).
+pub fn moved_brush(text: &str, brush: &BrushSpan, delta: &dyn Fn(usize) -> V3) -> String {
+    rewritten_brush(text, brush, &|k, s| {
+        let d = delta(k);
+        (s.points.map(|p| add(p, d)), (d != [0.0; 3]).then(|| s.locked_params(d)))
+    })
+}
+
+/// `p` turned `quarters` quarter turns (counter-clockwise seen from
+/// above) about the vertical through `centre`.
+fn quarter_turn(p: V3, centre: V3, quarters: i32) -> V3 {
+    let (mut x, mut y) = (p[0] - centre[0], p[1] - centre[1]);
+    for _ in 0..quarters.rem_euclid(4) {
+        (x, y) = (-y, x);
+    }
+    [centre[0] + x, centre[1] + y, p[2]]
+}
+
+/// `text` with `brush` turned `quarters` quarter turns about the
+/// vertical through `centre`, its textures turned with it: exactly for
+/// brush primitives; for the old format by the rotation and scale signs
+/// that give the turned axes (left as they are when none does).
+pub fn turn_brush(text: &str, brush: &BrushSpan, centre: V3, quarters: i32) -> String {
+    let turn = |v: V3| quarter_turn(v, [0.0; 3], quarters);
+    let turned = rewritten_brush(text, brush, &|_, s| {
+        let points = s.points.map(|p| quarter_turn(p, centre, quarters));
+        let old: Vec<f32> = s.params.iter().map(|(x, _)| *x).collect();
+        let (Some((n, _)), Some((m, _))) = (plane_of(&s.points), plane_of(&points)) else { return (points, None) };
+        let params = if s.primitives && old.len() == 6 {
+            // The old axes turned, in the new plane's axes.
+            let ((x, y), (x2, y2)) = (axis_base(n), axis_base(m));
+            let (rx, ry) = (turn(x), turn(y));
+            let mut v = old.clone();
+            for row in [0, 3] {
+                let (a, b, c) = (old[row], old[row + 1], old[row + 2]);
+                v[row] = a * dot(rx, x2) + b * dot(ry, x2);
+                v[row + 1] = a * dot(rx, y2) + b * dot(ry, y2);
+                v[row + 2] = c - a * dot(centre, rx) - b * dot(centre, ry) + a * dot(centre, x) + b * dot(centre, y);
+            }
+            Some(v)
+        } else if !s.primitives && old.len() == 5 {
+            let vecs = quake_vecs(n, [old[0], old[1], old[2], old[3], old[4]]);
+            let want = [turn([vecs[0][0], vecs[0][1], vecs[0][2]]), turn([vecs[1][0], vecs[1][1], vecs[1][2]])];
+            let close = |a: V3, b: V3| (0..3).all(|k| (a[k] - b[k]).abs() < 1e-4);
+            let mut found = None;
+            // The scales' signs as they were first, then the fewest flips.
+            'search: for (fs, ft) in [(1.0, 1.0), (-1.0, 1.0), (1.0, -1.0), (-1.0, -1.0)] {
+                for r in 0..4 {
+                    let rotate = (old[2] + 90.0 * r as f32).rem_euclid(360.0);
+                    let v = quake_vecs(m, [0.0, 0.0, rotate, old[3] * fs, old[4] * ft]);
+                    let (v0, v1) = ([v[0][0], v[0][1], v[0][2]], [v[1][0], v[1][1], v[1][2]]);
+                    if close(v0, want[0]) && close(v1, want[1]) {
+                        // The shift that keeps the turn's centre's texel.
+                        let (s0, s1) = ([vecs[0][0], vecs[0][1], vecs[0][2]], [vecs[1][0], vecs[1][1], vecs[1][2]]);
+                        let shift_s = old[0] + dot(s0, centre) - dot(want[0], centre);
+                        let shift_t = old[1] + dot(s1, centre) - dot(want[1], centre);
+                        found = Some(vec![shift_s, shift_t, rotate, old[3] * fs, old[4] * ft]);
+                        break 'search;
+                    }
+                }
+            }
+            found
+        } else {
+            None
+        };
+        (points, params)
+    });
+    format!("{}{}{}", &text[..brush.range.start], turned, &text[brush.range.end..])
 }
 
 /// `text` with `brush` moved: side `k`'s points by `delta(k)` (all by
@@ -1280,6 +1348,33 @@ mod tests {
         let all = retexture(&text, &b[1], &[0], "textures/base/wall");
         assert_eq!(brush_spans(&all)[1].sides[0].texture, "base/wall");
         assert_eq!(all.len(), text.len() + 6);
+    }
+
+    #[test]
+    fn turned_brushes_turn_their_textures() {
+        let prim = "{\nbrushDef\n{\n( 0 0 64 ) ( 0 64 64 ) ( 64 0 64 ) ( ( 0.01 0.002 0.1 ) ( -0.003 0.02 0.2 ) ) a/b 0 0 0\n( 0 0 0 ) ( 64 0 0 ) ( 0 64 0 ) ( ( 0.01 0 0 ) ( 0 0.01 0 ) ) a/b 0 0 0\n( 0 0 0 ) ( 0 0 64 ) ( 64 0 64 ) ( ( 0.01 0 0.3 ) ( 0 0.01 0 ) ) a/b 0 0 0\n( 64 64 0 ) ( 64 64 64 ) ( 0 64 64 ) ( ( 0.01 0 0 ) ( 0 0.01 0 ) ) a/b 0 0 0\n( 0 0 0 ) ( 0 64 0 ) ( 0 64 64 ) ( ( 0.01 0 0 ) ( 0 0.01 0.5 ) ) a/b 0 0 0\n( 64 64 0 ) ( 64 0 0 ) ( 64 0 64 ) ( ( 0.01 0 0 ) ( 0 0.01 0 ) ) a/b 0 0 0\n}\n}\n";
+        let old = box_brush([0.0, 0.0, 0.0], [64.0, 32.0, 48.0], "base/floor").replacen("0 0 0 0.5 0.5", "5 -3 30 0.5 0.25", 1).replacen("0 0 0 0.5 0.5", "7 9 0 0.5 -0.25", 2);
+        for brush in [old.as_str(), prim] {
+            let text = format!("{{\n\"classname\" \"worldspawn\"\n{brush}}}\n");
+            let centre = [24.0, 8.0, 0.0];
+            for quarters in 1..4 {
+                let turned = turn_brush(&text, &brush_spans(&text)[0], centre, quarters);
+                let (a, b) = (compile(&text, &mut info).unwrap(), compile(&turned, &mut info).unwrap());
+                assert_eq!(b.faces.len(), 6);
+                // Each corner, turned, has the texture coordinates it had.
+                for (f, g) in a.faces.iter().zip(&b.faces) {
+                    for k in 0..f.vertex_count as usize {
+                        let v = &a.vertices[f.first_vertex as usize + k];
+                        let q = quarter_turn(v.position, centre, quarters);
+                        let w = b.vertices[g.first_vertex as usize..][..g.vertex_count as usize].iter().find(|w| (0..3).all(|c| (w.position[c] - q[c]).abs() < 1e-3)).unwrap();
+                        for c in 0..2 {
+                            let diff = v.texcoord[c] - w.texcoord[c];
+                            assert!((diff - diff.round()).abs() < 1e-3, "{quarters} {brush}: {:?} vs {:?}", v.texcoord, w.texcoord);
+                        }
+                    }
+                }
+            }
+        }
     }
 
     #[test]

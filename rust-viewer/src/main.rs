@@ -2420,9 +2420,16 @@ impl App {
                     Ok(())
                 }
             }
+            // An entity turns 15 degrees, a brush a quarter turn.
             KeyCode::KeyR | KeyCode::KeyT => {
-                let turn = if code == KeyCode::KeyR { editor::TURN } else { -editor::TURN };
-                if e.turn(turn) { e.write_selection() } else { Ok(()) }
+                let left = code == KeyCode::KeyR;
+                if e.brush().is_some() {
+                    e.turn_brush(if left { 1 } else { -1 }).map(|_| ())
+                } else if e.turn(if left { editor::TURN } else { -editor::TURN }) {
+                    e.write_selection()
+                } else {
+                    Ok(())
+                }
             }
             KeyCode::PageUp | KeyCode::PageDown | KeyCode::ArrowUp | KeyCode::ArrowDown | KeyCode::ArrowLeft | KeyCode::ArrowRight => {
                 let delta = match code {

@@ -618,7 +618,7 @@ a card at the bottom left says what it is, where and its angle. Then:
 | Key | Does |
 |---|---|
 | G | carry it with the view (on an 8-unit grid); G or a click puts it down |
-| R, T | turn it 15 degrees left, right |
+| R, T | turn it 15 degrees left, right (a brush a quarter turn) |
 | Arrows | move it 8 units along the view's nearest axis, or sideways |
 | Page Up, Page Down | move it 8 units up, down |
 | Insert | copy it, 64 units along x, and select the copy |
@@ -640,7 +640,9 @@ again with the selection kept. Brushes are selected the same way:
 their edges show in yellow and the side aimed at in cyan, the card
 gives their entity (`worldspawn`, `func_door`...), size, lowest corner
 and that side's texture, and the panel edits their entity's keys. G,
-the arrows, Page Up and Page Down move them, Insert copies one into the
+the arrows, Page Up and Page Down move them, R and T give them a
+quarter turn about the middle of their box (textures turning with
+them; turning back gives them as they were), Insert copies one into the
 same entity, Delete deletes it (with its entity when it was that
 entity's only brush), and the wheel resizes it by its cyan side. A new
 box takes the texture of the last side picked or given. With a brush
@@ -648,7 +650,7 @@ selected, the panel shows its cyan side's texture and every texture of
 the game's files and the map's folder as thumbnails, with a filter: a
 click gives it to the cyan side, or to every side with "Every side". Textures stay in place
 on a moved or resized brush (texture lock), patches are not edited, and anything
-else (cutting, rotating, vertex editing) is still NetRadiant's: the
+else (cutting, free rotation, vertex editing) is still NetRadiant's: the
 view follows its saves.
 
 ## Hosting a game
