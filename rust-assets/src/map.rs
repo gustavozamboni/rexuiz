@@ -109,11 +109,18 @@ pub fn load_model_skin(vfs: &Vfs, shaders: &ShaderLibrary, path: &str, skin: usi
     load_model_frame(vfs, shaders, path, skin, 0)
 }
 
-/// An MD3, or an IQM in its rest pose ([`crate::iqm`]): the engine
-/// tells them by their header, not by their extension (the `newnex` DLC's
-/// `v_nex.md3` is an IQM).
-fn parse_md3_or_iqm(data: &[u8]) -> Result<Md3> {
-    if crate::iqm::is_iqm(data) { crate::iqm::parse(data) } else { Md3::parse(data) }
+/// An MD3, an IQM in its rest pose ([`crate::iqm`]) or an OBJ
+/// ([`crate::obj`]): the engine tells the first two by their header, not
+/// by their extension (the `newnex` DLC's `v_nex.md3` is an IQM), and an
+/// OBJ by its `.obj` extension.
+fn parse_md3_or_iqm(data: &[u8], path: &str) -> Result<Md3> {
+    if crate::iqm::is_iqm(data) {
+        crate::iqm::parse(data)
+    } else if crate::obj::is_obj_name(path) {
+        crate::obj::parse(data, path)
+    } else {
+        Md3::parse(data)
+    }
 }
 
 /// [`load_model_skin`] in the MD3's pose `frame` (the entity's `frame`;
@@ -130,7 +137,7 @@ pub fn load_model_frame(vfs: &Vfs, shaders: &ShaderLibrary, path: &str, skin: us
         let posed = model.pose(0, frame as f32 / crate::gltf::FPS);
         return Ok(model.parts.into_iter().zip(posed).map(|(part, vertices)| ModelPart { material: part.material, vertices, indices: part.indices }).collect());
     }
-    let model = parse_md3_or_iqm(&data).with_context(|| format!("cannot parse {path}"))?;
+    let model = parse_md3_or_iqm(&data, path).with_context(|| format!("cannot parse {path}"))?;
     // `Mod_LoadSkinFiles`: the model's whole name, `models/x.md3_0.skin`.
     let skin_path = format!("{path}_{skin}.skin");
     let skin = vfs.read(&skin_path).map(|d| md3::parse_skin(&String::from_utf8_lossy(&d))).unwrap_or_default();
@@ -206,7 +213,7 @@ pub fn load_vertex_model_skin(vfs: &Vfs, shaders: &ShaderLibrary, path: &str, sk
         let model = crate::mdl::Mdl::parse(&data).with_context(|| format!("cannot parse {path}"))?;
         (vec![model.poses], model.scenes)
     } else {
-        let model = parse_md3_or_iqm(&data).with_context(|| format!("cannot parse {path}"))?;
+        let model = parse_md3_or_iqm(&data, path).with_context(|| format!("cannot parse {path}"))?;
         // The surfaces [`load_model_frame`] keeps: those with poses.
         let poses = model
             .surfaces

@@ -618,8 +618,8 @@ impl Engine {
         } else if rexuiz_assets::iqm::is_iqm(&data) {
             let m = rexuiz_assets::iqm::parse(&data).ok()?;
             bounds(&mut m.surfaces.iter().flat_map(|s| s.positions.iter().flatten().copied()))
-        } else if data.starts_with(b"IDP3") {
-            let m = rexuiz_assets::md3::Md3::parse(&data).ok()?;
+        } else if data.starts_with(b"IDP3") || rexuiz_assets::obj::is_obj_name(&lower) {
+            let m = if data.starts_with(b"IDP3") { rexuiz_assets::md3::Md3::parse(&data).ok()? } else { rexuiz_assets::obj::parse(&data, name).ok()? };
             bounds(&mut m.surfaces.iter().flat_map(|s| s.positions.iter().flatten().copied()))
         } else if data.starts_with(b"DARKPLACESMODEL") || data.starts_with(b"ZYMOTICMODEL") {
             let m = rexuiz_assets::skeletal::SkeletalModel::parse(&data).ok()?;
