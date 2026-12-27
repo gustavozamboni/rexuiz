@@ -63,6 +63,30 @@ SOCKETS = {"hand_r": "bip01 r hand", "hand_l": "bip01 l hand"}
 SOCKET_SCENE = "idle"
 
 
+def render_preview(meshes, lo, hi, path):
+    """A 128x176 front picture of the meshes as they stand."""
+    scene = bpy.context.scene
+    for o in bpy.data.objects:
+        o.hide_render = o.type == "MESH" and o not in meshes
+    camera = bpy.data.objects.new("preview", bpy.data.cameras.new("preview"))
+    scene.collection.objects.link(camera)
+    camera.data.type = "ORTHO"
+    height = hi.z - lo.z
+    camera.data.ortho_scale = height * 1.05
+    # glTF characters face -Y in Blender: look at them from there.
+    camera.location = ((lo.x + hi.x) / 2, lo.y - 5 * height, (lo.z + hi.z) / 2)
+    camera.rotation_euler = (math.radians(90.0), 0.0, 0.0)
+    scene.camera = camera
+    scene.render.engine = "BLENDER_WORKBENCH"
+    scene.display.shading.color_type = "TEXTURE"
+    scene.display.shading.light = "STUDIO"
+    scene.render.film_transparent = False
+    scene.render.resolution_x, scene.render.resolution_y = 128, 176
+    scene.render.image_settings.file_format = "PNG"
+    scene.render.filepath = path
+    bpy.ops.render.render(write_still=True)
+
+
 def main():
     argv = sys.argv[sys.argv.index("--") + 1:]
     character, animations, out_dir, name = argv
@@ -322,6 +346,13 @@ def main():
     for _ in frames:
         f32(plo.x, plo.y, plo.z, phi.x, phi.y, phi.z, xy, radius)
     assert len(out) == size, (len(out), size)
+    # The model selector's entry (models/player/NAME.txt: title,
+    # picture, skin, model, species, description) and its picture, a
+    # front view in the pose of the last frame sampled.
+    with open(os.path.join(out_dir, "models", "player", name + ".txt"), "w") as f:
+        f.write(f"{name.capitalize()}\nmodels/player/{name}\n0\nmodels/player/{name}.iqm\nspecies human\n\n"
+                f"Converted from {os.path.basename(character)}\n")
+    render_preview(meshes, lo, hi, os.path.join(out_dir, "models", "player", name + ".png"))
     path = os.path.join(out_dir, "models", "player", name + ".iqm")
     with open(path, "wb") as f:
         f.write(out)

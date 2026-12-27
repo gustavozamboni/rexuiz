@@ -313,6 +313,60 @@ const PLAYER_COLOURS: [(u8, u8, u8); 16] = [
 
 /// The player, view and mouse settings. The name and colours are sent at
 /// the next join.
+/// The model selector's entries with their preview pictures, made once.
+pub type PlayerModels = Vec<(rexuiz_assets::playermodel::PlayerModel, Option<egui::TextureHandle>)>;
+
+/// The Player section's model choice, as the game menu's selector:
+/// each model of `models/player/*.txt` as its picture and title; a click
+/// sets `_cl_playermodel` and `_cl_playerskin`, sent to the server at
+/// once and used by your figure from the next local game.
+fn player_model_settings(ui: &mut egui::Ui, c: &mut crate::config::Config, dirs: &[std::path::PathBuf], models: &mut Option<PlayerModels>) {
+    let models = models.get_or_insert_with(|| {
+        let Ok(vfs) = crate::open_vfs(dirs) else { return Vec::new() };
+        rexuiz_assets::playermodel::list(&vfs)
+            .into_iter()
+            .map(|m| {
+                let picture = rexuiz_assets::image::load(&vfs, &m.image).map(|image| {
+                    let pixels = egui::ColorImage::from_rgba_unmultiplied([image.width as usize, image.height as usize], &image.rgba);
+                    ui.ctx().load_texture(&m.image, pixels, egui::TextureOptions::LINEAR)
+                });
+                (m, picture)
+            })
+            .collect()
+    });
+    if models.is_empty() {
+        return;
+    }
+    ui.separator();
+    ui.label(crate::i18n::tr("Model"));
+    let current = c.player_model();
+    let skin = c.game_cvar("_cl_playerskin").and_then(|s| s.trim().parse::<f32>().ok()).unwrap_or(0.0) as i32;
+    ui.horizontal_wrapped(|ui| {
+        for (m, picture) in models.iter() {
+            let chosen = current.as_deref() == Some(m.model.as_str()) && skin == m.skin;
+            let title = strip_colours(&m.title);
+            let picked = ui
+                .vertical(|ui| {
+                    ui.set_width(72.0);
+                    let clicked = match picture {
+                        Some(t) => {
+                            let button = egui::Button::image(egui::Image::new((t.id(), egui::vec2(64.0, 88.0)))).selected(chosen);
+                            ui.add(button).clicked()
+                        }
+                        None => ui.add(egui::Button::new(&title).selected(chosen).min_size(egui::vec2(64.0, 88.0))).clicked(),
+                    };
+                    ui.label(egui::RichText::new(&title).small());
+                    clicked
+                });
+            picked.response.on_hover_text(format!("{}\n\n{}", m.description, m.model));
+            if picked.inner {
+                c.set_game("_cl_playermodel", m.model.clone());
+                c.set_game("_cl_playerskin", m.skin.to_string());
+            }
+        }
+    });
+}
+
 fn player_settings(ui: &mut egui::Ui, c: &mut crate::config::Config) {
     // Left: name, colours, view and mouse; right: phone aiming and touch.
     two_columns(ui, |ui, part| {
@@ -1795,6 +1849,8 @@ struct Menus {
     team_select: bool,
     /// The crosshairs' pictures for the Game settings, made once.
     crosshairs: Option<Vec<(String, egui::TextureHandle)>>,
+    /// The player models for the Player settings, made once.
+    player_models: Option<PlayerModels>,
     /// The Advanced settings editor's state.
     cvars: CvarEditor,
     /// The Demos tab: the demos found (read when the tab opens, or on
@@ -2255,6 +2311,15 @@ impl Shell {
                 if let Some(value) = c.game_cvar(name).filter(|v| before.game_cvar(name).as_ref() != Some(v)) {
                     game.send_cvar(name, &value);
                 }
+            }
+        }
+        // The model, as the game menu's selector sends it (`playermodel`,
+        // `playerskin`: `CL_SetInfo`).
+        if let Some(game) = self.game.as_mut().filter(|g| g.on_server()) {
+            let before = self.menus.saved.as_ref().unwrap_or(&self.options.config);
+            if let Some(model) = c.player_model().filter(|m| before.player_model().as_ref() != Some(m)) {
+                game.forward(&format!("playermodel {model}"));
+                game.forward(&format!("playerskin {}", c.game_cvar("_cl_playerskin").unwrap_or_else(|| "0".into())));
             }
         }
         if let Err(e) = c.save() {
@@ -4161,7 +4226,10 @@ fn settings_panel(ui: &mut egui::Ui, menus: &mut Menus, options: &mut crate::Opt
             egui::CollapsingHeader::new(crate::i18n::tr("Display")).default_open(true).show(ui, |ui| display_settings(ui, window, &mut menus.display));
         }
         egui::CollapsingHeader::new(crate::i18n::tr("Graphics")).show(ui, |ui| graphics_settings(ui, options, actions));
-        egui::CollapsingHeader::new(crate::i18n::tr("Player")).show(ui, |ui| player_settings(ui, &mut options.config));
+        egui::CollapsingHeader::new(crate::i18n::tr("Player")).show(ui, |ui| {
+            player_settings(ui, &mut options.config);
+            player_model_settings(ui, &mut options.config, &options.dirs, &mut menus.player_models);
+        });
         egui::CollapsingHeader::new(crate::i18n::tr("Audio")).show(ui, |ui| audio_settings(ui, &mut options.config));
         egui::CollapsingHeader::new(crate::i18n::tr("Interface")).show(ui, |ui| interface_settings(ui, &mut options.config));
         egui::CollapsingHeader::new(crate::i18n::tr("Network")).show(ui, |ui| network_settings(ui, &mut options.config));

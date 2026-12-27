@@ -952,9 +952,19 @@ impl Config {
                 max_speed: self.game_number("cl_curl_maxspeed", 10000.0).into(),
             },
             os: (self.game_number("cl_share_os", 1.0) != 0.0).then(rexuiz_assets::os::Os::current).flatten(),
+            // Sent only when the game accepts the path.
+            model: self.player_model().unwrap_or_default(),
+            skin: self.player_model().and(self.game_cvar("_cl_playerskin")).unwrap_or_default(),
             autodemo: (self.game_number("cl_autodemo", 0.0) != 0.0).then(|| self.game_cvar("cl_autodemo_nameformat").unwrap_or_else(|| "autodemos/%Y-%m-%d_%H-%M".into())),
             ..Default::default()
         }
+    }
+
+    /// `_cl_playermodel` (yours, else the game's default) when the game
+    /// accepts it ([`rexuiz_assets::playermodel::path_allowed`]); the
+    /// menu's Model choice sets it with `_cl_playerskin`.
+    pub fn player_model(&self) -> Option<String> {
+        self.game_cvar("_cl_playermodel").filter(|m| rexuiz_assets::playermodel::path_allowed(m))
     }
 
     /// `_cl_rate`, bytes a second: the player's, else the game's `rate`

@@ -4942,6 +4942,12 @@ fn build_game(o: &Options, mut vfs: Vfs, map_name: Option<String>, connection: O
     let mut score_players =
         vec![scoreboard::Player::local("Player".into(), DEFAULT_COLORMAP, false)];
     let bot_names = vfs.read("bots.txt").map(|d| scoreboard::bot_names(&String::from_utf8_lossy(&d))).unwrap_or_default();
+    // `--player-model`, else the Player settings' model, if it is there.
+    let player_model_path = if player_model_path == PLAYER_MODEL {
+        config.player_model().filter(|m| vfs.exists(m)).unwrap_or(player_model_path)
+    } else {
+        player_model_path
+    };
     let player_model = if show_players && !benchmark {
         match load_animated_model(&vfs, &shaders, &player_model_path) {
             Ok(m) => Some(m),

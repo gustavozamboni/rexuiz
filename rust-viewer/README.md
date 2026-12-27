@@ -1107,16 +1107,20 @@ without them is drawn in its rest pose.
 A player stands at each spawn point (`info_player_*`) and plays its idle
 animation. In third person, your own model follows the rules of
 `player_body_animation_update` (`body.qc`): running, strafing, walking
-backwards, jumping, crouching. The default model is the one of
-`_cl_playermodel`, `models/player/marine.zym`; `--player-model PATH` picks
-another one and `--no-players` removes them. `--benchmark` places none, to
+backwards, jumping, crouching. The model is the one of `_cl_playermodel`
+(default `models/player/marine.zym`), which Options > Player > Model sets
+with `_cl_playerskin`, from the entries of `models/player/*.txt` like the
+game menu's selector; on a server the choice is sent at once
+(`playermodel`, `playerskin`), in a local game it applies from the next
+map. `--player-model PATH` overrides it and `--no-players` removes them. `--benchmark` places none, to
 stay comparable with an empty game. The players at team spawn points
 (`info_player_team1` to `4`) wear the red, blue, yellow or pink colours;
 the others, `_cl_color` 102. Each holds the shotgun (you spawn with the
 laser and the shotgun) in the `bip01 r hand` bone, like
 `weapon_model_attach_to_player`: the `models/weapons/o_<weapon>.md3` model if
 it exists, else `v_<weapon>.md3`. `--player-weapon NAME` picks the weapon
-(`laser`, `nex`, `rocketlauncher`…). These players are solid: a player box
+(`laser`, `nex`, `rocketlauncher`…); your own figure, seen in third
+person, holds the weapon in your hand. These players are solid: a player box
 (`PL_MIN`/`PL_MAX`, `CONTENTS_BODY` contents) stops walking and carries
 whoever climbs on it, like `SUPERCONTENTS_BODY` in the engine; dropped items
 fall through. The spawn point where you start stays free. Poses are

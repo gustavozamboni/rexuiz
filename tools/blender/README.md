@@ -11,9 +11,10 @@ blender -b --factory-startup --python tools/blender/gltf_to_iqm.py -- \
     CHARACTER.gltf ANIMATIONS.glb OUT_DIR NAME
 ```
 
-It writes `OUT_DIR/models/player/NAME.iqm` and the colour texture of each
+It writes `OUT_DIR/models/player/NAME.iqm`, the colour texture of each
 mesh as `OUT_DIR/models/player/NAME_<mesh>.png`, which the IQM names as
-materials. Checked with Blender 5.1.
+materials, and the model selector's entry `NAME.txt` with its picture
+`NAME.png`, so the model appears in the Player settings. Checked with Blender 5.1.
 
 - **Size and axes:** the model is scaled to stand 69 units tall, feet at
   z = -24 (the player box, -24 to 45), and turned to face +X.
