@@ -2315,6 +2315,10 @@ impl App {
         // flashes still fade here, or they would stay lit for ever.
         if self.net.is_some() {
             self.flashes.retain_mut(|f| f.update(dt));
+            // Marks on walls stay `cl_decals_time` then fade, online too.
+            if let Some((decals, _)) = &mut self.decals {
+                decals.update(dt);
+            }
             self.update_net(dt);
             return;
         }
