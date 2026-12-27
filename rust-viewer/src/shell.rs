@@ -2769,6 +2769,7 @@ impl Shell {
             self.load.as_ref().map(|(what, _)| match what {
                 Start::Map(map) => format!("loading {map}"),
                 Start::Join(server) => format!("loading the map of {server}"),
+                Start::Host(map) => format!("loading {map}"),
                 Start::Demo(name) => format!("loading the map of demo {name}"),
                 Start::Menu => String::new(),
             })
@@ -4522,6 +4523,7 @@ impl ApplicationHandler for Shell {
         match self.start.take() {
             Some(Start::Map(map)) => self.act(Action::Map(map), event_loop),
             Some(Start::Join(server)) => self.act(Action::Join(server), event_loop),
+            Some(Start::Host(map)) => self.act(Action::Host(map), event_loop),
             Some(Start::Menu) | Some(Start::Demo(_)) | None => {}
         }
     }

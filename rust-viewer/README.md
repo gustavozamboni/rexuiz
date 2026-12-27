@@ -642,8 +642,9 @@ server from the install the game data comes from and joins it.
 - The viewer joins once the server prints "--- Game started ---" (90 s
   at most), and stops it (`quit`, then a kill) when you leave the game,
   as a listen server ends with its player.
-- Without a window, `--host MAP` hosts with the saved settings, joins and
-  prints what it saw, as `--play`.
+- `--host MAP` hosts MAP with the saved settings and joins it, as the
+  Create tab does: `cargo run --release -p rexuiz-viewer -- --host
+  bocachica`. Without a window it prints what it saw, as `--play`.
 
 Phones have no Rexuiz server: the Rust server hosts there.
 

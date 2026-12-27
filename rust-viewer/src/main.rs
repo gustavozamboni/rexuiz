@@ -147,8 +147,10 @@ const EYE_HEIGHT: f32 = 40.0;
 const DEFAULT_VIEWHEIGHT: i32 = 22;
 /// The server's entities in the mixer: this plus their number.
 const NET_SOUNDS: u32 = audio::NET;
-/// `--play`: seconds to wait for the join's last sign-on stage.
-const JOIN_TIMEOUT: f64 = 20.0;
+/// `--play`: seconds to wait for the join's last sign-on stage. A
+/// server that has just loaded a map may spend many seconds on it (the
+/// bots' waypoints of a new map) before it answers.
+const JOIN_TIMEOUT: f64 = 60.0;
 /// Flying speed, in units per second.
 const SPEED: f32 = 320.0;
 /// Longest physics step, in seconds. Longer frames are split so a slow
@@ -660,6 +662,9 @@ enum Start {
     Map(String),
     /// A server (`--play`).
     Join(std::net::SocketAddr),
+    /// A game hosted on this computer on a map (`--host`), as the
+    /// Create tab starts it.
+    Host(String),
     /// A demo, by its name.
     Demo(String),
 }
@@ -4532,6 +4537,7 @@ fn run(arguments: Vec<String>, event_loop: impl FnOnce() -> Result<EventLoop<()>
     }
     let start = match (play, map_name) {
         (Some(server), _) => Start::Join(server),
+        (None, _) if host_map.is_some() => Start::Host(host_map.unwrap_or_default()),
         (None, Some(map)) => Start::Map(map),
         (None, None) => Start::Menu,
     };
