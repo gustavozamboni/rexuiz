@@ -450,3 +450,7 @@ When the server asks	Sunucu istediğinde
 Under the crosshair	Nişangahın altında
 Centred message	Ortada mesaj
 Model	Model
+Texture compression	Doku sıkıştırma
+Fast	Hızlı
+High quality	Yüksek kalite
+Less video memory, on GPUs that support BC compression	BC sıkıştırmayı destekleyen GPU'larda daha az video belleği

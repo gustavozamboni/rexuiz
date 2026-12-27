@@ -17,6 +17,11 @@
 //! - KTX2: the same BC formats and `R8G8B8A8`, 2D, one layer and face,
 //!   without supercompression (Basis and zstd files are refused).
 //!
+//! Plain images can be compressed on load ([`compress`], DarkPlaces'
+//! `gl_texturecompression`) with the `texpresso` encoder (MIT), and kept
+//! as DDS files in a cache so that only the first load pays
+//! ([`compress_cached`]).
+//!
 //! sRGB formats are read as their bytes, like the rest of the textures
 //! (DarkPlaces' default `vid_sRGB 0`). BC4 decodes to grey and BC5 to red
 //! and green with blue 0 (both are usually masks or normal maps); they are
@@ -177,6 +182,142 @@ fn dxgi_format(code: u32) -> Option<BlockFormat> {
         97..=99 => BlockFormat::Bc7,
         _ => return None,
     })
+}
+
+/// The blocks of a compressed DDS file, without decoding them: format,
+/// size and levels; `None` for other files.
+pub fn dds_blocks(data: &[u8]) -> Option<(BlockFormat, u32, u32, Vec<Vec<u8>>)> {
+    if data.get(..4)? != b"DDS " || u32_at(data, 4)? != 124 || u32_at(data, 80)? & DDPF_FOURCC == 0 {
+        return None;
+    }
+    let format = match data.get(84..88)? {
+        b"DXT1" => BlockFormat::Bc1,
+        b"DXT3" => BlockFormat::Bc2,
+        b"DXT5" => BlockFormat::Bc3,
+        b"DX10" => return None,
+        _ => return None,
+    };
+    let (height, width) = (u32_at(data, 12)?, u32_at(data, 16)?);
+    let mips = if u32_at(data, 8)? & DDSD_MIPMAPCOUNT != 0 { u32_at(data, 28)?.max(1) as usize } else { 1 };
+    let levels = cut_levels(format, width, height, data, 128, mips);
+    (!levels.is_empty()).then_some((format, width, height, levels))
+}
+
+/// A DDS file of `format` blocks (BC1, BC2 or BC3) with `levels`, as
+/// [`load_dds`] and DarkPlacesRM's `R_LoadTextureDDSFile` read them.
+pub fn write_dds(format: BlockFormat, width: u32, height: u32, levels: &[Vec<u8>]) -> Option<Vec<u8>> {
+    let fourcc = match format {
+        BlockFormat::Bc1 => b"DXT1",
+        BlockFormat::Bc2 => b"DXT3",
+        BlockFormat::Bc3 => b"DXT5",
+        _ => return None,
+    };
+    let mut d = vec![0u8; 128];
+    d[..4].copy_from_slice(b"DDS ");
+    let mut put = |at: usize, v: u32| d[at..at + 4].copy_from_slice(&v.to_le_bytes());
+    put(4, 124);
+    // Caps, height, width, pixel format, linear size and mipmap count.
+    put(8, 0x1 | 0x2 | 0x4 | 0x1000 | 0x80000 | DDSD_MIPMAPCOUNT);
+    put(12, height);
+    put(16, width);
+    put(20, levels.first()?.len() as u32);
+    put(28, levels.len() as u32);
+    put(76, 32);
+    put(80, DDPF_FOURCC);
+    // DDSCAPS_TEXTURE, plus COMPLEX and MIPMAP with mipmaps.
+    put(108, 0x1000 | if levels.len() > 1 { 0x8 | 0x400000 } else { 0 });
+    d[84..88].copy_from_slice(fourcc);
+    for level in levels {
+        d.extend_from_slice(level);
+    }
+    Some(d)
+}
+
+/// How hard [`compress`] works: DarkPlaces' `gl_texturecompression` 1
+/// (fast, lower quality) or 2 (slow, high quality).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Effort {
+    Fast,
+    High,
+}
+
+/// Halve RGBA8 pixels with a 2×2 box filter (odd sizes repeat the last
+/// row or column), as the renderer makes its mipmaps.
+pub fn half(width: u32, height: u32, rgba: &[u8]) -> (u32, u32, Vec<u8>) {
+    let (w, h) = ((width / 2).max(1), (height / 2).max(1));
+    let at = |x: u32, y: u32, c: usize| u32::from(rgba[((y.min(height - 1) * width + x.min(width - 1)) * 4) as usize + c]);
+    let mut out = Vec::with_capacity((w * h * 4) as usize);
+    for y in 0..h {
+        for x in 0..w {
+            for c in 0..4 {
+                let sum = at(2 * x, 2 * y, c) + at(2 * x + 1, 2 * y, c) + at(2 * x, 2 * y + 1, c) + at(2 * x + 1, 2 * y + 1, c);
+                out.push(((sum + 2) / 4) as u8);
+            }
+        }
+    }
+    (w, h, out)
+}
+
+/// `image`'s blocks with a full mipmap chain: BC1 when it is opaque, BC3
+/// (smooth alpha) otherwise, as DarkPlaces picks DXT1 or DXT5. `None` when
+/// a side is not a multiple of 4 (GPUs need whole blocks) or below 4.
+pub fn compress(image: &Image, effort: Effort) -> Option<Compressed> {
+    let (width, height) = (image.width, image.height);
+    if width % 4 != 0 || height % 4 != 0 || width < 4 || height < 4 {
+        return None;
+    }
+    let opaque = image.rgba.chunks_exact(4).all(|p| p[3] == 255);
+    let (format, encoder) = if opaque { (BlockFormat::Bc1, texpresso::Format::Bc1) } else { (BlockFormat::Bc3, texpresso::Format::Bc3) };
+    let params = texpresso::Params {
+        algorithm: match effort {
+            Effort::Fast => texpresso::Algorithm::RangeFit,
+            Effort::High => texpresso::Algorithm::ClusterFit,
+        },
+        ..Default::default()
+    };
+    let mut levels = Vec::new();
+    let (mut w, mut h, mut pixels) = (width, height, image.rgba.to_vec());
+    loop {
+        let mut blocks = vec![0u8; encoder.compressed_size(w as usize, h as usize)];
+        encoder.compress(&pixels, w as usize, h as usize, params, &mut blocks);
+        levels.push(blocks);
+        if w == 1 && h == 1 {
+            break;
+        }
+        (w, h, pixels) = half(w, h, &pixels);
+    }
+    Some(Compressed { format, width, height, levels, decoded: Arc::downgrade(&image.rgba) })
+}
+
+/// FNV-1a, 64 bits: the cache's key for a file's bytes.
+fn fnv(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ u64::from(*b)).wrapping_mul(0x100_0000_01b3))
+}
+
+/// [`compress`] `image`, decoded from the file bytes `source`, through a
+/// cache of DDS files in `cache`: named by the bytes' hash, length and the
+/// effort, so a changed file is compressed again. A cache that cannot be
+/// read or written only costs the time to compress.
+pub fn compress_cached(image: &Image, source: &[u8], effort: Effort, cache: &std::path::Path) -> Option<Arc<Compressed>> {
+    let effort_tag = match effort {
+        Effort::Fast => 1,
+        Effort::High => 2,
+    };
+    let path = cache.join(format!("{:016x}-{:x}-{effort_tag}.dds", fnv(source), source.len()));
+    if let Some((format, width, height, levels)) = std::fs::read(&path).ok().and_then(|d| dds_blocks(&d))
+        && (width, height) == (image.width, image.height)
+    {
+        return Some(Arc::new(Compressed { format, width, height, levels, decoded: Arc::downgrade(&image.rgba) }));
+    }
+    let compressed = compress(image, effort)?;
+    if let Some(data) = write_dds(compressed.format, compressed.width, compressed.height, &compressed.levels) {
+        // Written aside then renamed: a reader never sees half a file.
+        let partial = path.with_extension(format!("{}.part", std::process::id()));
+        if std::fs::create_dir_all(cache).is_ok() && std::fs::write(&partial, data).is_ok() && std::fs::rename(&partial, &path).is_err() {
+            let _ = std::fs::remove_file(&partial);
+        }
+    }
+    Some(Arc::new(compressed))
 }
 
 /// A DDS file; `None` when it is not one or its format is not supported.
@@ -353,6 +494,31 @@ mod tests {
         Arc::make_mut(&mut image.rgba)[0] = 0;
         assert!(image.blocks().is_none(), "the pixels are no longer the blocks'");
         assert!(copy.blocks().is_some());
+    }
+
+    #[test]
+    fn compressed_images_round_trip_through_the_cache() {
+        // 8×4: left half red, right half see-through green.
+        let rgba: Vec<u8> = (0..32).flat_map(|i| if i % 8 < 4 { [255, 0, 0, 255] } else { [0, 255, 0, 0] }).collect();
+        let image = Image { width: 8, height: 4, rgba: Arc::new(rgba), compressed: None };
+        let c = compress(&image, Effort::Fast).unwrap();
+        // Alpha: BC3; 8×4, 4×2, 2×1, 1×1.
+        assert_eq!((c.format, c.levels.len()), (BlockFormat::Bc3, 4));
+        assert_eq!(decode_level(c.format, 8, 4, &c.levels[0]).unwrap(), *image.rgba);
+        let opaque = Image { width: 4, height: 4, rgba: Arc::new(vec![9; 64].iter().enumerate().map(|(i, v)| if i % 4 == 3 { 255 } else { *v }).collect()), compressed: None };
+        assert_eq!(compress(&opaque, Effort::High).unwrap().format, BlockFormat::Bc1);
+        assert!(compress(&Image { width: 6, height: 4, rgba: Arc::new(vec![0; 96]), compressed: None }, Effort::Fast).is_none());
+        // The cache: written once, then read back as the same blocks.
+        let dir = std::env::temp_dir().join(format!("rexuiz-texture-cache-test-{}", std::process::id()));
+        let first = compress_cached(&image, b"source", Effort::Fast, &dir).unwrap();
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        let file = std::fs::read_dir(&dir).unwrap().next().unwrap().unwrap().path();
+        assert!(dds_blocks(&std::fs::read(&file).unwrap()).is_some(), "the cache reads its own files");
+        let again = compress_cached(&image, b"source", Effort::Fast, &dir).unwrap();
+        assert_eq!(*first, *again);
+        let loaded = load_dds(&std::fs::read(std::fs::read_dir(&dir).unwrap().next().unwrap().unwrap().path()).unwrap()).unwrap();
+        assert_eq!(loaded.rgba, image.rgba);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

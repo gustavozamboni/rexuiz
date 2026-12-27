@@ -792,7 +792,13 @@ and scorch marks (`--no-decals`). DDS and KTX2 textures in BC1, BC2,
 BC3 or BC7 go to the GPU as they are where it supports BC compression
 (nearly every desktop GPU), with their own mipmaps, in 4 to 8 times less
 video memory; other GPUs get them decoded. `seta r_texture_dds_load 1`
-loads DarkPlaces' `dds/<name>.dds` replacements first. In a game, "Apply now" in the Esc
+loads DarkPlaces' `dds/<name>.dds` replacements first. Graphics > Texture
+compression (`gl_texturecompression`: 0 off, the default as in
+DarkPlaces; 1 fast; 2 high quality; from the next map) compresses the
+other textures too on such a GPU, to BC1 or BC3. Each one is compressed
+once and kept in `~/.rexuiz/viewer-cache/textures` (deleting the folder
+only costs the time to compress them again). On darkzone the textures
+take 20 MiB of video memory instead of 154 MiB. In a game, "Apply now" in the Esc
 menu's Graphics builds the renderer again on the same GPU, so texture
 detail, filtering, lightmaps and sky change at once (the quality before
 comes back if that fails); particles and scorch marks still change when

@@ -36,6 +36,30 @@ impl Image {
 /// program from its settings ([`set_dds_load`]).
 static DDS_LOAD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// `gl_texturecompression` (0, DarkPlacesRM's default: off): the effort
+/// and the cache folder for compressing the plain images loaded next
+/// ([`crate::compressed::compress_cached`]), set by a program whose GPU
+/// samples BC blocks ([`set_compression`]).
+static COMPRESSION: std::sync::Mutex<Option<(crate::compressed::Effort, std::path::PathBuf)>> = std::sync::Mutex::new(None);
+
+/// Compress the TGA, PNG and JPG images loaded from now on with `effort`,
+/// cached in `cache`; `None` stops. The images already cached by a
+/// [`Vfs`] stay as they are until its next mount.
+pub fn set_compression(setting: Option<(crate::compressed::Effort, std::path::PathBuf)>) {
+    if let Ok(mut c) = COMPRESSION.lock() {
+        *c = setting;
+    }
+}
+
+/// Whether an image of this name is compressed when that is on: not the
+/// 2D pictures (`gfx/`), the sky (`env/`) nor lightmaps (`maps/`), as
+/// DarkPlacesRM's `gl_texturecompression_2d`, `_sky` and
+/// `_q3bsplightmaps` default to 0.
+fn compressible(base: &str) -> bool {
+    let lower = base.to_ascii_lowercase();
+    !["gfx/", "env/", "maps/"].iter().any(|dir| lower.starts_with(dir))
+}
+
 /// Set `r_texture_dds_load` for the next loads (the image cache keeps
 /// what is already loaded until the next mount).
 pub fn set_dds_load(on: bool) {
@@ -216,8 +240,10 @@ fn load_exact(vfs: &Vfs, base: &str) -> Option<Image> {
     {
         return Some(image);
     }
+    let compression = COMPRESSION.lock().ok().and_then(|c| c.clone()).filter(|_| compressible(base));
     EXTENSIONS.iter().find_map(|ext| {
-        let mut image = decode(&vfs.read(&format!("{base}.{ext}"))?, ext)?;
+        let data = vfs.read(&format!("{base}.{ext}"))?;
+        let mut image = decode(&data, ext)?;
         if *ext == "jpg" {
             let alpha = vfs.read(&format!("{base}_alpha.jpg")).and_then(|d| decode(&d, "jpg"));
             if let Some(alpha) = alpha.filter(|a| a.width == image.width && a.height == image.height) {
@@ -225,6 +251,13 @@ fn load_exact(vfs: &Vfs, base: &str) -> Option<Image> {
                     dst[3] = src[2];
                 }
             }
+        }
+        if let Some((effort, cache)) = &compression
+            && image.compressed.is_none()
+        {
+            // The alpha file changes the pixels: it is part of the key.
+            let key = if *ext == "jpg" { [data.as_slice(), &vfs.read(&format!("{base}_alpha.jpg")).unwrap_or_default()].concat() } else { data };
+            image.compressed = crate::compressed::compress_cached(&image, &key, *effort, cache);
         }
         Some(image)
     })

@@ -66,6 +66,12 @@
   With `r_texture_dds_load 1` (default 0, as DarkPlacesRM), `dds/<name>.dds`
   comes before the other files; `<name>.ktx2` and `<name>.dds` are tried
   after TGA, PNG and JPG. The BC decoder is `bcdec_rs` (MIT).
+  `image::set_compression` (DarkPlaces' `gl_texturecompression`)
+  compresses the TGA, PNG and JPG textures loaded next to BC1 (opaque) or
+  BC3 (with alpha), with mipmaps, using `texpresso` (MIT): fast or high
+  quality. The result is cached as DDS files named by the source file's
+  hash, so a texture is compressed once. 2D pictures (`gfx/`), skies
+  (`env/`) and lightmaps (`maps/`) stay as they are.
 
 `cargo run --release -p rexuiz-assets --bin rexuiz-check [DIRECTORY...]`
 loads every map and reports missing textures, invalid surfaces, whether

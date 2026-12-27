@@ -428,6 +428,7 @@ impl Gpu {
         // (nearly every desktop one): DDS and KTX2 files then take 4 to 8
         // times less memory. Elsewhere they are decoded to RGBA8.
         let bc = adapter.features() & wgpu::Features::TEXTURE_COMPRESSION_BC;
+        BC_SUPPORTED.store(!bc.is_empty(), std::sync::atomic::Ordering::Relaxed);
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("rexuiz-viewer"),
             required_features: bc | if specific { wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES } else { wgpu::Features::empty() },
@@ -786,6 +787,15 @@ fn upload_blocks(device: &wgpu::Device, queue: &wgpu::Queue, image: &Image, mipm
         );
     }
     Some(texture.create_view(&wgpu::TextureViewDescriptor::default()))
+}
+
+/// Whether the GPU opened last samples BC blocks.
+static BC_SUPPORTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether the GPU in use samples BC1 to BC7 blocks
+/// (`TEXTURE_COMPRESSION_BC`): only then are textures compressed on load.
+pub fn bc_supported() -> bool {
+    BC_SUPPORTED.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 fn placeholder() -> Image {

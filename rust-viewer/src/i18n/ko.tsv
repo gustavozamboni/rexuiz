@@ -450,3 +450,7 @@ When the server asks	서버가 요청할 때
 Under the crosshair	조준선 아래
 Centred message	가운데 메시지
 Model	모델
+Texture compression	텍스처 압축
+Fast	빠름
+High quality	고품질
+Less video memory, on GPUs that support BC compression	BC 압축을 지원하는 GPU에서 비디오 메모리 절약

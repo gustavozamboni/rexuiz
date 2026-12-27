@@ -450,3 +450,7 @@ When the server asks	Saat server memintanya
 Under the crosshair	Di bawah bidikan
 Centred message	Pesan di tengah
 Model	Model
+Texture compression	Kompresi tekstur
+Fast	Cepat
+High quality	Kualitas tinggi
+Less video memory, on GPUs that support BC compression	Lebih sedikit memori video, pada GPU yang mendukung kompresi BC

@@ -450,3 +450,7 @@ When the server asks	Khi máy chủ yêu cầu
 Under the crosshair	Dưới tâm ngắm
 Centred message	Tin nhắn giữa màn hình
 Model	Mô hình
+Texture compression	Nén texture
+Fast	Nhanh
+High quality	Chất lượng cao
+Less video memory, on GPUs that support BC compression	Ít bộ nhớ video hơn, trên GPU hỗ trợ nén BC

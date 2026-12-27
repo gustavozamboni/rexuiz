@@ -450,3 +450,7 @@ When the server asks	服务器要求时
 Under the crosshair	准星下方
 Centred message	居中消息
 Model	模型
+Texture compression	纹理压缩
+Fast	快速
+High quality	高质量
+Less video memory, on GPUs that support BC compression	在支持 BC 压缩的 GPU 上占用更少显存

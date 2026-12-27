@@ -450,3 +450,7 @@ When the server asks	Als de server erom vraagt
 Under the crosshair	Onder het vizier
 Centred message	Gecentreerd bericht
 Model	Model
+Texture compression	Textuurcompressie
+Fast	Snel
+High quality	Hoge kwaliteit
+Less video memory, on GPUs that support BC compression	Minder videogeheugen, op GPU's met BC-compressie

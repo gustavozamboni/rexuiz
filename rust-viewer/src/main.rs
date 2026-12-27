@@ -4800,6 +4800,17 @@ fn build_game(o: &Options, mut vfs: Vfs, map_name: Option<String>, connection: O
     let mut map_name = map_name;
     // `r_texture_dds_load`: `dds/<name>.dds` before the other files.
     rexuiz_assets::image::set_dds_load(config.game_number("r_texture_dds_load", 0.0) != 0.0);
+    // `gl_texturecompression` 1 (fast) or 2 (high quality): plain
+    // textures compressed to BC1/BC3 on a GPU that samples them, cached in
+    // `~/.rexuiz/viewer-cache/textures`.
+    let effort = match config.game_number("gl_texturecompression", 0.0) as i32 {
+        1 => Some(rexuiz_assets::compressed::Effort::Fast),
+        n if n >= 2 => Some(rexuiz_assets::compressed::Effort::High),
+        _ => None,
+    };
+    rexuiz_assets::image::set_compression(
+        effort.filter(|_| render::bc_supported()).zip(rexuiz_assets::home_dir().map(|h| h.join(".rexuiz/viewer-cache/textures"))),
+    );
     let on_server = connection.is_some();
     if let Some(c) = &connection {
         let s = &c.joined.session;

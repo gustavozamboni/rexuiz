@@ -450,3 +450,7 @@ When the server asks	Quand le serveur le demande
 Under the crosshair	Sous le viseur
 Centred message	Message centré
 Model	Modèle
+Texture compression	Compression des textures
+Fast	Rapide
+High quality	Haute qualité
+Less video memory, on GPUs that support BC compression	Moins de mémoire vidéo, sur les GPU compatibles avec la compression BC

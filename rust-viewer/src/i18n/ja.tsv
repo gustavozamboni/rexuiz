@@ -450,3 +450,7 @@ When the server asks	サーバーが求めたとき
 Under the crosshair	照準の下
 Centred message	中央のメッセージ
 Model	モデル
+Texture compression	テクスチャ圧縮
+Fast	高速
+High quality	高品質
+Less video memory, on GPUs that support BC compression	BC 圧縮に対応した GPU でビデオメモリを節約

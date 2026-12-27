@@ -1496,6 +1496,10 @@ fn graphics_quality(ui: &mut egui::Ui, options: &mut crate::Options) {
             }
         });
         ui.end_row();
+        // `gl_texturecompression`, from the next map.
+        ui.label(crate::i18n::tr("Texture compression")).on_hover_text(crate::i18n::tr("Less video memory, on GPUs that support BC compression"));
+        game_float_choice(ui, &mut options.config, "gl_texturecompression", &[("Off", "0"), ("Fast", "1"), ("High quality", "2")], 0.0);
+        ui.end_row();
         let q = &mut options.quality;
         ui.label(crate::i18n::tr("Texture filtering"));
         egui::ComboBox::from_id_salt("anisotropy").selected_text(format!("{}×", q.anisotropy)).show_ui(ui, |ui| {
