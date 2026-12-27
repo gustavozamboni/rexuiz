@@ -20,6 +20,21 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+/// Rexuiz's base DLC (`DLC_BASE_LIST` of `menu-server/dlc.qh`): the
+/// game's menu requires them at every launch, whatever the server, so a
+/// server needs them only for itself (`dlc_require_server_only`) and does
+/// not name them to its players. The player model (`player-rexus`) and the
+/// other player models (`players_v3`) are among them.
+pub const BASE: [&str; 16] = [
+    "survival_pack", "survival_pack2", "survival_pack3", "spdemo_v6", "classiccampaign", "classiccampaign-p1", "classiccampaign-p2",
+    "classiccampaign-p3", "rextutor", "shootingrange", "nexball_pack", "player-rexus", "players_v3", "chess", "map_pack", "rexsp_v2",
+];
+
+/// The base DLC a viewer downloads when it joins a game without them
+/// (about 20 MB): the player models, without which the players are not
+/// drawn. The others ([`BASE`]) are mounted when a `dlcache` has them.
+pub const BASE_NEEDED: [&str; 2] = ["player-rexus", "players_v3"];
+
 /// Longest a request may take, connection and body included.
 pub const TIMEOUT: Duration = Duration::from_secs(120);
 /// Largest package accepted, in bytes.

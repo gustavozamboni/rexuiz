@@ -4438,15 +4438,20 @@ fn settle(mut c: client::Connection, dirs: &[PathBuf], dlcs: &[&str], status: &m
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
     // The player's own DLC first (`dlcs`: the weapon models the menu
-    // loads at start, [`config::Config::client_dlcs`]), then the server's.
+    // loads at start, [`config::Config::client_dlcs`]), then Rexuiz's base
+    // DLC (which the game's menu always loads, so servers do not name
+    // them: [`dlc::BASE`]; only the player models are downloaded when
+    // missing), then the server's.
     let mut missing = Vec::new();
     let own = dlcs.iter().map(|d| d.to_string());
-    for name in own.chain(c.joined.session.dlc.clone().unwrap_or_default()) {
+    let base = dlc::BASE.iter().map(|d| d.to_string());
+    for name in own.chain(base).chain(c.joined.session.dlc.clone().unwrap_or_default()) {
         if !dlc::valid_name(&name) || vfs.exists(&dlc::marker(&name)) {
             continue;
         }
         match vfs.mount_cached_pk3(dirs, &dlc::pk3_name(&name)) {
             Some(path) => println!("DLC {name}: {}", path.display()),
+            None if dlc::BASE.contains(&name.as_str()) && !dlc::BASE_NEEDED.contains(&name.as_str()) => {}
             None => missing.push(name),
         }
     }
