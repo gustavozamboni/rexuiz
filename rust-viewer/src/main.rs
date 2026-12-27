@@ -191,6 +191,36 @@ impl Camera {
     }
 }
 
+/// The view of the map's first `func_camera`: its target's origin,
+/// looking along its `angles` (plus `mangle`), as `func_camera_transform`
+/// (`makevectors`: pitch positive down, then roll); the eye, forward and
+/// up. `None` without a camera or its target. A moving target is seen
+/// where the map places it.
+fn func_camera_view(entities: &[rexuiz_assets::entities::Entity]) -> Option<(Vec3, Vec3, Vec3)> {
+    let vector = |e: &rexuiz_assets::entities::Entity, key: &str| -> Option<Vec3> {
+        let v: Vec<f32> = e.get(key)?.split_whitespace().filter_map(|x| x.parse().ok()).collect();
+        Some(Vec3::new(*v.first()?, *v.get(1)?, *v.get(2)?))
+    };
+    let camera = entities.iter().find(|e| e.classname() == "func_camera" && e.get("target").is_some())?;
+    let name = camera.get("target")?;
+    let target = entities.iter().find(|e| e.get("targetname") == Some(name))?;
+    let eye = vector(target, "origin")?;
+    let mut angles = vector(target, "angles").or_else(|| target.get("angle").and_then(|a| a.parse().ok()).map(|yaw| Vec3::new(0.0, yaw, 0.0))).unwrap_or(Vec3::ZERO);
+    angles += vector(target, "mangle").unwrap_or(Vec3::ZERO) + vector(camera, "mangle").unwrap_or(Vec3::ZERO);
+    let (forward, up) = angle_vectors(angles);
+    Some((eye, forward, up))
+}
+
+/// Quake's `AngleVectors` (pitch, yaw, roll in degrees): forward and up.
+fn angle_vectors(angles: Vec3) -> (Vec3, Vec3) {
+    let (sp, cp) = angles.x.to_radians().sin_cos();
+    let (sy, cy) = angles.y.to_radians().sin_cos();
+    let (sr, cr) = angles.z.to_radians().sin_cos();
+    let forward = Vec3::new(cp * cy, cp * sy, -sp);
+    let up = Vec3::new(cr * sp * cy + sr * sy, cr * sp * sy - sr * cy, cr * cp);
+    (forward, up)
+}
+
 /// Right-handed view matrix looking along `dir`. Quake is Z up.
 fn look_to(eye: Vec3, dir: Vec3, up: Vec3) -> Mat4 {
     let f = dir.normalize();
@@ -416,6 +446,9 @@ struct App {
     figures: Vec<Figure>,
     /// Your own figure in `figures`, shown in third person.
     own_figure: Option<usize>,
+    /// The map's `func_camera` view, found at the first frame: eye,
+    /// forward and up ([`func_camera_view`]).
+    camera_point: std::cell::OnceCell<Option<(Vec3, Vec3, Vec3)>>,
     /// The view on its way to what changed in the map: from, to (place,
     /// yaw, pitch), and how far along (0 to 1).
     camera_flight: Option<((Vec3, f32, f32), (Vec3, f32, f32), f32)>,
@@ -3952,6 +3985,16 @@ impl App {
                     self.profile.part("scene");
                     let time = self.started.elapsed().as_secs_f32();
                     self.settings.eye = drawn.position;
+                    // `dp_camera` surfaces: their camera's view, with the
+                    // player's field of view, as DarkPlacesRM.
+                    let point = *self.camera_point.get_or_init(|| func_camera_view(&self.map.entities));
+                    renderer.set_camera_view(point.map(|(eye, forward, up)| {
+                        (
+                            perspective(drawn.fov_y, aspect, 4.0, 65536.0) * look_to(eye, forward, up),
+                            perspective(drawn.fov_y, aspect, 1.0, 1000.0) * look_to(Vec3::ZERO, forward, up),
+                            eye,
+                        )
+                    }));
                     renderer.render(view_proj, drawn.sky_view_proj(aspect), time, &self.settings, &lights, &pics, console_width, overlay);
                     self.profile.part("draw");
                     self.profile.add("of which GPU wait", renderer.acquire_wait);
@@ -5975,6 +6018,7 @@ fn build_game_with(o: &Options, mut vfs: Vfs, map_name: Option<String>, connecti
         own_figure,
         editor,
         camera_flight: None,
+        camera_point: Default::default(),
         third_person: false,
         quality,
         instance_bounds,

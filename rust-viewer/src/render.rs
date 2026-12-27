@@ -97,6 +97,23 @@ enum Pass {
     /// The armour aura ([`AURA_MATERIAL`]), added light lit by its outline.
     Aura,
     Filter,
+    /// A `dp_camera` surface: the view of its `func_camera`, drawn first
+    /// into [`CameraTarget`], read at the surface's place on the screen
+    /// (DarkPlacesRM's `MATERIALFLAG_CAMERA`, drawn as its refraction
+    /// texture). Not drawn without a camera view ([`Renderer::set_camera_view`]).
+    Camera,
+}
+
+/// Where a `dp_camera` view is drawn: at half the world's size, as
+/// DarkPlacesRM's `r_water_resolutionmultiplier` 0.5.
+struct CameraTarget {
+    size: (u32, u32),
+    /// Drawn into (multisampled when the world is), resolved into `color`.
+    msaa: Option<wgpu::TextureView>,
+    color: wgpu::TextureView,
+    depth: wgpu::TextureView,
+    /// `color` as a material, for the camera surfaces.
+    group: wgpu::BindGroup,
 }
 
 /// The material name that draws with the armour aura's shader
@@ -157,6 +174,9 @@ struct Sky {
     vertex_buffer: wgpu::Buffer,
     index_buffer: wgpu::Buffer,
     sides: Vec<wgpu::BindGroup>,
+    /// The sky's camera for a `dp_camera` view.
+    camera_view_buffer: wgpu::Buffer,
+    camera_view_group: wgpu::BindGroup,
 }
 
 /// Quake 3 sky box faces in `rt bk lf ft up dn` order. Each row gives, for
@@ -607,6 +627,14 @@ pub struct Renderer {
     msaa: Option<((u32, u32), wgpu::TextureView)>,
     camera_buffer: wgpu::Buffer,
     camera_group: wgpu::BindGroup,
+    /// The camera of a `dp_camera` view, drawn before the world.
+    camera_view_buffer: wgpu::Buffer,
+    camera_view_group: wgpu::BindGroup,
+    /// The `func_camera` view this frame: view-projection, the sky's,
+    /// and the eye ([`Renderer::set_camera_view`]).
+    camera_view: Option<(glam::Mat4, glam::Mat4, glam::Vec3)>,
+    camera_target: Option<CameraTarget>,
+    clamp: wgpu::Sampler,
     /// Each pass's pipeline, two-sided (false) and one-sided (true).
     pipelines: Vec<(Pass, bool, wgpu::RenderPipeline)>,
     vertex_buffer: wgpu::Buffer,
@@ -883,6 +911,17 @@ impl Renderer {
             layout: &camera_layout,
             entries: &[wgpu::BindGroupEntry { binding: 0, resource: camera_buffer.as_entire_binding() }],
         });
+        let camera_view_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("camera view"),
+            size: std::mem::size_of::<CameraUniform>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let camera_view_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("camera view"),
+            layout: &camera_layout,
+            entries: &[wgpu::BindGroupEntry { binding: 0, resource: camera_view_buffer.as_entire_binding() }],
+        });
         let texture_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("texture"),
             entries: &[
@@ -1023,6 +1062,9 @@ impl Renderer {
                 return Some(Pass::Aura);
             }
             let info = material.info.as_ref();
+            if info.is_some_and(|i| i.camera) {
+                return Some(Pass::Camera);
+            }
             Some(match info.map(|i| i.blend).unwrap_or_default() {
                 Blend::Opaque if info.is_some_and(|i| i.alpha_test) => Pass::AlphaTest,
                 Blend::Opaque => Pass::Opaque,
@@ -1209,6 +1251,7 @@ impl Renderer {
             (Pass::Additive, pipeline("fs_blend", Some(additive), false, LessEqual)),
             (Pass::Aura, pipeline("fs_aura", Some(additive), false, LessEqual)),
             (Pass::Filter, pipeline("fs_filter", Some(filter), false, LessEqual)),
+            (Pass::Camera, pipeline("fs_camera", None, true, LessEqual)),
             // `r_polygonoffset_decals_*`: pulled towards the camera so that
             // a decal flat on a wall wins the depth test.
             (
@@ -1258,7 +1301,19 @@ impl Renderer {
                 usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             });
+            let camera_view_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("sky camera view"),
+                size: std::mem::size_of::<CameraUniform>() as u64,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
             Sky {
+                camera_view_group: device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("sky camera view"),
+                    layout: &camera_layout,
+                    entries: &[wgpu::BindGroupEntry { binding: 0, resource: camera_view_buffer.as_entire_binding() }],
+                }),
+                camera_view_buffer,
                 pipeline: pipeline("fs_sky", None, false, wgpu::CompareFunction::Always),
                 camera_group: device.create_bind_group(&wgpu::BindGroupDescriptor {
                     label: Some("sky camera"),
@@ -1315,6 +1370,11 @@ impl Renderer {
                 msaa: None,
                 camera_buffer,
                 camera_group,
+                camera_view_buffer,
+                camera_view_group,
+                camera_view: None,
+                camera_target: None,
+                clamp,
                 pipelines,
                 vertex_buffer,
                 movers,
@@ -1507,6 +1567,103 @@ impl Renderer {
     /// Draw the world, then `pics` over it on a console `console_width`
     /// units wide.
     #[allow(clippy::too_many_arguments)]
+    /// The `func_camera` view to show on `dp_camera` surfaces this frame:
+    /// its view-projection, the sky's (no translation) and the eye;
+    /// `None` hides those surfaces.
+    pub fn set_camera_view(&mut self, view: Option<(glam::Mat4, glam::Mat4, glam::Vec3)>) {
+        self.camera_view = view;
+    }
+
+    /// A [`CameraTarget`] of `size`, sampled as the world's frame is.
+    fn camera_target(&self, size: (u32, u32)) -> CameraTarget {
+        let texture = |label, format, samples, usage| {
+            self.device
+                .create_texture(&wgpu::TextureDescriptor {
+                    label: Some(label),
+                    size: wgpu::Extent3d { width: size.0, height: size.1, depth_or_array_layers: 1 },
+                    mip_level_count: 1,
+                    sample_count: samples,
+                    dimension: wgpu::TextureDimension::D2,
+                    format,
+                    usage,
+                    view_formats: &[],
+                })
+                .create_view(&Default::default())
+        };
+        let format = self.gpu.config.format;
+        let color = texture("camera view", format, 1, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING);
+        let msaa = (self.samples > 1).then(|| texture("camera view, multisampled", format, self.samples, wgpu::TextureUsages::RENDER_ATTACHMENT));
+        let depth = texture("camera view depth", DEPTH_FORMAT, self.samples, wgpu::TextureUsages::RENDER_ATTACHMENT);
+        let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("camera view"),
+            layout: &self.material_layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&color) },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.clamp) },
+                wgpu::BindGroupEntry { binding: 2, resource: self.identity.as_entire_binding() },
+            ],
+        });
+        CameraTarget { size, msaa, color, depth, group }
+    }
+
+    /// The sky, then the visible batches, into `pass` of `size` pixels.
+    /// For a camera view (`camera_view`): its camera, without the
+    /// first-person weapon nor the camera surfaces themselves.
+    fn draw_scene(&self, pass: &mut wgpu::RenderPass<'_>, camera_view: bool, time: f32, (width, height): (f32, f32)) {
+        if let Some(sky) = &self.sky {
+            pass.set_pipeline(&sky.pipeline);
+            pass.set_bind_group(0, if camera_view { &sky.camera_view_group } else { &sky.camera_group }, &[]);
+            pass.set_bind_group(2, &self.lightmaps[self.white_lightmap], &[]);
+            pass.set_vertex_buffer(0, sky.vertex_buffer.slice(..));
+            pass.set_index_buffer(sky.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+            for (side, group) in sky.sides.iter().enumerate() {
+                pass.set_bind_group(1, group, &[]);
+                let first = side as u32 * 6;
+                pass.draw_indexed(first..first + 6, 0, 0..1);
+            }
+        }
+        pass.set_bind_group(0, if camera_view { &self.camera_view_group } else { &self.camera_group }, &[]);
+        pass.set_vertex_buffer(0, self.vertex_buffer.slice(..));
+        pass.set_index_buffer(self.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+        let mut current = None;
+        let mut front = false;
+        let camera_group = self.camera_target.as_ref().map(|t| &t.group);
+        for batch in self.batches.iter().filter(|b| !b.runs.is_empty()) {
+            if batch.pass == Pass::Camera && (camera_view || camera_group.is_none() || self.camera_view.is_none()) {
+                continue;
+            }
+            if camera_view && batch.view_model {
+                continue;
+            }
+            if batch.view_model != front {
+                front = batch.view_model;
+                pass.set_viewport(0.0, 0.0, width, height, 0.0, if front { 0.0625 } else { 1.0 });
+            }
+            if current != Some((batch.pass, batch.one_sided)) {
+                let pipeline = &self.pipelines.iter().find(|(p, o, _)| *p == batch.pass && *o == batch.one_sided).unwrap().2;
+                pass.set_pipeline(pipeline);
+                current = Some((batch.pass, batch.one_sided));
+            }
+            let group = match (batch.pass, camera_group) {
+                (Pass::Camera, Some(g)) => g,
+                _ => self.materials[batch.material].frame(time),
+            };
+            pass.set_bind_group(1, group, &[]);
+            pass.set_bind_group(2, &self.lightmaps[batch.lightmap], &[]);
+            match &self.indirect {
+                Some(buffer) => {
+                    let stride = std::mem::size_of::<wgpu::util::DrawIndexedIndirectArgs>() as u64;
+                    pass.multi_draw_indexed_indirect(buffer, u64::from(batch.first_indirect) * stride, batch.runs.len() as u32);
+                }
+                None => {
+                    for run in &batch.runs {
+                        pass.draw_indexed(run.clone(), 0, 0..1);
+                    }
+                }
+            }
+        }
+    }
+
     pub fn render(
         &mut self,
         view_proj: glam::Mat4,
@@ -1542,7 +1699,14 @@ impl Renderer {
             eye: [settings.eye.x, settings.eye.y, settings.eye.z, 0.0],
             lights: packed,
         };
-        self.queue.write_buffer(&self.camera_buffer, 0, bytemuck::bytes_of(&uniform));
+        let sky_uniform = |view_proj: glam::Mat4| CameraUniform {
+            view_proj: view_proj.to_cols_array_2d(),
+            params: [1.0, 0.0, 0.0, 0.0],
+            ramp: settings.color.uniform()[0],
+            extra: [settings.color.saturation, 0.0, 0.0, 0.0],
+            eye: [0.0; 4],
+            lights: [[0.0; 8]; MAX_LIGHTS],
+        };
         for material in &self.materials {
             if let Some(buffer) = &material.transform {
                 let m = TexUniform::new(texture_matrix(&material.tc_mods, time));
@@ -1587,7 +1751,44 @@ impl Renderer {
             }
             self.msaa.as_ref().expect("made above").1.clone()
         });
+        // The camera surfaces read the screen: its size, in the world's
+        // uniform (`extra.zw`, one over the width and height).
+        let uniform = CameraUniform { extra: [uniform.extra[0], uniform.extra[1], 1.0 / width as f32, 1.0 / height as f32], ..uniform };
+        self.queue.write_buffer(&self.camera_buffer, 0, bytemuck::bytes_of(&uniform));
         let mut encoder = self.device.create_command_encoder(&Default::default());
+        // A `dp_camera` surface in sight: its camera's view first.
+        let camera_view = self.camera_view.filter(|_| self.batches.iter().any(|b| b.pass == Pass::Camera && !b.runs.is_empty()));
+        if let Some((view_proj, sky_view_proj, eye)) = camera_view {
+            let size = ((width / 2).max(1), (height / 2).max(1));
+            if self.camera_target.as_ref().is_none_or(|t| t.size != size) {
+                self.camera_target = Some(self.camera_target(size));
+            }
+            let camera = CameraUniform { view_proj: view_proj.to_cols_array_2d(), eye: [eye.x, eye.y, eye.z, 0.0], ..uniform };
+            self.queue.write_buffer(&self.camera_view_buffer, 0, bytemuck::bytes_of(&camera));
+            if let Some(sky) = &self.sky {
+                self.queue.write_buffer(&sky.camera_view_buffer, 0, bytemuck::bytes_of(&sky_uniform(sky_view_proj)));
+            }
+            let target = self.camera_target.as_ref().expect("made above");
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("camera view"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: target.msaa.as_ref().unwrap_or(&target.color),
+                    depth_slice: None,
+                    resolve_target: target.msaa.is_some().then_some(&target.color),
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(SKY_COLOR),
+                        store: if target.msaa.is_some() { wgpu::StoreOp::Discard } else { wgpu::StoreOp::Store },
+                    },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &target.depth,
+                    depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Discard }),
+                    stencil_ops: None,
+                }),
+                ..Default::default()
+            });
+            self.draw_scene(&mut pass, true, time, (size.0 as f32, size.1 as f32));
+        }
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("world"),
@@ -1608,60 +1809,9 @@ impl Renderer {
                 ..Default::default()
             });
             if let Some(sky) = &self.sky {
-                let uniform = CameraUniform {
-                    view_proj: sky_view_proj.to_cols_array_2d(),
-                    params: [1.0, 0.0, 0.0, 0.0],
-                    ramp: settings.color.uniform()[0],
-                    extra: [settings.color.saturation, 0.0, 0.0, 0.0],
-                    eye: [0.0; 4],
-                    lights: [[0.0; 8]; MAX_LIGHTS],
-                };
-                self.queue.write_buffer(&sky.camera_buffer, 0, bytemuck::bytes_of(&uniform));
-                pass.set_pipeline(&sky.pipeline);
-                pass.set_bind_group(0, &sky.camera_group, &[]);
-                pass.set_bind_group(2, &self.lightmaps[self.white_lightmap], &[]);
-                pass.set_vertex_buffer(0, sky.vertex_buffer.slice(..));
-                pass.set_index_buffer(sky.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
-                for (side, group) in sky.sides.iter().enumerate() {
-                    pass.set_bind_group(1, group, &[]);
-                    let first = side as u32 * 6;
-                    pass.draw_indexed(first..first + 6, 0, 0..1);
-                }
+                self.queue.write_buffer(&sky.camera_buffer, 0, bytemuck::bytes_of(&sky_uniform(sky_view_proj)));
             }
-            pass.set_bind_group(0, &self.camera_group, &[]);
-            pass.set_vertex_buffer(0, self.vertex_buffer.slice(..));
-            pass.set_index_buffer(self.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
-            let mut current = None;
-            let (width, height) = (width as f32, height as f32);
-            let mut front = false;
-            for batch in self.batches.iter().filter(|b| !b.runs.is_empty()) {
-                if batch.view_model != front {
-                    front = batch.view_model;
-                    pass.set_viewport(0.0, 0.0, width, height, 0.0, if front { 0.0625 } else { 1.0 });
-                }
-                if current != Some((batch.pass, batch.one_sided)) {
-                    let pipeline = &self.pipelines.iter().find(|(p, o, _)| *p == batch.pass && *o == batch.one_sided).unwrap().2;
-                    pass.set_pipeline(pipeline);
-                    current = Some((batch.pass, batch.one_sided));
-                }
-                pass.set_bind_group(1, self.materials[batch.material].frame(time), &[]);
-                pass.set_bind_group(2, &self.lightmaps[batch.lightmap], &[]);
-                match &self.indirect {
-                    Some(buffer) => {
-                        let stride = std::mem::size_of::<wgpu::util::DrawIndexedIndirectArgs>() as u64;
-                        pass.multi_draw_indexed_indirect(
-                            buffer,
-                            u64::from(batch.first_indirect) * stride,
-                            batch.runs.len() as u32,
-                        );
-                    }
-                    None => {
-                        for run in &batch.runs {
-                            pass.draw_indexed(run.clone(), 0, 0..1);
-                        }
-                    }
-                }
-            }
+            self.draw_scene(&mut pass, false, time, (width as f32, height as f32));
         }
         if scaled.is_some() {
             self.upscale.blur(&self.device, &mut encoder, settings.blur);

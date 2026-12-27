@@ -104,6 +104,9 @@ pub struct ShaderInfo {
     pub sun: Option<[f32; 6]>,
     /// `q3map_surfacelight`: the light its surfaces give, 0 for none.
     pub surface_light: f32,
+    /// `dp_camera`: the surface shows the view of the `func_camera` it
+    /// belongs to (`MATERIALFLAG_CAMERA`), instead of its stages.
+    pub camera: bool,
 }
 
 #[derive(Debug, Default)]
@@ -270,6 +273,7 @@ impl ShaderLibrary {
                         Some("trans") if info.blend == Blend::Opaque => info.blend = Blend::Alpha,
                         _ => {}
                     },
+                    "dp_camera" if depth == 1 => info.camera = true,
                     "skyparms" if depth == 1 => {
                         info.sky = true;
                         if let Some(base) = args.first().filter(|b| *b != "-") {
@@ -392,6 +396,14 @@ mod tests {
 
     fn apply(m: TexMatrix, st: [f32; 2]) -> [f32; 2] {
         std::array::from_fn(|r| m[r][0] * st[0] + m[r][1] * st[1] + m[r][2])
+    }
+
+    #[test]
+    fn a_camera_surface_is_marked() {
+        let mut lib = ShaderLibrary::default();
+        lib.add_script("textures/x/camera\n{\n\tsurfaceparm trans\n\t{\n\t\tmap textures/trak5/glass.tga\n\t\tblendfunc add\n\t}\n\tdp_camera\n}\ntextures/x/wall\n{\n\t{\n\t\tmap textures/x/wall.tga\n\t}\n}\n");
+        assert!(lib.get("textures/x/camera").unwrap().camera);
+        assert!(!lib.get("textures/x/wall").unwrap().camera);
     }
 
     #[test]

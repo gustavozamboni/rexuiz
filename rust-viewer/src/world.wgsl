@@ -14,7 +14,8 @@ struct Camera {
     params: vec4<f32>,
     // The colour controls' ramp (see `grade`).
     ramp: vec4<f32>,
-    // x: saturation, y: ambient light (`r_ambient` / 64).
+    // x: saturation, y: ambient light (`r_ambient` / 64), zw: one over
+    // the world's size in pixels (camera surfaces).
     extra: vec4<f32>,
     // xyz: the eye's position (for the armour aura), w unused.
     eye: vec4<f32>,
@@ -166,6 +167,16 @@ fn fs_aura(v: VertexOut) -> @location(0) vec4<f32> {
 }
 
 // Multiply blending uses the texture as a filter without lighting.
+// A `dp_camera` surface: its camera's view, drawn at half size into the
+// material's texture, read where the surface is on the screen
+// (`extra.zw`: one over the screen's size), as DarkPlacesRM's camera
+// surfaces read their refraction texture.
+@fragment
+fn fs_camera(v: VertexOut) -> @location(0) vec4<f32> {
+    let at = v.clip.xy * camera.extra.zw;
+    return vec4<f32>(textureSample(diffuse, diffuse_sampler, at).rgb, 1.0);
+}
+
 @fragment
 fn fs_filter(v: VertexOut) -> @location(0) vec4<f32> {
     return textureSample(diffuse, diffuse_sampler, v.texcoord);
