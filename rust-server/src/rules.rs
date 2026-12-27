@@ -101,7 +101,374 @@ pub static RULES: &[Rule] = &[
         calls: &["plugin_chain_player_health_armor_mods_set"],
         run: RuleRun::Acts(player_regen),
     },
+    // `damage` (`server/damage.qc`): every hit's way in. The Medic buff,
+    // god mode, the always lethal death types, independent players,
+    // friendly fire and the damage mirrored back, self damage, the
+    // plugins' modifiers, head shots, the hit sounds and counts, the
+    // push, the stealth lost, then the target's `event_damage`.
+    // `sv_rust_damage`.
+    Rule {
+        function: "damage",
+        cvar: "sv_rust_damage",
+        parms: &[1, 1, 1, 1, 1, 3, 3],
+        returns: 1,
+        fields: &[
+            "flags",
+            "killcount",
+            "existsonlyfor",
+            "classname",
+            "armorvalue",
+            "spawnshieldtime",
+            "health",
+            "clipgroup",
+            "team",
+            "saboteur",
+            "deadflag",
+            "dmg_team",
+            "takedamage",
+            "origin",
+            "mins",
+            "maxs",
+            "view_ofs",
+            "buttonchat",
+            "typehitsound",
+            "hitsound",
+            "items",
+            "teamkill_complain",
+            "teamkill_soundtime",
+            "teamkill_soundsource",
+            "damageforcescale",
+            "velocity",
+            "buff_stealth_time",
+            "hg_stealth",
+            "hg_stealthalpha",
+            "hg_stealth_saved",
+            "hg_stealthtime",
+            "event_damage",
+            "lastdamage",
+        ],
+        globals: &[
+            "self",
+            "time",
+            "rm_active",
+            "g_campaign",
+            "map_finished",
+            "team_teams",
+            "g_teamdamage_threshold",
+            "g_mirrordamage",
+            "g_mirrorforce",
+            "g_friendlyfire",
+            "g_friendlyfire_force",
+            "g_balance_selfdamagepercent",
+            "plugin_chain_damage_mod",
+            "plugin_chain_damage_mod_force",
+            "plugin_chain_damage_mod_mirror",
+            "plugin_chain_damage_mod_force_mirror",
+            "bullet_from",
+            "bullet_to",
+            "damage_headshotbonus",
+            "damage_goodhits",
+            "damage_gooddamage",
+            "damage_yoda",
+            "damage_headshot",
+        ],
+        calls: &[
+            "rm_buffs_medic_damage",
+            "team_is_different_teams",
+            "plugin_team_ignored_for",
+            "plugin_chain_damage_mods_set",
+            "trace_hits_box",
+            "physics_is_flying",
+            "projectile_update",
+            "rm_damage_indicator",
+            "plugin_chain_damage_force_done",
+            "plugin_chain_MirrorDamageHandle",
+            "damage",
+        ],
+        run: RuleRun::Acts(damage),
+    },
 ];
+
+/// A float argument's slots.
+fn arg(x: f32) -> [u32; 3] {
+    [x.to_bits(), 0, 0]
+}
+
+/// An entity argument's slots.
+fn ent(e: u32) -> [u32; 3] {
+    [e, 0, 0]
+}
+
+/// A vector argument's slots.
+fn vec3(v: [f32; 3]) -> [u32; 3] {
+    v.map(f32::to_bits)
+}
+
+/// `void(entity targ, entity inflictor, entity attacker, float _damage,
+/// float deathtype, vector hitloc, vector force)`. Statement for
+/// statement the QuakeC's: every field and global read where it reads
+/// it, `self` too, which the functions called may change. Gives way to
+/// the QuakeC in a campaign (god mode's cheat counting).
+fn damage(env: &mut RuleEnv, a: &[[u32; 3]]) -> anyhow::Result<Option<[u32; 3]>> {
+    use rexuiz_game::damage::*;
+    // Fields.
+    const FLAGS: usize = 0;
+    const KILLCOUNT: usize = 1;
+    const EXISTSONLYFOR: usize = 2;
+    const CLASSNAME: usize = 3;
+    const ARMORVALUE: usize = 4;
+    const SPAWNSHIELDTIME: usize = 5;
+    const HEALTH: usize = 6;
+    const CLIPGROUP: usize = 7;
+    const TEAM: usize = 8;
+    const SABOTEUR: usize = 9;
+    const DEADFLAG: usize = 10;
+    const DMG_TEAM: usize = 11;
+    const TAKEDAMAGE: usize = 12;
+    const ORIGIN: usize = 13;
+    const MINS: usize = 14;
+    const MAXS: usize = 15;
+    const VIEW_OFS: usize = 16;
+    const BUTTON_CHAT: usize = 17;
+    const TYPEHITSOUND: usize = 18;
+    const HITSOUND: usize = 19;
+    const ITEMS: usize = 20;
+    const TEAMKILL_COMPLAIN: usize = 21;
+    const TEAMKILL_SOUNDTIME: usize = 22;
+    const TEAMKILL_SOUNDSOURCE: usize = 23;
+    const DAMAGEFORCESCALE: usize = 24;
+    const VELOCITY: usize = 25;
+    const BUFF_STEALTH_TIME: usize = 26;
+    const HG_STEALTH: usize = 27;
+    const HG_STEALTHALPHA: usize = 28;
+    const HG_STEALTH_SAVED: usize = 29;
+    const HG_STEALTHTIME: usize = 30;
+    const EVENT_DAMAGE: usize = 31;
+    const LASTDAMAGE: usize = 32;
+    // Globals.
+    const SELF: usize = 0;
+    const TIME: usize = 1;
+    const RM_ACTIVE: usize = 2;
+    const G_CAMPAIGN: usize = 3;
+    const MAP_FINISHED: usize = 4;
+    const TEAM_TEAMS: usize = 5;
+    const TEAMDAMAGE_THRESHOLD: usize = 6;
+    const MIRRORDAMAGE: usize = 7;
+    const MIRRORFORCE: usize = 8;
+    const FRIENDLYFIRE: usize = 9;
+    const FRIENDLYFIRE_FORCE: usize = 10;
+    const SELFDAMAGEPERCENT: usize = 11;
+    const DAMAGE_MOD: usize = 12;
+    const DAMAGE_MOD_FORCE: usize = 13;
+    const DAMAGE_MOD_MIRROR: usize = 14;
+    const DAMAGE_MOD_FORCE_MIRROR: usize = 15;
+    const BULLET_FROM: usize = 16;
+    const BULLET_TO: usize = 17;
+    const HEADSHOTBONUS: usize = 18;
+    const GOODHITS: usize = 19;
+    const GOODDAMAGE: usize = 20;
+    const YODA: usize = 21;
+    const HEADSHOT: usize = 22;
+    // Functions.
+    const MEDIC: usize = 0;
+    const DIFFERENT_TEAMS: usize = 1;
+    const TEAM_IGNORED_FOR: usize = 2;
+    const DAMAGE_MODS_SET: usize = 3;
+    const TRACE_HITS_BOX: usize = 4;
+    const IS_FLYING: usize = 5;
+    const PROJECTILE_UPDATE: usize = 6;
+    const DAMAGE_INDICATOR: usize = 7;
+    const FORCE_DONE: usize = 8;
+    const MIRROR_HANDLE: usize = 9;
+    const DAMAGE: usize = 10;
+
+    if env.global_true(G_CAMPAIGN) {
+        return Ok(None);
+    }
+    let f = |v: [u32; 3]| f32::from_bits(v[0]);
+    let (targ, inflictor, attacker) = (a[0][0], a[1][0], a[2][0]);
+    let (mut damage, mut deathtype) = (f(a[3]), f(a[4]));
+    let hitloc = a[5].map(f32::from_bits);
+    let mut force = a[6].map(f32::from_bits);
+    // A function without a result leaves `OFS_RETURN` as `DONE` does
+    // (global 0 in its three slots), at each `return`.
+    let done = |env: &RuleEnv| -> anyhow::Result<Option<[u32; 3]>> { Ok(Some([env.vm.globals[0]; 3])) };
+    let is_true = |r: [u32; 3]| crate::vm::Vm::truth(r[0]);
+    let (mut mirrordamage, mut mirrorforce) = (0.0f32, 0.0f32);
+    if env.global_true(RM_ACTIVE) {
+        damage = f(env.call(MEDIC, &[ent(targ), ent(attacker), ent(inflictor), arg(damage), arg(deathtype), vec3(hitloc), vec3(force)])?);
+        if damage < 0.0 {
+            return done(env);
+        }
+    }
+    if bitand(env.field_float(targ, FLAGS)?, FLAG_GODMODE) != 0.0 && deathtype != DEATH_HURTTRIGGER && deathtype != DEATH_TEAMCHANGE {
+        damage = 0.0;
+    }
+    if env.global_true(MAP_FINISHED) || env.field_float(targ, KILLCOUNT)? == -666.0 {
+        return done(env);
+    }
+    let only_for = env.field(targ, EXISTSONLYFOR)?;
+    if only_for != 0 {
+        let inflictor_for = env.field(inflictor, EXISTSONLYFOR)?;
+        if inflictor_for != 0 && only_for != inflictor_for {
+            return done(env);
+        }
+    }
+    let oldself = env.global(SELF);
+    env.set_global(SELF, targ);
+    let targ_player = env.field_is(targ, CLASSNAME, b"player")?;
+    if bitand(deathtype, HITTYPE_NOTEAMDAMAGE) != 0.0 && targ_player && !is_true(env.call(DIFFERENT_TEAMS, &[ent(targ), ent(attacker)])?) {
+        env.set_global(SELF, oldself);
+        return done(env);
+    }
+    if deathtype == DEATH_KILL || deathtype == DEATH_TEAMCHANGE || deathtype == DEATH_AUTOTEAMCHANGE {
+        // Always lethal: the victim made ready to die.
+        env.set_field_float(targ, ARMORVALUE, 0.0)?;
+        env.set_field_float(targ, SPAWNSHIELDTIME, 0.0)?;
+        env.set_field_float(targ, HEALTH, 0.9)?;
+        let flags = env.field_float(targ, FLAGS)?;
+        env.set_field_float(targ, FLAGS, flags - bitand(flags, FLAG_GODMODE))?;
+        damage = 100000.0;
+    } else if deathtype == DEATH_MIRRORDAMAGE || deathtype == DEATH_ROT {
+        // No processing.
+    } else {
+        if env.field_is(targ, CLASSNAME, b"player")? {
+            let independent = |env: &RuleEnv, e: u32| Ok::<bool, anyhow::Error>(env.field_float(e, CLIPGROUP)? == PLAYER_INDEPENDENT_CLIPGROUP);
+            if env.field_is(attacker, CLASSNAME, b"player")? && targ != attacker && (independent(env, attacker)? || independent(env, targ)?) {
+                damage = 0.0;
+                force = [0.0; 3];
+            } else if env.field_float(attacker, TEAM)? == env.field_float(targ, TEAM)?
+                && !env.field_true(targ, SABOTEUR)?
+                && !is_true(env.call(TEAM_IGNORED_FOR, &[ent(targ)])?)
+                && attacker != targ
+                && env.global_true(TEAM_TEAMS)
+                && env.field_float(targ, DEADFLAG)? == 0.0
+            {
+                let hit = team_hit(env.field_float(attacker, DMG_TEAM)?, env.global_float(TEAMDAMAGE_THRESHOLD), damage, env.global_float(MIRRORDAMAGE));
+                env.set_field_float(attacker, DMG_TEAM, hit.dmg_team)?;
+                mirrordamage = hit.mirrored;
+                mirrorforce = env.global_float(MIRRORFORCE) * vlen(force);
+                damage = env.global_float(FRIENDLYFIRE) * damage;
+                force = scale(force, env.global_float(FRIENDLYFIRE_FORCE));
+            }
+        }
+        if targ == attacker {
+            damage *= env.global_float(SELFDAMAGEPERCENT);
+        }
+        for k in [DAMAGE_MOD, DAMAGE_MOD_FORCE, DAMAGE_MOD_MIRROR, DAMAGE_MOD_FORCE_MIRROR] {
+            env.set_global_float(k, 1.0);
+        }
+        env.call(DAMAGE_MODS_SET, &[ent(targ), ent(attacker), arg(deathtype)])?;
+        damage *= env.global_float(DAMAGE_MOD);
+        force = scale(force, env.global_float(DAMAGE_MOD_FORCE));
+        mirrordamage *= env.global_float(DAMAGE_MOD_MIRROR);
+        mirrorforce *= env.global_float(DAMAGE_MOD_FORCE_MIRROR);
+        // The hit counted.
+        if attacker != 0 && env.field_float(targ, DEADFLAG)? == 0.0 && env.field_float(targ, TAKEDAMAGE)? == DAMAGE_AIM && targ != attacker {
+            if env.field_is(targ, CLASSNAME, b"player")? {
+                let (low, high) = head_box(env.field_vec(targ, ORIGIN)?, env.field_vec(targ, MINS)?, env.field_vec(targ, MAXS)?, env.field_vec(targ, VIEW_OFS)?);
+                let line = [vec3(env.global_vec(BULLET_FROM)), vec3(env.global_vec(BULLET_TO)), vec3(low), vec3(high)];
+                if is_true(env.call(TRACE_HITS_BOX, &line)?) {
+                    deathtype = bitor(deathtype, HITTYPE_HEADSHOT);
+                }
+            }
+            if bitand(deathtype, HITTYPE_HEADSHOT) != 0.0 {
+                damage *= 1.0 + env.global_float(HEADSHOTBONUS);
+            }
+            if env.field_is(targ, CLASSNAME, b"player")? {
+                let foe = is_true(env.call(DIFFERENT_TEAMS, &[ent(targ), ent(attacker)])?)
+                    || env.field_true(targ, SABOTEUR)?
+                    || is_true(env.call(TEAM_IGNORED_FOR, &[ent(targ)])?);
+                if foe {
+                    if damage > 0.0 {
+                        let sound = if env.field_true(targ, BUTTON_CHAT)? { TYPEHITSOUND } else { HITSOUND };
+                        let n = env.field_float(attacker, sound)?;
+                        env.set_field_float(attacker, sound, n + 1.0)?;
+                        let n = env.global_float(GOODHITS);
+                        env.set_global_float(GOODHITS, n + 1.0);
+                        let n = env.global_float(GOODDAMAGE);
+                        env.set_global_float(GOODDAMAGE, n + damage);
+                        // `!DEATH_ISSPECIAL(deathtype)`.
+                        if !(deathtype >= DEATH_SPECIAL_START) {
+                            if is_true(env.call(IS_FLYING, &[ent(targ)])?) {
+                                // `max(1, damage_yoda)`.
+                                let yoda = 1.0f32.max(env.global_float(YODA));
+                                env.set_global_float(YODA, yoda);
+                            }
+                            if bitand(env.field_float(targ, ITEMS)?, IT_INVISIBILITY) != 0.0 {
+                                env.set_global_float(YODA, 2.0);
+                            }
+                            if bitand(deathtype, HITTYPE_HEADSHOT) != 0.0 {
+                                env.set_global_float(HEADSHOT, 1.0);
+                            }
+                        }
+                    }
+                } else {
+                    if deathtype != DEATH_FIRE {
+                        let n = env.field_float(attacker, TYPEHITSOUND)?;
+                        env.set_field_float(attacker, TYPEHITSOUND, n + 1.0)?;
+                    }
+                    let now = env.global_float(TIME);
+                    if mirrordamage > 0.0 && now > env.field_float(attacker, TEAMKILL_COMPLAIN)? {
+                        env.set_field_float(attacker, TEAMKILL_COMPLAIN, now + 5.0)?;
+                        env.set_field_float(attacker, TEAMKILL_SOUNDTIME, now + 0.4)?;
+                        env.set_field(attacker, TEAMKILL_SOUNDSOURCE, targ)?;
+                    }
+                }
+            }
+        }
+    }
+    // The push.
+    let me = env.global(SELF);
+    if env.field_true(me, DAMAGEFORCESCALE)? && vlen(force) != 0.0 {
+        let push = scale(force, env.field_float(me, DAMAGEFORCESCALE)?);
+        let velocity = add(env.field_vec(me, VELOCITY)?, push);
+        env.set_field_vec(me, VELOCITY, velocity)?;
+        if bitand(env.field_float(me, FLAGS)?, FLAG_PROJECTILE) != 0.0 {
+            let flags = env.field_float(me, FLAGS)?;
+            env.set_field_float(me, FLAGS, bitand(flags, !FLAG_ONGROUND))?;
+            env.call(PROJECTILE_UPDATE, &[ent(env.global(SELF))])?;
+        }
+    }
+    if env.global_true(RM_ACTIVE) {
+        if !env.field_is(targ, CLASSNAME, b"player")? {
+            env.call(DAMAGE_INDICATOR, &[ent(attacker), vec3(hitloc), arg(damage), arg(0.0), arg(RM_DAMAGE_NOTPLAYER)])?;
+        }
+        let me = env.global(SELF);
+        if damage > 0.0 && deathtype != DEATH_RM_ENDURANCE && (!env.global_true(TEAM_TEAMS) || env.field_float(me, TEAM)? != env.field_float(attacker, TEAM)?) {
+            let now = env.global_float(TIME);
+            env.set_field_float(me, BUFF_STEALTH_TIME, now)?;
+            if env.field_true(me, HG_STEALTH)? && env.field_float(me, HG_STEALTHALPHA)? > 0.2 {
+                env.set_field_float(me, HG_STEALTH, 0.0)?;
+                env.set_field_float(me, HG_STEALTH_SAVED, 0.0)?;
+                // No action delay if forcefully decloaked.
+                env.set_field_float(me, HG_STEALTHTIME, 0.0)?;
+            }
+        }
+    }
+    let me = env.global(SELF);
+    if damage != 0.0 || (env.field_true(me, DAMAGEFORCESCALE)? && vlen(force) != 0.0) {
+        let event = env.field(me, EVENT_DAMAGE)?;
+        if event != 0 {
+            env.call_function(event as usize, &[ent(inflictor), ent(attacker), arg(damage), arg(deathtype), vec3(hitloc), vec3(force)])?;
+            let (me, now) = (env.global(SELF), env.global_float(TIME));
+            env.set_field_float(me, LASTDAMAGE, now)?;
+        }
+    }
+    env.set_global(SELF, oldself);
+    env.call(FORCE_DONE, &[ent(targ), ent(attacker), arg(damage), vec3(force)])?;
+    // The damage mirrored back, if any.
+    if mirrordamage > 0.0 || mirrorforce > 0.0 {
+        let eye = add(env.field_vec(attacker, ORIGIN)?, env.field_vec(attacker, VIEW_OFS)?);
+        let away = rexuiz_assets::math::normalize([eye[0] - hitloc[0], eye[1] - hitloc[1], eye[2] - hitloc[2]]);
+        force = scale(away, mirrorforce);
+        if !is_true(env.call(MIRROR_HANDLE, &[ent(attacker), ent(inflictor), arg(mirrordamage), vec3(force)])?) {
+            let origin = env.field_vec(attacker, ORIGIN)?;
+            env.call(DAMAGE, &[ent(attacker), ent(inflictor), ent(attacker), arg(mirrordamage), arg(DEATH_MIRRORDAMAGE), vec3(origin), vec3(force)])?;
+        }
+    }
+    done(env)
+}
 
 /// `void()`, on `self`. Every value is read where the QuakeC reads it:
 /// `event_damage` may change the player, the plugins' modifiers and the

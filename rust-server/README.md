@@ -114,6 +114,13 @@ rule gives no result for.
     plugins' modifiers (`plugin_chain_player_health_armor_mods_set`,
     still QuakeC), and a player rotted below 1 health dies through its
     `event_damage`.
+  - `sv_rust_damage`: `damage` (`server/damage.qc`), which acts: every
+    hit's way in. The Medic buff, god mode, the always lethal death
+    types, independent players, friendly fire and the damage mirrored
+    back, self damage, the plugins' modifiers, head shots, the hit sounds
+    and counts, the push and the stealth lost, then the target's
+    `event_damage`. The functions it calls stay in QuakeC unless they
+    have a Rust rule.
 - `rust_rules` lists the rules with their mode and their counts since
   the map started: calls, results Rust gave, differences, calls without
   a Rust result.
@@ -128,16 +135,19 @@ play, compared on `aggressor` with 3 bots: no difference.
 The game as a whole is checked in lockstep
 (`rust_rules_keep_games_identical`, ignored): two servers play the same
 games of `aggressor` with 4 bots, one with every rule in QuakeC, the
-other in Rust: 30 s in RocketMinsta mode with buffs, 15 s of team
-deathmatch, 15 s of minstagib (whose plugin hooks change health and
-armour), and 15 s where health rots below 0, so that players die of
-it. Every frame must end with
-the same entity fields and globals, bit for bit (the functions' own
+other in Rust: 30 s in RocketMinsta mode with buffs, 60 s of team
+deathmatch with friendly fire mirrored back, 15 s of minstagib (whose
+plugin hooks change health and armour), and 15 s where health rots
+below 0, so that players die of it. Every frame must end with the same
+entity fields and globals, bit for bit (the functions' own
 slots, the temporaries and the arguments aside, which a function done
 in Rust leaves alone); the server's random numbers have a fixed seed, so the games are
 the same. A difference names the frame and the fields: a rule made to
 add 0.5 to its result shows at frame 48, `entity 1.health` 150 against
-150.5. The rules that change the game's state are checked this way.
+150.5. The rules that change the game's state are checked this way. What bots do not bring
+about is called in both games by
+`rust_damage_keeps_games_identical_in_rare_cases`: `kill`, a team
+change, an independent player, a stealthy one uncloaked.
 
 ## The world
 

@@ -1950,14 +1950,43 @@ mod real {
         }
     }
 
+    /// Two servers at the same game, one with every rule in QuakeC
+    /// (`sv_rust_rules 0`), the other with the Rust rules: `aggressor`
+    /// with 4 bots and `settings`.
+    fn lockstep_pair(settings: &str) -> (Server, Server) {
+        let start = |rules: &str| {
+            let mut server = Server::new(game_files(), 8).unwrap();
+            server.engine.console.add_text(&format!("bot_join_empty 1; bot_number 4; {settings}; sv_rust_rules {rules}"));
+            server.run_console();
+            server.spawn("aggressor").unwrap();
+            server
+        };
+        (start("0"), start("1"))
+    }
+
+    /// Panics, naming the first slots that differ, unless both servers'
+    /// games are the same ([`game_state`]).
+    fn assert_same_games(quakec: &Server, rust: &Server, globals: &[(usize, String)], what: &str) {
+        let (a, b) = (game_state(quakec, globals), game_state(rust, globals));
+        assert_eq!(a.len(), b.len(), "{what}: entities in use differ");
+        if a != b {
+            let differ: Vec<String> = (0..a.len())
+                .filter(|&k| a[k] != b[k])
+                .take(12)
+                .map(|k| format!("{}: {:#x} / {:#x} ({} / {})", state_slot_name(&quakec.vm, globals, k), a[k], b[k], f32::from_bits(a[k]), f32::from_bits(b[k])))
+                .collect();
+            panic!("{what}, QuakeC / Rust:\n{}", differ.join("\n"));
+        }
+    }
+
     /// The Rust rules change nothing in a game: two servers play the same
-    /// games of `aggressor` with 4 bots, one running every rule's QuakeC
-    /// (`sv_rust_rules 0`), the other the Rust rules; every frame ends
-    /// with the same fields and globals ([`game_state`]), bit for bit.
-    /// The rules that change the game's state are checked this way. The
-    /// games: 30 s in RocketMinsta mode with buffs (`rm 1`, `g_buffs 1`),
-    /// 15 s of team deathmatch, and 15 s where health rots below 0, so
-    /// that players die of it.
+    /// games ([`lockstep_pair`]) and every frame ends with the same fields
+    /// and globals ([`game_state`]), bit for bit. The rules that change
+    /// the game's state are checked this way. The games: 30 s in
+    /// RocketMinsta mode with buffs (`rm 1`, `g_buffs 1`), 60 s of team
+    /// deathmatch with friendly fire mirrored back, 15 s of minstagib
+    /// (whose plugin hooks change health and armour), and 15 s where
+    /// health rots below 0, so that players die of it.
     #[test]
     #[ignore = "needs Rexuiz's data in ~/Rexuiz/data"]
     fn rust_rules_keep_games_identical() {
@@ -1965,37 +1994,22 @@ mod real {
         // in it.
         let games = [
             ("rm 1; g_buffs 1", 1800, false),
-            ("_gametype tdm", 900, false),
+            // Friendly fire, and part of it mirrored back.
+            ("_gametype tdm; g_friendlyfire 0.5; g_friendlyfire_force 0.5; g_mirrordamage 0.5; g_mirrorforce 0.5; g_teamdamage_threshold 10", 3600, false),
             // Minstagib sets the plugins' hooks (health and armour mods).
             ("g_minstagib 1", 900, false),
             ("g_balance_health_rotstable -20; g_balance_health_regenstable -20; g_balance_health_rot 1; g_balance_pause_health_rot_spawn 0", 900, true),
         ];
         let mut calls: std::collections::HashMap<&str, u64> = std::collections::HashMap::new();
         for (settings, frames, deaths) in games {
-            let start = |rules: &str| {
-                let mut server = Server::new(game_files(), 8).unwrap();
-                server.engine.console.add_text(&format!("bot_join_empty 1; bot_number 4; {settings}; sv_rust_rules {rules}"));
-                server.run_console();
-                server.spawn("aggressor").unwrap();
-                server
-            };
-            let (mut quakec, mut rust) = (start("0"), start("1"));
+            let (mut quakec, mut rust) = lockstep_pair(settings);
             let globals = compared_globals(&quakec.vm);
             let deadflag = quakec.vm.progs.field("deadflag").unwrap().ofs;
             let mut died = false;
             for frame in 0..frames {
                 quakec.frame(1.0 / 60.0).unwrap();
                 rust.frame(1.0 / 60.0).unwrap();
-                let (a, b) = (game_state(&quakec, &globals), game_state(&rust, &globals));
-                assert_eq!(a.len(), b.len(), "{settings}, frame {frame}: entities in use differ");
-                if a != b {
-                    let differ: Vec<String> = (0..a.len())
-                        .filter(|&k| a[k] != b[k])
-                        .take(12)
-                        .map(|k| format!("{}: {:#x} / {:#x} ({} / {})", state_slot_name(&quakec.vm, &globals, k), a[k], b[k], f32::from_bits(a[k]), f32::from_bits(b[k])))
-                        .collect();
-                    panic!("{settings}, frame {frame}, QuakeC / Rust:\n{}", differ.join("\n"));
-                }
+                assert_same_games(&quakec, &rust, &globals, &format!("{settings}, frame {frame}"));
                 died |= (1..=4).any(|e| quakec.vm.field_float(e, deadflag) != 0.0);
             }
             assert!(died || !deaths, "{settings}: nobody died");
@@ -2010,6 +2024,57 @@ mod real {
             // here; its other caller, the jetpack, is not used.
             assert!(*n > 0 || *function == "player_calc_rot_regen", "{function} was never called");
         }
+    }
+
+    /// The `damage` cases bots do not bring about, called in both games
+    /// of a [`lockstep_pair`], which must stay the same: a player killing
+    /// himself (`kill`), and moving to another team, a player hurting an
+    /// independent one, and a hit uncloaking a stealthy player.
+    #[test]
+    #[ignore = "needs Rexuiz's data in ~/Rexuiz/data"]
+    fn rust_damage_keeps_games_identical_in_rare_cases() {
+        let (mut quakec, mut rust) = lockstep_pair("rm 1");
+        let globals = compared_globals(&quakec.vm);
+        let damage = quakec.vm.progs.function("damage").unwrap();
+        let field = |name: &str| quakec.vm.progs.field(name).unwrap().ofs;
+        let (clipgroup, hg_stealth, hg_stealthalpha, origin) = (field("clipgroup"), field("hg_stealth"), field("hg_stealthalpha"), field("origin"));
+        let global = |name: &str| quakec.vm.float(quakec.vm.progs.global(name).unwrap().ofs as usize);
+        let (kill, teamchange) = (global("DEATH_KILL"), global("DEATH_TEAMCHANGE"));
+        let float = |x: f32| [x.to_bits(), 0, 0];
+        let frames = |quakec: &mut Server, rust: &mut Server, n: usize, what: &str| {
+            for frame in 0..n {
+                quakec.frame(1.0 / 60.0).unwrap();
+                rust.frame(1.0 / 60.0).unwrap();
+                assert_same_games(quakec, rust, &globals, &format!("{what}, frame {frame}"));
+            }
+        };
+        frames(&mut quakec, &mut rust, 180, "before");
+        // Each case: what it sets up (entity, field, value), then the call
+        // `damage(targ, inflictor, attacker, damage, deathtype, …)`.
+        let cases: [(&str, Option<(u32, u32, f32)>, [u32; 3], f32, f32); 5] = [
+            ("kill", None, [1, 1, 1], 0.0, kill),
+            ("team change", None, [2, 0, 0], 0.0, teamchange),
+            ("independent", Some((3, clipgroup, 1337.0)), [3, 4, 4], 20.0, 1.0),
+            ("hurting the independent", Some((4, clipgroup, 0.0)), [4, 3, 3], 20.0, 1.0),
+            ("stealth", Some((2, hg_stealth, 1.0)), [2, 4, 4], 20.0, 1.0),
+        ];
+        for (what, set, [targ, inflictor, attacker], amount, deathtype) in cases {
+            for server in [&mut quakec, &mut rust] {
+                if let Some((e, ofs, v)) = set {
+                    server.vm.set_field_float(e, ofs, v);
+                    if ofs == hg_stealth {
+                        server.vm.set_field_float(e, hg_stealthalpha, 1.0);
+                    }
+                }
+                let hitloc = server.vm.field_vector(targ, origin).map(f32::to_bits);
+                let args = [[targ, 0, 0], [inflictor, 0, 0], [attacker, 0, 0], float(amount), float(deathtype), hitloc, [0; 3]];
+                server.vm.call(damage, &args, &mut server.engine).unwrap();
+            }
+            assert_same_games(&quakec, &rust, &globals, what);
+            frames(&mut quakec, &mut rust, 60, what);
+        }
+        let rule = rust.vm.rules.iter().find(|r| r.rule.function == "damage").unwrap();
+        assert!(rule.rust >= 5, "damage ran {} times in Rust", rule.rust);
     }
 
     /// The cost of a busy game: 16 bots on `aggressor`, frame times and

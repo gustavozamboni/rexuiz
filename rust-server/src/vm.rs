@@ -139,10 +139,47 @@ impl RuleEnv<'_> {
         let at = self.field_slot(entity, k)?;
         Ok([self.vm.fields[at], self.vm.fields[at + 1], self.vm.fields[at + 2]])
     }
-    pub fn set_field_float(&mut self, entity: u32, k: usize, v: f32) -> Result<()> {
+    pub fn field_vec(&self, entity: u32, k: usize) -> Result<[f32; 3]> {
+        self.field_vector(entity, k).map(|v| v.map(f32::from_bits))
+    }
+    /// Whether string field `k` of `entity` reads `text` (QuakeC's `==`
+    /// on strings).
+    pub fn field_is(&self, entity: u32, k: usize, text: &[u8]) -> Result<bool> {
+        let v = self.field(entity, k)? as i32;
+        Ok(self.vm.string(v) == text)
+    }
+    /// QuakeC's truth of field `k` of `entity`.
+    pub fn field_true(&self, entity: u32, k: usize) -> Result<bool> {
+        self.field(entity, k).map(Vm::truth)
+    }
+    /// The field's offset: its value as a field reference (`.float f`).
+    pub fn field_ofs(&self, k: usize) -> u32 {
+        self.offsets[k]
+    }
+    pub fn set_field(&mut self, entity: u32, k: usize, v: u32) -> Result<()> {
+        if entity >= self.vm.max_edicts {
+            bail!("write to an out of bounds edict ({entity})");
+        }
         let at = self.field_slot(entity, k)?;
-        self.vm.fields[at] = v.to_bits();
+        self.vm.fields[at] = v;
         Ok(())
+    }
+    pub fn set_field_float(&mut self, entity: u32, k: usize, v: f32) -> Result<()> {
+        self.set_field(entity, k, v.to_bits())
+    }
+    pub fn set_field_vec(&mut self, entity: u32, k: usize, v: [f32; 3]) -> Result<()> {
+        if entity >= self.vm.max_edicts {
+            bail!("write to an out of bounds edict ({entity})");
+        }
+        let at = self.field_slot(entity, k)?;
+        for (i, c) in v.into_iter().enumerate() {
+            self.vm.fields[at + i] = c.to_bits();
+        }
+        Ok(())
+    }
+    /// A temporary string of `text`, as a string value.
+    pub fn temp_string(&mut self, text: &[u8]) -> u32 {
+        self.vm.temp_string(text) as u32
     }
 
     /// Global `k`'s slot.
@@ -157,6 +194,14 @@ impl RuleEnv<'_> {
     }
     pub fn global_true(&self, k: usize) -> bool {
         Vm::truth(self.global(k))
+    }
+    pub fn global_vec(&self, k: usize) -> [f32; 3] {
+        let at = self.global_slot(k);
+        [0, 1, 2].map(|i| f32::from_bits(self.vm.globals[at + i]))
+    }
+    pub fn set_global(&mut self, k: usize, v: u32) {
+        let at = self.global_slot(k);
+        self.globals_mut()[at] = v;
     }
     pub fn set_global_float(&mut self, k: usize, v: f32) {
         let at = self.global_slot(k);
@@ -178,17 +223,7 @@ impl RuleEnv<'_> {
     /// Call the program's function number `function` (a function value,
     /// as a field holds), as [`RuleEnv::call`].
     pub fn call_function(&mut self, function: usize, args: &[[u32; 3]]) -> Result<[u32; 3]> {
-        if function == 0 || function >= self.vm.progs.functions.len() {
-            bail!("NULL function");
-        }
-        for (k, a) in args.iter().enumerate().take(progs::MAX_PARMS) {
-            self.vm.globals[OFS_PARM0 + k * 3..OFS_PARM0 + k * 3 + 3].copy_from_slice(a);
-        }
-        self.vm.argc = args.len();
-        if !self.vm.run_rule(function, self.builtins)? {
-            self.vm.execute(function, self.builtins)?;
-        }
-        Ok(self.vm.globals[OFS_RETURN..OFS_RETURN + 3].try_into().expect("3 slots"))
+        self.vm.call(function, args, self.builtins)
     }
 }
 
@@ -521,6 +556,23 @@ impl Vm {
                 Ok(true)
             }
         }
+    }
+
+    /// Call the program's function number `function` with `args` (3 slots
+    /// each, the first 8 at most) as a QuakeC call would: its Rust rule
+    /// if it has one in use, else its QuakeC. Its result.
+    pub fn call(&mut self, function: usize, args: &[[u32; 3]], builtins: &mut dyn Builtins) -> Result<[u32; 3]> {
+        if function == 0 || function >= self.progs.functions.len() {
+            bail!("NULL function");
+        }
+        for (k, a) in args.iter().enumerate().take(progs::MAX_PARMS) {
+            self.globals[OFS_PARM0 + k * 3..OFS_PARM0 + k * 3 + 3].copy_from_slice(a);
+        }
+        self.argc = args.len();
+        if !self.run_rule(function, builtins)? {
+            self.execute(function, builtins)?;
+        }
+        Ok(self.globals[OFS_RETURN..OFS_RETURN + 3].try_into().expect("3 slots"))
     }
 
     /// Make the program's function `name` call built-in `number` instead
