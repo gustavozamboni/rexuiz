@@ -127,6 +127,8 @@ use std::collections::HashMap;
 /// `EF_RESTARTANIM_BIT`: toggled by the server to play an entity's
 /// animation again from its start (DarkPlaces' `protocol.h`).
 const EF_RESTARTANIM_BIT: u32 = 1 << 20;
+/// `EF_FLAME`: the entity burns (the `EF_FLAME` effect, every frame).
+const EF_FLAME: u32 = 1024;
 
 use rexuiz_assets::bsp::CONTENTS_SOLID;
 use rexuiz_assets::collision::{CONTENTS_BODY, CONTENTS_LAVA, CONTENTS_LIQUID, CONTENTS_PLAYERCLIP, CONTENTS_SLIME, CONTENTS_WATER, SURF_NOIMPACT};
@@ -2180,6 +2182,16 @@ impl App {
             let underwater = |p: Vec3| collision.point_contents(p.into()) & (CONTENTS_WATER | CONTENTS_SLIME) != 0;
             for (effect, from, to, velocity) in trails {
                 particles.trail(effect, from, to, velocity, underwater(to));
+            }
+            // `EF_FLAME` on any entity that carries it (a map's burning
+            // props), as `CL_UpdateNetworkEntity`: the frame's duration,
+            // at most 0.1 s, as the count.
+            let flaming: Vec<u32> = s.state.entities.iter().filter(|(_, e)| e.active && e.effects & EF_FLAME != 0).map(|(n, _)| *n).collect();
+            for n in flaming {
+                if let Some((origin, _)) = s.state.placed(n) {
+                    let at = Vec3::from(origin);
+                    particles.effect_count("EF_FLAME", at, Vec3::ZERO, underwater(at), dt.min(0.1));
+                }
             }
             let particle_trace = |a: Vec3, b: Vec3| {
                 let t = movers.trace_mask(collision, a, b, Vec3::ZERO, Vec3::ZERO, CONTENTS_SOLID);

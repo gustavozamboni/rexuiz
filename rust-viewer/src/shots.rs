@@ -131,7 +131,7 @@ impl Shots {
 /// the corners in Quake 3's order (top left, top right, bottom right, bottom
 /// left as seen). The model's own indices still cover the square, since
 /// both triangles share the 0-2 diagonal. Leftover vertices are kept.
-fn face_viewer(vertices: &mut [Vertex], view: View) {
+pub fn face_viewer(vertices: &mut [Vertex], view: View) {
     const CORNERS: [([f32; 2], f32, f32); 4] =
         [([0.0, 0.0], -1.0, 1.0), ([1.0, 0.0], 1.0, 1.0), ([1.0, 1.0], 1.0, -1.0), ([0.0, 1.0], -1.0, -1.0)];
     for quad in vertices.chunks_exact_mut(4) {

@@ -304,6 +304,9 @@ struct NetModel {
     /// on a tag: a car's wheels); `None` for other models, whose bones
     /// come from their pose.
     md3_tags: Option<rexuiz_assets::tags::TagModel>,
+    /// Each part's shader turns it toward the viewer (`deformVertexes
+    /// autosprite`): the laser's core, which maps scale up into flames.
+    autosprite: Vec<bool>,
 }
 
 impl NetModel {
@@ -622,7 +625,8 @@ impl NetModels {
                     (models.len() - 1, first, glow_pool)
                 });
                 let md3_tags = vfs.read(name).filter(|d| d.starts_with(b"IDP3")).and_then(|d| rexuiz_assets::tags::TagModel::parse(&d, None));
-                NetModel { shape, variants, skins, colored, glow: glow.into_iter().collect(), md3_tags }
+                let autosprite = parts.iter().map(|p| p.material.info.as_ref().is_some_and(|i| i.autosprite)).collect();
+                NetModel { shape, variants, skins, colored, glow: glow.into_iter().collect(), md3_tags, autosprite }
             }));
         }
         Self { models: out, names: std::iter::once(String::new()).chain(names.iter().cloned()).collect(), palette: Colormap::load(vfs), started: HashMap::new(), painted: HashMap::new(), short: Default::default() }
@@ -748,6 +752,11 @@ impl NetModels {
                     sprite.place(m, e.scale as f32 / 16.0, view, scene, seconds, e.alpha.clamp(0, 255) as u8)
                 }
             };
+            let mut placed = placed;
+            let facing = crate::shots::View { right: -view.left, up: view.up };
+            for (part, _) in placed.iter_mut().zip(&model.autosprite).filter(|(_, a)| **a) {
+                crate::shots::face_viewer(part, facing);
+            }
             let origin = Vec3::from(m.translation);
             let mut lo = origin;
             let mut hi = lo;
@@ -1143,6 +1152,7 @@ mod tests {
             colored,
             glow: Vec::new(),
             md3_tags: None,
+            autosprite: Vec::new(),
         }
     }
 
