@@ -1544,10 +1544,15 @@ mod real {
     use super::*;
 
     /// The game data of a Rexuiz install, as the viewer mounts it.
+    /// Rexuiz's game data; `REXUIZ_TEST_PROGS`, a folder, goes over it,
+    /// so a `progs.dat` built from changed QuakeC can be measured.
     fn game_files() -> Vfs {
         let mut vfs = Vfs::new();
         for dir in rexuiz_assets::default_game_dirs() {
             vfs.mount_game_dir(&dir).unwrap();
+        }
+        if let Some(dir) = std::env::var_os("REXUIZ_TEST_PROGS") {
+            vfs.mount_game_dir(std::path::Path::new(&dir)).unwrap();
         }
         vfs
     }
