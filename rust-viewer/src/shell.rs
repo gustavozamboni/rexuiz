@@ -1967,10 +1967,28 @@ fn editor_panel(ctx: &egui::Context, panel: &mut EditorPanel, game: &crate::App,
 /// The map editor over the game ([`crate::editor`]): the selection's box
 /// (`edges` from -1 to 1, y up), a card with what is selected and the
 /// keys.
-fn editor_overlay(ctx: &egui::Context, edges: &[([f32; 2], [f32; 2], bool)], selected: Option<&str>) {
+fn editor_overlay(ctx: &egui::Context, view: &crate::EditorView) {
+    let (edges, selected) = (&view.edges, view.selected.as_deref());
     let screen = ctx.content_rect();
     let to_screen = |p: [f32; 2]| egui::pos2(screen.min.x + (p[0] + 1.0) / 2.0 * screen.width(), screen.min.y + (1.0 - p[1]) / 2.0 * screen.height());
     let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Background, egui::Id::unique("editor box")));
+    // What the crosshair is on, thin and white, under the selection.
+    for (a, b, _) in &view.hover_edges {
+        painter.line_segment([to_screen(*a), to_screen(*b)], egui::Stroke::new(1.0, egui::Color32::from_white_alpha(200)));
+    }
+    // The crosshair, and what a click there selects beside it.
+    let centre = screen.center();
+    for (dx, dy) in [(1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)] {
+        let d = egui::vec2(dx, dy);
+        painter.line_segment([centre + d * 3.0, centre + d * 10.0], egui::Stroke::new(3.0, egui::Color32::from_black_alpha(160)));
+        painter.line_segment([centre + d * 3.0, centre + d * 10.0], egui::Stroke::new(1.5, egui::Color32::WHITE));
+    }
+    if let Some(hover) = &view.hover {
+        let at = centre + egui::vec2(14.0, 12.0);
+        let font = egui::FontId::proportional(14.0);
+        painter.text(at + egui::vec2(1.0, 1.0), egui::Align2::LEFT_TOP, hover, font.clone(), egui::Color32::BLACK);
+        painter.text(at, egui::Align2::LEFT_TOP, hover, font, egui::Color32::WHITE);
+    }
     // A brush's aimed side over its other edges, in cyan.
     for (a, b, side) in edges.iter().filter(|e| !e.2).chain(edges.iter().filter(|e| e.2)) {
         let colour = if *side { egui::Color32::from_rgb(60, 220, 255) } else { egui::Color32::from_rgb(255, 200, 40) };
@@ -3121,8 +3139,8 @@ impl Shell {
             }
             // Realtime mode's map editor: the selection's box, what it is,
             // the keys.
-            if let Some((edges, selected)) = game.editor_view() {
-                editor_overlay(&ctx, &edges, selected.as_deref());
+            if let Some(view) = game.editor_view() {
+                editor_overlay(&ctx, &view);
             }
             if let (Some(panel), Some((selected, keys))) = (&mut self.editor_panel, game.editor_keys()) {
                 if panel.selected != selected || panel.shown != keys {

@@ -622,6 +622,19 @@ struct App {
     net: Option<NetPlay>,
 }
 
+/// What the map editor shows over the game ([`App::editor_view`]): edges
+/// on the screen from -1 to 1, y up.
+pub struct EditorView {
+    /// The selection's, those of a brush's aimed side marked.
+    pub edges: Vec<([f32; 2], [f32; 2], bool)>,
+    /// What the selection is.
+    pub selected: Option<String>,
+    /// What the crosshair is on, when not the selection: what a click
+    /// selects.
+    pub hover_edges: Vec<([f32; 2], [f32; 2], bool)>,
+    pub hover: Option<String>,
+}
+
 /// The command line's choices for every game of the run.
 #[derive(Clone)]
 struct Options {
@@ -2459,36 +2472,53 @@ impl App {
         true
     }
 
-    /// What the map editor shows over the game: the selection's edges
-    /// on the screen (from -1 to 1, y up; cut where they pass behind
-    /// the eye), those of a brush's aimed side marked, and what it is.
-    pub fn editor_view(&self) -> Option<(Vec<([f32; 2], [f32; 2], bool)>, Option<String>)> {
+    /// What the map editor shows over the game ([`EditorView`]): the
+    /// selection and what the crosshair is on, as edges on the screen
+    /// (cut where they pass behind the eye).
+    pub fn editor_view(&self) -> Option<EditorView> {
         if !self.editing() {
             return None;
         }
         let e = self.editor.as_ref()?;
-        let Some((edges, text)) = e.outline() else { return Some((Vec::new(), None)) };
         let aspect = self.renderer.as_ref().map_or(16.0 / 9.0, |r| r.aspect());
         let view_proj = self.camera.view_proj(aspect);
         const NEAR_W: f32 = 1.0;
-        let edges = edges
-            .into_iter()
-            .filter_map(|(a, b, side)| {
-                let (mut ca, mut cb) = (view_proj * a.extend(1.0), view_proj * b.extend(1.0));
-                if ca.w < NEAR_W && cb.w < NEAR_W {
-                    return None;
-                }
-                // The part in front of the eye.
-                if ca.w < NEAR_W {
-                    ca = ca + (cb - ca) * ((NEAR_W - ca.w) / (cb.w - ca.w));
-                } else if cb.w < NEAR_W {
-                    cb = cb + (ca - cb) * ((NEAR_W - cb.w) / (ca.w - cb.w));
-                }
-                Some(([ca.x / ca.w, ca.y / ca.w], [cb.x / cb.w, cb.y / cb.w], side))
-            })
-            .collect();
-        let grabbed = if e.grab.is_some() { " ✋" } else { "" };
-        Some((edges, Some(format!("{text}{grabbed}"))))
+        let project = |edges: Vec<(Vec3, Vec3, bool)>| -> Vec<([f32; 2], [f32; 2], bool)> {
+            edges
+                .into_iter()
+                .filter_map(|(a, b, side)| {
+                    let (mut ca, mut cb) = (view_proj * a.extend(1.0), view_proj * b.extend(1.0));
+                    if ca.w < NEAR_W && cb.w < NEAR_W {
+                        return None;
+                    }
+                    // The part in front of the eye.
+                    if ca.w < NEAR_W {
+                        ca = ca + (cb - ca) * ((NEAR_W - ca.w) / (cb.w - ca.w));
+                    } else if cb.w < NEAR_W {
+                        cb = cb + (ca - cb) * ((NEAR_W - cb.w) / (ca.w - cb.w));
+                    }
+                    Some(([ca.x / ca.w, ca.y / ca.w], [cb.x / cb.w, cb.y / cb.w], side))
+                })
+                .collect()
+        };
+        let (edges, selected) = e.outline().map_or((Vec::new(), None), |(edges, text)| {
+            let grabbed = if e.grab.is_some() { " ✋" } else { "" };
+            (project(edges), Some(format!("{text}{grabbed}")))
+        });
+        // Not while carrying: the aim is then where it goes.
+        let aimed = e.aim(self.camera.position, self.camera.forward()).filter(|a| e.grab.is_none() && Some(*a) != e.selected);
+        // Its class, and a brush's texture there: the card says the rest
+        // once selected.
+        let short = |a: editor::Selected, text: String| {
+            let mut parts = text.split("  ");
+            let class = parts.next().unwrap_or_default().to_string();
+            match a {
+                editor::Selected::Brush { .. } => format!("{class} · {}", parts.next_back().unwrap_or_default()),
+                editor::Selected::Point(_) => class,
+            }
+        };
+        let (hover_edges, hover) = aimed.and_then(|a| Some((a, e.outline_of(a)?))).map_or((Vec::new(), None), |(a, (edges, text))| (project(edges), Some(short(a, text))));
+        Some(EditorView { edges, selected, hover_edges, hover })
     }
 
     /// Where the crosshair meets the world: the point and the surface's

@@ -229,13 +229,22 @@ impl Editor {
         });
     }
 
-    /// Select what the view's ray meets first: an entity's box or a
-    /// brush (by the side it enters), else the entity nearest the
-    /// crosshair within [`PICK_CONE`] when nothing is before it; none
-    /// when there is nothing. A grab ends where it is.
+    /// Select what the view aims at ([`Editor::aim`]); a grab ends where
+    /// it is.
     pub fn pick(&mut self, eye: Vec3, dir: Vec3) {
         self.grab = None;
         self.carry = Vec3::ZERO;
+        self.selected = self.aim(eye, dir);
+        if let Some((b, Some(side), _)) = self.brush() {
+            self.texture = Some(b.sides[side].texture.clone());
+        }
+    }
+
+    /// What the view's ray meets first: an entity's box or a brush (by
+    /// the side it enters), else the entity nearest the crosshair within
+    /// [`PICK_CONE`] when nothing is before it; `None` when there is
+    /// nothing. What a click would select, shown before it.
+    pub fn aim(&self, eye: Vec3, dir: Vec3) -> Option<Selected> {
         let point = self
             .points
             .iter()
@@ -261,12 +270,9 @@ impl Editor {
                 .max_by(|a, b| a.0.total_cmp(&b.0))
                 .map(|(_, i)| i)
         };
-        self.selected = match (point, brush) {
+        match (point, brush) {
             (Some((t, i)), _) if t <= wall => Some(Selected::Point(i)),
             _ => near().map(Selected::Point).or(brush.map(|(_, brush, side)| Selected::Brush { brush, side: Some(side) })),
-        };
-        if let Some((b, Some(side), _)) = self.brush() {
-            self.texture = Some(b.sides[side].texture.clone());
         }
     }
 
@@ -562,11 +568,20 @@ impl Editor {
     /// side marked; and what it is (class, size for a brush, place,
     /// angle).
     pub fn outline(&self) -> Option<(Vec<(Vec3, Vec3, bool)>, String)> {
-        if let Some(p) = self.selection() {
-            let edges = box_edges(p.origin + p.mins, p.origin + p.maxs).iter().map(|(a, b)| (*a, *b, false)).collect();
-            return Some((edges, format!("{}  ({}, {}, {})  {}°", p.classname, number(p.origin.x), number(p.origin.y), number(p.origin.z), number(p.angle))));
-        }
-        let (b, side, carry) = self.brush()?;
+        self.outline_of(self.selected?)
+    }
+
+    /// [`Editor::outline`] of `what`, selected or not (only the
+    /// selection is carried).
+    pub fn outline_of(&self, what: Selected) -> Option<(Vec<(Vec3, Vec3, bool)>, String)> {
+        let (b, side, carry) = match what {
+            Selected::Point(i) => {
+                let p = self.points.iter().find(|p| p.index == i)?;
+                let edges = box_edges(p.origin + p.mins, p.origin + p.maxs).iter().map(|(a, b)| (*a, *b, false)).collect();
+                return Some((edges, format!("{}  ({}, {}, {})  {}°", p.classname, number(p.origin.x), number(p.origin.y), number(p.origin.z), number(p.angle))));
+            }
+            Selected::Brush { brush, side } => (self.brushes.get(brush)?, side, if self.selected == Some(what) { self.carry } else { Vec3::ZERO }),
+        };
         let mut edges = Vec::new();
         let (mut lo, mut hi) = (Vec3::MAX, Vec3::MIN);
         for (k, polygon) in b.polygons().into_iter().enumerate() {
@@ -642,6 +657,9 @@ mod tests {
         let path = dir.join("test.map");
         std::fs::write(&path, MAP).unwrap();
         let mut e = Editor::open(path.clone()).unwrap();
+        // Aimed at, shown before the click; then selected.
+        assert_eq!(e.aim(Vec3::new(-300.0, 0.0, 16.0), Vec3::X), Some(Selected::Point(1)));
+        assert_eq!(e.selected, None);
         e.pick(Vec3::new(-300.0, 0.0, 16.0), Vec3::X);
         assert_eq!(e.selected, Some(Selected::Point(1)));
         // A little off the box: still picked, the nearest to the aim.
