@@ -596,6 +596,10 @@ pub struct Renderer {
     /// when the device supports indirect drawing; `None` otherwise.
     indirect: Option<wgpu::Buffer>,
     pub visible_triangles: usize,
+    /// How long the last [`Renderer::render`] waited for the screen's
+    /// next image (`get_current_texture`): with vsync or a busy GPU, the
+    /// time the GPU took on the frames before ([`crate::profile`]).
+    pub acquire_wait: std::time::Duration,
     /// The HUD's pictures.
     overlay: crate::overlay::Overlay,
     /// The world at a lower resolution (`r_viewscale`).
@@ -1203,6 +1207,7 @@ impl Renderer {
                 white_lightmap,
                 indirect,
                 visible_triangles: 0,
+                acquire_wait: std::time::Duration::ZERO,
             };
             renderer.set_visible(None, None);
             renderer
@@ -1394,7 +1399,10 @@ impl Renderer {
         overlay: Overlay,
     ) {
         let size = (self.gpu.config.width, self.gpu.config.height);
-        let Some(frame) = self.gpu.frame() else {
+        let acquire = std::time::Instant::now();
+        let frame = self.gpu.frame();
+        self.acquire_wait = acquire.elapsed();
+        let Some(frame) = frame else {
             // A lost surface was reconfigured: the depth buffer follows.
             if (self.gpu.config.width, self.gpu.config.height) != size {
                 self.depth = Self::create_depth(&self.device, &self.gpu.config, self.samples);

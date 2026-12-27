@@ -111,6 +111,7 @@ mod shots;
 mod speakers;
 mod triggers;
 mod viewmodel;
+mod profile;
 mod weapons;
 
 use std::path::PathBuf;
@@ -439,6 +440,8 @@ struct App {
     /// its turn about the barrel, degrees.
     muzzle_flash: Option<(weapons::FlashModel, f32, f32)>,
     gun_bob: viewmodel::GunBob,
+    /// `REXUIZ_FRAME_PROFILE`: the frame's parts timed ([`profile`]).
+    profile: profile::Profile,
     /// On a server, each view weapon entity's animation: its frame (the
     /// scene, `anim_set`), its `EF_RESTARTANIM_BIT` and the clock when
     /// either last changed, which starts the scene again.
@@ -3161,6 +3164,7 @@ impl App {
                 }
             }
             WindowEvent::RedrawRequested => {
+                self.profile.begin();
                 let now = Instant::now();
                 let dt = (now - self.last_frame).as_secs_f32().min(0.1);
                 self.last_frame = now;
@@ -3182,6 +3186,7 @@ impl App {
                 } else {
                     self.update(dt);
                 }
+                self.profile.part("update");
                 let lights = self.dynamic_lights();
                 let beam_list = if self.net.is_some() { self.net_beams() } else { self.beams() };
                 let console_width = hud::CONSOLE_HEIGHT * self.renderer.as_ref().map_or(4.0 / 3.0, Renderer::aspect);
@@ -3208,6 +3213,7 @@ impl App {
                 // The touch controls over the HUD (`VID_TouchscreenDraw`).
                 pics.extend(self.touch_pics.iter().cloned());
                 let view_weapon = self.pose_view_weapon(self.started.elapsed().as_secs_f32());
+                self.profile.part("hud");
                 if let Some(renderer) = &mut self.renderer {
                     for (i, mover) in self.movers.movers.iter().enumerate() {
                         let placed = Some(mover.transform());
@@ -3237,6 +3243,7 @@ impl App {
                         }
                         None => Vec::new(),
                     };
+                    self.profile.part("entities");
                     for (i, placed) in &net_placed {
                         if let (Some((origin, mins, maxs)), Some(b)) = (placed, self.instance_bounds.get_mut(*i)) {
                             *b = InstanceBounds { cluster: self.map.bsp.cluster_at((*origin).into()), mins: *mins, maxs: *maxs };
@@ -3328,9 +3335,17 @@ impl App {
                         animate(&mut self.figures, &self.map, self.player_model.as_ref(), self.player_weapon.as_ref(), renderer, clock, &instances);
                     }
                     self.culled_last_frame = Some(self.culling);
+                    self.profile.part("scene");
                     let time = self.started.elapsed().as_secs_f32();
                     renderer.render(view_proj, drawn.sky_view_proj(aspect), time, &self.settings, &lights, &pics, console_width, overlay);
+                    self.profile.part("draw");
+                    self.profile.add("of which GPU wait", renderer.acquire_wait);
+                    self.profile.count("particles", self.particles.as_ref().map_or(0, |(p, _)| p.len()));
+                    self.profile.count("lights", lights.len());
+                    self.profile.count("draw calls", renderer.draw_calls());
+                    self.profile.count("triangles", renderer.visible_triangles);
                 }
+                self.profile.end();
                 let (start, frames) = &mut self.fps_window;
                 *frames += 1;
                 let elapsed = now - *start;
@@ -5258,6 +5273,7 @@ fn build_game(o: &Options, mut vfs: Vfs, map_name: Option<String>, connection: O
         flash_copies,
         muzzle_flash: None,
         gun_bob: viewmodel::GunBob::default(),
+        profile: profile::Profile::from_env(),
         view_anims: HashMap::new(),
         left_weapons,
         view_palette: rexuiz_assets::colormap::Colormap::load(&vfs),

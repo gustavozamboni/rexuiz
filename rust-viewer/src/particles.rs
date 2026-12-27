@@ -403,7 +403,7 @@ impl Particles {
         Self { info, list: Vec::new(), accumulators, tiles, seed: 0x2545_f491, quality: 1.0 }
     }
 
-    #[cfg(test)]
+    /// The particles alive.
     pub fn len(&self) -> usize {
         self.list.len()
     }
