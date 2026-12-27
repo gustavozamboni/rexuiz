@@ -1999,7 +1999,7 @@ impl Engine {
         let cvars = &self.console.cvars;
         let map = self.world.as_ref().map_or("", |w| w.name.as_str());
         let mut s = format!(
-            "{}\n\\gamename\\Rexuiz\\modname\\data\\gameversion\\{}\\sv_maxclients\\{}\\clients\\{clients}\\bots\\{bots}\\mapname\\{map}\\hostname\\{}\\protocol\\{NET_PROTOCOL_VERSION}",
+            "{}\n\\gamename\\Nexuiz\\modname\\data\\gameversion\\{}\\sv_maxclients\\{}\\clients\\{clients}\\bots\\{bots}\\mapname\\{map}\\hostname\\{}\\protocol\\{NET_PROTOCOL_VERSION}",
             if full { "statusResponse" } else { "infoResponse" },
             cvars.number("gameversion") as i32,
             self.max_clients,
@@ -2184,6 +2184,103 @@ impl Server {
     }
 }
 
+/// The masters' port when a master's address has none (`DPMASTER_PORT`).
+pub const DPMASTER_PORT: u16 = 27950;
+
+/// The master server cvars (`sv_masters` of `netconn.c`): four for the
+/// admin, empty by default, then the two default masters, which Rexuiz's
+/// clients and the viewer's server list ask (`getservers Nexuiz 3`).
+/// Emptying a cvar stops the heartbeats to that master.
+pub const MASTER_CVARS: [&str; 6] = ["sv_master1", "sv_master2", "sv_master3", "sv_master4", "sv_masterextra1", "sv_masterextra2"];
+
+/// The packet a server sends a master to be listed: the master then asks
+/// it `getinfo` and lists it under the `infoResponse`'s `gamename`.
+pub const HEARTBEAT: &[u8] = b"\xff\xff\xff\xffheartbeat DarkPlaces\n";
+
+/// When to tell the masters about the server (`NetConn_Heartbeat`), as
+/// DarkPlaces does: with `sv_public 1` and at least 2 slots, every
+/// `sv_heartbeatperiod` seconds (kept between 30 and 270: the masters
+/// forget a server after 300 s), at once when a map starts, and within
+/// 30 s when the players change.
+#[derive(Debug, Default)]
+pub struct Heartbeat {
+    /// [`Engine::realtime`] of the next periodic heartbeat.
+    next: f64,
+    /// The map and the human players' count at the last check.
+    map: String,
+    players: usize,
+}
+
+impl Heartbeat {
+    /// Whether to send the heartbeat now. `public` is `sv_public`,
+    /// `period` `sv_heartbeatperiod` (seconds), `slots` the server's
+    /// slots, `map` the map running and `players` the human players.
+    pub fn due(&mut self, now: f64, public: f32, period: f32, slots: usize, map: &str, players: usize) -> bool {
+        let mut now_please = false;
+        if map != self.map {
+            // A new map (`Host_ShutdownServer` and `SV_SpawnServer` send
+            // one at once).
+            self.map = map.to_string();
+            now_please = true;
+        }
+        if players != self.players {
+            self.players = players;
+            self.next = self.next.min(now + 30.0);
+        }
+        if public < 1.0 || slots < 2 || map.is_empty() || !(now_please || now > self.next) {
+            return false;
+        }
+        self.next = now + f64::from(period.clamp(30.0, 270.0));
+        true
+    }
+}
+
+/// The masters to send the heartbeat to: the cvars of [`MASTER_CVARS`]
+/// that are set, as `HOST` or `HOST:PORT`.
+pub fn masters(cvars: &crate::console::Cvars) -> Vec<String> {
+    MASTER_CVARS.iter().map(|c| cvars.string(c).trim().to_string()).filter(|m| !m.is_empty()).collect()
+}
+
+/// A master's `HOST`, `HOST:PORT`, `[IPV6]:PORT` or bare IPv6 address
+/// as `to_socket_addrs` takes it, [`DPMASTER_PORT`] when it names none.
+pub fn master_address(master: &str) -> String {
+    if master.parse::<SocketAddr>().is_ok() {
+        return master.to_string();
+    }
+    if let Ok(ip) = master.parse::<std::net::IpAddr>() {
+        return SocketAddr::new(ip, DPMASTER_PORT).to_string();
+    }
+    match master.rsplit_once(':') {
+        Some((host, port)) if !host.contains(':') && port.parse::<u16>().is_ok() => master.to_string(),
+        _ => format!("{master}:{DPMASTER_PORT}"),
+    }
+}
+
+/// Send [`HEARTBEAT`] to each master from `socket` (the game's, so that
+/// the master's `getinfo` comes to the game's port), on a thread of its
+/// own: resolving the names can take seconds, the frames must not wait.
+/// Only the addresses of the socket's family are sent to; failures are
+/// printed to the standard error and otherwise ignored.
+pub fn send_heartbeat(socket: &UdpSocket, masters: Vec<String>) {
+    let Ok(socket) = socket.try_clone() else { return };
+    let v6 = socket.local_addr().is_ok_and(|a| a.is_ipv6());
+    std::thread::spawn(move || {
+        for master in masters {
+            let named = master_address(&master);
+            match std::net::ToSocketAddrs::to_socket_addrs(&named.as_str()) {
+                Ok(addresses) => {
+                    if let Some(a) = addresses.filter(|a| a.is_ipv6() == v6).next() {
+                        if let Err(e) = socket.send_to(HEARTBEAT, a) {
+                            eprintln!("heartbeat to {master}: {e}");
+                        }
+                    }
+                }
+                Err(e) => eprintln!("heartbeat: cannot resolve {master}: {e}"),
+            }
+        }
+    });
+}
+
 /// A UDP socket serving a [`Server`].
 pub struct Network {
     pub socket: UdpSocket,
@@ -2239,6 +2336,42 @@ impl Network {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_heartbeat_goes_at_a_new_map_every_period_and_soon_after_players_change() {
+        let mut h = Heartbeat::default();
+        // Private, or a single slot: never.
+        assert!(!h.due(0.0, 0.0, 120.0, 16, "aggressor", 0));
+        assert!(!Heartbeat::default().due(0.0, 1.0, 120.0, 1, "aggressor", 0));
+        // Public: at once at the first map (seen above, so a new one
+        // here), then every period.
+        let mut h = Heartbeat::default();
+        assert!(h.due(0.0, 1.0, 120.0, 16, "aggressor", 0));
+        assert!(!h.due(60.0, 1.0, 120.0, 16, "aggressor", 0));
+        assert!(h.due(120.5, 1.0, 120.0, 16, "aggressor", 0));
+        // A player joins: within 30 s, not at once.
+        assert!(!h.due(130.0, 1.0, 120.0, 16, "aggressor", 1));
+        assert!(!h.due(159.0, 1.0, 120.0, 16, "aggressor", 1));
+        assert!(h.due(160.5, 1.0, 120.0, 16, "aggressor", 1));
+        // A new map: at once.
+        assert!(h.due(161.0, 1.0, 120.0, 16, "darkzone", 1));
+        // The period is kept within 30 to 270 s.
+        let mut h = Heartbeat::default();
+        assert!(h.due(0.0, 1.0, 5.0, 16, "darkzone", 0));
+        assert!(!h.due(29.0, 1.0, 5.0, 16, "darkzone", 0));
+        assert!(h.due(30.5, 1.0, 1000.0, 16, "darkzone", 0));
+        assert!(!h.due(30.5 + 269.0, 1.0, 1000.0, 16, "darkzone", 0));
+        assert!(h.due(30.5 + 270.5, 1.0, 1000.0, 16, "darkzone", 0));
+    }
+
+    #[test]
+    fn a_master_without_a_port_takes_dpmasters() {
+        assert_eq!(master_address("dpmaster.deathmask.net"), "dpmaster.deathmask.net:27950");
+        assert_eq!(master_address("master.example.org:27000"), "master.example.org:27000");
+        assert_eq!(master_address("1.2.3.4"), "1.2.3.4:27950");
+        assert_eq!(master_address("2001:db8::1"), "[2001:db8::1]:27950");
+        assert_eq!(master_address("[2001:db8::1]:27001"), "[2001:db8::1]:27001");
+    }
 
     #[test]
     fn the_armour_glow_tells_whom_the_server_lets_see() {

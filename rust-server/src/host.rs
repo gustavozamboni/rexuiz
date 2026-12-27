@@ -81,6 +81,7 @@ pub fn run(options: Options, control: &Receiver<String>, print: &mut dyn FnMut(&
 
     let start = Instant::now();
     let mut next_frame = 0.0;
+    let mut heartbeat = crate::net::Heartbeat::default();
     loop {
         loop {
             match control.try_recv() {
@@ -110,6 +111,14 @@ pub fn run(options: Options, control: &Receiver<String>, print: &mut dyn FnMut(&
         }
         network.send(&mut server);
         flush(&mut server);
+        // `NetConn_Heartbeat`: listed on the masters with `sv_public 1`.
+        let e = &server.engine;
+        let map = e.world.as_ref().map_or("", |w| w.name.as_str());
+        let players = e.clients.iter().filter(|c| c.active && c.connection.is_some()).count();
+        let cvars = &e.console.cvars;
+        if heartbeat.due(now, cvars.number("sv_public"), cvars.number("sv_heartbeatperiod"), e.max_clients as usize, map, players) {
+            crate::net::send_heartbeat(&network.socket, crate::net::masters(cvars));
+        }
         std::thread::sleep(Duration::from_secs_f64((next_frame - start.elapsed().as_secs_f64()).clamp(0.0, 0.001)));
     }
 }

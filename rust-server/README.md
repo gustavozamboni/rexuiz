@@ -230,6 +230,17 @@ default). The channel (`netchan.rs`) and the message reader and writer
     0 sends none, 1 teammates only (team games), 2 everyone, enemies
     included. The game's own code never sends other players' armour,
     so other clients see no difference.
+- **Public server list:** with `sv_public 1` (0 by default) the server
+  sends `heartbeat DarkPlaces` from its game port to the masters
+  (`NetConn_Heartbeat`): `sv_masterextra1` (`dpmaster.deathmask.net`),
+  `sv_masterextra2` (`dpmaster.tchr.no`) and the admin's `sv_master1`
+  to `sv_master4` (empty), each `HOST` or `HOST:PORT` (27950 by
+  default); emptying one stops the heartbeats to it. It goes at once
+  when a map starts, within 30 s when the players change, else every
+  `sv_heartbeatperiod` seconds (120, kept between 30 and 270). The
+  masters then ask `getinfo`; the answer names the game `Nexuiz`, as
+  DarkPlacesRM's does, so that Rexuiz's clients (`getservers Nexuiz 3`)
+  find it.
 - **Map changes:** `changelevel NAME` (what Rexuiz's map rotation and
   votes queue with `localcmd`) keeps everyone: `SetChangeParms` saves
   each player's parameters and `serverflags`. `map NAME` drops everyone
