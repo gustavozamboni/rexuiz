@@ -480,3 +480,14 @@ Unsaved changes: Ctrl+S saves them into the .map.	有未保存的更改：Ctrl+S
 Save (Ctrl+S)	保存（Ctrl+S）
 and {} more	还有 {} 项
 N: edit them	N：编辑
++{} brushes	+{} 个画刷
+−{} brushes	−{} 个画刷
++{} {}	+{} {}
+−{} {}	−{} {}
+{} {} changed	{} 个 {} 已更改
+the text only	仅文本
+V: the view follows the file's changes	V：视角跟随文件的更改
+V: the view stays put	V：视角保持不动
++1 brush	+1 个画刷
+−1 brush	−1 个画刷
+{} changed	{} 已更改

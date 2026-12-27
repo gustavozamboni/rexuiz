@@ -637,6 +637,7 @@ a card at the bottom left says what it is, where and its angle. Then:
 | Backspace | undo, 50 steps |
 | N | open or close the panel (the mouse is free while it is open) |
 | Ctrl+S | save the changes into the `.map` |
+| V | follow the file's changes with the view, or not |
 | B | a new 64-unit box brush where the crosshair is |
 | Wheel, keypad + and − | push the selected brush's aimed side out or in, 8 units |
 
@@ -660,7 +661,14 @@ place: no loading screen, and the camera, the selection and undo stay.
 The old game's sounds, pictures and GPU textures are reused, and only
 the lighting of the faces that changed is baked again, so on Boca
 Chica a change shows in about 0.3 seconds. A change saved from
-NetRadiant still loads at once. If the file changes on disk while the
+NetRadiant, a script or an AI still loads at once, and shows what
+changed: added or changed brushes and entities outlined in green, what
+went in red (blinking, then fading over five seconds); the view flies
+to them (V turns that off, or on again; not while walking, nor for a
+change larger than 4096 units, like a map written again whole); and a
+line at the top left says what it was, the last six kept for fifteen
+seconds ("+3 brushes · light changed"). Brushes are compared by their
+text, so a moved brush is one removed and one added. If the file changes on disk while the
 editor has unsaved changes, those changes are kept, and saving writes
 over the file. Brushes are selected the same way:
 their edges show in yellow and the side aimed at in cyan, the card

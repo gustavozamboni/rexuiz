@@ -480,3 +480,14 @@ Unsaved changes: Ctrl+S saves them into the .map.	Kaydedilmemiş değişiklikler
 Save (Ctrl+S)	Kaydet (Ctrl+S)
 and {} more	ve {} tane daha
 N: edit them	N: düzenle
++{} brushes	+{} fırça
+−{} brushes	−{} fırça
++{} {}	+{} {}
+−{} {}	−{} {}
+{} {} changed	{} {} değişti
+the text only	yalnızca metin
+V: the view follows the file's changes	V: görünüm dosyadaki değişiklikleri izler
+V: the view stays put	V: görünüm yerinde kalır
++1 brush	+1 fırça
+−1 brush	−1 fırça
+{} changed	{} değişti

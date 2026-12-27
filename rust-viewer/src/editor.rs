@@ -16,6 +16,27 @@ use glam::Vec3;
 use rexuiz_assets::mapfile;
 use std::path::PathBuf;
 
+/// Whether the view goes to what changes in the file (V toggles it).
+pub static FOLLOW: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+/// A change larger than this (its box's diagonal, units) is not flown
+/// to: the map written again whole.
+pub const FOLLOW_REACH: f32 = 4096.0;
+/// Seconds the view takes to get there.
+pub const FOLLOW_TIME: f32 = 0.8;
+
+/// Where the view goes to see the box `lo`..`hi` from `eye`: from its
+/// side toward `eye`, 30 degrees above, far enough for all of it; the
+/// place, yaw and pitch (radians, positive up).
+pub fn view_of(lo: Vec3, hi: Vec3, eye: Vec3) -> (Vec3, f32, f32) {
+    let centre = (lo + hi) / 2.0;
+    let flat = Vec3::new(centre.x - eye.x, centre.y - eye.y, 0.0);
+    let flat = if flat.length() < 1.0 { Vec3::X } else { flat.normalize() };
+    let pitch = -30f32.to_radians();
+    let dir = Vec3::new(flat.x * pitch.cos(), flat.y * pitch.cos(), pitch.sin());
+    let distance = (hi - lo).length() * 0.9 + 160.0;
+    (centre - dir * distance, flat.y.atan2(flat.x), pitch)
+}
+
 /// Units a move snaps to.
 pub const GRID: f32 = 8.0;
 /// Degrees a turn takes.
@@ -627,6 +648,165 @@ impl Editor {
     }
 }
 
+/// The edges of a brush's sides, moved by `offset`.
+pub fn brush_edges(b: &mapfile::BrushSpan, offset: Vec3) -> Vec<(Vec3, Vec3)> {
+    let mut edges = Vec::new();
+    for (_, w) in b.polygons().into_iter().flatten() {
+        for (i, a) in w.iter().enumerate() {
+            edges.push((Vec3::from(*a) + offset, Vec3::from(w[(i + 1) % w.len()]) + offset));
+        }
+    }
+    edges
+}
+
+/// One line of what changed between two texts of a map ([`diff`]):
+/// counts, and an entity's class. The viewer words them.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ChangeItem {
+    BrushesAdded(usize),
+    BrushesRemoved(usize),
+    /// An entity class, and how many.
+    Added(String, usize),
+    Removed(String, usize),
+    /// Moved, turned or with other keys.
+    Changed(String, usize),
+}
+
+/// What changed between two texts of a map: what to say, what to
+/// outline (added or changed: in the new map; removed: where it was),
+/// and the box around it all.
+#[derive(Debug, Clone, Default)]
+pub struct MapChange {
+    pub items: Vec<ChangeItem>,
+    pub changed_edges: Vec<(Vec3, Vec3)>,
+    pub removed_edges: Vec<(Vec3, Vec3)>,
+    pub region: Option<(Vec3, Vec3)>,
+}
+
+/// At most this many brushes or entities are outlined (a map written
+/// again whole outlines nothing past it).
+pub const DIFF_OUTLINES: usize = 400;
+
+/// What changed from `old` to `new`: brushes by their text (a moved
+/// brush is one removed and one added), entities by their keys (an
+/// entity not found as it was, paired with one of its class not found
+/// either, changed; the rest added or removed). The worldspawn's keys
+/// count as a change of `worldspawn`.
+pub fn diff(old: &str, new: &str) -> MapChange {
+    use std::collections::HashMap;
+    let mut change = MapChange::default();
+    let grow = |lo: Vec3, hi: Vec3, change: &mut MapChange| {
+        change.region = Some(change.region.map_or((lo, hi), |(a, b)| (a.min(lo), b.max(hi))));
+    };
+    // Brushes: as many of each text as before.
+    let (ob, nb) = (mapfile::brush_spans(old), mapfile::brush_spans(new));
+    let mut count: HashMap<&str, i32> = HashMap::new();
+    for b in &ob {
+        *count.entry(old[b.range.clone()].trim()).or_default() += 1;
+    }
+    let mut added = Vec::new();
+    for b in &nb {
+        let c = count.entry(new[b.range.clone()].trim()).or_default();
+        if *c > 0 {
+            *c -= 1;
+        } else {
+            added.push(b);
+        }
+    }
+    let mut seen: HashMap<&str, i32> = HashMap::new();
+    for b in &nb {
+        *seen.entry(new[b.range.clone()].trim()).or_default() += 1;
+    }
+    let removed: Vec<&mapfile::BrushSpan> = ob
+        .iter()
+        .filter(|b| {
+            let c = seen.entry(old[b.range.clone()].trim()).or_default();
+            if *c > 0 {
+                *c -= 1;
+                false
+            } else {
+                true
+            }
+        })
+        .collect();
+    for (list, edges) in [(&added, false), (&removed, true)] {
+        for b in list.iter().take(DIFF_OUTLINES) {
+            let e = brush_edges(b, Vec3::ZERO);
+            for (a, c) in &e {
+                grow(a.min(*c), a.max(*c), &mut change);
+            }
+            if edges { change.removed_edges.extend(e) } else { change.changed_edges.extend(e) }
+        }
+    }
+    if !added.is_empty() {
+        change.items.push(ChangeItem::BrushesAdded(added.len()));
+    }
+    if !removed.is_empty() {
+        change.items.push(ChangeItem::BrushesRemoved(removed.len()));
+    }
+    // Entities: by their keys, in order.
+    let (oe, ne) = (mapfile::entity_spans(old), mapfile::entity_spans(new));
+    let class = |e: &mapfile::EntitySpan| e.get("classname").unwrap_or("").to_string();
+    let mut gone: Vec<&mapfile::EntitySpan> = oe.iter().collect();
+    let mut fresh = Vec::new();
+    for e in &ne {
+        match gone.iter().position(|o| o.keys == e.keys) {
+            Some(i) => {
+                gone.remove(i);
+            }
+            None => fresh.push(e),
+        }
+    }
+    let point_box = |e: &mapfile::EntitySpan| -> Option<(Vec3, Vec3)> {
+        let o: Vec<f32> = e.get("origin")?.split_whitespace().filter_map(|v| v.parse().ok()).collect();
+        let origin = Vec3::new(*o.first()?, *o.get(1)?, *o.get(2)?);
+        let (mins, maxs) = class_box(e.get("classname").unwrap_or(""));
+        (!e.brushes).then_some((origin + mins, origin + maxs))
+    };
+    let mut tally: Vec<ChangeItem> = Vec::new();
+    let mut note = |item: fn(String, usize) -> ChangeItem, c: String| {
+        let probe = item(c.clone(), 0);
+        let slot = tally.iter_mut().find(|t| std::mem::discriminant(*t) == std::mem::discriminant(&probe) && matches!(t, ChangeItem::Added(n, _) | ChangeItem::Removed(n, _) | ChangeItem::Changed(n, _) if *n == c));
+        match slot {
+            Some(ChangeItem::Added(_, n) | ChangeItem::Removed(_, n) | ChangeItem::Changed(_, n)) => *n += 1,
+            _ => tally.push(item(c, 1)),
+        }
+    };
+    let mut outlined = 0;
+    for e in fresh {
+        let c = class(e);
+        let paired = gone.iter().position(|o| class(o) == c);
+        let item: fn(String, usize) -> ChangeItem = if paired.is_some() { ChangeItem::Changed } else { ChangeItem::Added };
+        if let Some(i) = paired {
+            // Where it was, too, when it moved.
+            if let Some((lo, hi)) = point_box(gone[i]) {
+                grow(lo, hi, &mut change);
+            }
+            gone.remove(i);
+        }
+        if let Some((lo, hi)) = point_box(e)
+            && outlined < DIFF_OUTLINES
+        {
+            outlined += 1;
+            change.changed_edges.extend(box_edges(lo, hi));
+            grow(lo, hi, &mut change);
+        }
+        note(item, c);
+    }
+    for o in gone {
+        if let Some((lo, hi)) = point_box(o)
+            && outlined < DIFF_OUTLINES
+        {
+            outlined += 1;
+            change.removed_edges.extend(box_edges(lo, hi));
+            grow(lo, hi, &mut change);
+        }
+        note(ChangeItem::Removed, class(o));
+    }
+    change.items.extend(tally);
+    change
+}
+
 /// The twelve edges of the box `mins`..`maxs`.
 pub fn box_edges(mins: Vec3, maxs: Vec3) -> [(Vec3, Vec3); 12] {
     let c = |x: bool, y: bool, z: bool| Vec3::new(if x { maxs.x } else { mins.x }, if y { maxs.y } else { mins.y }, if z { maxs.z } else { mins.z });
@@ -676,6 +856,44 @@ mod tests {
         // On a wall facing +x: its box off the wall.
         assert_eq!(place("item_health_mega", Vec3::new(100.0, 3.0, 40.0), Vec3::X), Vec3::new(117.0, 0.0, 40.0));
         assert!(palette().iter().any(|(_, c)| c.iter().any(|c| c == "weapon_nex")));
+    }
+
+    #[test]
+    fn the_view_goes_above_what_changed() {
+        let (at, yaw, pitch) = view_of(Vec3::splat(-32.0), Vec3::splat(32.0), Vec3::new(-1000.0, 0.0, 0.0));
+        // Toward +x, from 30 degrees above: back and up from the middle.
+        assert!(yaw.abs() < 1e-6 && (pitch + 30f32.to_radians()).abs() < 1e-6);
+        assert!(at.x < -100.0 && at.z > 50.0 && at.y.abs() < 1e-3);
+    }
+
+    #[test]
+    fn what_changed_between_two_texts_is_told_and_outlined() {
+        let mut new = MAP.replace("\"origin\" \"200 0 0\"", "\"origin\" \"264 0 0\"");
+        new.push_str("{\n\"classname\" \"light\"\n\"origin\" \"0 0 64\"\n}\n{\n\"classname\" \"light\"\n\"origin\" \"0 0 96\"\n}\n");
+        // The door's brush moved up 8; the spawn gone.
+        let door = mapfile::brush_spans(&new)[1].clone();
+        let new = mapfile::move_brush(&new, &door, &|_| [0.0, 0.0, 8.0]);
+        let spawn = mapfile::entity_spans(&new)[1].range.clone();
+        let new = format!("{}{}", &new[..spawn.start], &new[spawn.end..]);
+        let c = diff(MAP, &new);
+        assert_eq!(
+            c.items,
+            vec![
+                ChangeItem::BrushesAdded(1),
+                ChangeItem::BrushesRemoved(1),
+                ChangeItem::Changed("item_health_mega".into(), 1),
+                ChangeItem::Added("light".into(), 2),
+                ChangeItem::Removed("info_player_deathmatch".into(), 1),
+            ]
+        );
+        // The door's brush (six sides of four edges) where it is now and
+        // where it was; the item's and the lights' boxes; the spawn's.
+        assert_eq!(c.changed_edges.len(), 24 + 12 + 2 * 12);
+        assert_eq!(c.removed_edges.len(), 24 + 12);
+        let (lo, hi) = c.region.unwrap();
+        // From the spawn's feet (z 0) to the top light's box (96 + 8).
+        assert_eq!((lo.z, hi.z), (0.0, 104.0));
+        assert!(diff(MAP, MAP).items.is_empty());
     }
 
     #[test]

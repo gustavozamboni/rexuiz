@@ -480,3 +480,14 @@ Unsaved changes: Ctrl+S saves them into the .map.	Perubahan belum disimpan: Ctrl
 Save (Ctrl+S)	Simpan (Ctrl+S)
 and {} more	dan {} lagi
 N: edit them	N: ubah
++{} brushes	+{} brush
+−{} brushes	−{} brush
++{} {}	+{} {}
+−{} {}	−{} {}
+{} {} changed	{} {} diubah
+the text only	hanya teksnya
+V: the view follows the file's changes	V: tampilan mengikuti perubahan berkas
+V: the view stays put	V: tampilan tetap di tempat
++1 brush	+1 brush
+−1 brush	−1 brush
+{} changed	{} diubah

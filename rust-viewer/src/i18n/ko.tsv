@@ -480,3 +480,14 @@ Unsaved changes: Ctrl+S saves them into the .map.	저장되지 않은 변경 사
 Save (Ctrl+S)	저장 (Ctrl+S)
 and {} more	외 {}개
 N: edit them	N: 편집
++{} brushes	브러시 +{}
+−{} brushes	브러시 −{}
++{} {}	+{} {}
+−{} {}	−{} {}
+{} {} changed	{}개 {} 변경
+the text only	텍스트만
+V: the view follows the file's changes	V: 시점이 파일 변경을 따라감
+V: the view stays put	V: 시점 고정
++1 brush	브러시 +1
+−1 brush	브러시 −1
+{} changed	{} 변경

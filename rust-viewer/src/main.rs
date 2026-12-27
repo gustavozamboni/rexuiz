@@ -416,6 +416,9 @@ struct App {
     figures: Vec<Figure>,
     /// Your own figure in `figures`, shown in third person.
     own_figure: Option<usize>,
+    /// The view on its way to what changed in the map: from, to (place,
+    /// yaw, pitch), and how far along (0 to 1).
+    camera_flight: Option<((Vec3, f32, f32), (Vec3, f32, f32), f32)>,
     /// Realtime mode's map editor, on a map opened from its `.map`.
     editor: Option<editor::Editor>,
     third_person: bool,
@@ -2425,6 +2428,11 @@ impl App {
         let ahead = if dir.x.abs() > dir.y.abs() { Vec3::X * dir.x.signum() } else { Vec3::Y * dir.y.signum() };
         let left = Vec3::Z.cross(ahead);
         match code {
+            KeyCode::KeyV => {
+                let follow = !editor::FOLLOW.fetch_xor(true, std::sync::atomic::Ordering::Relaxed);
+                println!("map editor: {} the file's changes", if follow { "following" } else { "not following" });
+                return true;
+            }
             KeyCode::KeyN => {
                 self.editor_panel_request = true;
                 return true;
@@ -2690,7 +2698,53 @@ impl App {
         }
     }
 
+    /// Fly the view to see the box `lo`..`hi` ([`editor::view_of`]), in
+    /// [`editor::FOLLOW_TIME`] seconds; not while walking.
+    pub fn fly_to(&mut self, lo: Vec3, hi: Vec3) {
+        if self.player.is_some() {
+            return;
+        }
+        let c = &self.camera;
+        let to = editor::view_of(lo, hi, c.position);
+        self.camera_flight = Some(((c.position, c.yaw, c.pitch), to, 0.0));
+    }
+
+    /// `edges` on the screen (from -1 to 1, y up), cut where they pass
+    /// behind the eye.
+    pub fn project_edges(&self, edges: &[(Vec3, Vec3)]) -> Vec<([f32; 2], [f32; 2])> {
+        let aspect = self.renderer.as_ref().map_or(16.0 / 9.0, |r| r.aspect());
+        let view_proj = self.camera.view_proj(aspect);
+        const NEAR_W: f32 = 1.0;
+        edges
+            .iter()
+            .filter_map(|(a, b)| {
+                let (mut ca, mut cb) = (view_proj * a.extend(1.0), view_proj * b.extend(1.0));
+                if ca.w < NEAR_W && cb.w < NEAR_W {
+                    return None;
+                }
+                if ca.w < NEAR_W {
+                    ca = ca + (cb - ca) * ((NEAR_W - ca.w) / (cb.w - ca.w));
+                } else if cb.w < NEAR_W {
+                    cb = cb + (ca - cb) * ((NEAR_W - cb.w) / (ca.w - cb.w));
+                }
+                Some(([ca.x / ca.w, ca.y / ca.w], [cb.x / cb.w, cb.y / cb.w]))
+            })
+            .collect()
+    }
+
     fn update(&mut self, dt: f32) {
+        // On the way to what changed: eased, the shorter way round.
+        if let Some(((p0, y0, t0), (p1, y1, t1), k)) = self.camera_flight.as_mut() {
+            *k = (*k + dt / editor::FOLLOW_TIME).min(1.0);
+            let e = *k * *k * (3.0 - 2.0 * *k);
+            let turn = (*y1 - *y0 + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
+            self.camera.position = p0.lerp(*p1, e);
+            self.camera.yaw = *y0 + turn * e;
+            self.camera.pitch = *t0 + (*t1 - *t0) * e;
+            if *k >= 1.0 || self.player.is_some() {
+                self.camera_flight = None;
+            }
+        }
         // A grabbed entity follows the view.
         if self.editing() {
             let (eye, dir) = (self.camera.position, self.camera.forward());
@@ -5920,6 +5974,7 @@ fn build_game_with(o: &Options, mut vfs: Vfs, map_name: Option<String>, connecti
         figures,
         own_figure,
         editor,
+        camera_flight: None,
         third_person: false,
         quality,
         instance_bounds,

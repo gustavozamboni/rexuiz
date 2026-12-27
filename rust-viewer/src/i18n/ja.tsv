@@ -480,3 +480,14 @@ Unsaved changes: Ctrl+S saves them into the .map.	未保存の変更がありま
 Save (Ctrl+S)	保存（Ctrl+S）
 and {} more	ほか {} 件
 N: edit them	N：編集
++{} brushes	ブラシ +{}
+−{} brushes	ブラシ −{}
++{} {}	+{} {}
+−{} {}	−{} {}
+{} {} changed	{} 個の {} を変更
+the text only	テキストのみ
+V: the view follows the file's changes	V：ビューがファイルの変更を追う
+V: the view stays put	V：ビューを固定
++1 brush	ブラシ +1
+−1 brush	ブラシ −1
+{} changed	{} を変更

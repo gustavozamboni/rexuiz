@@ -480,3 +480,14 @@ Unsaved changes: Ctrl+S saves them into the .map.	Thay đổi chưa lưu: Ctrl+S
 Save (Ctrl+S)	Lưu (Ctrl+S)
 and {} more	và {} mục nữa
 N: edit them	N: chỉnh sửa
++{} brushes	+{} khối
+−{} brushes	−{} khối
++{} {}	+{} {}
+−{} {}	−{} {}
+{} {} changed	{} {} đã đổi
+the text only	chỉ văn bản
+V: the view follows the file's changes	V: góc nhìn theo các thay đổi của tệp
+V: the view stays put	V: góc nhìn đứng yên
++1 brush	+1 khối
+−1 brush	−1 khối
+{} changed	{} đã đổi

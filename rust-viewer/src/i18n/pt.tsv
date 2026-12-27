@@ -480,3 +480,14 @@ Unsaved changes: Ctrl+S saves them into the .map.	Alterações não salvas: Ctrl
 Save (Ctrl+S)	Salvar (Ctrl+S)
 and {} more	e mais {}
 N: edit them	N: editá-las
++{} brushes	+{} brushes
+−{} brushes	−{} brushes
++{} {}	+{} {}
+−{} {}	−{} {}
+{} {} changed	{} {} alterados
+the text only	apenas o texto
+V: the view follows the file's changes	V: a vista segue as mudanças do arquivo
+V: the view stays put	V: a vista fica parada
++1 brush	+1 brush
+−1 brush	−1 brush
+{} changed	{} alterado

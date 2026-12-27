@@ -480,3 +480,14 @@ Unsaved changes: Ctrl+S saves them into the .map.	Несохранённые и�
 Save (Ctrl+S)	Сохранить (Ctrl+S)
 and {} more	и ещё {}
 N: edit them	N: изменить
++{} brushes	+{} брашей
+−{} brushes	−{} брашей
++{} {}	+{} {}
+−{} {}	−{} {}
+{} {} changed	изменено {} {}
+the text only	только текст
+V: the view follows the file's changes	V: вид следует за изменениями файла
+V: the view stays put	V: вид остаётся на месте
++1 brush	+1 браш
+−1 brush	−1 браш
+{} changed	{} изменён

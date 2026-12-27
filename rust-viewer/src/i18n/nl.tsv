@@ -480,3 +480,14 @@ Unsaved changes: Ctrl+S saves them into the .map.	Niet-opgeslagen wijzigingen: C
 Save (Ctrl+S)	Opslaan (Ctrl+S)
 and {} more	en nog {}
 N: edit them	N: bewerken
++{} brushes	+{} brushes
+−{} brushes	−{} brushes
++{} {}	+{} {}
+−{} {}	−{} {}
+{} {} changed	{} {} gewijzigd
+the text only	alleen de tekst
+V: the view follows the file's changes	V: het zicht volgt de wijzigingen van het bestand
+V: the view stays put	V: het zicht blijft staan
++1 brush	+1 brush
+−1 brush	−1 brush
+{} changed	{} gewijzigd

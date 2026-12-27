@@ -2046,6 +2046,71 @@ struct Live {
     /// `--camera` as given: put back once the map loads again (the
     /// reload starts at the camera's place).
     camera_start: Option<[f32; 5]>,
+    /// The last change of the file seen, outlined for
+    /// [`CHANGE_SHOWN`] seconds, and when.
+    shown: Option<(crate::editor::MapChange, std::time::Instant)>,
+    /// What the last changes were, the last last ([`CHANGE_LOG`] of
+    /// them, each shown [`CHANGE_LOG_TIME`] seconds).
+    log: Vec<(Vec<crate::editor::ChangeItem>, std::time::Instant)>,
+}
+
+/// Seconds a change of the file stays outlined, fading.
+const CHANGE_SHOWN: f32 = 5.0;
+/// Lines of the change log, and seconds each stays.
+const CHANGE_LOG: usize = 6;
+const CHANGE_LOG_TIME: f32 = 15.0;
+
+/// A change's line in the log, in the menus' language.
+fn change_line(items: &[crate::editor::ChangeItem]) -> String {
+    use crate::editor::ChangeItem;
+    use crate::i18n::trf;
+    let words: Vec<String> = items
+        .iter()
+        .map(|i| match i {
+            // One apart: languages differ in their plurals.
+            ChangeItem::BrushesAdded(1) => crate::i18n::tr("+1 brush").to_string(),
+            ChangeItem::BrushesRemoved(1) => crate::i18n::tr("−1 brush").to_string(),
+            ChangeItem::Changed(c, 1) => trf("{} changed", &[c]),
+            ChangeItem::BrushesAdded(n) => trf("+{} brushes", &[n]),
+            ChangeItem::BrushesRemoved(n) => trf("−{} brushes", &[n]),
+            ChangeItem::Added(c, n) => trf("+{} {}", &[n, c]),
+            ChangeItem::Removed(c, n) => trf("−{} {}", &[n, c]),
+            ChangeItem::Changed(c, n) => trf("{} {} changed", &[n, c]),
+        })
+        .collect();
+    if words.is_empty() { crate::i18n::tr("the text only").to_string() } else { words.join(" · ") }
+}
+
+/// The file's last change over the game: what changed outlined green,
+/// what went red, fading; the log of the last changes at the top left.
+fn change_overlay(ctx: &egui::Context, live: &Live, game: &App) {
+    let screen = ctx.content_rect();
+    let to_screen = |p: [f32; 2]| egui::pos2(screen.min.x + (p[0] + 1.0) / 2.0 * screen.width(), screen.min.y + (1.0 - p[1]) / 2.0 * screen.height());
+    if let Some((change, at)) = &live.shown {
+        let age = at.elapsed().as_secs_f32();
+        if age < CHANGE_SHOWN {
+            // Blinking the first two seconds, then fading.
+            let blink = if age < 2.0 { 0.55 + 0.45 * (age * 8.0).cos() } else { 1.0 - (age - 2.0) / (CHANGE_SHOWN - 2.0) };
+            let a = (blink.clamp(0.0, 1.0) * 255.0) as u8;
+            let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Background, egui::Id::unique("map changes")));
+            for (edges, colour) in [(&change.removed_edges, egui::Color32::from_rgba_unmultiplied(255, 70, 60, a)), (&change.changed_edges, egui::Color32::from_rgba_unmultiplied(80, 255, 120, a))] {
+                for (p, q) in game.project_edges(edges) {
+                    painter.line_segment([to_screen(p), to_screen(q)], egui::Stroke::new(2.0, colour));
+                }
+            }
+            ctx.request_repaint();
+        }
+    }
+    let lines: Vec<_> = live.log.iter().filter(|(_, at)| at.elapsed().as_secs_f32() < CHANGE_LOG_TIME).collect();
+    let follow = crate::editor::FOLLOW.load(std::sync::atomic::Ordering::Relaxed);
+    egui::Area::new(egui::Id::unique("map change log")).anchor(egui::Align2::LEFT_TOP, egui::vec2(8.0, 8.0)).interactable(false).show(ctx, |ui| {
+        for (items, at) in lines {
+            let fade = (1.0 - (at.elapsed().as_secs_f32() - CHANGE_LOG_TIME + 3.0).max(0.0) / 3.0).clamp(0.0, 1.0);
+            let text = egui::RichText::new(change_line(items)).color(egui::Color32::from_white_alpha((fade * 255.0) as u8)).background_color(egui::Color32::from_black_alpha((fade * 150.0) as u8));
+            ui.label(text);
+        }
+        ui.small(egui::RichText::new(crate::i18n::tr(if follow { "V: the view follows the file's changes" } else { "V: the view stays put" })).color(egui::Color32::from_white_alpha(160)));
+    });
 }
 
 impl Live {
@@ -3003,11 +3068,11 @@ impl Shell {
     /// editor itself carries over (its undo, selection and unsaved
     /// changes); without, from its file, the editor's selection only. On
     /// an error the game stays as it was.
-    fn rebuild_in_place(&mut self, text: Option<String>) {
-        let Some(live) = &self.live else { return };
+    fn rebuild_in_place(&mut self, text: Option<String>) -> bool {
+        let Some(live) = &self.live else { return false };
         let map = live.map.clone();
         let mixer = self.mixer();
-        let Some(old) = &mut self.game else { return };
+        let Some(old) = &mut self.game else { return false };
         let start = std::time::Instant::now();
         let saved_camera = self.options.camera_start.replace(old.camera_view());
         // The old game's files and sounds: its pictures, decoded, are
@@ -3031,10 +3096,10 @@ impl Shell {
                 if let (Some(old), Ok(vfs)) = (&mut self.game, crate::open_local(&self.options.dirs, &self.options.config.client_dlcs())) {
                     old.sounds.put_files(vfs);
                 }
-                return;
+                return false;
             }
         };
-        let Some(mut old) = self.game.take() else { return };
+        let Some(mut old) = self.game.take() else { return false };
         match (text.is_some(), old.take_editor()) {
             (true, Some(e)) => game.put_editor(e),
             (_, e) => game.set_editor_selected(e.and_then(|e| e.selected)),
@@ -3042,7 +3107,7 @@ impl Shell {
         let captured = old.captured;
         let Some(gpu) = old.renderer.take().map(crate::render::Renderer::into_gpu) else {
             self.game = Some(old);
-            return;
+            return false;
         };
         match game.attach(gpu) {
             Ok(()) => {
@@ -3051,6 +3116,7 @@ impl Shell {
                 }
                 self.game = Some(game);
                 println!("{map}: built again in place in {} ms", start.elapsed().as_millis());
+                true
             }
             Err((gpu, e)) => {
                 eprintln!("{e:#}");
@@ -3061,6 +3127,7 @@ impl Shell {
                     eprintln!("{e:#}");
                 }
                 self.game = Some(old);
+                false
             }
         }
     }
@@ -3123,7 +3190,24 @@ impl Shell {
                 println!("{} changed: loading {} again", live.path.display(), live.map);
                 live.stamp = stamp;
                 live.changed = None;
-                self.rebuild_in_place(None);
+                let before = game.editor.as_ref().map(|e| e.text.clone());
+                if self.rebuild_in_place(None)
+                    && let (Some(before), Some(live), Some(game)) = (before, &mut self.live, &mut self.game)
+                {
+                    // What changed: outlined, logged, flown to.
+                    let change = crate::editor::diff(&before, &text);
+                    if let Some((lo, hi)) = change.region
+                        && crate::editor::FOLLOW.load(std::sync::atomic::Ordering::Relaxed)
+                        && (hi - lo).length() < crate::editor::FOLLOW_REACH
+                    {
+                        game.fly_to(lo, hi);
+                    }
+                    live.log.push((change.items.clone(), std::time::Instant::now()));
+                    if live.log.len() > CHANGE_LOG {
+                        live.log.remove(0);
+                    }
+                    live.shown = Some((change, std::time::Instant::now()));
+                }
             }
             _ => live.changed = Some((stamp, std::time::Instant::now())),
         }
@@ -3144,7 +3228,7 @@ impl Shell {
                 let path = rexuiz_assets::map::Map::source_name(&vfs, &map).and_then(|name| vfs.source_path(&name));
                 let old = self.live.take().filter(|l| l.map == map);
                 let camera = old.as_ref().map_or(self.options.camera_start, |l| l.camera_start);
-                self.live = path.map(|path| Live { stamp: Live::stamp(&path), map: map.clone(), path, checked: std::time::Instant::now(), changed: None, camera_start: camera });
+                self.live = path.map(|path| Live { stamp: Live::stamp(&path), map: map.clone(), path, checked: std::time::Instant::now(), changed: None, camera_start: camera, shown: None, log: Vec::new() });
                 let built = crate::build_game(&self.options, vfs, Some(map), None, mixer);
                 self.options.camera_start = camera;
                 built
@@ -3262,6 +3346,9 @@ impl Shell {
             // the keys.
             if let Some(view) = game.editor_view() {
                 editor_overlay(&ctx, &view);
+            }
+            if let Some(live) = self.live.as_ref().filter(|_| game.editor.is_some()) {
+                change_overlay(&ctx, live, game);
             }
             if let (Some(panel), Some((selected, keys))) = (&mut self.editor_panel, game.editor_keys()) {
                 if panel.selected != selected || panel.shown != keys {
