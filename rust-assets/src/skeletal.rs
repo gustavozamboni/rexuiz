@@ -1,7 +1,8 @@
 //! Skeletal models of Rexuiz's players, in DarkPlacesRM's formats: ZYM
 //! ("ZYMOTICMODEL" type 1, `Mod_ZYMOTICMODEL_Load`), DPM
 //! ("DARKPLACESMODEL" type 2, `Mod_DARKPLACESMODEL_Load`) and IQM
-//! ([`crate::iqm::parse_skeletal`]). As in the engine, the format comes
+//! ([`crate::iqm::parse_skeletal`]); beyond the engine, glTF
+//! ([`crate::gltf`]). As in the engine, the format comes
 //! from the first bytes, not the extension: Rexuiz ships DPM files named
 //! `.zym`.
 //!
@@ -115,6 +116,11 @@ impl SkeletalModel {
         }
         if crate::iqm::is_iqm(data) {
             return crate::iqm::parse_skeletal(data);
+        }
+        // A glTF whose data is all inside (a `.glb`, or data URIs): one
+        // with files beside it needs [`crate::gltf::parse`]'s reader.
+        if crate::gltf::is_gltf(data) {
+            return crate::gltf::parse(data, "", &|_| None, false).map(|m| m.skeleton);
         }
         Self::parse_zym(data)
     }

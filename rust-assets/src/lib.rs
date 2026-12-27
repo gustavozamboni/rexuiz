@@ -11,6 +11,7 @@ pub mod effects;
 pub mod entframe;
 pub mod entities;
 pub mod etc;
+pub mod gltf;
 pub mod image;
 pub mod iqm;
 pub mod items;

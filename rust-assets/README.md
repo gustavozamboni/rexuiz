@@ -18,6 +18,26 @@
   does (the `newnex` DLC's `v_nex.md3` is one): each mesh a surface named
   after it for the skin files, float positions, texture coordinates and
   normals in the rest pose; skeletons and animations are not read yet;
+- glTF 2.0 models (`gltf.rs`, `.gltf` with its files or `.glb`, the
+  `gltf` crate, MIT or Apache-2.0), beyond DarkPlacesRM: read into the
+  same skeletal model as ZYM, DPM and IQM (`SkeletalModel`), so they
+  pose, animate, give tags and hold attached weapons. Every node of the
+  scene is a joint (rigid: the scale, 39.37 units a metre, is baked into
+  joint origins and vertices, as `tools/blender/gltf_to_iqm.py` does);
+  skinned meshes follow up to 4 joints. glTF's +Y up and +Z forward
+  become Quake's +Z up and +X forward. Animations are sampled at 30
+  poses a second; those named as Rexuiz's player animations (`idle`,
+  `run`, `die1`...) take `body.qc`'s numbers, else the file's order
+  (`<model>.framegroups` still overrides). A player model (under
+  `models/player/`, or with such names) stands with its feet at -24 and
+  gets `bip01 r hand` and `bip01 l hand` weapon sockets under its hands,
+  facing forward in `idle`. A material's name is its shader name; its
+  base colour texture (times its factor) is used when no shader or
+  image of that name overrides it. Not read: morph targets, cubic
+  spline tangents (keys followed linearly), alpha modes, other maps, and
+  a non-uniform or changing joint scale. Rexuiz's QuakeC refuses player
+  model names other than `.zym`, `.dpm`, `.md3`, `.psk` and `.iqm`, so a
+  player model for servers is still converted to IQM;
 - Quake 1 models (`mdl.rs`, `IDPO`), recognised by their first bytes
   since several `.mdl` files of the game are MD3s: first pose and first
   skin, as in DarkPlacesRM's `Mod_IDP0_Load` (seam vertices, the 162

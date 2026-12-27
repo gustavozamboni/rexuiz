@@ -614,6 +614,10 @@ impl Engine {
         } else if data.starts_with(b"DARKPLACESMODEL") || data.starts_with(b"ZYMOTICMODEL") {
             let m = rexuiz_assets::skeletal::SkeletalModel::parse(&data).ok()?;
             bounds(&mut (0..m.pose_count).flat_map(|p| m.pose_vertices(p, p, 0.0)))
+        } else if rexuiz_assets::gltf::is_gltf(&data) {
+            // Beyond the engine: every pose of a glTF, its other files read.
+            let m = rexuiz_assets::gltf::parse(&data, name, &|n| self.files.read(n), false).ok()?.skeleton;
+            bounds(&mut (0..m.pose_count).flat_map(|p| m.pose_vertices(p, p, 0.0)))
         } else if lower.ends_with(".spr") || lower.ends_with(".spr32") {
             // `Mod_Sprite_SharedSetup`: a sphere around the largest frame.
             let s = rexuiz_assets::sprite::parse(&data, &[[0; 3]; 256])?;

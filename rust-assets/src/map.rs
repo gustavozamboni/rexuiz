@@ -123,6 +123,13 @@ pub fn load_model_frame(vfs: &Vfs, shaders: &ShaderLibrary, path: &str, skin: us
     if crate::mdl::is_mdl(&data) {
         return load_mdl(vfs, shaders, path, &data);
     }
+    // A glTF drawn still: its first animation's pose `frame` (at
+    // [`crate::gltf::FPS`]).
+    if crate::gltf::is_gltf(&data) {
+        let model = load_animated_model_skin(vfs, shaders, path, skin)?;
+        let posed = model.pose(0, frame as f32 / crate::gltf::FPS);
+        return Ok(model.parts.into_iter().zip(posed).map(|(part, vertices)| ModelPart { material: part.material, vertices, indices: part.indices }).collect());
+    }
     let model = parse_md3_or_iqm(&data).with_context(|| format!("cannot parse {path}"))?;
     // `Mod_LoadSkinFiles`: the model's whole name, `models/x.md3_0.skin`.
     let skin_path = format!("{path}_{skin}.skin");
@@ -293,7 +300,14 @@ pub fn skin_count(vfs: &Vfs, path: &str) -> usize {
 /// missing skin file keeps the model's own shaders.
 pub fn load_animated_model_skin(vfs: &Vfs, shaders: &ShaderLibrary, path: &str, skin: usize) -> Result<AnimatedModel> {
     let data = vfs.read(path).with_context(|| format!("{path} not found"))?;
-    let skeleton = SkeletalModel::parse(&data).with_context(|| format!("cannot parse {path}"))?;
+    // A glTF reads its other files and brings its own images, used when
+    // no shader or image of a material's name overrides them.
+    let (skeleton, gltf_images) = if crate::gltf::is_gltf(&data) {
+        let m = crate::gltf::parse(&data, path, &|name| vfs.read(name), true).with_context(|| format!("cannot parse {path}"))?;
+        (m.skeleton, m.images)
+    } else {
+        (SkeletalModel::parse(&data).with_context(|| format!("cannot parse {path}"))?, HashMap::new())
+    };
     let skin = vfs.read(&format!("{path}_{skin}.skin")).map(|d| md3::parse_skin(&String::from_utf8_lossy(&d))).unwrap_or_default();
     let scenes = vfs
         .read(&format!("{path}.framegroups"))
@@ -309,7 +323,10 @@ pub fn load_animated_model_skin(vfs: &Vfs, shaders: &ShaderLibrary, path: &str, 
                 .find(|(s, _)| s.eq_ignore_ascii_case(&surface.name))
                 .map_or(surface.shader.clone(), |(_, image)| image.clone());
             let shader_name = image.rsplit_once('.').filter(|(_, ext)| !ext.contains('/')).map_or(image.as_str(), |(b, _)| b);
-            let material = Material::load(vfs, shaders, shader_name, &image);
+            let mut material = Material::load(vfs, shaders, shader_name, &image);
+            if material.image.is_none() {
+                material.image = gltf_images.get(&surface.shader).cloned();
+            }
             let (shirt, pants) = colormap::load_masks(vfs, &image);
             // Renumber the vertices this surface uses.
             let mut local: HashMap<u32, u32> = HashMap::new();

@@ -1146,7 +1146,13 @@ header and not their extension: ZYM, DPM and IQM (Inter-Quake Model,
 version 2, which Blender exports). An IQM with joints and frames or
 animations plays them like the others, its vertices following up to 4
 joints each, and its joints are tags for attached models; an IQM
-without them is drawn in its rest pose.
+without them is drawn in its rest pose. Beyond DarkPlaces, glTF 2.0
+models (`.gltf` with its files, or `.glb`) load wherever a model does:
+items, weapons, map and mod models, and `--player-model`
+(`rexuiz_assets::gltf` gives the details). Rexuiz's QuakeC only accepts
+player models named `.zym`, `.dpm`, `.md3`, `.psk` or `.iqm`, so the
+Model menu still lists those; `tools/blender/gltf_to_iqm.py` converts a
+glTF character.
 
 A player stands at each spawn point (`info_player_*`) and plays its idle
 animation. In third person, your own model follows the rules of

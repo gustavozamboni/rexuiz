@@ -511,8 +511,10 @@ impl NetModels {
                 }
             } else if lower.ends_with(".zym")
                 || lower.ends_with(".dpm")
-                // An IQM with a skeleton, whatever its extension.
-                || vfs.read_head(name, rexuiz_assets::iqm::HEADER_SIZE).is_some_and(|d| rexuiz_assets::iqm::is_animated(&d))
+                || lower.ends_with(".gltf")
+                // An IQM with a skeleton or a binary glTF, whatever its
+                // extension.
+                || vfs.read_head(name, rexuiz_assets::iqm::HEADER_SIZE).is_some_and(|d| rexuiz_assets::iqm::is_animated(&d) || d.starts_with(b"glTF"))
             {
                 match load_animated_model_skin(vfs, shaders, name, 0) {
                     Ok(m) => {
