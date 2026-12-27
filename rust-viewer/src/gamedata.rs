@@ -106,6 +106,17 @@ pub fn install_dir() -> Option<PathBuf> {
     Some(rexuiz_assets::home_dir()?.join("Rexuiz/data"))
 }
 
+/// Whether one of the game folders `dirs` holds Rexuiz's base packages
+/// (`rexuiz-base-*.pk3`, or Nexuiz's `data2009*.pk3` they extend), the
+/// shared textures, models and sounds. Folders of downloaded maps and DLC
+/// alone (`~/.rexuiz/data`) do not.
+pub fn base_found(dirs: &[PathBuf]) -> bool {
+    dirs.iter().filter_map(|d| std::fs::read_dir(d).ok()).flatten().filter_map(|e| e.ok()).any(|e| {
+        let name = e.file_name().to_string_lossy().to_ascii_lowercase();
+        name.ends_with(".pk3") && (name.starts_with("rexuiz-base-") || name.starts_with("data2009"))
+    })
+}
+
 /// How a download goes, shared with the menus.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub enum State {
@@ -240,6 +251,21 @@ pub fn start(dir: PathBuf) -> Progress {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Downloaded maps and DLC are not the base data.
+    #[test]
+    fn the_base_data_is_its_packages() {
+        let root = std::env::temp_dir().join(format!("rexuiz-base-found-{}", std::process::id()));
+        let (user, base) = (root.join("user"), root.join("base"));
+        std::fs::create_dir_all(&user).unwrap();
+        std::fs::create_dir_all(&base).unwrap();
+        std::fs::write(user.join("ct3ctf2b_rex-202012012038.pk3"), b"").unwrap();
+        std::fs::write(user.join("zzz-rexdlc_q3compat.pk3"), b"").unwrap();
+        assert!(!base_found(std::slice::from_ref(&user)));
+        std::fs::write(base.join("Rexuiz-Base-Textures.pk3"), b"").unwrap();
+        assert!(base_found(&[base.clone(), user.clone()]));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 
     #[test]
     fn index_lines_and_base_packages() {

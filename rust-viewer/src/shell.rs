@@ -1296,6 +1296,7 @@ fn game_data_panel(ui: &mut egui::Ui, menus: &mut Menus, options: &mut crate::Op
                 options.dirs.insert(0, dir.clone());
             }
             menus.maps = None;
+            menus.base_found = None;
             menus.download = None;
         }
         (State::Failed(e), Some(dir)) => {
@@ -1750,6 +1751,9 @@ struct Menus {
     address: String,
     /// The local maps, listed once.
     maps: Option<Vec<String>>,
+    /// Whether Rexuiz's base packages are in a game folder
+    /// ([`crate::gamedata::base_found`]), looked for once.
+    base_found: Option<bool>,
     /// The base game data's download ([`crate::gamedata`]), once started.
     download: Option<crate::gamedata::Progress>,
     /// The last error, shown in the main menu until the next action.
@@ -2913,6 +2917,10 @@ impl Shell {
             self.menus.tab = MenuTab::Multiplayer;
         }
         let maps = self.menus.maps.get_or_insert_with(|| crate::open_vfs(&dirs).map(|vfs| vfs.list("maps/", ".bsp")).unwrap_or_default()).clone();
+        // The base data offered for download when missing, even with maps
+        // downloaded from servers there: without it they draw with most
+        // of their textures missing.
+        let base_found = *self.menus.base_found.get_or_insert_with(|| crate::gamedata::base_found(&dirs));
         let window = self.window.clone();
         let demo_dirs = self.demo_dirs();
         let menus = &mut self.menus;
@@ -2997,7 +3005,7 @@ impl Shell {
                 let left = ui.available_height().max(160.0);
                 match menus.tab {
                     MenuTab::Multiplayer => {
-                        if maps.is_empty() || menus.download.is_some() {
+                        if maps.is_empty() || !base_found || menus.download.is_some() {
                             game_data_panel(ui, menus, options);
                             ui.add_space(8.0);
                         }
@@ -3006,7 +3014,7 @@ impl Shell {
                         servers_column(ui, menus, ui.available_height() - 60.0, actions);
                     }
                     MenuTab::Create => {
-                        if maps.is_empty() || menus.download.is_some() {
+                        if maps.is_empty() || !base_found || menus.download.is_some() {
                             game_data_panel(ui, menus, options);
                             ui.add_space(8.0);
                         }
@@ -3016,7 +3024,7 @@ impl Shell {
                         create_panel(ui, menus, options, ui.available_height() - 30.0, actions);
                     }
                     MenuTab::Singleplayer => {
-                        if maps.is_empty() || menus.download.is_some() {
+                        if maps.is_empty() || !base_found || menus.download.is_some() {
                             game_data_panel(ui, menus, options);
                             ui.add_space(8.0);
                         }
@@ -3044,7 +3052,17 @@ impl Shell {
                         demos_panel(ui, menus, &mut options.config, ui.available_height() - 30.0, actions);
                     }
                     MenuTab::Options => settings_panel(ui, menus, options, window.as_deref(), left, in_game.then_some(&mut *actions)),
-                    MenuTab::Game => game_panel(ui, menus, texture_report.as_deref(), &server_menu, demo, save_data, left, actions),
+                    MenuTab::Game => {
+                        // Why most textures are missing, when it is that.
+                        let report = texture_report.as_ref().map(|r| {
+                            if base_found {
+                                r.clone()
+                            } else {
+                                format!("{r}\n{}", crate::i18n::tr("Rexuiz's base game data was not found: download it in the Multiplayer tab (Game data)."))
+                            }
+                        });
+                        game_panel(ui, menus, report.as_deref(), &server_menu, demo, save_data, left, actions)
+                    }
                 }
             });
         });
