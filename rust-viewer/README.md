@@ -798,7 +798,12 @@ DarkPlaces; 1 fast; 2 high quality; from the next map) compresses the
 other textures too on such a GPU, to BC1 or BC3. Each one is compressed
 once and kept in `~/.rexuiz/viewer-cache/textures` (deleting the folder
 only costs the time to compress them again). On darkzone the textures
-take 20 MiB of video memory instead of 154 MiB. In a game, "Apply now" in the Esc
+take 20 MiB of video memory instead of 154 MiB.
+`rexuiz-viewer --compress-textures [--data DIR]...` fills that folder
+for every map and model texture of the game data at once, with the
+setting's effort (one thread per processor; for the 3308 textures of
+Rexuiz, 3.5 s fast or 60 s high quality on a 12-thread Core i5-10600K,
+1518 MiB of RGBA8 down to 208 MiB, 200 MiB of cache on disk per effort). In a game, "Apply now" in the Esc
 menu's Graphics builds the renderer again on the same GPU, so texture
 detail, filtering, lightmaps and sky change at once (the quality before
 comes back if that fails); particles and scorch marks still change when
