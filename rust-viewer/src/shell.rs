@@ -116,6 +116,27 @@ fn center_overlay(ctx: &egui::Context, lines: &[String], alpha: f32) {
     });
 }
 
+/// The low or no ammunition tag (warning mode 1), a little under the
+/// crosshair where the eyes are, pulsing on a dark backing so it reads
+/// on any wall; the game's version draws big letters near the top.
+fn ammo_warning_overlay(ctx: &egui::Context, text: &str, [r, g, b]: [u8; 3], pulse: f32) {
+    let screen = ctx.content_rect();
+    egui::Area::new(egui::Id::unique("ammo warning"))
+        .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, screen.height() * 0.5 + screen.height() * 0.07))
+        .interactable(false)
+        .show(ctx, |ui| {
+            ui.multiply_opacity(0.55 + 0.45 * pulse);
+            egui::Frame::NONE
+                .fill(egui::Color32::from_black_alpha(150))
+                .stroke(egui::Stroke::new(1.5, egui::Color32::from_rgb(r, g, b)))
+                .corner_radius(6.0)
+                .inner_margin(egui::Margin::symmetric(10, 3))
+                .show(ui, |ui| {
+                    ui.label(egui::RichText::new(text).size(20.0).strong().color(egui::Color32::from_rgb(r, g, b)));
+                });
+        });
+}
+
 /// The console over the top of the screen: the lines, newest at the
 /// bottom, and the input line (`]`); Enter runs it, Up and Down recall
 /// the commands typed before.
@@ -2684,6 +2705,9 @@ impl Shell {
             chat_overlay(&ctx, &chat, &notify, &mut self.typing, &mut actions);
             let (center, alpha) = game.center_view();
             center_overlay(&ctx, &center, alpha);
+            if let Some((text, color, pulse)) = game.ammo_warning_view() {
+                ammo_warning_overlay(&ctx, text, color, pulse);
+            }
             // Whether you observe, follow a player or are dead, at the top.
             if let Some(note) = game.mode_note() {
                 egui::Area::new(egui::Id::unique("mode note")).anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 24.0)).interactable(false).show(&ctx, |ui| {

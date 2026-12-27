@@ -86,6 +86,55 @@ pub struct Status<'a> {
     pub backgrounds: Backgrounds,
     /// `viewsize` 120 or more: the crosshair alone.
     pub hidden: bool,
+    /// The server's low-ammunition levels, shells, nails, rockets and
+    /// cells (`g_weapon_ammo_*_low`, Rexuiz 2026-12): a count at most
+    /// that is drawn red. `None` from an older server: below 10.
+    pub ammo_low: Option<[f32; 4]>,
+    /// The current weapon's ammunition is low or out (`ITEM_LOW_AMMO`,
+    /// `ITEM_NO_AMMO`), from a server that says so.
+    pub ammo_warning: Option<AmmoWarning>,
+}
+
+/// What `ITEM_LOW_AMMO` and `ITEM_NO_AMMO` (`STAT_ITEMS` bits 4 and 8)
+/// say about the current weapon's ammunition (`weapon_ammo_check`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum AmmoWarning {
+    Low,
+    Out,
+}
+
+impl AmmoWarning {
+    /// `sbar_ammo_low_draw`'s words: mode 1 in big letters (`LOW AMMO`
+    /// yellow, `NO AMMO` red, 120 units down), mode 2 as a centred
+    /// message, which replaces the other one.
+    pub fn text(self, big: bool) -> &'static str {
+        match (self, big) {
+            (Self::Low, true) => crate::i18n::tr("LOW AMMO"),
+            (Self::Out, true) => crate::i18n::tr("NO AMMO"),
+            (Self::Low, false) => crate::i18n::tr("^3Low^7 ammo"),
+            (Self::Out, false) => crate::i18n::tr("^1No^7 ammo"),
+        }
+    }
+
+    /// The big words' colour.
+    pub fn color(self) -> [u8; 3] {
+        match self {
+            Self::Low => [255, 255, 51],
+            Self::Out => [255, 51, 51],
+        }
+    }
+
+    /// From the items bits of a server that sends the levels; bit 4 was
+    /// the CTF flag shield before, so an older server's is ignored.
+    pub fn from_items(items: i32) -> Option<Self> {
+        if items & 4 != 0 {
+            Some(Self::Low)
+        } else if items & 8 != 0 {
+            Some(Self::Out)
+        } else {
+            None
+        }
+    }
 }
 
 /// The status bar's panel backgrounds (`sbar_position`'s `bg`): a
@@ -530,7 +579,12 @@ fn ammo(c: &mut Canvas, s: &Status) {
         let Some(kind) = s.ammo_type else { return };
         let a = s.ammo[kind];
         c.pic(AMMO_PICS[kind], pos + Vec2::new(106.0, 13.0), Vec2::splat(24.0), Vec3::ONE, ALPHA_FG);
-        let color = if a < 10.0 { Vec3::new(0.7, 0.0, 0.0) } else { Vec3::ONE };
+        // A server with levels says when it is low (`sbar_ammo_low_draw`).
+        let low = match s.ammo_low {
+            Some(_) => s.ammo_warning.is_some(),
+            None => a < 10.0,
+        };
+        let color = if low { Vec3::new(0.7, 0.0, 0.0) } else { Vec3::ONE };
         c.num(pos + Vec2::new(35.0, 8.0), a, 3, 16.0, color, ALPHA_FG);
         c.num(pos + Vec2::new(35.0, 28.0), clip.max(0.0), 3, 16.0, Vec3::new(1.0, 1.0, 0.5), ALPHA_FG);
         return;
@@ -551,7 +605,11 @@ fn ammo(c: &mut Canvas, s: &Status) {
             0.7
         };
         c.pic(AMMO_PICS[kind], at + Vec2::new(56.0, 3.0), Vec2::splat(18.0), Vec3::ONE, ALPHA_FG);
-        let color = if a < 10.0 { Vec3::new(1.0, 0.0, 0.0) } else { Vec3::ONE };
+        let low = match s.ammo_low {
+            Some(levels) => a <= levels[kind],
+            None => a < 10.0,
+        };
+        let color = if low { Vec3::new(1.0, 0.0, 0.0) } else { Vec3::ONE };
         c.num(at + Vec2::new(6.0, 4.5), a, 3, 16.0, color, ALPHA_FG * alpha);
     }
 }

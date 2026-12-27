@@ -157,6 +157,20 @@ impl Center {
         self.last = now;
     }
 
+    /// `print_center_replace`: show `new` at `now`, in place of a line
+    /// `old` when one shows; a line `new` already showing only stays
+    /// longer. The low and no ammunition warnings swap this way.
+    pub fn replace(&mut self, new: &str, old: &str, now: f32) {
+        if self.lines.iter().any(|l| l == new) {
+            self.expire = now + CENTER_TIME;
+        } else if let Some(line) = self.lines.iter_mut().find(|l| *l == old) {
+            *line = new.to_string();
+            self.expire = now + CENTER_TIME;
+        } else {
+            self.show(new, now);
+        }
+    }
+
     /// The lines to show at `now` and their opacity, 0 to 1.
     pub fn shown(&self, now: f32) -> (&[String], f32) {
         let alpha = (1.0 - 4.0 * (now - self.expire)).clamp(0.0, 1.0);
@@ -312,6 +326,20 @@ pub fn shown(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_ammo_warnings_replace_each_other() {
+        let mut c = Center::default();
+        c.show("Kill!", 0.0);
+        c.replace("Low ammo", "No ammo", 0.1);
+        assert_eq!(c.shown(0.1).0, ["Kill!", "Low ammo"]);
+        // Out of ammo takes the low warning's place, not another line.
+        c.replace("No ammo", "Low ammo", 1.0);
+        assert_eq!(c.shown(1.0).0, ["Kill!", "No ammo"]);
+        // Again: it only stays longer.
+        c.replace("No ammo", "Low ammo", 2.5);
+        assert_eq!(c.shown(4.0).0, ["Kill!", "No ammo"]);
+    }
 
     #[test]
     fn font_symbols_become_look_alikes() {

@@ -441,3 +441,7 @@ In use: {}	使用中: {}
 A change applies at the next start.	変更は次回の起動時に適用されます。
 Rust client	Rust クライアント
 Rexuiz's base game data was not found: download it in the Multiplayer tab (Game data).	Rexuiz の基本ゲームデータが見つかりません：マルチプレイヤータブ（ゲームデータ）からダウンロードしてください。
+LOW AMMO	弾薬残りわずか
+NO AMMO	弾切れ
+^3Low^7 ammo	弾薬^3残りわずか^7
+^1No^7 ammo	^1弾切れ^7

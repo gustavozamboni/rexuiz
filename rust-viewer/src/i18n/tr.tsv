@@ -441,3 +441,7 @@ In use: {}	Kullanılan: {}
 A change applies at the next start.	Değişiklik bir sonraki başlatmada uygulanır.
 Rust client	Rust istemcisi
 Rexuiz's base game data was not found: download it in the Multiplayer tab (Game data).	Rexuiz'in temel oyun verileri bulunamadı: Çok oyunculu sekmesinden indirin (Oyun verileri).
+LOW AMMO	MERMİ AZ
+NO AMMO	MERMİ YOK
+^3Low^7 ammo	Mermi ^3az^7
+^1No^7 ammo	Mermi ^1yok^7

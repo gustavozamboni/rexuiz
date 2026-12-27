@@ -47,7 +47,9 @@ impl Protocol {
     }
 }
 
-/// `sizebuf_t` being read (`MSG_Read*`).
+/// `sizebuf_t` being read (`MSG_Read*`). A clone reads on from the same
+/// place without moving the original: a format can be tried first.
+#[derive(Clone)]
 pub struct Reader<'a> {
     data: &'a [u8],
     pos: usize,

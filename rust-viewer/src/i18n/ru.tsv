@@ -441,3 +441,7 @@ In use: {}	Используется: {}
 A change applies at the next start.	Изменение вступит в силу при следующем запуске.
 Rust client	Клиент на Rust
 Rexuiz's base game data was not found: download it in the Multiplayer tab (Game data).	Базовые данные Rexuiz не найдены: скачайте их на вкладке «Сетевая игра» (Данные игры).
+LOW AMMO	МАЛО ПАТРОНОВ
+NO AMMO	НЕТ ПАТРОНОВ
+^3Low^7 ammo	^3Мало^7 патронов
+^1No^7 ammo	^1Нет^7 патронов

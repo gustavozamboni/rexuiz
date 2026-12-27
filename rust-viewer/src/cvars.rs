@@ -146,7 +146,7 @@ pub fn load(vfs: &rexuiz_assets::Vfs) -> usize {
 /// (`CVAR_CACHE_DEF` in `client/cvar_list.qc`, made only when no config
 /// set them) and the engine's (`crosshair*` in `sbar.c` and `view.c`,
 /// `voipvolume` in `snd_main.c`).
-const BUILT_IN: [(&str, &str); 93] = [
+const BUILT_IN: [(&str, &str); 94] = [
     // `CVAR_CACHE_DEF(_radio, 1)`: the radio plays the server's tracks.
     ("_radio", "1"),
     // The viewer's: the menus play `menu_cdtrack`.
@@ -235,6 +235,10 @@ const BUILT_IN: [(&str, &str); 93] = [
     ("cl_damageindicator_alpha", "1"),
     ("cl_cts_ghost", "0"),
     ("cl_cts_split_timer", "1"),
+    // Rexuiz 2026-12: the low ammunition warning, 0 the server's mode
+    // (`g_weapon_ammo_warning`), 1 a tag under the crosshair, 2 a
+    // centred message, -1 none.
+    ("sbar_ammo_warning", "0"),
     ("crosshair", "0"),
     ("crosshair_color_red", "1"),
     ("crosshair_color_green", "0"),

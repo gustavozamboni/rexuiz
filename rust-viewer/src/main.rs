@@ -502,6 +502,10 @@ struct App {
     texture_report: Option<String>,
     /// The centred messages ([`chat::Center`]).
     center: chat::Center,
+    /// The low ammunition tag to show under the crosshair, and until
+    /// when each centred warning shows (`sbar_ammo_low_draw_last1`, 2).
+    ammo_warning: Option<hud::AmmoWarning>,
+    ammo_warned_until: HashMap<hud::AmmoWarning, f32>,
     /// `messagemode` (false) or `messagemode2` (true) asked for the chat
     /// line, until the menus open it.
     chat_request: Option<bool>,
@@ -941,7 +945,8 @@ impl App {
             timer: hud::Timer::elapsed(time),
             crosshair: crosshair.filter(|_| !scores_shown),
             backgrounds,
-            hidden,
+            hidden,            ammo_low: None,
+            ammo_warning: None,
         };
         pics.extend(hud::draw(&status, console_width));
         pics
@@ -973,6 +978,23 @@ impl App {
         // `view_observer_status`: viewing yourself as an observer.
         let observer = !hide_scores && (spec & 255) as u32 == s.own_entity && spec & 512 != 0;
         let dead = n.health <= 0.0;
+        // `sbar_ammo_low_draw`: the player's mode, else the server's.
+        let levels = s.ammo_levels;
+        let warning = levels.and_then(|_| hud::AmmoWarning::from_items(n.items)).filter(|_| !dead && !observer && !hide_scores);
+        let mode = match self.config.game_number("sbar_ammo_warning", 0.0) as i32 {
+            0 => levels.map_or(0, |(_, m)| m),
+            m => m,
+        };
+        self.ammo_warning = warning.filter(|_| mode == 1);
+        if let (Some(w), 2) = (warning, mode) {
+            let now = self.started.elapsed().as_secs_f32();
+            // Shown again as it is about to fade, as long as it holds.
+            if now + 0.05 >= self.ammo_warned_until.get(&w).copied().unwrap_or(0.0) {
+                let other = if w == hud::AmmoWarning::Low { hud::AmmoWarning::Out } else { hud::AmmoWarning::Low };
+                self.center.replace(w.text(false), other.text(false), now);
+                self.ammo_warned_until.insert(w, now + chat::CENTER_TIME);
+            }
+        }
         let voting = n.time_left < 0.0 && n.time_limit != 0.0;
         let scores_shown = if !voting && (dead || observer) { self.show_scores || (dead && !hide_scores) } else { self.show_scores };
         let mut pics = marker_pics;
@@ -1053,9 +1075,19 @@ impl App {
             crosshair: crosshair.filter(|_| !scores_shown),
             backgrounds,
             hidden,
+            ammo_low: s.ammo_levels.map(|(l, _)| l),
+            ammo_warning: warning,
         };
         pics.extend(hud::draw(&status, console_width));
         pics
+    }
+
+    /// The low or no ammunition tag under the crosshair (warning mode 1)
+    /// and how far its pulse is, 0 to 1.
+    fn ammo_warning_view(&self) -> Option<(&'static str, [u8; 3], f32)> {
+        let w = self.ammo_warning?;
+        let pulse = (self.started.elapsed().as_secs_f32() * std::f32::consts::TAU * 1.5).sin() * 0.5 + 0.5;
+        Some((w.text(true), w.color(), pulse))
     }
 
     /// The waypoint sprites ([`markers`]) seen from the camera, with the
@@ -5258,6 +5290,8 @@ fn build_game(o: &Options, mut vfs: Vfs, map_name: Option<String>, connection: O
         chat: chat::Chat::default(),
         texture_report: texture_report.clone(),
         center: chat::Center::default(),
+        ammo_warning: None,
+        ammo_warned_until: HashMap::new(),
         chat_request: None,
         captured: false,
         last_frame: Instant::now(),

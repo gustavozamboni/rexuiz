@@ -130,6 +130,19 @@ fn score_labels(e: &crate::csqc::Entity) -> Vec<String> {
         .collect()
 }
 
+/// The INIT entity's low-ammunition levels, reordered as shells, nails,
+/// rockets and cells (the server sends shells, rockets, cells, bullets),
+/// and its warning mode, when this update carries them.
+fn ammo_levels(e: &crate::csqc::Entity) -> Option<([f32; 4], i32)> {
+    let int = |name: &str| match e.get(name)? {
+        crate::csqc::Value::Int(n) => Some(*n),
+        _ => None,
+    };
+    let [shells, rockets, cells, bullets, warning] =
+        ["weapon_ammo_shells_low", "weapon_ammo_rockets_low", "weapon_ammo_cells_low", "weapon_ammo_bullets_low", "weapon_ammo_warning"].map(int);
+    Some(([shells? as f32, bullets? as f32, rockets? as f32, cells? as f32], warning?))
+}
+
 /// The weapons of the INIT entity (`weapon_info_read`), in its order.
 fn weapon_list(e: &crate::csqc::Entity) -> Vec<(u32, String)> {
     (0..)
@@ -929,6 +942,11 @@ pub struct Session {
     pub stats: Stats,
     /// The server's weapons (`weapon_info_read`): number and short name.
     pub weapon_list: Vec<(u32, String)>,
+    /// The server's low-ammunition levels (`g_weapon_ammo_*_low`), as
+    /// shells, nails, rockets and cells, and its warning mode
+    /// (`g_weapon_ammo_warning`: 0 none, 1 big, 2 centred message);
+    /// `None` from a server older than Rexuiz 2026-12.
+    pub ammo_levels: Option<([f32; 4], i32)>,
     /// `main_init_read`'s flags byte, once sent: 16 says the secondary
     /// fire is not a client choice (`input_button_attack2_allowed` is
     /// false: the Nex's secondary does not zoom).
@@ -1313,6 +1331,9 @@ impl Session {
                             match entity.kind_name() {
                                 "INIT" => {
                                     self.weapon_list = weapon_list(entity);
+                                    if let Some(levels) = ammo_levels(entity) {
+                                        self.ammo_levels = Some(levels);
+                                    }
                                     let int = |name: &str| match entity.get(name) {
                                         Some(crate::csqc::Value::Int(n)) => Some(*n),
                                         _ => None,
@@ -2345,6 +2366,15 @@ mod tests {
                 .collect(),
         };
         assert_eq!(weapon_list(&init), [(2, "shotgun".to_string())]);
+        assert_eq!(ammo_levels(&init), None);
+        let levels = crate::csqc::Entity {
+            kind: 0,
+            fields: [("weapon_ammo_shells_low", 5), ("weapon_ammo_rockets_low", 8), ("weapon_ammo_cells_low", 10), ("weapon_ammo_bullets_low", 12), ("weapon_ammo_warning", 2)]
+                .map(|(n, v)| (n.to_string(), crate::csqc::Value::Int(v)))
+                .into(),
+        };
+        // Reordered as shells, nails, rockets and cells.
+        assert_eq!(ammo_levels(&levels), Some(([5.0, 12.0, 8.0, 10.0], 2)));
         let mut stat = Writer::default();
         stat.byte(svc::UPDATESTAT);
         stat.byte(33);

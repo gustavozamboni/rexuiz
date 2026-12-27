@@ -441,3 +441,7 @@ In use: {}	Dipakai: {}
 A change applies at the next start.	Perubahan berlaku pada awal berikutnya.
 Rust client	Klien Rust
 Rexuiz's base game data was not found: download it in the Multiplayer tab (Game data).	Data dasar Rexuiz tidak ditemukan: unduh di tab Multipemain (Data permainan).
+LOW AMMO	AMUNISI MENIPIS
+NO AMMO	AMUNISI HABIS
+^3Low^7 ammo	Amunisi ^3menipis^7
+^1No^7 ammo	Amunisi ^1habis^7

@@ -441,3 +441,7 @@ In use: {}	En uso: {}
 A change applies at the next start.	Un cambio se aplica en el próximo inicio.
 Rust client	Cliente Rust
 Rexuiz's base game data was not found: download it in the Multiplayer tab (Game data).	No se encontraron los datos base de Rexuiz: descárgalos en la pestaña Multijugador (Datos del juego).
+LOW AMMO	POCA MUNICIÓN
+NO AMMO	SIN MUNICIÓN
+^3Low^7 ammo	^3Poca^7 munición
+^1No^7 ammo	^1Sin^7 munición

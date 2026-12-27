@@ -78,6 +78,8 @@ pub struct NetStatus {
     /// (`sbar_timelimit`, 0: none).
     pub time_left: f32,
     pub time_limit: f32,
+    /// `STAT_ITEMS`.
+    pub items: i32,
 }
 
 /// Whom the view shows, from `STAT_SPECSTATUS` as `CSQC_UpdateView`
@@ -209,6 +211,7 @@ pub fn status(stats: &[i32], weapon_list: &[(u32, String)], time: f32) -> NetSta
         timer,
         time_left,
         time_limit,
+        items,
     }
 }
 

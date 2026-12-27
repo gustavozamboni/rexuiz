@@ -1211,15 +1211,64 @@ fn read_entity(r: &mut Reader, p: Protocol, st: &mut EntityState) -> Option<Enti
     Some(Entity { kind, fields: e.out })
 }
 
+/// Whether the weapon list at `r` reads as the 2026-12 format (`new`:
+/// five low-ammo bytes first, ammunition types as int24) or the older
+/// one (types as coordinates): at least one weapon, each named like a
+/// weapon (`shotgun`: lowercase letters, digits, `_` or `-`), ended by
+/// a 0, nothing read past the end of the message.
+fn weapon_info_fits(mut r: Reader, p: Protocol, new: bool) -> bool {
+    if new {
+        for _ in 0..5 {
+            r.byte();
+        }
+    }
+    for count in 0..=255 {
+        let id = r.byte();
+        if r.bad || id < 0 {
+            return false;
+        }
+        if id == 0 {
+            return count > 0;
+        }
+        r.byte();
+        if new {
+            int24(&mut r);
+        } else {
+            r.coord(p);
+        }
+        let name = r.string();
+        r.short();
+        let named = !name.is_empty() && name.len() <= 32 && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-');
+        if r.bad || !named {
+            return false;
+        }
+    }
+    false
+}
+
 /// `main_init_read` (`NET_CSQC_INIT`), with `weapon_info_read`,
 /// `vote_commands_read`, `game_menu_read` and `projectile_info_read`.
 fn main_init_read(e: &mut Rec) -> Option<()> {
     let sf = e.short("sendflags");
     if sf & 1 != 0 {
+        // Rexuiz 2026-12 (`weapon_info_send`) puts the low-ammo levels
+        // and warning mode first and sends the ammunition types as
+        // int24; before, as coordinates. No version tells them apart:
+        // the new format is taken when it reads as a list of weapons.
+        let new = weapon_info_fits(e.r.clone(), e.p, true);
+        if new {
+            for n in ["weapon_ammo_shells_low", "weapon_ammo_rockets_low", "weapon_ammo_cells_low", "weapon_ammo_bullets_low", "weapon_ammo_warning"] {
+                e.byte(n);
+            }
+        }
         let mut i = 0;
         while e.byte(&format!("weapon[{i}].id")) > 0 {
             e.byte(&format!("weapon[{i}].impulse"));
-            e.coord(&format!("weapon[{i}].items"));
+            if new {
+                e.int24(&format!("weapon[{i}].items"));
+            } else {
+                e.coord(&format!("weapon[{i}].items"));
+            }
             e.string(&format!("weapon[{i}].netname"));
             e.short(&format!("weapon[{i}].health"));
             i += 1;
@@ -1395,6 +1444,53 @@ fn physics_read(e: &mut Rec) {
 mod tests {
     use super::*;
     use crate::client::Writer;
+
+    /// The INIT entity's weapon list, sendflags 1, in the 2026-12 format
+    /// (`new`) or the older one.
+    fn weapon_info(new: bool) -> Vec<u8> {
+        let p = Protocol::Dp7;
+        let mut w = Writer::default();
+        w.short(1);
+        if new {
+            for level in [5, 8, 10, 10, 2] {
+                w.byte(level);
+            }
+        }
+        for (id, name, items) in [(2, "shotgun", 256), (3, "uzi", 512)] {
+            w.byte(id);
+            w.byte(id);
+            if new {
+                w.short(items >> 8);
+                w.byte(items & 255);
+            } else {
+                w.coord(items as f32, p);
+            }
+            w.string(name);
+            w.short(1);
+        }
+        w.byte(0);
+        w.0
+    }
+
+    #[test]
+    fn both_weapon_list_formats_are_read() {
+        for new in [true, false] {
+            let data = weapon_info(new);
+            assert!(weapon_info_fits(Reader::new(&data[2..]), Protocol::Dp7, new));
+            assert!(!weapon_info_fits(Reader::new(&data[2..]), Protocol::Dp7, !new), "{new}");
+            let mut r = Reader::new(&data);
+            let mut e = Rec { r: &mut r, p: Protocol::Dp7, out: Vec::new() };
+            main_init_read(&mut e).unwrap();
+            let entity = Entity { kind: 0, fields: e.out };
+            assert!(r.done() && !r.bad);
+            assert_eq!(entity.get("weapon[1].netname"), Some(&Value::Text("uzi".into())));
+            assert_eq!(entity.get("weapon_ammo_warning").is_some(), new);
+            if new {
+                assert_eq!(entity.get("weapon[1].items"), Some(&Value::Int(512)));
+                assert_eq!(entity.get("weapon_ammo_rockets_low"), Some(&Value::Int(8)));
+            }
+        }
+    }
 
     fn read(kind: i32, w: &Writer) -> (Option<TempEvent>, bool) {
         let mut r = Reader::new(&w.0);
