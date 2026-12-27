@@ -424,15 +424,13 @@ struct App {
     /// centred).
     left_weapons: Vec<Vec<(usize, Option<usize>)>>,
     /// The parts of the first-person weapons' copies with colour masks
-    /// (`_shirt`, `_pants`): the renderer's model, the part, its image
-    /// and masks. They wear the colours of the player in view, as the
-    /// game's view models do (`colormap` of `viewmodelforclient`).
-    view_masks: Vec<(usize, usize, rexuiz_assets::image::Image, Option<rexuiz_assets::image::Image>, Option<rexuiz_assets::image::Image>)>,
+    /// (`_shirt`, `_pants`). They wear the colours of the player in view,
+    /// as the game's view models do (`colormap` of `viewmodelforclient`).
+    view_masks: Vec<ViewMask>,
     /// The players' colours (`gfx/colormap_palette.lmp`), for them.
     view_palette: Option<rexuiz_assets::colormap::Colormap>,
-    /// The colours the weapons should wear (shirt × 16 + pants), and
-    /// those they wear (`None` before any).
-    view_colors: (u8, Option<u8>),
+    /// The colours the weapons should wear (shirt × 16 + pants).
+    view_colors: u8,
     /// One copy of each flash model in each of its frames: the kind, the
     /// frame, the copy and its parts.
     flash_copies: Vec<(weapons::FlashModel, usize, usize, Vec<ModelPart>)>,
@@ -689,23 +687,49 @@ fn show_view_weapon(
     }
 }
 
-/// The first-person weapons' masked parts in colours `colors.0`, when
-/// they wear others (`colors.1`): the base image with each mask's
-/// colour added ([`rexuiz_assets::colormap::apply`]).
+/// A part of a first-person weapon copy with colour masks.
+struct ViewMask {
+    /// The renderer's model and its part.
+    model: usize,
+    part: usize,
+    /// The copy's instance, as [`App::pose_view_weapon`] names it.
+    instance: usize,
+    /// The part's own image and its masks.
+    image: rexuiz_assets::image::Image,
+    shirt: Option<rexuiz_assets::image::Image>,
+    pants: Option<rexuiz_assets::image::Image>,
+    /// The colours it wears (shirt × 16 + pants), `None` for its own.
+    worn: Option<u8>,
+}
+
+/// Paint the first-person weapons in view (`shown`, from
+/// [`App::pose_view_weapon`]) in `colors`, those not wearing them yet.
+/// Only the copies shown: painting all of them (21 weapons, three copies
+/// each on a server) took over a second on a weak computer at each
+/// colour change, the join included. A copy shown later is painted then;
+/// the copies of one weapon share the painted image.
 fn recolor_view_weapons(
-    masks: &[(usize, usize, rexuiz_assets::image::Image, Option<rexuiz_assets::image::Image>, Option<rexuiz_assets::image::Image>)],
+    masks: &mut [ViewMask],
     palette: Option<&rexuiz_assets::colormap::Colormap>,
-    colors: &mut (u8, Option<u8>),
+    colors: u8,
+    shown: &[(usize, Vec<Vec<rexuiz_assets::bsp::Vertex>>)],
     renderer: &mut Renderer,
 ) {
     let Some(palette) = palette else { return };
-    if colors.1 == Some(colors.0) {
-        return;
-    }
-    colors.1 = Some(colors.0);
-    let (shirt, pants) = palette.colors(colors.0);
-    for (model, part, image, shirt_mask, pants_mask) in masks {
-        renderer.set_part_image(*model, *part, &rexuiz_assets::colormap::apply(image, shirt_mask.as_ref(), pants_mask.as_ref(), shirt, pants));
+    let (shirt, pants) = palette.colors(colors);
+    let mut painted: Vec<(*const Vec<u8>, rexuiz_assets::image::Image)> = Vec::new();
+    for m in masks.iter_mut().filter(|m| m.worn != Some(colors) && shown.iter().any(|(i, _)| *i == m.instance)) {
+        let key = std::sync::Arc::as_ptr(&m.image.rgba);
+        let image = match painted.iter().find(|(k, _)| *k == key) {
+            Some((_, image)) => image.clone(),
+            None => {
+                let image = rexuiz_assets::colormap::apply(&m.image, m.shirt.as_ref(), m.pants.as_ref(), shirt, pants);
+                painted.push((key, image.clone()));
+                image
+            }
+        };
+        renderer.set_part_image(m.model, m.part, &image);
+        m.worn = Some(colors);
     }
 }
 
@@ -790,7 +814,7 @@ impl App {
                         usize::try_from(e.colormap).ok().filter(|&c| c > 0).and_then(|c| s.scores.get(c - 1)).map(|p| p.colors)
                     };
                     if let Some(c) = colors {
-                        self.view_colors.0 = c;
+                        self.view_colors = c;
                     }
                 }
                 hands = origins.iter().take(1 + EXTRA_HANDS).map(|(n, o, a)| (*o, *a, scenes.get(n).copied())).collect();
@@ -805,7 +829,7 @@ impl App {
             }
             (Some(player), None) => {
                 // Single player: your own colours.
-                self.view_colors.0 = (self.config.color & 255) as u8;
+                self.view_colors = (self.config.color & 255) as u8;
                 if self.third_person || self.health.is_dead() {
                     return Vec::new();
                 }
@@ -2898,7 +2922,9 @@ impl App {
                     net.models.renderer_rebuilt();
                 }
                 // The weapons start in their own images too.
-                self.view_colors.1 = None;
+                for m in &mut self.view_masks {
+                    m.worn = None;
+                }
                 self.renderer = Some(renderer);
             }
             Err((gpu, e)) => return Err((gpu, e.context("cannot start the renderer"))),
@@ -3233,12 +3259,20 @@ impl App {
                         Some(net) => {
                             let s = &net.connection.joined.session;
                             let view = netview::View::new(s.view_entity, self.camera.position, self.camera.pitch, self.camera.yaw);
-                            let (placed, retextures) =
-                                net.models.place(&s.state, &s.scores, &view, &self.map, &s.armor_glow, |i, parts| renderer.update_instance(i, parts));
+                            let mut upload = std::time::Duration::ZERO;
+                            let (placed, retextures) = net.models.place(&s.state, &s.scores, &view, &self.map, &s.armor_glow, |i, parts| {
+                                let t = Instant::now();
+                                renderer.update_instance(i, parts);
+                                upload += t.elapsed();
+                            });
+                            self.profile.add("entities: upload", upload);
                             // Copies that changed skins or colours.
+                            let t = Instant::now();
                             for (model, part, image) in &retextures {
                                 renderer.set_part_image(*model, *part, image);
                             }
+                            self.profile.add("entities: retexture", t.elapsed());
+                            self.profile.count("retextures", retextures.len());
                             placed
                         }
                         None => Vec::new(),
@@ -3278,6 +3312,7 @@ impl App {
                         let planes = frustum_planes(view_proj);
                         let bsp = &self.map.bsp;
                         let faces = bsp.visible_faces(cluster, |leaf| box_in_frustum(&planes, ivec(leaf.mins), ivec(leaf.maxs)));
+                        self.profile.part("scene: faces");
                         let any_cluster = cluster < 0 || bsp.visibility.bits.is_empty();
                         let mut instances: Vec<bool> = self
                             .instance_bounds
@@ -3299,15 +3334,25 @@ impl App {
                             instances[*i] = false;
                         }
                         place_shots(&self.shots, &self.arsenal, &self.portals, &net_flying, shots::View::looking(self.camera.forward()), renderer, &mut instances);
+                        self.profile.part("scene: shots");
                         place_portals(&self.portal_copies, &self.portals, renderer, &mut instances);
+                        self.profile.part("scene: portals");
                         place_debris(&self.debris_copies, &self.debris, &self.map, renderer, &mut instances);
+                        self.profile.part("scene: debris");
                         place_particles(self.particles.as_ref(), shots::View::looking(self.camera.forward()), self.settings.overbright, renderer, &mut instances);
+                        self.profile.part("scene: particles");
                         place_beams(&self.beam_copies, &beam_list, self.camera.position, self.settings.overbright, renderer, &mut instances);
+                        self.profile.part("scene: beams");
                         place_decals(self.decals.as_mut(), renderer, &mut instances);
-                        recolor_view_weapons(&self.view_masks, self.view_palette.as_ref(), &mut self.view_colors, renderer);
+                        self.profile.part("scene: decals");
+                        recolor_view_weapons(&mut self.view_masks, self.view_palette.as_ref(), self.view_colors, &view_weapon, renderer);
+                        self.profile.part("scene: recolor");
                         show_view_weapon(&self.view_weapons, &self.left_weapons, &self.flash_copies, &view_weapon, renderer, &mut instances);
+                        self.profile.part("scene: view weapon");
                         renderer.set_visible(Some(&faces), Some(&instances));
+                        self.profile.part("scene: visible");
                         animate(&mut self.figures, &self.map, self.player_model.as_ref(), self.player_weapon.as_ref(), renderer, clock, &instances);
+                        self.profile.part("scene: animate");
                     } else {
                         // Without culling everything is drawn but your own
                         // figure in first person.
@@ -3329,7 +3374,7 @@ impl App {
                         place_particles(self.particles.as_ref(), shots::View::looking(self.camera.forward()), self.settings.overbright, renderer, &mut instances);
                         place_beams(&self.beam_copies, &beam_list, self.camera.position, self.settings.overbright, renderer, &mut instances);
                         place_decals(self.decals.as_mut(), renderer, &mut instances);
-                        recolor_view_weapons(&self.view_masks, self.view_palette.as_ref(), &mut self.view_colors, renderer);
+                        recolor_view_weapons(&mut self.view_masks, self.view_palette.as_ref(), self.view_colors, &view_weapon, renderer);
                         show_view_weapon(&self.view_weapons, &self.left_weapons, &self.flash_copies, &view_weapon, renderer, &mut instances);
                         renderer.set_visible(None, Some(&instances));
                         animate(&mut self.figures, &self.map, self.player_model.as_ref(), self.player_weapon.as_ref(), renderer, clock, &instances);
@@ -5075,8 +5120,17 @@ fn build_game(o: &Options, mut vfs: Vfs, map_name: Option<String>, connection: O
             );
             // The renderer's model of the copy just made.
             let mut note = |models: &Vec<PlacedModel>, masked: &Masked| {
+                let instance = models.iter().map(|m| m.instances.len()).sum::<usize>() - 1;
                 for (part, image, shirt, pants) in masked {
-                    view_masks.push((models.len() - 1, *part, image.clone(), shirt.clone(), pants.clone()));
+                    view_masks.push(ViewMask {
+                        model: models.len() - 1,
+                        part: *part,
+                        instance,
+                        image: image.clone(),
+                        shirt: shirt.clone(),
+                        pants: pants.clone(),
+                        worn: None,
+                    });
                 }
             };
             if on_server {
@@ -5278,7 +5332,7 @@ fn build_game(o: &Options, mut vfs: Vfs, map_name: Option<String>, connection: O
         left_weapons,
         view_palette: rexuiz_assets::colormap::Colormap::load(&vfs),
         view_masks,
-        view_colors: (0, None),
+        view_colors: 0,
         beam_seed: 0x2545_f491,
         arcs: Vec::new(),
         decals,
