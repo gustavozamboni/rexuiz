@@ -420,11 +420,13 @@ pub const ENGINE_CVARS: &[(&str, &str, bool, bool)] = &[
     // and the differences logged. Each rule's own cvar (1) set to 0 gives
     // that rule back to QuakeC: `sv_rust_rot_regen` for
     // `player_calc_rot_regen`, `sv_rust_teams` for `team_is_different_teams`,
-    // `sv_rust_tenacity` for `rm_buffs_tenacity_damage`.
+    // `sv_rust_tenacity` for `rm_buffs_tenacity_damage`,
+    // `sv_rust_player_regen` for `player_regen`.
     ("sv_rust_rules", "1", false, false),
     ("sv_rust_rot_regen", "1", false, false),
     ("sv_rust_teams", "1", false, false),
     ("sv_rust_tenacity", "1", false, false),
+    ("sv_rust_player_regen", "1", false, false),
     // Not the engine's: `rexuiz-rs` clients may download the map's packs
     // over the game connection (`Engine::start_download`); 0 turns it off.
     ("sv_rust_packdownloads", "1", false, false),

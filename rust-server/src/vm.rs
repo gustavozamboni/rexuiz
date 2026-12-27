@@ -63,10 +63,9 @@ pub enum RuleMode {
 /// Most parameters a [`Rule`] takes.
 pub const MAX_RULE_PARMS: usize = 16;
 
-/// A Rust rule standing in for a QuakeC function that changes nothing:
-/// its result depends on its arguments, read as the function would read
-/// them, and on the entity fields and globals it names, read through a
-/// [`RuleCtx`]. Installed with [`Vm::install_rules`].
+/// A Rust rule standing in for a QuakeC function: it reads the arguments
+/// as the function would, and the entity fields, globals and functions it
+/// names. Installed with [`Vm::install_rules`].
 pub struct Rule {
     /// The QuakeC function it replaces.
     pub function: &'static str,
@@ -80,13 +79,109 @@ pub struct Rule {
     pub parms: &'static [u8],
     /// Slots of the result compared: 1, or 3 for a vector.
     pub returns: usize,
-    /// The entity fields and the globals it reads, by name: a program
-    /// without one of them keeps its QuakeC.
+    /// The entity fields and globals it uses, and the QuakeC functions it
+    /// calls, by name: a program without one of them keeps its QuakeC.
     pub fields: &'static [&'static str],
     pub globals: &'static [&'static str],
-    /// The result from the arguments (3 slots each); `None` when the rule
+    pub calls: &'static [&'static str],
+    pub run: RuleRun,
+}
+
+/// What a [`Rule`] does, from the arguments (3 slots each).
+pub enum RuleRun {
+    /// Gives a result and changes nothing, reading through a [`RuleCtx`]:
+    /// compared call by call in [`RuleMode::Compare`]. `None` when it
     /// cannot give one, and the QuakeC code runs instead.
-    pub run: fn(&RuleCtx, &[[u32; 3]]) -> Option<[u32; 3]>,
+    Reads(fn(&RuleCtx, &[[u32; 3]]) -> Option<[u32; 3]>),
+    /// Changes the game's state and calls other functions, through a
+    /// [`RuleEnv`]. Its QuakeC runs in [`RuleMode::Compare`]: such rules
+    /// are checked by playing games in lockstep (`server.rs` tests).
+    /// `Ok(None)`, given before changing anything, lets the QuakeC run.
+    Acts(fn(&mut RuleEnv, &[[u32; 3]]) -> Result<Option<[u32; 3]>>),
+}
+
+/// What a [`RuleRun::Acts`] rule works through: the program's state and
+/// functions, its fields, globals and functions by their place in
+/// [`Rule::fields`], [`Rule::globals`] and [`Rule::calls`].
+pub struct RuleEnv<'a> {
+    pub vm: &'a mut Vm,
+    builtins: &'a mut dyn Builtins,
+    offsets: std::rc::Rc<[u32]>,
+    fields: usize,
+    globals: usize,
+}
+
+impl RuleEnv<'_> {
+    /// The slot of field `k` of `entity`; an error past the entities, as
+    /// the QuakeC's.
+    fn field_slot(&self, entity: u32, k: usize) -> Result<usize> {
+        let ofs = self.offsets[k];
+        if entity >= self.vm.max_edicts {
+            bail!("read of an out of bounds edict number ({entity})");
+        }
+        Ok((entity * self.vm.entity_fields + ofs) as usize)
+    }
+
+    pub fn field(&self, entity: u32, k: usize) -> Result<u32> {
+        Ok(self.vm.fields[self.field_slot(entity, k)?])
+    }
+    pub fn field_float(&self, entity: u32, k: usize) -> Result<f32> {
+        self.field(entity, k).map(f32::from_bits)
+    }
+    pub fn field_vector(&self, entity: u32, k: usize) -> Result<[u32; 3]> {
+        let at = self.field_slot(entity, k)?;
+        Ok([self.vm.fields[at], self.vm.fields[at + 1], self.vm.fields[at + 2]])
+    }
+    pub fn set_field_float(&mut self, entity: u32, k: usize, v: f32) -> Result<()> {
+        let at = self.field_slot(entity, k)?;
+        self.vm.fields[at] = v.to_bits();
+        Ok(())
+    }
+
+    /// Global `k`'s slot.
+    fn global_slot(&self, k: usize) -> usize {
+        self.offsets[self.fields + k] as usize
+    }
+    pub fn global(&self, k: usize) -> u32 {
+        self.vm.globals[self.global_slot(k)]
+    }
+    pub fn global_float(&self, k: usize) -> f32 {
+        f32::from_bits(self.global(k))
+    }
+    pub fn global_true(&self, k: usize) -> bool {
+        Vm::truth(self.global(k))
+    }
+    pub fn set_global_float(&mut self, k: usize, v: f32) {
+        let at = self.global_slot(k);
+        self.globals_mut()[at] = v.to_bits();
+    }
+    fn globals_mut(&mut self) -> &mut Vec<u32> {
+        &mut self.vm.globals
+    }
+
+    /// Call function `k` of [`Rule::calls`] with `args` (3 slots each,
+    /// the first 8 at most): its Rust rule if it has one in use, else its
+    /// QuakeC. Its result.
+    pub fn call(&mut self, k: usize, args: &[[u32; 3]]) -> Result<[u32; 3]> {
+        let function = self.offsets[self.fields + self.globals + k] as usize;
+        self.call_function(function, args)
+    }
+
+    /// Call the program's function number `function` (a function value,
+    /// as a field holds), as [`RuleEnv::call`].
+    pub fn call_function(&mut self, function: usize, args: &[[u32; 3]]) -> Result<[u32; 3]> {
+        if function == 0 || function >= self.vm.progs.functions.len() {
+            bail!("NULL function");
+        }
+        for (k, a) in args.iter().enumerate().take(progs::MAX_PARMS) {
+            self.vm.globals[OFS_PARM0 + k * 3..OFS_PARM0 + k * 3 + 3].copy_from_slice(a);
+        }
+        self.vm.argc = args.len();
+        if !self.vm.run_rule(function, self.builtins)? {
+            self.vm.execute(function, self.builtins)?;
+        }
+        Ok(self.vm.globals[OFS_RETURN..OFS_RETURN + 3].try_into().expect("3 slots"))
+    }
 }
 
 /// What a [`Rule`] reads the program's state through: its fields and
@@ -119,8 +214,9 @@ impl RuleCtx<'_> {
 /// A rule installed in the program, with its counts since.
 pub struct RuleState {
     pub rule: &'static Rule,
-    /// Its fields' offsets, then its globals' slots ([`RuleCtx`]).
-    offsets: Vec<u32>,
+    /// Its fields' offsets, its globals' slots, then its functions'
+    /// numbers ([`RuleCtx`], [`RuleEnv`]).
+    offsets: std::rc::Rc<[u32]>,
     /// The function's index in the program.
     pub function: usize,
     pub mode: RuleMode,
@@ -312,8 +408,9 @@ impl Vm {
             }
             let fields = rule.fields.iter().map(|n| self.progs.field(n).map(|d| d.ofs));
             let globals = rule.globals.iter().map(|n| self.progs.global(n).map(|d| d.ofs));
-            let Some(offsets) = fields.chain(globals).collect::<Option<Vec<u32>>>() else {
-                left.push((rule.function, "a field or global it reads is missing"));
+            let calls = rule.calls.iter().map(|n| self.progs.function(n).map(|f| f as u32));
+            let Some(offsets) = fields.chain(globals).chain(calls).collect::<Option<std::rc::Rc<[u32]>>>() else {
+                left.push((rule.function, "a field, global or function it uses is missing"));
                 continue;
             };
             self.rules.push(RuleState { rule, offsets, function, mode: RuleMode::Rust, calls: 0, rust: 0, mismatches: 0, invalid: 0 });
@@ -336,11 +433,13 @@ impl Vm {
     /// The result of installed rule `i` (in [`Vm::rules`]) for a call
     /// about to start, the arguments in place: what the rule would give,
     /// without running anything (tests, diagnostics).
+    /// `None` for a rule that acts ([`RuleRun::Acts`]).
     pub fn rule_result(&self, i: usize) -> Option<[u32; 3]> {
         let state = &self.rules[i];
+        let RuleRun::Reads(run) = state.rule.run else { return None };
         let args = self.rule_args(state.rule);
         let ctx = RuleCtx { vm: self, offsets: &state.offsets, fields: state.rule.fields.len() };
-        (state.rule.run)(&ctx, &args[..state.rule.parms.len()])
+        run(&ctx, &args[..state.rule.parms.len()])
     }
 
     /// Run the rule of `function`, if it has one and is not in
@@ -356,10 +455,26 @@ impl Vm {
         if mode == RuleMode::QuakeC {
             return Ok(false);
         }
-        self.rules[i].calls += 1;
         let args = self.rule_args(rule);
+        let run = match rule.run {
+            RuleRun::Reads(run) => run,
+            RuleRun::Acts(_) if mode != RuleMode::Rust => return Ok(false),
+            RuleRun::Acts(act) => {
+                self.rules[i].calls += 1;
+                let offsets = self.rules[i].offsets.clone();
+                let mut env = RuleEnv { vm: self, builtins, offsets, fields: rule.fields.len(), globals: rule.globals.len() };
+                let Some(result) = act(&mut env, &args[..rule.parms.len()])? else {
+                    self.rules[i].invalid += 1;
+                    return Ok(false);
+                };
+                self.rules[i].rust += 1;
+                self.globals[OFS_RETURN..OFS_RETURN + 3].copy_from_slice(&result);
+                return Ok(true);
+            }
+        };
+        self.rules[i].calls += 1;
         let ctx = RuleCtx { vm: self, offsets: &self.rules[i].offsets, fields: rule.fields.len() };
-        let rust = (rule.run)(&ctx, &args[..rule.parms.len()]);
+        let rust = run(&ctx, &args[..rule.parms.len()]);
         if rust.is_none() {
             self.rules[i].invalid += 1;
         }
@@ -944,10 +1059,10 @@ mod tests {
         (x <= 100.0).then(|| [(x * 10.0 + ninth).to_bits(), 0, 0])
     }
     static RULES: &[Rule] = &[
-        Rule { function: "rule_test", cvar: "", parms: &[1; 9], returns: 1, fields: &[], globals: &[], run: rule_test },
-        Rule { function: "missing", cvar: "", parms: &[1], returns: 1, fields: &[], globals: &[], run: rule_test },
-        Rule { function: "rule_test", cvar: "", parms: &[3], returns: 1, fields: &[], globals: &[], run: rule_test },
-        Rule { function: "rule_test", cvar: "", parms: &[1; 9], returns: 1, fields: &["no_such_field"], globals: &[], run: rule_test },
+        Rule { function: "rule_test", cvar: "", parms: &[1; 9], returns: 1, fields: &[], globals: &[], calls: &[], run: RuleRun::Reads(rule_test) },
+        Rule { function: "missing", cvar: "", parms: &[1], returns: 1, fields: &[], globals: &[], calls: &[], run: RuleRun::Reads(rule_test) },
+        Rule { function: "rule_test", cvar: "", parms: &[3], returns: 1, fields: &[], globals: &[], calls: &[], run: RuleRun::Reads(rule_test) },
+        Rule { function: "rule_test", cvar: "", parms: &[1; 9], returns: 1, fields: &["no_such_field"], globals: &[], calls: &[], run: RuleRun::Reads(rule_test) },
     ];
 
     #[test]
@@ -979,7 +1094,7 @@ mod tests {
         let mut vm = Vm::new(progs, &[], &[], 4);
         assert_eq!(
             vm.install_rules(RULES),
-            [("missing", "not in the program"), ("rule_test", "other parameters"), ("rule_test", "a field or global it reads is missing")]
+            [("missing", "not in the program"), ("rule_test", "other parameters"), ("rule_test", "a field, global or function it uses is missing")]
         );
         let run = |vm: &mut Vm, mode| {
             vm.rules[0].mode = mode;

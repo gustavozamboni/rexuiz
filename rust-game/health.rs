@@ -60,6 +60,13 @@ pub fn rot_regen(current: f32, regen: Drift, rot: Drift, limit: f32) -> f32 {
     current
 }
 
+/// `player_regen`'s seconds of drift this frame: `modifier` (a plugin's)
+/// times `frametime`, while `now` is past `paused_until`, else 0. In
+/// QuakeC's order: `modifier * frametime * (now > paused_until)`.
+pub fn drift_seconds(modifier: f32, frametime: f32, now: f32, paused_until: f32) -> f32 {
+    modifier * frametime * if now > paused_until { 1.0 } else { 0.0 }
+}
+
 /// `player_damage`'s split of `damage` between armour and health: the
 /// armour takes `block` of it (`g_balance_armor_blockpercent`, times the
 /// plugins' `ArmorBlockPercentMod`), at most the `armor` left and never

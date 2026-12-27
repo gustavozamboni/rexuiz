@@ -1898,8 +1898,9 @@ mod real {
     }
 
     /// The global slots compared between games ([`game_state`]): those
-    /// not some function's own nor temporaries (unnamed), which a
-    /// function done in Rust leaves as they were; each with its name.
+    /// not some function's own nor temporaries (unnamed) nor arguments,
+    /// which a function done in Rust leaves as they were; each with its
+    /// name.
     fn compared_globals(vm: &Vm) -> Vec<(usize, String)> {
         let mut local = vec![false; vm.globals.len()];
         for f in vm.progs.functions.iter().filter(|f| f.first_statement >= 0) {
@@ -1915,7 +1916,9 @@ mod real {
             let size = if d.kind == crate::progs::Type::Vector { 3 } else { 1 };
             for k in 0..size {
                 let at = d.ofs as usize + k;
-                if at >= 28 && at < vm.globals.len() && !name.is_empty() && !name.starts_with("IMMEDIATE") && !local[at] {
+                // Arguments past the 8th (`EXTPARM#`) are passed, as the
+                // first 8 in their slots (below 28): not the game's state.
+                if at >= 28 && at < vm.globals.len() && !name.is_empty() && !name.starts_with("IMMEDIATE") && !name.starts_with("EXTPARM#") && !local[at] {
                     slots.push((at, format!("{name}[{k}]")));
                 }
             }
@@ -1948,42 +1951,62 @@ mod real {
     }
 
     /// The Rust rules change nothing in a game: two servers play the same
-    /// 30 s of `aggressor` with 4 bots, in RocketMinsta mode with buffs
-    /// (`rm 1`, `g_buffs 1`), one running every rule's QuakeC
+    /// games of `aggressor` with 4 bots, one running every rule's QuakeC
     /// (`sv_rust_rules 0`), the other the Rust rules; every frame ends
     /// with the same fields and globals ([`game_state`]), bit for bit.
-    /// The rules that change the game's state are checked this way.
+    /// The rules that change the game's state are checked this way. The
+    /// games: 30 s in RocketMinsta mode with buffs (`rm 1`, `g_buffs 1`),
+    /// 15 s of team deathmatch, and 15 s where health rots below 0, so
+    /// that players die of it.
     #[test]
     #[ignore = "needs Rexuiz's data in ~/Rexuiz/data"]
     fn rust_rules_keep_games_identical() {
-        let start = |rules: &str| {
-            let mut server = Server::new(game_files(), 8).unwrap();
-            server.engine.console.add_text(&format!("bot_join_empty 1; bot_number 4; rm 1; g_buffs 1; sv_rust_rules {rules}"));
-            server.run_console();
-            server.spawn("aggressor").unwrap();
-            server
-        };
-        let (mut quakec, mut rust) = (start("0"), start("1"));
-        let globals = compared_globals(&quakec.vm);
-        for frame in 0..1800 {
-            quakec.frame(1.0 / 60.0).unwrap();
-            rust.frame(1.0 / 60.0).unwrap();
-            let (a, b) = (game_state(&quakec, &globals), game_state(&rust, &globals));
-            assert_eq!(a.len(), b.len(), "frame {frame}: entities in use differ");
-            if a != b {
-                let differ: Vec<String> = (0..a.len())
-                    .filter(|&k| a[k] != b[k])
-                    .take(12)
-                    .map(|k| format!("{}: {:#x} / {:#x} ({} / {})", state_slot_name(&quakec.vm, &globals, k), a[k], b[k], f32::from_bits(a[k]), f32::from_bits(b[k])))
-                    .collect();
-                panic!("frame {frame}, QuakeC / Rust:\n{}", differ.join("\n"));
+        // Each game: its settings, frames, and whether players must die
+        // in it.
+        let games = [
+            ("rm 1; g_buffs 1", 1800, false),
+            ("_gametype tdm", 900, false),
+            ("g_balance_health_rotstable -20; g_balance_health_regenstable -20; g_balance_health_rot 1; g_balance_pause_health_rot_spawn 0", 900, true),
+        ];
+        let mut calls: std::collections::HashMap<&str, u64> = std::collections::HashMap::new();
+        for (settings, frames, deaths) in games {
+            let start = |rules: &str| {
+                let mut server = Server::new(game_files(), 8).unwrap();
+                server.engine.console.add_text(&format!("bot_join_empty 1; bot_number 4; {settings}; sv_rust_rules {rules}"));
+                server.run_console();
+                server.spawn("aggressor").unwrap();
+                server
+            };
+            let (mut quakec, mut rust) = (start("0"), start("1"));
+            let globals = compared_globals(&quakec.vm);
+            let deadflag = quakec.vm.progs.field("deadflag").unwrap().ofs;
+            let mut died = false;
+            for frame in 0..frames {
+                quakec.frame(1.0 / 60.0).unwrap();
+                rust.frame(1.0 / 60.0).unwrap();
+                let (a, b) = (game_state(&quakec, &globals), game_state(&rust, &globals));
+                assert_eq!(a.len(), b.len(), "{settings}, frame {frame}: entities in use differ");
+                if a != b {
+                    let differ: Vec<String> = (0..a.len())
+                        .filter(|&k| a[k] != b[k])
+                        .take(12)
+                        .map(|k| format!("{}: {:#x} / {:#x} ({} / {})", state_slot_name(&quakec.vm, &globals, k), a[k], b[k], f32::from_bits(a[k]), f32::from_bits(b[k])))
+                        .collect();
+                    panic!("{settings}, frame {frame}, QuakeC / Rust:\n{}", differ.join("\n"));
+                }
+                died |= (1..=4).any(|e| quakec.vm.field_float(e, deadflag) != 0.0);
+            }
+            assert!(died || !deaths, "{settings}: nobody died");
+            eprintln!("{settings}: {frames} frames identical");
+            for r in &rust.vm.rules {
+                *calls.entry(r.rule.function).or_default() += r.calls;
             }
         }
-        let by_rust: u64 = rust.vm.rules.iter().map(|r| r.rust).sum();
-        eprintln!("1800 frames identical; {by_rust} results given by Rust");
-        for r in &rust.vm.rules {
-            eprintln!("  {}: {} calls", r.rule.function, r.calls);
-            assert!(r.calls > 0, "{} was never called", r.rule.function);
+        for (function, n) in &calls {
+            eprintln!("  {function}: {n} calls in Rust");
+            // `player_calc_rot_regen` runs inside the Rust `player_regen`
+            // here; its other caller, the jetpack, is not used.
+            assert!(*n > 0 || *function == "player_calc_rot_regen", "{function} was never called");
         }
     }
 

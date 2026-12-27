@@ -8,18 +8,21 @@
 //!
 //! - `sv_rust_rules` (default 1): 0 runs every rule's QuakeC, 1 the Rust
 //!   rules, 2 both, the QuakeC result used and any Rust result that
-//!   differs logged (the first 5 per rule and map) and counted;
+//!   differs logged (the first 5 per rule and map) and counted. Rules
+//!   that change the game's state ([`RuleRun::Acts`]) cannot run twice:
+//!   2 runs their QuakeC, and the lockstep test checks them
+//!   (`rust_rules_keep_games_identical` in `server.rs`);
 //! - one cvar per rule (default 1), 0 giving that rule alone back to
 //!   QuakeC, in every mode: see [`RULES`].
 //!
 //! The console command `rust_rules` lists them with their counts.
 
 use crate::console::Cvars;
-use crate::vm::{Rule, RuleCtx, RuleMode, Vm};
+use crate::vm::{Rule, RuleCtx, RuleEnv, RuleMode, RuleRun, Vm};
 #[cfg(test)]
 use crate::progs::{OFS_PARM0, OFS_RETURN};
 use rexuiz_game::damage::{Tenacity, different_teams, tenacity_damage};
-use rexuiz_game::health::{Drift, rot_regen};
+use rexuiz_game::health::{Drift, drift_seconds, rot_regen};
 
 /// The rules, by QuakeC function.
 pub static RULES: &[Rule] = &[
@@ -33,7 +36,8 @@ pub static RULES: &[Rule] = &[
         returns: 1,
         fields: &[],
         globals: &[],
-        run: player_calc_rot_regen,
+        calls: &[],
+        run: RuleRun::Reads(player_calc_rot_regen),
     },
     // `team_is_different_teams` (`server/team.qc`): whether two entities
     // are foes, asked on every hit, kill and pickup. `sv_rust_teams`.
@@ -44,7 +48,8 @@ pub static RULES: &[Rule] = &[
         returns: 1,
         fields: &["team"],
         globals: &["team_teams"],
-        run: team_is_different_teams,
+        calls: &[],
+        run: RuleRun::Reads(team_is_different_teams),
     },
     // `rm_buffs_tenacity_damage` (`server/rm/buffs.qc`): the damage a
     // player with the Tenacity buff takes. `sv_rust_tenacity`.
@@ -55,9 +60,106 @@ pub static RULES: &[Rule] = &[
         returns: 1,
         fields: &["effective_buffs"],
         globals: &["g_buffs_tenacity_takedamage", "g_buffs_tenacity_takedamage_aoe", "g_buffs_tenacity_takedamage_self"],
-        run: rm_buffs_tenacity_damage,
+        calls: &[],
+        run: RuleRun::Reads(rm_buffs_tenacity_damage),
+    },
+    // `player_regen` (`server/player.qc`): each frame, a player's health
+    // and armour drift with the plugins' modifiers, and a player rotted
+    // below 1 health dies (`event_damage` with `DEATH_ROT`). Its drift is
+    // the Rust `player_calc_rot_regen`'s. `sv_rust_player_regen`.
+    Rule {
+        function: "player_regen",
+        cvar: "sv_rust_player_regen",
+        parms: &[],
+        returns: 1,
+        fields: &["health", "armorvalue", "pauseregen_finished", "pauserothealth_finished", "pauserotarmor_finished", "origin", "event_damage"],
+        globals: &[
+            "self",
+            "time",
+            "frametime",
+            "plugin_player_health_armor_rot_regen",
+            "plugin_player_health_max_mod",
+            "plugin_player_armor_health_limit_mod",
+            "plugin_player_regen_mod",
+            "plugin_player_rot_mod",
+            "g_balance_health_limit",
+            "g_balance_health_rotstable",
+            "g_balance_health_regenstable",
+            "g_balance_health_regen",
+            "g_balance_health_regenlinear",
+            "g_balance_health_rot",
+            "g_balance_health_rotlinear",
+            "g_balance_armor_limit",
+            "g_balance_armor_regenstable",
+            "g_balance_armor_regen",
+            "g_balance_armor_regenlinear",
+            "g_balance_armor_rotstable",
+            "g_balance_armor_rot",
+            "g_balance_armor_rotlinear",
+            "DEATH_ROT",
+        ],
+        calls: &["plugin_chain_player_health_armor_mods_set"],
+        run: RuleRun::Acts(player_regen),
     },
 ];
+
+/// `void()`, on `self`. Every value is read where the QuakeC reads it:
+/// `event_damage` may change the player, the plugins' modifiers and the
+/// time pauses before the armour's turn.
+fn player_regen(env: &mut RuleEnv, _: &[[u32; 3]]) -> anyhow::Result<Option<[u32; 3]>> {
+    // Fields.
+    const HEALTH: usize = 0;
+    const ARMOR: usize = 1;
+    const PAUSE_REGEN: usize = 2;
+    const PAUSE_ROT_HEALTH: usize = 3;
+    const PAUSE_ROT_ARMOR: usize = 4;
+    const ORIGIN: usize = 5;
+    const EVENT_DAMAGE: usize = 6;
+    // Globals.
+    const SELF: usize = 0;
+    const TIME: usize = 1;
+    const FRAMETIME: usize = 2;
+    const ROT_REGEN: usize = 3;
+    const MAX_MOD: usize = 4;
+    const LIMIT_MOD: usize = 5;
+    const REGEN_MOD: usize = 6;
+    const ROT_MOD: usize = 7;
+    const DEATH_ROT: usize = 22;
+    for k in [ROT_REGEN, MAX_MOD, LIMIT_MOD, REGEN_MOD, ROT_MOD] {
+        env.set_global_float(k, 1.0);
+    }
+    env.call(0, &[])?;
+    if env.global_true(ROT_REGEN) {
+        let g = |env: &RuleEnv, k: usize| env.global_float(k);
+        let me = env.global(SELF);
+        let limit = g(env, 8) * g(env, LIMIT_MOD);
+        let rot_stable = g(env, 9) * g(env, MAX_MOD);
+        let regen_stable = g(env, 10) * g(env, MAX_MOD);
+        let (now, frame) = (g(env, TIME), g(env, FRAMETIME));
+        let regen = Drift { stable: regen_stable, factor: g(env, 11), linear: g(env, 12), seconds: drift_seconds(g(env, REGEN_MOD), frame, now, env.field_float(me, PAUSE_REGEN)?) };
+        let rot = Drift { stable: rot_stable, factor: g(env, 13), linear: g(env, 14), seconds: drift_seconds(g(env, ROT_MOD), frame, now, env.field_float(me, PAUSE_ROT_HEALTH)?) };
+        let health = rot_regen(env.field_float(me, HEALTH)?, regen, rot, limit);
+        env.set_field_float(me, HEALTH, health)?;
+        // Rotted to death: `self.event_damage(self, self, 1, DEATH_ROT,
+        // self.origin, '0 0 0')`.
+        if env.field_float(me, HEALTH)? < 1.0 {
+            let event = env.field(me, EVENT_DAMAGE)? as usize;
+            let args = [[me, 0, 0], [me, 0, 0], [1.0f32.to_bits(), 0, 0], [env.global(DEATH_ROT), 0, 0], env.field_vector(me, ORIGIN)?, [0, 0, 0]];
+            env.call_function(event, &args)?;
+        }
+        let me = env.global(SELF);
+        let limit = g(env, 15) * g(env, LIMIT_MOD);
+        let (now, frame) = (g(env, TIME), g(env, FRAMETIME));
+        let regen = Drift { stable: g(env, 16), factor: g(env, 17), linear: g(env, 18), seconds: drift_seconds(g(env, REGEN_MOD), frame, now, env.field_float(me, PAUSE_REGEN)?) };
+        let rot = Drift { stable: g(env, 19), factor: g(env, 20), linear: g(env, 21), seconds: drift_seconds(g(env, ROT_MOD), frame, now, env.field_float(me, PAUSE_ROT_ARMOR)?) };
+        let armor = rot_regen(env.field_float(me, ARMOR)?, regen, rot, limit);
+        env.set_field_float(me, ARMOR, armor)?;
+    }
+    // A function without a result leaves `OFS_RETURN` as `DONE` does:
+    // global 0 copied into its three slots.
+    let zero = env.vm.globals[0];
+    Ok(Some([zero; 3]))
+}
 
 /// A float result's slots.
 fn float(x: f32) -> Option<[u32; 3]> {
@@ -106,9 +208,11 @@ pub fn set_modes(vm: &mut Vm, cvars: &Cvars) {
 pub fn listing(vm: &Vm) -> String {
     let mut text = String::new();
     for s in &vm.rules {
+        let acts = matches!(s.rule.run, RuleRun::Acts(_));
         let mode = match s.mode {
             RuleMode::QuakeC => "QuakeC",
             RuleMode::Rust => "Rust",
+            RuleMode::Compare if acts => "QuakeC (acts: checked in lockstep tests, not compared)",
             RuleMode::Compare => "compare",
         };
         text += &format!(

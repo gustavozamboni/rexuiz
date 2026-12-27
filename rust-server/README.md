@@ -81,10 +81,12 @@ They read their arguments with `Vm::parm*` and answer with
 
 `rules.rs` lists QuakeC functions the VM runs as Rust code instead
 (`vm::Rule`), their logic in the `rexuiz-game` crate, which the viewer's
-offline game shares. These functions change nothing: their result comes
-from their arguments and from the entity fields and globals the rule
-names, read through `vm::RuleCtx` (a program lacking one keeps its
-QuakeC). `progs.dat` is not changed: a call to such
+offline game shares. A rule names the entity fields, globals and
+functions it uses; a program lacking one keeps its QuakeC. Some rules
+only read (`RuleRun::Reads`, through `vm::RuleCtx`): their result comes
+from their arguments and that state. Others act (`RuleRun::Acts`,
+through `vm::RuleEnv`): they write fields and globals and call other
+functions, Rust rules or QuakeC, as the QuakeC did. `progs.dat` is not changed: a call to such
 a function runs the Rust rule, which reads the arguments where the
 function would (the first 8 in `OFS_PARM0`…, the next in FTEQCC's
 `EXTPARM#0`…) and gives its result. A `progs.dat` whose function is
@@ -94,7 +96,8 @@ rule gives no result for.
 - `sv_rust_rules` (1): 0 runs the QuakeC of every rule, 1 the Rust
   rules, 2 both: the QuakeC result is used, and a Rust result that
   differs is counted and logged (the first 5 per rule and map, with the
-  arguments).
+  arguments). A rule that acts cannot run twice: 2 runs its QuakeC, and
+  the lockstep test below checks it.
 - One cvar per rule (1), 0 giving that rule alone back to QuakeC:
   - `sv_rust_rot_regen`: `player_calc_rot_regen` (`server/player.qc`),
     health, armour and jetpack fuel moving towards their stable values
@@ -104,6 +107,11 @@ rule gives no result for.
   - `sv_rust_tenacity`: `rm_buffs_tenacity_damage`
     (`server/rm/buffs.qc`), the damage a player with the Tenacity buff
     takes.
+  - `sv_rust_player_regen`: `player_regen` (`server/player.qc`), which
+    acts: each frame, a player's health and armour drift with the
+    plugins' modifiers (`plugin_chain_player_health_armor_mods_set`,
+    still QuakeC), and a player rotted below 1 health dies through its
+    `event_damage`.
 - `rust_rules` lists the rules with their mode and their counts since
   the map started: calls, results Rust gave, differences, calls without
   a Rust result.
@@ -117,11 +125,13 @@ play, compared on `aggressor` with 3 bots: no difference.
 
 The game as a whole is checked in lockstep
 (`rust_rules_keep_games_identical`, ignored): two servers play the same
-30 s of `aggressor` with 4 bots, RocketMinsta mode and buffs on, one
-with every rule in QuakeC, the other in Rust. Every frame must end with
+games of `aggressor` with 4 bots, one with every rule in QuakeC, the
+other in Rust: 30 s in RocketMinsta mode with buffs, 15 s of team
+deathmatch, and 15 s where health rots below 0, so that players die of
+it. Every frame must end with
 the same entity fields and globals, bit for bit (the functions' own
-slots and the temporaries aside, which a function done in Rust leaves
-alone); the server's random numbers have a fixed seed, so the games are
+slots, the temporaries and the arguments aside, which a function done
+in Rust leaves alone); the server's random numbers have a fixed seed, so the games are
 the same. A difference names the frame and the fields: a rule made to
 add 0.5 to its result shows at frame 48, `entity 1.health` 150 against
 150.5. The rules that change the game's state are checked this way.
