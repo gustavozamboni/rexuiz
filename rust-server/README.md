@@ -82,7 +82,9 @@ They read their arguments with `Vm::parm*` and answer with
 `rules.rs` lists QuakeC functions the VM runs as Rust code instead
 (`vm::Rule`), their logic in the `rexuiz-game` crate, which the viewer's
 offline game shares. A rule names the entity fields, globals and
-functions it uses; a program lacking one keeps its QuakeC. Some rules
+functions it uses; a program lacking one keeps its QuakeC. A function
+the program also has as a function global (the plugins' hooks, `var`,
+which the modes set) is called through that global's value. Some rules
 only read (`RuleRun::Reads`, through `vm::RuleCtx`): their result comes
 from their arguments and that state. Others act (`RuleRun::Acts`,
 through `vm::RuleEnv`): they write fields and globals and call other
@@ -127,7 +129,8 @@ The game as a whole is checked in lockstep
 (`rust_rules_keep_games_identical`, ignored): two servers play the same
 games of `aggressor` with 4 bots, one with every rule in QuakeC, the
 other in Rust: 30 s in RocketMinsta mode with buffs, 15 s of team
-deathmatch, and 15 s where health rots below 0, so that players die of
+deathmatch, 15 s of minstagib (whose plugin hooks change health and
+armour), and 15 s where health rots below 0, so that players die of
 it. Every frame must end with
 the same entity fields and globals, bit for bit (the functions' own
 slots, the temporaries and the arguments aside, which a function done

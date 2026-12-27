@@ -60,6 +60,10 @@ pub enum RuleMode {
     Compare,
 }
 
+/// Marks a function of [`Rule::calls`] called through a function global:
+/// the rest is the global's slot.
+const CALL_THROUGH_GLOBAL: u32 = 1 << 31;
+
 /// Most parameters a [`Rule`] takes.
 pub const MAX_RULE_PARMS: usize = 16;
 
@@ -80,7 +84,10 @@ pub struct Rule {
     /// Slots of the result compared: 1, or 3 for a vector.
     pub returns: usize,
     /// The entity fields and globals it uses, and the QuakeC functions it
-    /// calls, by name: a program without one of them keeps its QuakeC.
+    /// calls, by name: a program without one of them keeps its QuakeC. A
+    /// function the program also has as a function global (`var`, the
+    /// plugins' hooks the modes set) is called through that global's
+    /// value at the time of the call.
     pub fields: &'static [&'static str],
     pub globals: &'static [&'static str],
     pub calls: &'static [&'static str],
@@ -163,8 +170,9 @@ impl RuleEnv<'_> {
     /// the first 8 at most): its Rust rule if it has one in use, else its
     /// QuakeC. Its result.
     pub fn call(&mut self, k: usize, args: &[[u32; 3]]) -> Result<[u32; 3]> {
-        let function = self.offsets[self.fields + self.globals + k] as usize;
-        self.call_function(function, args)
+        let at = self.offsets[self.fields + self.globals + k];
+        let function = if at & CALL_THROUGH_GLOBAL != 0 { self.vm.globals[(at & !CALL_THROUGH_GLOBAL) as usize] } else { at };
+        self.call_function(function as usize, args)
     }
 
     /// Call the program's function number `function` (a function value,
@@ -408,7 +416,10 @@ impl Vm {
             }
             let fields = rule.fields.iter().map(|n| self.progs.field(n).map(|d| d.ofs));
             let globals = rule.globals.iter().map(|n| self.progs.global(n).map(|d| d.ofs));
-            let calls = rule.calls.iter().map(|n| self.progs.function(n).map(|f| f as u32));
+            let calls = rule.calls.iter().map(|n| match self.progs.global(n) {
+                Some(d) if d.kind == Type::Function => Some(d.ofs | CALL_THROUGH_GLOBAL),
+                _ => self.progs.function(n).map(|f| f as u32),
+            });
             let Some(offsets) = fields.chain(globals).chain(calls).collect::<Option<std::rc::Rc<[u32]>>>() else {
                 left.push((rule.function, "a field, global or function it uses is missing"));
                 continue;

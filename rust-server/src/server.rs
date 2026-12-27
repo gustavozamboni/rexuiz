@@ -1966,6 +1966,8 @@ mod real {
         let games = [
             ("rm 1; g_buffs 1", 1800, false),
             ("_gametype tdm", 900, false),
+            // Minstagib sets the plugins' hooks (health and armour mods).
+            ("g_minstagib 1", 900, false),
             ("g_balance_health_rotstable -20; g_balance_health_regenstable -20; g_balance_health_rot 1; g_balance_pause_health_rot_spawn 0", 900, true),
         ];
         let mut calls: std::collections::HashMap<&str, u64> = std::collections::HashMap::new();
