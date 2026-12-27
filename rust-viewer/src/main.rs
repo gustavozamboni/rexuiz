@@ -2510,10 +2510,9 @@ impl App {
         // Its class, and a brush's texture there: the card says the rest
         // once selected.
         let short = |a: editor::Selected, text: String| {
-            let mut parts = text.split("  ");
-            let class = parts.next().unwrap_or_default().to_string();
+            let class = text.split("  ").next().unwrap_or_default().to_string();
             match a {
-                editor::Selected::Brush { .. } => format!("{class} · {}", parts.next_back().unwrap_or_default()),
+                editor::Selected::Brush { .. } => format!("{class} · {}", text.rsplit("  ").next().unwrap_or_default()),
                 editor::Selected::Point(_) => class,
             }
         };
