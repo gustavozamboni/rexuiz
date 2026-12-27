@@ -515,12 +515,14 @@ impl NetModels {
                     models.push(crate::render::PlacedModel { parts: blended, instances });
                     variants.push(Variant { model: models.len() - 1, first, pool: ghost_pool, look: Look::default(), ghost: true });
                 }
-                // The armour glow's copies, as many as the ghost's.
+                // The armour glow's copies: one for every copy of the
+                // model in any look, so that every player drawn can glow.
                 let glow = (!matches!(shape, Shape::Sprite(_))).then(|| {
                     let first = models.iter().map(|m| m.instances.len()).sum::<usize>();
-                    let instances = (0..pool).map(|_| crate::render::Instance { origin: [0.0; 3], spins: false, parts: base.clone() }).collect();
+                    let glow_pool = count * pool;
+                    let instances = (0..glow_pool).map(|_| crate::render::Instance { origin: [0.0; 3], spins: false, parts: base.clone() }).collect();
                     models.push(crate::render::PlacedModel { parts: parts.iter().cloned().map(glow_part).collect(), instances });
-                    (models.len() - 1, first, pool)
+                    (models.len() - 1, first, glow_pool)
                 });
                 NetModel { shape, variants, skins, colored, glow }
             }));
@@ -660,7 +662,7 @@ impl NetModels {
                 if *used < pool && e.alpha >= 255 {
                     let glow = first + *used;
                     *used += 1;
-                    update(glow, &armor_glow(&placed, a, view.origin));
+                    update(glow, &armor_glow(&placed, a, (lo + hi) / 2.0));
                     out.push((glow, Some((origin, lo - Vec3::splat(GLOW_INFLATE), hi + Vec3::splat(GLOW_INFLATE)))));
                 }
             }
@@ -828,15 +830,16 @@ fn blended_part(mut part: ModelPart) -> ModelPart {
 }
 
 /// How far the armour glow stands out of the model, in units.
-const GLOW_INFLATE: f32 = 1.5;
+const GLOW_INFLATE: f32 = 2.5;
 
-/// A part of the armour glow: the model's triangles in a white, additive
-/// material, coloured per vertex by [`armor_glow`].
+/// A part of the armour glow: the model's triangles in the aura's
+/// material ([`crate::render::AURA_MATERIAL`]), coloured per vertex by
+/// [`armor_glow`].
 fn glow_part(mut part: ModelPart) -> ModelPart {
     let white = Image { width: 1, height: 1, rgba: std::sync::Arc::new(vec![255; 4]) };
     part.material = Material {
-        name: "rexuiz-rs/armor_glow".into(),
-        info: Some(ShaderInfo { name: "rexuiz-rs/armor_glow".into(), blend: Blend::Additive, ..Default::default() }),
+        name: crate::render::AURA_MATERIAL.into(),
+        info: Some(ShaderInfo { name: crate::render::AURA_MATERIAL.into(), blend: Blend::Additive, ..Default::default() }),
         image: Some(white),
         frames: Vec::new(),
     };
@@ -853,27 +856,23 @@ pub fn armor_color(armor: f32) -> (Vec3, f32) {
     (color, 0.35 + 0.65 * t.min(1.0))
 }
 
-/// The armour glow over a model placed as `placed`, for `armor` points,
-/// seen from `eye`: each vertex pushed out along its normal by
-/// [`GLOW_INFLATE`], brightest where the surface turns away from the eye
-/// (a rim around the model), barely there where it faces it.
-fn armor_glow(placed: &[Vec<Vertex>], armor: f32, eye: Vec3) -> Vec<Vec<Vertex>> {
+/// The armour glow over a model placed as `placed`, for `armor` points:
+/// each vertex pushed [`GLOW_INFLATE`] units out from `center` (the
+/// model's middle; its normals do not all point outward), in the
+/// armour's colour ([`armor_color`]) and strength. The aura's shader
+/// (`fs_aura`) lights it by its outline, per pixel, and makes it breathe.
+fn armor_glow(placed: &[Vec<Vertex>], armor: f32, center: Vec3) -> Vec<Vec<Vertex>> {
     let (color, strength) = armor_color(armor);
+    let c = color * strength * 255.0;
+    let color = [c.x.min(255.0) as u8, c.y.min(255.0) as u8, c.z.min(255.0) as u8, 255];
     placed
         .iter()
         .map(|p| {
             p.iter()
                 .map(|v| {
-                    let (position, normal) = (Vec3::from(v.position), Vec3::from(v.normal));
-                    let facing = normal.dot((eye - position).normalize_or_zero()).abs();
-                    let rim = (1.0 - facing).powi(2);
-                    // 128 is 1 at the default overbright factor.
-                    let c = color * strength * (0.1 + 0.9 * rim) * f32::from(FULLBRIGHT_COLOR);
-                    Vertex {
-                        position: (position + normal * GLOW_INFLATE).into(),
-                        color: [c.x.min(255.0) as u8, c.y.min(255.0) as u8, c.z.min(255.0) as u8, 255],
-                        ..*v
-                    }
+                    let at = Vec3::from(v.position);
+                    let out = (at - center).normalize_or_zero();
+                    Vertex { position: (at + out * GLOW_INFLATE).into(), color, ..*v }
                 })
                 .collect()
         })
@@ -933,13 +932,13 @@ mod tests {
         let (full, strong) = armor_color(200.0);
         assert!(low.y > low.x && mid.x > 0.9 && mid.y > 0.8 && full.x > full.y);
         assert!(faint < strong && strong == 1.0 && armor_color(500.0) == armor_color(200.0));
-        // A vertex facing the eye barely glows, one seen edge-on glows
-        // fully; both stand out along their normals.
-        let v = |normal: [f32; 3]| Vertex { position: [0.0; 3], texcoord: [0.0; 2], lightmap_coord: [0.0; 2], normal, color: [0; 4] };
-        let glow = armor_glow(&[vec![v([1.0, 0.0, 0.0]), v([0.0, 1.0, 0.0])]], 200.0, Vec3::new(100.0, 0.0, 0.0));
-        let (facing, edge) = (glow[0][0], glow[0][1]);
-        assert_eq!((facing.position, edge.position), ([GLOW_INFLATE, 0.0, 0.0], [0.0, GLOW_INFLATE, 0.0]));
-        assert!(edge.color[0] > 100 && facing.color[0] < 20, "{edge:?} {facing:?}");
+        // Every vertex takes the armour's colour and stands out from the
+        // middle (the shader lights the outline).
+        let v = |position: [f32; 3]| Vertex { position, texcoord: [0.0; 2], lightmap_coord: [0.0; 2], normal: [0.0, 0.0, -1.0], color: [0; 4] };
+        let glow = armor_glow(&[vec![v([10.0, 0.0, 0.0]), v([0.0, -4.0, 0.0])]], 200.0, Vec3::ZERO);
+        let (a, b) = (glow[0][0], glow[0][1]);
+        assert_eq!((a.position, b.position), ([10.0 + GLOW_INFLATE, 0.0, 0.0], [0.0, -4.0 - GLOW_INFLATE, 0.0]));
+        assert!(a.color == b.color && a.color[0] > 200 && a.color[1] < 80, "{a:?}");
     }
 
     #[test]

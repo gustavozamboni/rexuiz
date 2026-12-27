@@ -80,6 +80,8 @@ struct CameraUniform {
     /// The colour controls' ramp, then saturation and ambient light.
     ramp: [f32; 4],
     extra: [f32; 4],
+    /// The eye's position, for the armour aura (`fs_aura`).
+    eye: [f32; 4],
     /// Per light: centre and radius, then colour.
     lights: [[f32; 8]; MAX_LIGHTS],
 }
@@ -92,8 +94,14 @@ enum Pass {
     Decal,
     Blend,
     Additive,
+    /// The armour aura ([`AURA_MATERIAL`]), added light lit by its outline.
+    Aura,
     Filter,
 }
+
+/// The material name that draws with the armour aura's shader
+/// (`fs_aura`): its vertex colour is the aura's colour.
+pub const AURA_MATERIAL: &str = "rexuiz-rs/armor_glow";
 
 struct DrawBatch {
     pass: Pass,
@@ -202,6 +210,8 @@ pub struct Settings {
     /// window's (1, the default, draws at full size; see
     /// [`crate::upscale`]).
     pub viewscale: f32,
+    /// Where the eye is this frame, for the armour aura.
+    pub eye: glam::Vec3,
 }
 
 /// The shaders' colour curve (`grade`), shared by the world's and the
@@ -905,6 +915,9 @@ impl Renderer {
             if material.hidden() {
                 return None;
             }
+            if material.name == AURA_MATERIAL {
+                return Some(Pass::Aura);
+            }
             let info = material.info.as_ref();
             Some(match info.map(|i| i.blend).unwrap_or_default() {
                 Blend::Opaque if info.is_some_and(|i| i.alpha_test) => Pass::AlphaTest,
@@ -1090,6 +1103,7 @@ impl Renderer {
             (Pass::AlphaTest, pipeline("fs_alpha_test", None, true, LessEqual)),
             (Pass::Blend, pipeline("fs_blend", Some(wgpu::BlendState::ALPHA_BLENDING), false, LessEqual)),
             (Pass::Additive, pipeline("fs_blend", Some(additive), false, LessEqual)),
+            (Pass::Aura, pipeline("fs_aura", Some(additive), false, LessEqual)),
             (Pass::Filter, pipeline("fs_filter", Some(filter), false, LessEqual)),
             // `r_polygonoffset_decals_*`: pulled towards the camera so that
             // a decal flat on a wall wins the depth test.
@@ -1419,6 +1433,7 @@ impl Renderer {
             params: [settings.overbright, f32::from(u8::from(settings.lighting_only)), time, count as f32],
             ramp: settings.color.uniform()[0],
             extra: [settings.color.saturation, settings.ambient / 64.0, 0.0, 0.0],
+            eye: [settings.eye.x, settings.eye.y, settings.eye.z, 0.0],
             lights: packed,
         };
         self.queue.write_buffer(&self.camera_buffer, 0, bytemuck::bytes_of(&uniform));
@@ -1492,6 +1507,7 @@ impl Renderer {
                     params: [1.0, 0.0, 0.0, 0.0],
                     ramp: settings.color.uniform()[0],
                     extra: [settings.color.saturation, 0.0, 0.0, 0.0],
+                    eye: [0.0; 4],
                     lights: [[0.0; 8]; MAX_LIGHTS],
                 };
                 self.queue.write_buffer(&sky.camera_buffer, 0, bytemuck::bytes_of(&uniform));
