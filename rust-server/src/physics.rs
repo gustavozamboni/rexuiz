@@ -249,14 +249,30 @@ impl Engine {
         let list = self.entities_in_box(e.absmin, e.absmax);
         let g = self.globals;
         let (old_self, old_other) = (vm.int(g.self_ as usize), vm.int(g.other as usize));
+        // `sv_debug_triggers 1`: each trigger a player is in, logged with
+        // its velocity before and after the trigger's `touch`.
+        let debug = n <= self.max_clients && self.flag("sv_debug_triggers");
         for touch in list {
             if touch != n && !self.is_free(touch) && vm.field_float(touch, f.solid) == solid::TRIGGER && vm.field_int(touch, f.touch) != 0 {
                 // DarkPlacesRM stops at the first trigger that is not
                 // for this entity.
                 if !self.meet(vm, touch, n) {
+                    if debug {
+                        self.print(format!("triggers: player {n} stopped at {touch}, which is for another\n"));
+                    }
                     return Ok(());
                 }
+                let before = vm.field_vector(n, f.velocity);
                 self.touch_trigger(vm, touch, n)?;
+                if debug {
+                    let class = String::from_utf8_lossy(vm.string(vm.field_int(touch, f.classname))).into_owned();
+                    self.print(format!(
+                        "triggers: player {n} at {:?} in {touch} {class} (modelindex {}): velocity {before:?} then {:?}\n",
+                        vm.field_vector(n, f.origin),
+                        vm.field_float(touch, f.modelindex),
+                        vm.field_vector(n, f.velocity)
+                    ));
+                }
             }
             if self.is_free(n) {
                 break;

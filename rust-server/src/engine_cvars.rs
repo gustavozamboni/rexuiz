@@ -424,6 +424,9 @@ pub const ENGINE_CVARS: &[(&str, &str, bool, bool)] = &[
     // The Rust viewer's scoreboard: the systems its viewers tell
     // (`rs_os`) are passed on to the Rust viewers; 0 passes none.
     ("sv_client_os", "1", false, false),
+    // Not the engine's: 1 logs each trigger a player is in, with its
+    // velocity before and after the trigger runs (a diagnostic).
+    ("sv_debug_triggers", "0", false, false),
     // Not the engine's: the extra download blocks sent to a `rexuiz-rs`
     // client each frame, in packets of their own (the engine sends one
     // block a frame, about 40 KB/s); 0 for the engine's pace.

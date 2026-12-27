@@ -1990,8 +1990,11 @@ impl Shell {
             // The game's aliases (`vyes`, `spec`, `team_auto`...).
             name if crate::config::alias(name).is_some() => match self.game.as_mut().filter(|g| g.on_server()) {
                 Some(game) => {
-                    for command in crate::config::alias(name).unwrap_or_default() {
-                        game.forward(command);
+                    let commands = crate::config::alias(name).unwrap_or_default();
+                    for (i, command) in commands.iter().enumerate() {
+                        // The words typed after the alias (`$*`).
+                        let args = if i + 1 == commands.len() { command_text(&words[1..]) } else { String::new() };
+                        game.forward(&if args.is_empty() { command.to_string() } else { format!("{command} {args}") });
                     }
                 }
                 None => self.console.print(format!("{name}: not on a server")),

@@ -1807,6 +1807,38 @@ mod real {
         assert!(travelled > 50.0 && speed(&server) < 1.0);
     }
 
+    /// A player in a teleporter (`trigger_teleport`, an exact trigger:
+    /// `trigger_exact_hit` traces against it made `SOLID_BSP`) is
+    /// sent away.
+    #[test]
+    #[ignore = "needs Rexuiz's data in ~/Rexuiz/data"]
+    fn teleporters_send_players() {
+        let mut server = Server::new(game_files(), 8).unwrap();
+        server.engine.console.add_text("bot_join_empty 1; bot_number 1");
+        server.run_console();
+        server.spawn("darkzone").unwrap();
+        for _ in 0..120 {
+            server.frame(1.0 / 60.0).unwrap();
+        }
+        let f = server.engine.fields;
+        let pad = (1..server.engine.num_edicts).find(|&n| server.vm.string(server.vm.field_int(n, f.classname)) == b"trigger_teleport").unwrap();
+        let (lo, hi) = (server.vm.field_vector(pad, f.absmin), server.vm.field_vector(pad, f.absmax));
+        eprintln!("teleporter {pad}: {lo:?} to {hi:?}, modelindex {}, solid {}", server.vm.field_float(pad, f.modelindex), server.vm.field_float(pad, f.solid));
+        let at = [(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0, (lo[2] + hi[2]) / 2.0];
+        let mut moved = 0.0f32;
+        for _ in 0..30 {
+            server.vm.set_field_vector(1, f.origin, at);
+            server.vm.set_field_vector(1, f.velocity, [0.0; 3]);
+            server.frame(1.0 / 60.0).unwrap();
+            moved = moved.max(math::length(math::sub(server.vm.field_vector(1, f.origin), at)));
+            if moved > 200.0 {
+                break;
+            }
+        }
+        eprintln!("moved {moved:.0} units");
+        assert!(moved > 200.0, "the teleporter did not send the player");
+    }
+
     /// The cost of a busy game: 16 bots on `aggressor`, frame times and
     /// the program's profile ([`crate::vm::Profile`]) printed (`cargo
     /// test --release -- --ignored --nocapture busy_games_frame_time`).

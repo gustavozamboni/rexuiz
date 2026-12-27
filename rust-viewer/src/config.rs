@@ -279,13 +279,22 @@ pub const FUNCTION_KEY_BINDS: [(&str, &str); 11] = [
 ];
 
 /// The game's aliases the binds use (`rexuiz-extra.cfg`), as the server
-/// commands they send (`cmd X` sends `X`); the menu and local ones
+/// commands they send (`cmd X` sends `X`); the words typed after one go
+/// after its last command (`vcall gotomap NAME`, `$*`). The menu and local ones
 /// (`menu_showteamselect`, `screenshot`, `quit`, `disconnect`,
 /// `quickload`) are the shell's own.
 pub fn alias(name: &str) -> Option<&'static [&'static str]> {
     Some(match name {
         "vyes" => &["vote yes"],
         "vno" => &["vote no"],
+        "vhelp" => &["vote help"],
+        "vstatus" => &["vote status"],
+        "vcall" => &["vote call"],
+        "vstop" => &["vote stop"],
+        "vmaster" => &["vote master"],
+        "vlogin" => &["vote login"],
+        "vdo" => &["vote do"],
+        "vdontcare" => &["vote dontcare"],
         "spec" => &["spectate"],
         "ready" => &["ready"],
         "team_auto" => &["selectteam auto", "join"],
@@ -1094,6 +1103,7 @@ mod tests {
         }
         assert_eq!(alias("team_auto"), Some(&["selectteam auto", "join"][..]));
         assert_eq!(alias("vyes"), Some(&["vote yes"][..]));
+        assert_eq!(alias("vcall"), Some(&["vote call"][..]));
         assert_eq!(alias("screenshot"), None);
     }
 

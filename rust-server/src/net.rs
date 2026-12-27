@@ -2523,6 +2523,137 @@ mod tests {
     /// [`Server::packet`] and the shared channel: challenge, accept,
     /// server info, `prespawn`, `spawn`, `begin`, then moves that reach
     /// its entity.
+    /// A network player's moves run as they come (`SV_ExecuteClientMoves`)
+    /// and touch the triggers they end in: a teleporter sends the player
+    /// away.
+    /// Settings for other cases: `TEST_MAP` (darkzone), `TEST_CLASS` (the
+    /// trigger, `trigger_teleport`), `TEST_CFG` (a config to run first),
+    /// `TEST_TICK` (the frame time, 1/60), `TEST_BACK` (start this far
+    /// west and walk east into it) or `TEST_DROP` (start this far above
+    /// it). A jump pad: `TEST_MAP=eggandbacon TEST_CLASS=trigger_push
+    /// TEST_DROP=80`.
+    #[test]
+    #[ignore = "needs Rexuiz's data in ~/Rexuiz/data"]
+    fn a_network_player_is_teleported() {
+        let mut files = rexuiz_assets::vfs::Vfs::new();
+        for dir in rexuiz_assets::default_game_dirs() {
+            files.mount_game_dir(&dir).unwrap();
+        }
+        let mut server = Server::new(files, 4).unwrap();
+        if let Ok(cfg) = std::env::var("TEST_CFG") {
+            server.engine.console.add_text(&std::fs::read_to_string(cfg).unwrap());
+            server.run_console();
+        }
+        let map = std::env::var("TEST_MAP").unwrap_or("darkzone".into());
+        server.spawn(&map).unwrap();
+        {
+            let f = server.engine.fields;
+            let mut names: Vec<String> = (1..server.engine.num_edicts).map(|n| String::from_utf8_lossy(server.vm.string(server.vm.field_int(n, f.classname))).into_owned()).filter(|c| c.starts_with("trigger") || c.starts_with("func") || c == "plat" || c == "door" || c == "train").collect();
+            names.sort();
+            names.dedup();
+            eprintln!("{map}: {names:?}");
+        }
+        let me: SocketAddr = "127.0.0.1:5555".parse().unwrap();
+        let connectionless = |text: &str| [&CONNECTIONLESS[..], text.as_bytes()].concat();
+        server.packet(me, &connectionless("getchallenge")).unwrap();
+        let (_, reply) = server.engine.outbox.pop().unwrap();
+        let reply = String::from_utf8_lossy(&reply[4..]).trim_end_matches('\0').to_string();
+        let challenge = reply.strip_prefix("challenge ").unwrap().to_string();
+        server.packet(me, &connectionless(&format!("connect\\protocol\\darkplaces 3\\challenge\\{challenge}"))).unwrap();
+        let mut channel = Channel::new(0.0);
+        let mut now = 0.0;
+        let run = |server: &mut Server, channel: &mut Channel, out: &[u8], frames: usize, now: &mut f64| {
+            for _ in 0..frames {
+                let tick: f64 = std::env::var("TEST_TICK").ok().and_then(|t| t.parse().ok()).unwrap_or(1.0 / 60.0);
+                *now += tick;
+                let now = *now;
+                for p in channel.send(now, out, false).unwrap() {
+                    server.packet(me, &p).unwrap();
+                }
+                server.host_frame(now, tick).unwrap();
+                for (_, p) in std::mem::take(&mut server.engine.outbox) {
+                    for back in channel.receive(now, &p).send {
+                        server.packet(me, &back).unwrap();
+                    }
+                }
+            }
+        };
+        run(&mut server, &mut channel, &[], 60, &mut now);
+        for command in ["prespawn", "spawn", "begin", "sentcvar _cl_id rust-server-test", "join"] {
+            put(&mut channel.reliable, |w| {
+                w.byte(clc::STRINGCMD);
+                w.string(command);
+            });
+            run(&mut server, &mut channel, &[], 60, &mut now);
+        }
+        let f = server.engine.fields;
+        let classname = |s: &Server, n: u32| String::from_utf8_lossy(s.vm.string(s.vm.field_int(n, f.classname))).into_owned();
+        // Rexuiz puts a player in the game after a moment.
+        let forward = std::cell::Cell::new(0.0f32);
+        let mut sequence = 0;
+        let mut send_move = |server: &mut Server, channel: &mut Channel, now: &mut f64| {
+            sequence += 1;
+            let mut m = Vec::new();
+            put(&mut m, |w| {
+                w.byte(clc::MOVE);
+                w.long(sequence);
+                w.float((*now + 1.0 / 60.0) as f32);
+                for a in [0.0, 0.0, 0.0] {
+                    w.angle16(a);
+                }
+                for v in [forward.get(), 0.0, 0.0] {
+                    w.coord16(v);
+                }
+                w.long(0);
+                w.byte(0);
+                w.short(0);
+                w.short(0);
+                for _ in 0..6 {
+                    w.float(0.0);
+                }
+                w.short(0);
+                w.byte(clc::ACKFRAME);
+                w.long(server.engine.clients[0].frames.latest_frame());
+            });
+            run(server, channel, &m, 1, now);
+        };
+        for _ in 0..300 {
+            send_move(&mut server, &mut channel, &mut now);
+        }
+        eprintln!("entity 1: {}, movetype {}, health {}, disableclientprediction {}, move sequence {}", classname(&server, 1), server.vm.field_float(1, f.movetype), server.vm.field_float(1, f.health), server.vm.field_float(1, f.disableclientprediction), server.engine.clients[0].move_sequence);
+        assert_eq!(classname(&server, 1), "player");
+        for n in 1..server.engine.num_edicts {
+            let only = server.vm.field_int(n, f.existsonlyfor);
+            if only != 0 && server.vm.field_float(n, f.solid) == crate::server::solid::TRIGGER {
+                eprintln!("per-player trigger {n} {} for {only}: {:?} to {:?}, touch {}", classname(&server, n), server.vm.field_vector(n, f.absmin), server.vm.field_vector(n, f.absmax), server.vm.field_int(n, f.touch));
+            }
+        }
+        let class = std::env::var("TEST_CLASS").unwrap_or("trigger_teleport".into());
+        let pad = (1..server.engine.num_edicts).find(|&n| classname(&server, n) == class).unwrap();
+        let (lo, hi) = (server.vm.field_vector(pad, f.absmin), server.vm.field_vector(pad, f.absmax));
+        let at = [(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0, (lo[2] + hi[2]) / 2.0];
+        eprintln!("{class} {pad}: {lo:?} to {hi:?}");
+        let mut moved = 0.0f32;
+        let back: f32 = std::env::var("TEST_BACK").ok().and_then(|b| b.parse().ok()).unwrap_or(0.0);
+        let drop: f32 = std::env::var("TEST_DROP").ok().and_then(|b| b.parse().ok()).unwrap_or(0.0);
+        let at = [at[0] - back, at[1], if back > 0.0 { lo[2] + 40.0 } else if drop > 0.0 { hi[2] + drop } else { at[2] }];
+        forward.set(if back > 0.0 { 400.0 } else { 0.0 });
+        for i in 0..60 {
+            if i == 0 {
+                server.vm.set_field_vector(1, f.origin, at);
+                server.vm.set_field_vector(1, f.velocity, [0.0; 3]);
+            }
+            send_move(&mut server, &mut channel, &mut now);
+            eprintln!("  origin {:?} velocity {:?} health {} deadflag {} class {}", server.vm.field_vector(1, f.origin), server.vm.field_vector(1, f.velocity), server.vm.field_float(1, f.health), server.vm.field_float(1, f.deadflag), classname(&server, 1));
+            moved = moved.max(math::length(math::sub(server.vm.field_vector(1, f.origin), at)));
+            if moved > 200.0 {
+                break;
+            }
+        }
+        eprintln!("moved {moved:.0} units");
+        assert!(moved > 200.0, "the teleporter did not send the network player");
+    }
+
     #[test]
     #[ignore = "needs Rexuiz's data in ~/Rexuiz/data"]
     fn a_client_joins_a_real_map() {
