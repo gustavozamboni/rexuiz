@@ -8,7 +8,7 @@
 //!
 //! Observers fly through walls as the server moves them (noclip).
 //! Not ported yet, against the QuakeC: moving grounds (`physics_ground_*`),
-//! ladders, skimming and the CPMA double jump, vehicles and other
+//! ladders, the CPMA double jump, vehicles and other
 //! `physics_plug` hooks, the stair smoothing (`cl_stairsmoothspeed`), the
 //! fixed step of `g_physics_fixed` and its leftover frame, and the
 //! settings the viewer's physics does not have (air stop and strafe
@@ -52,6 +52,8 @@ pub struct Start {
     pub movetype: i32,
     /// `physics_gravity_factor`.
     pub gravity_factor: f32,
+    /// `physics_skimming_start`: seconds of skimming left, 0 when not.
+    pub skimming: f32,
 }
 
 /// What the server's physics entity told so far.
@@ -111,6 +113,7 @@ impl NetPhysics {
             set(&mut p.water_friction, "g_waterfriction");
             set(&mut p.water_accelerate, "g_wateraccelerate");
             set(&mut p.max_water_speed, "g_maxwaterspeed");
+            set(&mut p.skimming_time, "g_skimming_time");
             // The switches travel as a float: its integer bits.
             let switches = float(e, "switches").unwrap_or(0.0) as i64;
             p.walljump = switches & 32 != 0;
@@ -149,6 +152,8 @@ impl NetPhysics {
                 max_speed_mod: if f & 512 != 0 { float(e, "physics_maxspeedmod").unwrap_or(1.0) } else { 1.0 },
                 movetype: if f & 1024 != 0 { float(e, "physics_movetype").unwrap_or(0.0) as i32 } else { -1 },
                 gravity_factor: if f & 2048 != 0 { float(e, "physics_gravity_factor").unwrap_or(1.0) } else { 1.0 },
+                // Sent only while skimming (the second flags' bit 1).
+                skimming: float(e, "physics_skimming_start").unwrap_or(0.0),
             });
         }
     }
@@ -180,6 +185,7 @@ impl NetPhysics {
         p.on_ground = start.on_ground;
         p.crouched = start.crouched;
         p.teleport_time = start.teleport_time;
+        p.skimming = start.skimming;
         for sequence in server_sequence + 1..=client_sequence {
             let Some(cmd) = command(sequence) else { break };
             let input = player::Input {
@@ -225,12 +231,14 @@ mod tests {
             ("physics_start_origin", Value::Vector([1.0, 2.0, 3.0])),
             ("pmove_velocity", Value::Vector([10.0, 0.0, 0.0])),
             ("physics_start_flags", Value::Float(512.0)),
+            ("g_skimming_time", Value::Float(0.25)),
+            ("physics_skimming_start", Value::Float(0.125)),
         ]));
         let p = n.params.unwrap();
-        assert_eq!((p.max_speed, p.walljump, p.dodging, p.gravity), (360.0, true, false, 800.0));
+        assert_eq!((p.max_speed, p.walljump, p.dodging, p.gravity, p.skimming_time), (360.0, true, false, 800.0, 0.25));
         assert_eq!(n.view_heights, Some((35.0, 15.0)));
         let s = n.start.unwrap();
-        assert_eq!((s.origin, s.velocity, s.on_ground, s.crouched, s.movetype), (Vec3::new(1.0, 2.0, 3.0), Vec3::X * 10.0, true, true, -1));
+        assert_eq!((s.origin, s.velocity, s.on_ground, s.crouched, s.movetype, s.skimming), (Vec3::new(1.0, 2.0, 3.0), Vec3::X * 10.0, true, true, -1, 0.125));
         // Another type is not taken.
         let mut other = physics_entity(vec![("sendflags", Value::Int(4))]);
         other.kind = KIND + 1;

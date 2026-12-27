@@ -8,7 +8,9 @@
 //! and dodging (`physics_player_jump`, `physics_player_touch_wall`,
 //! `physics_dodging`) are ported but off, as in the game (`g_doublejump
 //! 0`, `g_walljump 0`, `g_dodging 0`); [`Params`] turns each on alone.
-//! Not ported yet: `g_q2doublejump`, `g_cpmdoublejump`, skimming, CPMA air
+//! Skimming (`g_skimming_time`, Quake 3's corner skimming, off but in
+//! Defrag and the Q3 physics) keeps the speed of a landing for a moment.
+//! Not ported yet: `g_q2doublejump`, `g_cpmdoublejump`, CPMA air
 //! control and moving platforms. Everything here takes an [`Env`] so it
 //! can be tested without a map.
 
@@ -83,6 +85,11 @@ pub struct Params {
     pub dodging_up_speed: f32,
     pub dodging_horiz_speed: f32,
     pub dodging_sound: bool,
+    /// `g_skimming_time` (0, off): landing faster than an eighth of a
+    /// jump's speed, the player keeps the speed of the fall along the
+    /// floor for this many seconds, so a wall or a step corner met
+    /// meanwhile does not slow them down.
+    pub skimming_time: f32,
 }
 
 impl Default for Params {
@@ -127,6 +134,7 @@ impl Default for Params {
             dodging_up_speed: 200.0,
             dodging_horiz_speed: 600.0,
             dodging_sound: true,
+            skimming_time: 0.0,
         }
     }
 }
@@ -220,6 +228,8 @@ pub struct Player {
     dodge_keys: [bool; 4],
     dodge_taps: [f32; 4],
     dodge_wait: f32,
+    /// `physics_skimming`: seconds of skimming left, 0 when not.
+    pub skimming: f32,
 }
 
 impl Player {
@@ -245,6 +255,7 @@ impl Player {
             dodge_keys: [false; 4],
             dodge_taps: [0.0; 4],
             dodge_wait: 0.0,
+            skimming: 0.0,
         }
     }
 
@@ -324,7 +335,9 @@ impl Player {
             self.dodge_wait -= dt;
         }
         self.update_water(env);
-        self.update_ground(trace);
+        // `physics_lastflags`: on the ground at the end of the last frame.
+        let was_on_ground = self.on_ground;
+        self.update_ground(trace, was_on_ground, p);
         if self.on_ground {
             self.double_jumped = false;
         }
@@ -433,7 +446,7 @@ impl Player {
                 self.accelerate(wishdir, wishspeed, wishspeed0, p.air_accelerate, p.air_accel_qw, sideways, dt);
             }
         }
-        self.slide_move(dt, gravity, p, trace);
+        self.slide_move(dt, gravity, p, trace, was_on_ground);
     }
 
     /// `physics_player_jump` with `g_pogostick 1`: a wall jump or a double
@@ -630,7 +643,7 @@ impl Player {
 
     /// The ground part of `physics_update_status`: standing needs a floor
     /// within 1/8 unit, steep at most about 45 degrees, not moving away.
-    fn update_ground(&mut self, trace: &TraceFn) {
+    fn update_ground(&mut self, trace: &TraceFn, was_on_ground: bool, p: &Params) {
         let down = Vec3::new(0.0, 0.0, 0.125);
         let mut t = self.trace(trace, self.origin, self.origin - down);
         if t.start_solid {
@@ -641,8 +654,17 @@ impl Player {
         let into_ground = self.velocity.dot(normal);
         self.on_ground =
             self.water_level < WATER_SWIMMING && t.fraction <= 0.01 && normal.z > 0.7 && into_ground <= 0.0;
-        if self.on_ground && into_ground < 0.0 {
-            self.velocity -= into_ground * normal;
+        if self.on_ground {
+            // Landing fast starts skimming (before the fall is taken off).
+            if p.skimming_time != 0.0 && !was_on_ground && self.velocity.z < -0.125 * p.jump_velocity {
+                self.skimming = p.skimming_time;
+            }
+            if into_ground < 0.0 {
+                self.velocity -= into_ground * normal;
+            }
+        } else if self.water_level < WATER_SWIMMING && self.skimming > 0.0 && t.fraction <= 0.01 {
+            // Skimming along a slope too steep to stand on.
+            self.velocity -= normal * self.velocity.dot(normal);
         }
     }
 
@@ -683,7 +705,7 @@ impl Player {
         if noclip {
             self.origin += self.velocity * dt;
         } else {
-            self.slide_move(dt, 0.0, p, trace);
+            self.slide_move(dt, 0.0, p, trace, true);
         }
     }
 
@@ -716,9 +738,12 @@ impl Player {
 
     /// `physics_move`: gravity in two halves around up to 8 slides, with a
     /// step up over vertical walls lower than `step_height`.
-    fn slide_move(&mut self, dt: f32, gravity: f32, p: &Params, trace: &TraceFn) {
+    fn slide_move(&mut self, dt: f32, gravity: f32, p: &Params, trace: &TraceFn, was_on_ground: bool) {
         let half_gravity = gravity * dt * 0.5;
         self.velocity.z -= half_gravity;
+        // `physics_skimming_velocity`: what the move ends with while
+        // skimming, whatever it hit.
+        let mut skimming_velocity = self.velocity;
         let mut time = dt;
         let mut blocked = 0;
         let mut previous_normal = Vec3::ZERO;
@@ -731,6 +756,14 @@ impl Player {
             let t = self.trace(trace, self.origin, target);
             let (mut end, mut fraction, mut normal) = (Vec3::from(t.end), t.fraction, Vec3::from(t.normal));
             if fraction < 1.0 {
+                // Hitting a floor in the air, falling fast: skim, with the
+                // speed along that floor, for the rest of this frame too.
+                if p.skimming_time != 0.0 && !was_on_ground && normal.z > 0.7 && self.velocity.z < -0.125 * p.jump_velocity {
+                    if self.skimming == 0.0 {
+                        skimming_velocity = self.velocity - normal.dot(self.velocity) * normal;
+                    }
+                    self.skimming = p.skimming_time + time * (1.0 - fraction);
+                }
                 // On stairs, a slightly higher box tells a step's vertical
                 // side from the slope of its edge.
                 if normal.z > 0.0 && normal.z < 1.0 && self.on_ground {
@@ -785,6 +818,10 @@ impl Player {
             }
             time -= time * fraction;
             self.velocity -= self.velocity.dot(normal) * normal;
+        }
+        if self.skimming > 0.0 {
+            self.velocity = skimming_velocity;
+            self.skimming = (self.skimming - dt).max(0.0);
         }
         self.velocity.z -= half_gravity;
     }
@@ -1095,6 +1132,29 @@ mod tests {
         // v^2 / 2g = 56.25 units, v / g * 2 = 0.75 s.
         assert!((peak - 56.25).abs() < 2.0, "peak {peak}");
         assert!((air_time - 0.75).abs() < 0.05, "air time {air_time}");
+    }
+
+    #[test]
+    fn skimming_keeps_the_speed_of_a_landing_against_a_wall() {
+        let c = floor_and_wall();
+        let trace = |s: Vec3, e: Vec3, mins: Vec3, maxs: Vec3| c.trace(s.into(), e.into(), mins.into(), maxs.into(), crate::movers::PLAYER_MASK);
+        let env = Env { trace: &trace, contents: &dry };
+        for time in [0.0, 0.25] {
+            let p = Params { skimming_time: time, ..Params::default() };
+            // Falling fast onto the floor, then into the wall at x = 100.
+            let mut player = Player::new(Vec3::new(60.0, 0.0, 54.0));
+            player.velocity = Vec3::new(300.0, 0.0, -400.0);
+            hold(&mut player, Input::default(), 20, &p, &env);
+            assert!(player.on_ground && player.origin.x > 83.0, "{player:?}");
+            if time == 0.0 {
+                assert_eq!((player.velocity.x, player.skimming), (0.0, 0.0));
+            } else {
+                // Still running into it: the wall did not take the speed.
+                assert!(player.skimming > 0.0 && player.velocity.x > 100.0, "{player:?}");
+                hold(&mut player, Input::default(), 40, &p, &env);
+                assert_eq!((player.velocity.x, player.skimming), (0.0, 0.0));
+            }
+        }
     }
 
     #[test]
