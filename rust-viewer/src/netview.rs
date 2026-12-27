@@ -566,7 +566,7 @@ impl NetModels {
     }
 
     /// Place the drawn entities, all but `view_entity` (seen from
-    /// inside), on copies of their models in their looks (`scores`: the
+    /// inside) unless the view is in third person ([`View::chase`]), on copies of their models in their looks (`scores`: the
     /// player slots their colours come from), at the client's time
     /// (`cl.time`, which animations play by). Returns
     /// every copy's placement, the caller showing the placed ones and
@@ -588,7 +588,8 @@ impl NetModels {
         let (time, interval) = (state.clock.time, state.clock.mtime[0] - state.clock.mtime[1]);
         let mut out = Vec::new();
         self.started.retain(|n, _| entities.get(n).is_some_and(|e| e.active));
-        let candidates: Vec<u32> = entities.iter().filter(|(n, e)| **n != view_entity && drawn(e)).map(|(n, _)| *n).collect();
+        // The view entity itself only in third person (`chase`).
+        let candidates: Vec<u32> = entities.iter().filter(|(n, e)| (view.chase || **n != view_entity) && drawn(e)).map(|(n, _)| *n).collect();
         // Pose the skeletal entities drawn and the parents they hang from.
         let mut poses: HashMap<u32, Posed> = HashMap::new();
         for &n in &candidates {
