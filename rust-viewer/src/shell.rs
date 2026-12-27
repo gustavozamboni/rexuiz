@@ -74,6 +74,18 @@ fn video_modes(window: &Window) -> Vec<(u32, u32, u32)> {
 }
 
 /// Window sizes offered, those that fit on `screen` (width, height).
+/// The window size to open at, from the saved one and the screen's
+/// (pixels, `None` when unknown), and whether to maximise it: a saved
+/// size larger than the screen (from a bigger monitor, or another
+/// computer's settings) is cut down to it and the window maximised, so
+/// none of it, the menus' edges included, is off the screen.
+fn fit_window(saved: (u32, u32), screen: Option<(u32, u32)>) -> ((u32, u32), bool) {
+    match screen {
+        Some((w, h)) if w > 0 && h > 0 && (saved.0 > w || saved.1 > h) => ((saved.0.min(w), saved.1.min(h)), true),
+        _ => (saved, false),
+    }
+}
+
 fn window_sizes(screen: (u32, u32)) -> Vec<(u32, u32)> {
     const SIZES: [(u32, u32); 10] = [(800, 600), (1024, 768), (1280, 720), (1280, 800), (1366, 768), (1440, 900), (1600, 900), (1920, 1080), (2560, 1440), (3840, 2160)];
     SIZES.into_iter().filter(|&(w, h)| w <= screen.0 && h <= screen.1).collect()
@@ -4234,8 +4246,18 @@ impl ApplicationHandler for Shell {
             let a = WindowAttributesExtX11::with_name(attributes, "rexuiz-viewer", "rexuiz-viewer");
             WindowAttributesExtWayland::with_name(a, "rexuiz-viewer", "rexuiz-viewer")
         };
+        // The screen the window opens on: the primary one, else the
+        // first (Wayland names no primary screen).
+        let screen = event_loop.primary_monitor().or_else(|| event_loop.available_monitors().next()).map(|m| (m.size().width, m.size().height));
         let attributes = match self.options.config.window_size {
-            Some((w, h)) => attributes.with_inner_size(winit::dpi::PhysicalSize::new(w, h)),
+            Some(saved) => {
+                let ((w, h), maximise) = fit_window(saved, screen);
+                if maximise {
+                    eprintln!("the saved window size {} × {} is larger than the screen: {w} × {h}, maximised", saved.0, saved.1);
+                    self.options.config.window_size = Some((w, h));
+                }
+                attributes.with_inner_size(winit::dpi::PhysicalSize::new(w, h)).with_maximized(maximise)
+            }
             None => attributes,
         };
         // (A video mode needs the window's screen: `--fullscreen` starts
@@ -4248,6 +4270,14 @@ impl ApplicationHandler for Shell {
                 return;
             }
         };
+        // Opened on another screen than the one measured, and larger than
+        // it: maximised there.
+        if window.fullscreen().is_none()
+            && let Some(m) = window.current_monitor()
+            && fit_window((window.outer_size().width, window.outer_size().height), Some((m.size().width, m.size().height))).1
+        {
+            window.set_maximized(true);
+        }
         let api = crate::render::GraphicsApi::from_cvar(&self.options.config.game_cvar("viewer_graphics_api").unwrap_or_default());
         let gpu = match Gpu::new(window.clone(), self.options.vsync, api) {
             Ok(gpu) => gpu,
@@ -4639,6 +4669,16 @@ fn frame_wait(fps: f32, playing: bool, now: std::time::Instant, next: &mut std::
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A window saved larger than the screen (a 1366 × 768 laptop) opens
+    /// within it, maximised; one that fits keeps its size.
+    #[test]
+    fn a_window_larger_than_the_screen_is_fitted_to_it() {
+        assert_eq!(fit_window((1920, 1080), Some((1366, 768))), ((1366, 768), true));
+        assert_eq!(fit_window((1280, 900), Some((1366, 768))), ((1280, 768), true));
+        assert_eq!(fit_window((1280, 720), Some((1366, 768))), ((1280, 720), false));
+        assert_eq!(fit_window((1920, 1080), None), ((1920, 1080), false));
+    }
 
     /// The look-alikes of the font symbols are in the overlays' fonts:
     /// a missing one would be drawn as a box.
