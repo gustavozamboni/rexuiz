@@ -182,6 +182,10 @@ pub struct View {
     pub forward: Vec3,
     pub left: Vec3,
     pub up: Vec3,
+    /// Third person (`chase_active 1`): your own body and what hangs from
+    /// it (`RENDER_EXTERIORMODEL`) are drawn, as `R_CanSeeBox`'s caller
+    /// lets them be in chase view.
+    pub chase: bool,
 }
 
 impl View {
@@ -190,8 +194,16 @@ impl View {
     pub fn new(entity: u32, origin: Vec3, pitch: f32, yaw: f32) -> Self {
         let forward = Vec3::new(yaw.cos() * pitch.cos(), yaw.sin() * pitch.cos(), pitch.sin());
         let left = Vec3::new(-yaw.sin(), yaw.cos(), 0.0);
-        Self { entity, origin, forward, left, up: forward.cross(left) }
+        Self { entity, origin, forward, left, up: forward.cross(left), chase: false }
     }
+}
+
+/// Whether an entity with render `flags` is drawn in the world: never the
+/// first-person weapon (`RENDER_VIEWMODEL`); your own body and what hangs
+/// from it (`RENDER_EXTERIORMODEL`) only in third person (`chase`).
+fn shown_in_world(flags: i32, chase: bool) -> bool {
+    let hidden = if chase { RENDER_VIEWMODEL } else { RENDER_VIEWMODEL | RENDER_EXTERIORMODEL };
+    flags & hidden == 0
 }
 
 /// `spritetexcoord2f` for the corners `R_CalcSprite_Vertex3f` makes.
@@ -599,7 +611,7 @@ impl NetModels {
         let mut numbers = Vec::new();
         for &n in &candidates {
             let Some((m, flags)) = self.world(n, state, view_entity, &poses, RECURSION_LIMIT) else { continue };
-            if flags & (RENDER_VIEWMODEL | RENDER_EXTERIORMODEL) == 0 {
+            if shown_in_world(flags, view.chase) {
                 matrices.insert(n, m);
                 numbers.push(n);
             }
@@ -1123,6 +1135,14 @@ mod tests {
         // changes nothing.
         g.see(6, 11.1);
         assert_eq!(g.blend(11.14, 0.05).map(|(_, t, _)| (t * 100.0).round()), [10.0, 14.0]);
+    }
+
+    #[test]
+    fn your_body_shows_only_in_third_person() {
+        assert!(!shown_in_world(RENDER_EXTERIORMODEL, false));
+        assert!(shown_in_world(RENDER_EXTERIORMODEL, true));
+        assert!(!shown_in_world(RENDER_VIEWMODEL, true));
+        assert!(shown_in_world(0, false));
     }
 
     #[test]

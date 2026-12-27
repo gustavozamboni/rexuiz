@@ -688,6 +688,15 @@ fn show_view_weapon(
     }
 }
 
+/// The third-person camera (`chase_active`): 120 units behind `eye`
+/// along `forward` and 10 up, stopped by walls like a small box (`trace`
+/// from `eye`), for local and server games alike.
+fn chase_camera(eye: Vec3, forward: Vec3, trace: &dyn Fn(Vec3, Vec3, Vec3, Vec3) -> rexuiz_assets::collision::Trace) -> Vec3 {
+    let back = eye - forward * 120.0 + Vec3::Z * 10.0;
+    let small = Vec3::splat(4.0);
+    Vec3::from(trace(eye, back, -small, small).end)
+}
+
 /// A part of a first-person weapon copy with colour masks.
 struct ViewMask {
     /// The renderer's model and its part.
@@ -1960,6 +1969,11 @@ impl App {
             let height = s.client_data.and_then(|d| d.view_height).unwrap_or(DEFAULT_VIEWHEIGHT);
             self.camera.position = Vec3::from(origin) + Vec3::Z * height as f32;
         }
+        // Third person (`chase_active`, H): behind the eyes, as in a
+        // local game; the body shows ([`netview::View::chase`]).
+        if self.third_person {
+            self.camera.position = chase_camera(self.camera.position, self.camera.forward(), &trace);
+        }
         // The projectiles fly, as `projectile_draw` moves them, through
         // the world and its movers (`MOVE_WORLDONLY`), and leave trails.
         let point_trace = |a: Vec3, b: Vec3| {
@@ -2804,12 +2818,8 @@ impl App {
             // A dead player's view drops to the floor.
             self.camera.position = if self.health.is_dead() { player.origin } else { player.eye() };
             if self.third_person {
-                // Behind the player, stopped by walls like a small box.
-                let eye = player.eye();
-                let back = eye - self.camera.forward() * 120.0 + Vec3::Z * 10.0;
-                let small = Vec3::splat(4.0);
-                let t = self.movers.trace(collision, eye, back, -small, small);
-                self.camera.position = Vec3::from(t.end);
+                let trace = |a: Vec3, b: Vec3, mins: Vec3, maxs: Vec3| self.movers.trace(collision, a, b, mins, maxs);
+                self.camera.position = chase_camera(player.eye(), self.camera.forward(), &trace);
             }
             // Sounds are heard from the view (`S_Update` with
             // `r_refdef.view.matrix`), halved out of its PVS.
@@ -3260,7 +3270,8 @@ impl App {
                     let net_placed = match &mut self.net {
                         Some(net) => {
                             let s = &net.connection.joined.session;
-                            let view = netview::View::new(s.view_entity, self.camera.position, self.camera.pitch, self.camera.yaw);
+                            let mut view = netview::View::new(s.view_entity, self.camera.position, self.camera.pitch, self.camera.yaw);
+                            view.chase = self.third_person;
                             let mut upload = std::time::Duration::ZERO;
                             let (placed, retextures) = net.models.place(&s.state, &s.scores, &view, &self.map, &s.armor_glow, |i, parts| {
                                 let t = Instant::now();
