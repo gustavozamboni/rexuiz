@@ -33,21 +33,33 @@ import sys
 
 M = 32  # units a metre
 
-# Textures (the game's own, see `scripts/*.shader`).
-STEEL = "cmp1-dm8/e8metal01"         # the stainless steel of the stack
-TILES = "e7/e7brnmetal"              # the heat shield, engines, columns
-GIRDER = "e8/e8xgirder"              # the tower's lattice (see-through)
-GRATE = "e7/e7wgrate"                # the hot staging ring's vents
-CONCRETE = "desertfactory_stone/concrete02"
-CONCRETE_DARK = "desertfactory_stone/concrete03"
+# Textures: the map's own (tools/maps/bocachica_assets.py makes them from
+# CC0 photographs) and a few of the game's.
+STEEL = "bocachica/steel"            # the stainless steel of the stack
+TILES = "bocachica/tiles"            # the ship's heat shield
+DARK = "bocachica/dark"              # engines, the launch mount's steel
+TOWER_STEEL = "bocachica/tower"      # the tower's beams and arms
+DECK = "bocachica/deck"              # walkways and decks
+CONCRETE = "bocachica/concrete"
+SAND = "bocachica/sand"
+ASPHALT = "bocachica/asphalt"
+TANK = "bocachica/tank"
+CLADDING = "bocachica/cladding"      # the high bay's walls
+SKY = "bocachica/sky"
 WARNING = "desertfactory_stone/concrete_warning"
-SAND = "desertfactory_stone/sand01"
-RUST = "desertfactory_metal/metal05"
-ROOF = "desertfactory_metal/metal04"
 WATER = "stralenex1/stralenex5_water"
-SKY = "desertfactory_shaders/sky"
 CAULK = "common/caulk"
+CLIP = "common/clip"
 TRIGGER = "common/trigger"
+
+# Texture scale (units a texel): sizes as in life, at 32 units a metre.
+# 1024 texels of steel cover 4 m: a weld ring every 2 m; a heat shield
+# tile is about 33 cm.
+SCALES = {STEEL: 0.125, TILES: 0.125, CONCRETE: 0.25, SAND: 0.25, ASPHALT: 0.25, TOWER_STEEL: 0.125, TANK: 0.25, CLADDING: 0.125, DECK: 0.125, DARK: 0.125}
+
+# Brush contents: detail brushes do not cut the world into the BSP's
+# visibility cells (q3map2's C_DETAIL).
+DETAIL = 0x8000000
 
 
 def sub(a, b):
@@ -82,8 +94,8 @@ def fmt(v):
 class Plane:
     """A brush side: outward `normal`, a `point` on it, its texture."""
 
-    def __init__(self, normal, point, texture):
-        self.normal, self.point, self.texture = unit(normal), point, texture
+    def __init__(self, normal, point, texture, contents=0):
+        self.normal, self.point, self.texture, self.contents = unit(normal), point, texture, contents
 
     def text(self):
         n = self.normal
@@ -95,7 +107,8 @@ class Plane:
         p0 = add(p1, scale(u, 256))
         p2 = add(p1, scale(v, 256))
         assert dot(cross(sub(p0, p1), sub(p2, p1)), n) > 0
-        return "( %s ) ( %s ) ( %s ) %s 0 0 0 0.5 0.5 0 0 0" % (fmt(p0), fmt(p1), fmt(p2), self.texture)
+        s = SCALES.get(self.texture, 0.5)
+        return "( %s ) ( %s ) ( %s ) %s 0 0 0 %g %g %d 0 0" % (fmt(p0), fmt(p1), fmt(p2), self.texture, s, s, self.contents)
 
 
 class Map:
@@ -118,7 +131,26 @@ class Map:
             Plane([0, -1, 0], [lo[0], lo[1], lo[2]], sides or texture),
         ], entity)
 
-    def prism(self, centre, radius, z0, z1, texture, sides=24, radius_top=None, side_texture=None, cap=None):
+    def cylinder(self, p0, p1, radius, texture, sides=16, cap=None, detail=True, phase=0.5):
+        """A cylinder of `sides` faces along any axis, from p0 to p1."""
+        d = unit(sub(p1, p0))
+        helper = [0, 0, 1] if abs(d[2]) < 0.9 else [1, 0, 0]
+        u = unit(cross(helper, d))
+        v = cross(d, u)
+        c = DETAIL if detail else 0
+        planes = [Plane(d, p1, cap or texture, c), Plane(scale(d, -1), p0, cap or texture, c)]
+        for i in range(sides):
+            a = 2 * math.pi * (i + phase) / sides
+            n = add(scale(u, math.cos(a)), scale(v, math.sin(a)))
+            planes.append(Plane(n, add(p0, scale(n, radius)), texture, c))
+        self.brush(planes)
+
+    def beam(self, p0, p1, size, texture, detail=True):
+        """A square beam `size` thick from p0 to p1, its sides facing the
+        horizontal and the most vertical directions across it."""
+        self.cylinder(p0, p1, size / 2, texture, sides=4, detail=detail, phase=0)
+
+    def prism(self, centre, radius, z0, z1, texture, sides=48, radius_top=None, side_texture=None, cap=None):
         """A vertical prism of `sides` faces about `centre` (x, y), from z0
         to z1, its radius going from `radius` to `radius_top` (a frustum);
         `side_texture(angle)` may give a face its own texture."""
@@ -170,11 +202,14 @@ WORLDSPAWN = {
     "classname": "worldspawn",
     "message": "Boca Chica",
     "author": "rexuiz-rs",
+    # Drawn for the Rust client: the Rust server sends other clients away
+    # with a message saying where to get it.
+    "rust_client_only": "1",
     # Large outdoor surfaces: coarser lightmaps.
     "_lightmapscale": "2",
-    # The sun comes from the sky shader; this keeps the shaded sides of
-    # the steel from going black.
-    "_ambient": "40",
+    # The sun and the sky's light come from the sky shader; a little
+    # ambient keeps the deepest shade from being black.
+    "_ambient": "6",
 }
 
 # Layout (units).
@@ -223,12 +258,20 @@ def ground(m):
     m.box([SEA_X + 400, lo[1], -384], [hi[0], hi[1], -320], SAND, bottom=CAULK)
     # The sea, swimmable, up to just under the beach's top.
     m.box([SEA_X - 400, lo[1], -320], [hi[0], hi[1], -96], WATER)
+    # Low dunes along the beach and inland.
+    for x, y, w, h in [(4300, -3600, 900, 48), (4500, 3400, 700, 40), (-4200, -3800, 1200, 56), (3600, 1800, 500, 32)]:
+        m.brush([
+            Plane([0, 0, -1], [x, y, GROUND - 1], CAULK),
+            Plane([h, 0, w], [x + w, y, GROUND], SAND), Plane([-h, 0, w], [x - w, y, GROUND], SAND),
+            Plane([0, h, w], [x, y + w, GROUND], SAND), Plane([0, -h, w], [x, y - w, GROUND], SAND),
+        ])
     # The pad and its hazard edge.
     m.box([-1600, -1600, GROUND], [1600, 1600, PAD_TOP], CONCRETE, bottom=CAULK)
     for lo2, hi2 in [([-1700, -1700], [1700, -1600]), ([-1700, 1600], [1700, 1700]), ([-1700, -1600], [-1600, 1600]), ([1600, -1600], [1700, 1600])]:
         m.box([lo2[0], lo2[1], GROUND], [hi2[0], hi2[1], PAD_TOP], WARNING, bottom=CAULK)
-    # The road along the site.
-    m.box([lo[0], 2600, GROUND], [SEA_X - 900, 3000, 4], CONCRETE_DARK, bottom=CAULK)
+    # The road along the site, and the way in to the pad.
+    m.box([lo[0], 2600, GROUND], [SEA_X - 900, 3000, 4], ASPHALT, bottom=CAULK)
+    m.box([-400, 1700, GROUND], [400, 2600, 4], ASPHALT, bottom=CAULK)
     # The sky: a hollow box.
     t = 64
     for a, b in [
@@ -243,26 +286,36 @@ def ground(m):
 
 
 def launch_mount(m):
-    """The table on six legs, the flame deflector, the engines under it."""
+    """The table on six legs, the water cooled steel plate, the engines."""
     half = 16 * M
     hole = R + 16
-    # The table, around the booster's base.
+    # The table around the booster's base, a ring of clamps inside.
     for a, b in [((-half, -half), (half, -hole)), ((-half, hole), (half, half)), ((-half, -hole), (-hole, hole)), ((hole, -hole), (half, hole))]:
-        m.box([a[0], a[1], TABLE_Z0], [b[0], b[1], TABLE_Z1], TILES, top=CONCRETE_DARK)
+        m.box([a[0], a[1], TABLE_Z0], [b[0], b[1], TABLE_Z1], DARK, top=DECK)
+    for i in range(20):
+        a = 2 * math.pi * (i + 0.5) / 20
+        c = [math.cos(a) * (R + 40), math.sin(a) * (R + 40)]
+        m.box([c[0] - 14, c[1] - 14, TABLE_Z1], [c[0] + 14, c[1] + 14, TABLE_Z1 + 40], DARK)
+    # Six legs of concrete, braced.
     for i in range(6):
         a = 2 * math.pi * i / 6 + math.pi / 6
         x, y = math.cos(a) * (half - 96), math.sin(a) * (half - 96)
-        m.box([x - 64, y - 64, PAD_TOP], [x + 64, y + 64, TABLE_Z0], CONCRETE_DARK)
-    # The flame deflector: a steel plate under the engines.
-    m.box([-12 * M, -12 * M, PAD_TOP], [12 * M, 12 * M, PAD_TOP + 24], RUST)
-    # The engines: 33 under the booster, in rings of 3, 10 and 20.
-    m.prism((0, 0), R - 8, BOOSTER_Z0 - 48, BOOSTER_Z0, TILES)
+        m.box([x - 64, y - 64, PAD_TOP], [x + 64, y + 64, TABLE_Z0], CONCRETE)
+    # The steel plate under the engines.
+    m.box([-12 * M, -12 * M, PAD_TOP], [12 * M, 12 * M, PAD_TOP + 24], DARK)
+    # The engines: 33 under the booster, in rings of 3, 10 and 20, their
+    # bells under a thrust plate.
+    m.prism((0, 0), R - 8, BOOSTER_Z0 - 48, BOOSTER_Z0, DARK, sides=32)
     rings = [(3, 0.9 * M), (10, 2.3 * M), (20, 3.8 * M)]
     for count, radius in rings:
         for i in range(count):
             a = 2 * math.pi * i / count
             x, y = math.cos(a) * radius, math.sin(a) * radius
-            m.prism((x, y), 0.55 * M, BOOSTER_Z0 - 48 - 80, BOOSTER_Z0 - 48, TILES, sides=8, radius_top=0.35 * M)
+            m.prism((x, y), 0.6 * M, BOOSTER_Z0 - 48 - 96, BOOSTER_Z0 - 48, DARK, sides=12, radius_top=0.3 * M)
+    # Pipes from the tank farm to the table.
+    m.cylinder([600, -1370, PAD_TOP + 40], [1900, -1370, PAD_TOP + 40], 28, TANK)
+    m.cylinder([570, -1400, PAD_TOP + 40], [570, -560, PAD_TOP + 40], 28, TANK)
+    m.cylinder([570, -560, PAD_TOP + 12], [570, -560, TABLE_Z0], 28, TANK)
 
 
 def booster(m):
@@ -270,38 +323,43 @@ def booster(m):
     # The chines: two strakes along the lower half.
     for y in (-1, 1):
         m.box([-24, min(y * (R - 12), y * (R + 24)), BOOSTER_Z0 + 2 * M], [24, max(y * (R - 12), y * (R + 24)), BOOSTER_Z0 + 40 * M], STEEL)
-    # Four grid fins near the top, just above the chopsticks, which catch
-    # the booster under them.
+    # Four grid fins, just above the chopsticks that catch the booster
+    # under them: each a frame of bars.
     fin_z = ARMS_Z1 + 2 * M
     for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
-        out = [R - 12, R + 3 * M]
-        if dx:
-            xs = sorted(v * dx for v in out)
-            m.box([xs[0], -64, fin_z], [xs[1], 64, fin_z + 16], GRATE)
-        else:
-            ys = sorted(v * dy for v in out)
-            m.box([-64, ys[0], fin_z], [64, ys[1], fin_z + 16], GRATE)
-    # The hot staging ring.
-    m.prism((0, 0), R, BOOSTER_Z1, RING_Z1, GRATE)
+        side = [-dy, dx]
+        for k in range(-2, 3):
+            # Bars out from the hull, and across.
+            o = [side[0] * k * 30, side[1] * k * 30]
+            m.beam([dx * (R - 8) + o[0], dy * (R - 8) + o[1], fin_z], [dx * (R + 4 * M) + o[0], dy * (R + 4 * M) + o[1], fin_z], 8, TOWER_STEEL)
+        for k in range(0, 5):
+            r = R + k * M
+            m.beam([dx * r - side[0] * 64, dy * r - side[1] * 64, fin_z], [dx * r + side[0] * 64, dy * r + side[1] * 64, fin_z], 8, TOWER_STEEL)
+    # The hot staging ring: vents between posts.
+    m.prism((0, 0), R - 24, BOOSTER_Z1, RING_Z1, DARK, sides=32)
+    for i in range(24):
+        a = 2 * math.pi * i / 24
+        m.beam([math.cos(a) * (R - 8), math.sin(a) * (R - 8), BOOSTER_Z1], [math.cos(a) * (R - 8), math.sin(a) * (R - 8), RING_Z1], 16, STEEL)
 
 
 def ship(m):
-    # The heat shield faces the sea (+x): its tiles on that half.
-    shield = lambda a: TILES if math.cos(a) > 0.05 else STEEL
+    # The heat shield faces the sea (+x): its tiles on that half, and over
+    # the nose's sea side.
+    shield = lambda a: TILES if math.cos(a) > -0.05 else STEEL
     m.prism((0, 0), R, SHIP_Z0, SHIP_BODY_Z1, STEEL, side_texture=shield)
-    # The nose: frustums to a rounded tip.
-    steps = 6
+    # The nose: an ogive of frustums to a rounded tip.
+    steps = 10
     for i in range(steps):
         z0 = SHIP_BODY_Z1 + (SHIP_Z1 - SHIP_BODY_Z1) * i / steps
         z1 = SHIP_BODY_Z1 + (SHIP_Z1 - SHIP_BODY_Z1) * (i + 1) / steps
-        r0 = R * math.cos(math.pi / 2 * i / steps) ** 0.6
-        r1 = max(R * math.cos(math.pi / 2 * (i + 1) / steps) ** 0.6, 12)
-        m.prism((0, 0), r0, z0, z1, STEEL, radius_top=r1, side_texture=shield)
-    # Flaps at the shield's edges (+y and -y): forward on the nose, aft
-    # at the base, black like the tiles.
+        r0 = R * math.cos(math.pi / 2 * i / steps) ** 0.5
+        r1 = max(R * math.cos(math.pi / 2 * (i + 1) / steps) ** 0.5, 16)
+        m.prism((0, 0), r0, z0, z1, STEEL, radius_top=r1, side_texture=shield, sides=32)
+    # Flaps at the shield's edges (+y and -y): forward ones on the nose,
+    # swept towards the lee side, aft ones at the base; tiled.
     for y in (-1, 1):
-        m.box([R * 0.15, min(y * (R - 20), y * (R + 4 * M)), SHIP_BODY_Z1 + 1 * M], [R * 0.15 + 24, max(y * (R - 20), y * (R + 4 * M)), SHIP_BODY_Z1 + 7 * M], TILES)
-        m.box([R * 0.1, min(y * (R - 20), y * (R + 6 * M)), SHIP_Z0 + 1 * M], [R * 0.1 + 32, max(y * (R - 20), y * (R + 6 * M)), SHIP_Z0 + 11 * M], TILES)
+        m.box([R * 0.1, min(y * (R - 40), y * (R + 3 * M)), SHIP_BODY_Z1 + 1 * M], [R * 0.1 + 20, max(y * (R - 40), y * (R + 3 * M)), SHIP_BODY_Z1 + 7 * M], TILES)
+        m.box([R * 0.1, min(y * (R - 20), y * (R + 5 * M)), SHIP_Z0 + 1 * M], [R * 0.1 + 28, max(y * (R - 20), y * (R + 5 * M)), SHIP_Z0 + 11 * M], TILES)
 
 
 def tower(m):
@@ -310,79 +368,101 @@ def tower(m):
     # The four columns.
     for x in (x0, x1 - COLUMN):
         for y in (y0, y1 - COLUMN):
-            m.box([x, y, PAD_TOP], [x + COLUMN, y + COLUMN, TOWER_TOP], TILES)
-    # The lattice on each face, open at the bottom (the way in) and, on
-    # the rocket's side, at the chopsticks' deck and the ship arm.
-    thick = 16
+            m.box([x, y, PAD_TOP], [x + COLUMN, y + COLUMN, TOWER_TOP], TOWER_STEEL)
+    # A truss on each face: a beam across every 6 m and an X in each bay.
+    # Player clip in its plane keeps players in (and bots), not shots;
+    # it is open at the bottom (the way in) and, on the rocket's side, at
+    # the chopsticks' deck and the ship arm.
+    bay = 6 * M
     door = PAD_TOP + 256
     openings_east = [(ARMS_Z1, ARMS_Z1 + 256), (QD_Z1, QD_Z1 + 256)]
-    def face(lo, hi, openings=()):
+    c = COLUMN / 2
+    corners = [(x0 + c, y0 + c), (x1 - c, y0 + c), (x1 - c, y1 - c), (x0 + c, y1 - c)]
+    faces = [(corners[0], corners[1], ()), (corners[1], corners[2], openings_east), (corners[2], corners[3], ()), (corners[3], corners[0], ())]
+    for a, b, openings in faces:
         z = door
-        for a, b in sorted(openings) + [(TOWER_TOP, TOWER_TOP)]:
-            if a > z:
-                m.box([lo[0], lo[1], z], [hi[0], hi[1], a], GIRDER)
-            z = b
-    face([x0 + COLUMN, y0, 0], [x1 - COLUMN, y0 + thick, 0])
-    face([x0 + COLUMN, y1 - thick, 0], [x1 - COLUMN, y1, 0])
-    face([x0, y0 + COLUMN, 0], [x0 + thick, y1 - COLUMN, 0])
-    face([x1 - thick, y0 + COLUMN, 0], [x1, y1 - COLUMN, 0], openings_east)
+        while z + bay <= TOWER_TOP:
+            blocked = any(o0 - bay < z < o1 for o0, o1 in openings)
+            m.beam([a[0], a[1], z], [b[0], b[1], z], 24, TOWER_STEEL)
+            if not blocked:
+                m.beam([a[0], a[1], z], [b[0], b[1], z + bay], 16, TOWER_STEEL)
+                m.beam([b[0], b[1], z], [a[0], a[1], z + bay], 16, TOWER_STEEL)
+            z += bay
+        # The clip, 8 units thick in the face's plane.
+        n = unit([b[1] - a[1], a[0] - b[0], 0])
+        lo_xy = [min(a[0], b[0]) - abs(n[0]) * 4, min(a[1], b[1]) - abs(n[1]) * 4]
+        hi_xy = [max(a[0], b[0]) + abs(n[0]) * 4, max(a[1], b[1]) + abs(n[1]) * 4]
+        z = door
+        for o0, o1 in sorted(openings) + [(TOWER_TOP, TOWER_TOP)]:
+            if o0 > z:
+                m.box([lo_xy[0], lo_xy[1], z], [hi_xy[0], hi_xy[1], o0], CLIP)
+            z = o1
     # Decks: the chopsticks' (open over the first elevator's shaft and
     # where the second waits), the ship arm's (its east part, over the
     # jump pad's landing), the roof (open over the second shaft).
+    thick = 16
     size = 144
     shaft1 = ((x0 + COLUMN, y0 + COLUMN), (x0 + COLUMN + size, y0 + COLUMN + size))
     shaft2 = ((x0 + COLUMN, y1 - COLUMN - size), (x0 + COLUMN + size, y1 - COLUMN))
     deck = ARMS_Z1
     inside = ([x0 + thick, y0 + thick], [x1 - thick, y1 - thick])
-    m.slab(inside[0], inside[1], deck - 16, deck, [shaft1, shaft2], TILES, top=GRATE)
-    m.slab([QD_DECK_X, y0 + thick], inside[1], QD_Z1 - 16, QD_Z1, [], TILES, top=GRATE)
-    m.slab([x0, y0], [x1, y1], TOWER_TOP, TOWER_TOP + 32, [shaft2], TILES, top=GRATE)
-    # Railing on the roof and the lightning mast.
-    m.box([TOWER[0] - 16, TOWER[1] - 16, TOWER_TOP + 32], [TOWER[0] + 16, TOWER[1] + 16, TOWER_TOP + 12 * M], TILES)
+    m.slab(inside[0], inside[1], deck - 16, deck, [shaft1, shaft2], TOWER_STEEL, top=DECK)
+    m.slab([QD_DECK_X, y0 + thick], inside[1], QD_Z1 - 16, QD_Z1, [], TOWER_STEEL, top=DECK)
+    m.slab([x0, y0], [x1, y1], TOWER_TOP, TOWER_TOP + 32, [shaft2], TOWER_STEEL, top=DECK)
+    # The lightning mast on the roof.
+    m.beam([TOWER[0] + 120, TOWER[1] - 120, TOWER_TOP + 32], [TOWER[0] + 120, TOWER[1] - 120, TOWER_TOP + 14 * M], 20, TOWER_STEEL)
     # Elevators: plats drawn raised. A plat travels its own height less
     # 8 units (the game reads its "height" key only when the server sets
     # sv_gameplayfix_useheightforplat), so each is a column as tall as its
     # ride: down, its top is flush with the floor it waits at.
     for (lo, hi), z_low, z_high in [(shaft1, PAD_TOP, deck), (shaft2, deck, TOWER_TOP + 32)]:
         plat = m.entity({"classname": "func_plat", "speed": "500"}, [])
-        m.box([lo[0] + 4, lo[1] + 4, z_low - 8], [hi[0] - 4, hi[1] - 4, z_high], TILES, entity=plat, top=GRATE)
+        m.box([lo[0] + 4, lo[1] + 4, z_low - 8], [hi[0] - 4, hi[1] - 4, z_high], TOWER_STEEL, entity=plat, top=DECK)
     # The carriage around the tower, and the arms on its rocket side.
     c = 48
-    m.box([x0 - c, y0 - c, ARMS_Z0], [x1 + c, y0, ARMS_Z1], TILES)
-    m.box([x0 - c, y1, ARMS_Z0], [x1 + c, y1 + c, ARMS_Z1], TILES)
-    m.box([x0 - c, y0, ARMS_Z0], [x0, y1, ARMS_Z1], TILES)
-    m.box([x1, y0, ARMS_Z0 - 64], [x1 + c, y1, ARMS_Z1], TILES, top=GRATE)
-    # The chopsticks: from the carriage's corners past the booster.
+    m.box([x0 - c, y0 - c, ARMS_Z0], [x1 + c, y0, ARMS_Z1], TOWER_STEEL)
+    m.box([x0 - c, y1, ARMS_Z0], [x1 + c, y1 + c, ARMS_Z1], TOWER_STEEL)
+    m.box([x0 - c, y0, ARMS_Z0], [x0, y1, ARMS_Z1], TOWER_STEEL)
+    m.box([x1, y0, ARMS_Z0 - 64], [x1 + c, y1, ARMS_Z1], TOWER_STEEL, top=DECK)
+    # The chopsticks: trusses from the carriage's corners past the
+    # booster, a walkway on top.
     for y in (-1, 1):
         inner = R + 48
-        a = [x1 + c, y * inner]
-        b = [R + 160, y * inner]
-        m.box([a[0], min(y * inner, y * (inner + 64)), ARMS_Z0], [b[0], max(y * inner, y * (inner + 64)), ARMS_Z1], TILES, top=GRATE)
+        ya, yb = sorted([y * inner, y * (inner + 64)])
+        m.box([x1 + c, ya, ARMS_Z1 - 16], [R + 160, yb, ARMS_Z1], TOWER_STEEL, top=DECK)
+        m.box([x1 + c, ya, ARMS_Z0], [R + 160, yb, ARMS_Z0 + 16], TOWER_STEEL)
+        x = x1 + c
+        while x + 64 <= R + 160:
+            for yy in (ya + 6, yb - 6):
+                m.beam([x, yy, ARMS_Z0 + 16], [x + 64, yy, ARMS_Z1 - 16], 10, TOWER_STEEL)
+            x += 64
         # From the carriage to the arm's root.
-        m.box([x1 + c - 8, min(y * (TOWER_HALF + c), y * inner), ARMS_Z0], [x1 + c + 160, max(y * (TOWER_HALF + c), y * inner), ARMS_Z1], TILES, top=GRATE)
-        # Catch pins' rails, inside the arm.
+        m.box([x1 + c - 8, min(y * (TOWER_HALF + c), y * inner), ARMS_Z0], [x1 + c + 160, max(y * (TOWER_HALF + c), y * inner), ARMS_Z1], TOWER_STEEL, top=DECK)
+        # The catch rails, inside the arm.
         m.box([-R, min(y * (inner - 24), y * inner), ARMS_Z1 - 64], [R, max(y * (inner - 24), y * inner), ARMS_Z1 - 32], STEEL)
     # The ship arm: a walkway to a hood against the ship.
-    m.box([x1, -64, QD_Z1 - 48], [-R - 24, 64, QD_Z1], TILES, top=GRATE)
-    m.box([-R - 96, -128, QD_Z1], [-R - 8, 128, QD_Z1 + 160], RUST)
+    m.box([x1, -64, QD_Z1 - 48], [-R - 24, 64, QD_Z1], TOWER_STEEL, top=DECK)
+    m.box([-R - 96, -128, QD_Z1], [-R - 8, 128, QD_Z1 + 160], DARK)
 
 
 def tank_farm(m):
+    """Upright tanks, and horizontal ones on saddles."""
     for (x, y), r, h in [((1900, -1300), 160, 900), ((2300, -1300), 160, 900), ((2700, -1300), 160, 900), ((1900, -1800), 220, 1300), ((2500, -1900), 260, 1500)]:
-        m.prism((x, y), r, GROUND, GROUND + h, STEEL, sides=16, cap=RUST)
-    # Pipes to the mount.
-    m.box([600, -1400, PAD_TOP], [1900, -1340, PAD_TOP + 60], RUST)
-    m.box([540, -1400, PAD_TOP], [600, -560, PAD_TOP + 60], RUST)
+        m.prism((x, y), r, GROUND, GROUND + h, TANK, sides=24)
+    for y in (-2400, -2700, -3000):
+        m.cylinder([1700, y, 140], [2900, y, 140], 110, TANK, sides=20)
+        for x in (1800, 2800):
+            m.box([x - 40, y - 90, GROUND], [x + 40, y + 90, 80], CONCRETE)
 
 
 def high_bay(m):
     """A tall assembly building north west: cover, and a roof to reach."""
     x0, y0, x1, y1, z = -4200, 1700, -2600, 2400, 70 * M
-    m.box([x0, y0, GROUND], [x1, y0 + 32, z], ROOF)
-    m.box([x0, y1 - 32, GROUND], [x1, y1, z], ROOF)
-    m.box([x0, y0, GROUND], [x0 + 32, y1, z], ROOF)
-    m.box([x1 - 32, y0, PAD_TOP + 960], [x1, y1, z], ROOF)  # its door
-    m.box([x0, y0, z], [x1, y1, z + 32], ROOF)
+    m.box([x0, y0, GROUND], [x1, y0 + 32, z], CLADDING)
+    m.box([x0, y1 - 32, GROUND], [x1, y1, z], CLADDING)
+    m.box([x0, y0, GROUND], [x0 + 32, y1, z], CLADDING)
+    m.box([x1 - 32, y0, PAD_TOP + 960], [x1, y1, z], CLADDING)  # its door
+    m.box([x0, y0, z], [x1, y1, z + 32], CLADDING)
     m.box([x0 + 32, y0 + 32, GROUND], [x1 - 32, y1 - 32, PAD_TOP], CONCRETE, bottom=CAULK)
 
 
@@ -429,6 +509,10 @@ def gameplay(m):
         ("item_bullets", [-800, -900, PAD_TOP + 32]),
         ("item_shells", [900, 900, PAD_TOP + 32]),
     ]
+    # Cars to drive (`vehicle_car`, models from tools/maps/vehicles.py):
+    # on the road and the way in, clear of walls by their 180 unit box.
+    for model, origin, yaw in [("pickup", [-150, 2250, PAD_TOP + 16], 270), ("crossover", [250, 2800, PAD_TOP + 16], 0), ("pickup", [-2300, 2800, PAD_TOP + 16], 180), ("crossover", [-2400, 1300, PAD_TOP + 16], 90)]:
+        m.entity({"classname": "vehicle_car", "model": "models/bocachica/%s.md3" % model, "weaponmodel": "models/bocachica/wheel.md3", "origin": fmt(origin), "angle": str(yaw)})
     for classname, origin in items:
         m.entity({"classname": classname, "origin": fmt(origin)})
     for x in range(-1400, 1600, 700):
