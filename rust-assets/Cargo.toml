@@ -8,6 +8,8 @@ anyhow = "1.0.105"
 bcdec_rs = "0.2.1"
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "tga", "png"] }
 lewton = "0.10.2"
+opus-pure = "0.2.7"
+symphonia = { version = "0.6.1", default-features = false, features = ["mp3", "flac", "id3v2"] }
 texpresso = "2.0.2"
 texture2ddecoder = "0.1.2"
 ureq = "3"

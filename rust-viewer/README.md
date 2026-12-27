@@ -384,7 +384,8 @@ The music follows DarkPlaces' CD emulation (`cd_shared.c`):
   (`sv_intermission_cdtrack`), or the radio's `cd` commands. A track
   number becomes a name through `cd remap $g_cdtracks_remaplist`. The
   name is looked for as DarkPlaces looks for it, in
-  `sound/cdtracks/NAME.ogg` and the other usual places. Current
+  `sound/cdtracks/NAME.ogg` and the other usual places, then under the
+  same names in FLAC, Opus and MP3, which DarkPlaces does not read. Current
   Rexuiz maps rarely set a track, so a game is mostly silent, as in
   Rexuiz itself.
 - **Volume:** the music plays at `bgmvolume` × `mastervolume`
@@ -997,7 +998,9 @@ sound fades linearly with distance (a weapon's over 2400 units), is shared
 between the ears by its direction, and is halved when its origin is out
 of the view's PVS. Your own weapon sounds play at full volume. The game's
 sounds are Ogg Vorbis files asked for by their `.wav` names, as the engine
-allows. The weapons' fire and impact sounds play; rockets, electro balls,
+allows; beyond DarkPlaces, a sound missing as WAV and Ogg is also looked
+for as `.flac`, `.opus` and `.mp3` (decoded by `rexuiz_assets::sound`), so
+new content can use those. The weapons' fire and impact sounds play; rockets, electro balls,
 fireballs and fire mines loop their fly sound as they go (silenced by
 `misc/null.wav` when they end), and grenades and electro balls sound
 when they bounce. The zapper's beam loops `zapper_fly` from where it

@@ -78,8 +78,9 @@ pub struct Track {
 }
 
 impl Track {
-    /// `path` of `vfs` as a track (`.wav` decoded whole, anything else as
-    /// Ogg Vorbis), or `None` if it cannot be read.
+    /// `path` of `vfs` as a track (`.wav` decoded whole, anything else
+    /// streamed: Ogg Vorbis, or beyond DarkPlaces Ogg Opus, FLAC and MP3),
+    /// or `None` if it cannot be read.
     /// It starts `start` seconds in (`cd loop N START`, the radio joining
     /// a track already playing); past its end, a looping track wraps and
     /// the others have ended.
@@ -226,7 +227,13 @@ pub fn find(vfs: &Vfs, name: &str, remap: &[String]) -> Option<String> {
             format!("music/cdtracks/{n}.ogg"),
         ]
     };
-    candidates.into_iter().find(|c| vfs.exists(c))
+    // Then the same names in the formats DarkPlaces does not read.
+    let more: Vec<String> = candidates
+        .iter()
+        .filter_map(|c| c.rsplit_once('.').filter(|(_, e)| ["ogg", "wav"].contains(&e.to_ascii_lowercase().as_str())).map(|(b, _)| b.to_string()))
+        .flat_map(|b| rexuiz_assets::sound::MORE_EXTENSIONS.iter().map(move |e| format!("{b}.{e}")))
+        .collect();
+    candidates.into_iter().chain(more).find(|c| vfs.exists(c))
 }
 
 /// What a `cd` command (`CD_f`) asks of the music.

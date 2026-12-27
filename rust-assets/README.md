@@ -58,6 +58,12 @@
   skins) is looked for in `override/`, then `textures/`, then as is, like
   `imageformats_nopath`. Internal or external lightmaps
   (`maps/<map>/lm_NNNN`);
+- sounds (`sound.rs`): PCM WAV and Ogg Vorbis as DarkPlacesRM, and
+  FLAC and MP3 (`symphonia`, MPL-2.0) and Ogg Opus (`opus-pure`,
+  BSD-3-Clause, at 48 kHz), one or two channels, decoded whole or a
+  packet at a time for music (`Stream`). A `.wav` name falls back to
+  `.ogg`, then `.flac`, `.opus` and `.mp3`; loop tags are read from Ogg
+  Vorbis only;
 - compressed textures (`compressed.rs`): DDS (DXT1/3/5, ATI1/2, the DX10
   header's BC1 to BC5 and BC7, uncompressed 24 and 32-bit) and KTX2 (the
   same BC formats and RGBA8, without supercompression), with their

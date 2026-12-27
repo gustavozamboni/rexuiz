@@ -1,6 +1,9 @@
 //! Sound files as DarkPlacesRM loads them (`snd_mem.c`, `snd_wav.c`,
 //! `snd_ogg.c`): PCM WAV and Ogg Vorbis, decoded whole into 16-bit
-//! samples.
+//! samples; and, beyond DarkPlacesRM, MP3 and FLAC (with `symphonia`,
+//! MPL-2.0) and Ogg Opus (with `opus-pure`, BSD-3-Clause), told apart by
+//! their first bytes. Opus decodes at 48 kHz. Files of more than two
+//! channels are refused, as DarkPlacesRM refuses them.
 
 use std::io::Cursor;
 
@@ -40,21 +43,47 @@ pub fn load(vfs: &Vfs, name: &str) -> Option<Sound> {
     candidates.extend(with_fallback(name));
     candidates.into_iter().find_map(|path| {
         let data = vfs.read(&path)?;
-        if path.to_ascii_lowercase().ends_with(".wav") { parse_wav(&data) } else { parse_ogg(&data) }
+        if path.to_ascii_lowercase().ends_with(".wav") { parse_wav(&data) } else { parse(&data) }
     })
 }
 
-/// `foo.wav` is tried as `foo.wav` then `foo.ogg`; `foo.ogg` (or `.ogv`)
-/// only as itself; other names are not sounds.
+/// The other extensions a sound or track is looked for under, after
+/// DarkPlacesRM's `.wav` and `.ogg`.
+pub const MORE_EXTENSIONS: [&str; 3] = ["flac", "opus", "mp3"];
+
+/// `foo.wav` is tried as `foo.wav`, `foo.ogg`, then [`MORE_EXTENSIONS`];
+/// `foo.ogg` (or `.ogv`) as itself then those; a name with one of those
+/// extensions as itself; other names are not sounds.
 fn with_fallback(path: &str) -> Vec<String> {
     let lower = path.to_ascii_lowercase();
-    if lower.ends_with(".wav") {
-        vec![path.to_string(), format!("{}ogg", &path[..path.len() - 3])]
-    } else if lower.ends_with(".ogg") || lower.ends_with(".ogv") {
-        vec![path.to_string()]
-    } else {
-        Vec::new()
+    let Some((base, ext)) = lower.rsplit_once('.') else { return Vec::new() };
+    let base = &path[..base.len()];
+    let more = MORE_EXTENSIONS.iter().map(|e| format!("{base}.{e}"));
+    match ext {
+        "wav" => [path.to_string(), format!("{base}.ogg")].into_iter().chain(more).collect(),
+        "ogg" | "ogv" => std::iter::once(path.to_string()).chain(more).collect(),
+        e if MORE_EXTENSIONS.contains(&e) => vec![path.to_string()],
+        _ => Vec::new(),
     }
+}
+
+/// A sound file other than a WAV, by its first bytes: Ogg Vorbis (with
+/// its loop tags, [`parse_ogg`]), Ogg Opus, FLAC or MP3, decoded whole.
+pub fn parse(data: &[u8]) -> Option<Sound> {
+    if is_opus(data) || !data.starts_with(b"OggS") {
+        let mut stream = Stream::new(std::sync::Arc::from(data))?;
+        let mut samples = Vec::new();
+        while let Some(packet) = stream.next_packet() {
+            samples.extend(packet);
+        }
+        return (!samples.is_empty()).then_some(Sound { rate: stream.rate, channels: stream.channels, samples, loop_start: None });
+    }
+    parse_ogg(data)
+}
+
+/// Whether an Ogg file holds Opus (its first packet is `OpusHead`).
+fn is_opus(data: &[u8]) -> bool {
+    data.starts_with(b"OggS") && data.get(28..36) == Some(b"OpusHead")
 }
 
 /// `S_LoadWavFile`: PCM, 8 bits (unsigned) or 16 bits, mono or stereo.
@@ -158,36 +187,104 @@ pub fn parse_ogg(data: &[u8]) -> Option<Sound> {
     Some(Sound { rate, channels, samples, loop_start: loop_start.filter(|&s| s < frames) })
 }
 
-/// An Ogg Vorbis file decoded a packet at a time, as DarkPlaces streams
-/// its music (`OGG_FetchSound`): a track of minutes holds its compressed
-/// bytes only, not tens of megabytes of samples.
-pub struct OggStream {
+/// A compressed sound file decoded a packet at a time, as DarkPlaces
+/// streams its music (`OGG_FetchSound`): a track of minutes holds its
+/// compressed bytes only, not tens of megabytes of samples. Ogg Vorbis,
+/// Ogg Opus, FLAC or MP3.
+pub struct Stream {
     data: std::sync::Arc<[u8]>,
-    reader: lewton::inside_ogg::OggStreamReader<Cursor<std::sync::Arc<[u8]>>>,
+    decoder: Decoder,
     /// Samples per second.
     pub rate: u32,
     /// 1 or 2; the packets are interleaved.
     pub channels: u16,
 }
 
-impl OggStream {
-    /// The stream of `data`, `None` if it is not Ogg Vorbis of one or two
-    /// channels.
+/// The decoders a [`Stream`] uses.
+enum Decoder {
+    Vorbis(Box<lewton::inside_ogg::OggStreamReader<Cursor<std::sync::Arc<[u8]>>>>),
+    Opus {
+        reader: Box<opus_pure::OggOpusReader<Cursor<std::sync::Arc<[u8]>>>>,
+        decoder: Box<opus_pure::OpusDecoder>,
+        /// Takes the encoder's delay off the start and the padding off
+        /// the end.
+        trim: opus_pure::Trim,
+    },
+    /// MP3 and FLAC.
+    Symphonia {
+        format: Box<dyn symphonia::core::formats::FormatReader>,
+        decoder: Box<dyn symphonia::core::codecs::audio::AudioDecoder>,
+        track: u32,
+    },
+}
+
+/// The older name of [`Stream`], from when it read Ogg Vorbis only.
+pub type OggStream = Stream;
+
+impl Stream {
+    /// The stream of `data`, `None` if it is none of the formats or not
+    /// of one or two channels.
     pub fn new(data: std::sync::Arc<[u8]>) -> Option<Self> {
-        let reader = lewton::inside_ogg::OggStreamReader::new(Cursor::new(data.clone())).ok()?;
-        let channels = reader.ident_hdr.audio_channels as u16;
-        let rate = reader.ident_hdr.audio_sample_rate;
-        (1..=2).contains(&channels).then_some(Self { data, reader, rate, channels })
+        if is_opus(&data) {
+            let reader = opus_pure::OggOpusReader::new(Cursor::new(data.clone())).ok()?;
+            let head = reader.head().clone();
+            let channels = u16::from(head.channel_count);
+            if !(1..=2).contains(&channels) {
+                return None;
+            }
+            let decoder = head.decoder(48_000).ok()?;
+            let trim = opus_pure::Trim::new(&head, 48_000, channels as usize).ok()?;
+            return Some(Self { data, decoder: Decoder::Opus { reader: Box::new(reader), decoder: Box::new(decoder), trim }, rate: 48_000, channels });
+        }
+        if data.starts_with(b"OggS") {
+            let reader = lewton::inside_ogg::OggStreamReader::new(Cursor::new(data.clone())).ok()?;
+            let channels = reader.ident_hdr.audio_channels as u16;
+            let rate = reader.ident_hdr.audio_sample_rate;
+            return (1..=2).contains(&channels).then_some(Self { data, decoder: Decoder::Vorbis(Box::new(reader)), rate, channels });
+        }
+        use symphonia::core::codecs::CodecParameters;
+        use symphonia::core::formats::TrackType;
+        let source = symphonia::core::io::MediaSourceStream::new(Box::new(Cursor::new(data.clone())), Default::default());
+        let format = symphonia::default::get_probe().probe(&Default::default(), source, Default::default(), Default::default()).ok()?;
+        let track = format.default_track(TrackType::Audio)?;
+        let Some(CodecParameters::Audio(params)) = &track.codec_params else { return None };
+        let channels = params.channels.as_ref()?.count() as u16;
+        let rate = params.sample_rate?;
+        if !(1..=2).contains(&channels) {
+            return None;
+        }
+        let decoder = symphonia::default::get_codecs().make_audio_decoder(params, &Default::default()).ok()?;
+        let track = track.id;
+        Some(Self { data, decoder: Decoder::Symphonia { format, decoder, track }, rate, channels })
     }
 
     /// The next interleaved samples, empty packets skipped; `None` at the
     /// end or on a decoding error.
     pub fn next_packet(&mut self) -> Option<Vec<i16>> {
+        let channels = self.channels as usize;
         loop {
-            match self.reader.read_dec_packet_itl() {
-                Ok(Some(p)) if p.is_empty() => continue,
-                Ok(Some(p)) => return Some(p),
-                _ => return None,
+            let samples = match &mut self.decoder {
+                Decoder::Vorbis(reader) => reader.read_dec_packet_itl().ok()??,
+                Decoder::Opus { reader, decoder, trim } => {
+                    let packet = reader.read_packet().ok()??;
+                    let mut block = vec![0i16; opus_pure::MAX_PACKET_SAMPLES * channels];
+                    let n = decoder.decode_s16(&packet.data, opus_pure::MAX_PACKET_SAMPLES, &mut block).ok()?;
+                    trim.keep(&packet, &block[..n * channels]).to_vec()
+                }
+                Decoder::Symphonia { format, decoder, track } => {
+                    let packet = format.next_packet().ok()??;
+                    if packet.track_id != *track {
+                        continue;
+                    }
+                    // A damaged frame is skipped, as players do.
+                    let Ok(decoded) = decoder.decode(&packet) else { continue };
+                    let mut samples = Vec::new();
+                    decoded.copy_to_vec_interleaved::<i16>(&mut samples);
+                    samples
+                }
+            };
+            if !samples.is_empty() {
+                return Some(samples);
             }
         }
     }
@@ -207,6 +304,59 @@ impl OggStream {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Half a second of a stereo 440 Hz tone, as an Ogg Opus file.
+    fn opus_file() -> Vec<u8> {
+        let mut encoder = opus_pure::OpusEncoder::new(48_000, 2, opus_pure::Application::Audio).unwrap();
+        let pcm: Vec<f32> = (0..24_000).flat_map(|i| {
+            let v = (i as f32 * 440.0 * std::f32::consts::TAU / 48_000.0).sin() * 0.5;
+            [v, v]
+        }).collect();
+        encoder.encode_ogg(&pcm, Vec::new()).unwrap()
+    }
+
+    #[test]
+    fn opus_files_decode_to_their_length() {
+        let sound = parse(&opus_file()).unwrap();
+        assert_eq!((sound.rate, sound.channels, sound.frames()), (48_000, 2, 24_000));
+        let loudest = sound.samples.iter().map(|s| s.unsigned_abs()).max().unwrap();
+        assert!((8_000..=20_000).contains(&loudest), "{loudest}");
+        // A stream rewinds to the start.
+        let mut stream = Stream::new(std::sync::Arc::from(opus_file())).unwrap();
+        let first = stream.next_packet().unwrap();
+        while stream.next_packet().is_some() {}
+        assert!(stream.rewind());
+        assert_eq!(stream.next_packet().unwrap(), first);
+    }
+
+    #[test]
+    fn sound_names_fall_back_to_the_other_formats() {
+        assert_eq!(with_fallback("sound/a.wav"), ["sound/a.wav", "sound/a.ogg", "sound/a.flac", "sound/a.opus", "sound/a.mp3"]);
+        assert_eq!(with_fallback("a.ogg"), ["a.ogg", "a.flac", "a.opus", "a.mp3"]);
+        assert_eq!(with_fallback("a.mp3"), ["a.mp3"]);
+        assert!(with_fallback("a.txt").is_empty());
+        // A game sound asked as `.wav` found as an Opus file of a mod.
+        let dir = std::env::temp_dir().join(format!("rexuiz-sound-test-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("sound/misc")).unwrap();
+        std::fs::write(dir.join("sound/misc/beep.opus"), opus_file()).unwrap();
+        let mut vfs = Vfs::new();
+        vfs.mount_game_dir(&dir).unwrap();
+        assert_eq!(load(&vfs, "misc/beep.wav").unwrap().frames(), 24_000);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// `SOUND_FILES`: paths, separated by commas, of sound files to
+    /// decode (FLAC, MP3, Opus... made by another program).
+    #[test]
+    #[ignore = "needs sound files (SOUND_FILES)"]
+    fn real_sound_files_decode() {
+        for path in std::env::var("SOUND_FILES").unwrap().split(',') {
+            let sound = parse(&std::fs::read(path).unwrap()).unwrap_or_else(|| panic!("{path} does not decode"));
+            let loudest = sound.samples.iter().map(|s| s.unsigned_abs()).max().unwrap_or(0);
+            println!("{path}: {} Hz, {} channels, {} frames, loudest {loudest}", sound.rate, sound.channels, sound.frames());
+            assert!(sound.frames() > 0 && loudest > 1000);
+        }
+    }
 
     fn wav(channels: u16, width: u16, pcm: &[u8], extra: &[u8]) -> Vec<u8> {
         let mut fmt = Vec::new();
@@ -254,8 +404,9 @@ mod tests {
 
     #[test]
     fn wav_names_fall_back_to_ogg_under_sound() {
-        assert_eq!(with_fallback("sound/weapons/a.wav"), ["sound/weapons/a.wav", "sound/weapons/a.ogg"]);
-        assert_eq!(with_fallback("a.ogg"), ["a.ogg"]);
+        // DarkPlaces' two first; the other formats after.
+        assert_eq!(with_fallback("sound/weapons/a.wav")[..2], ["sound/weapons/a.wav", "sound/weapons/a.ogg"]);
+        assert_eq!(with_fallback("a.ogg")[0], "a.ogg");
         assert!(with_fallback("a.mod").is_empty());
     }
 
