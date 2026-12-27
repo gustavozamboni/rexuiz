@@ -464,4 +464,12 @@ Set the sound card to its surround profile in the system's sound settings too.	I
 Rust servers only	Solo server Rust
 Map editor	Editor di mappe
 Nothing selected: aim at an entity and click.	Niente selezionato: mira a un'entità e fai clic.
-Click, Enter: select · G: carry with the view · R, T: turn · Arrows, Page Up, Page Down: move · Insert: copy · Delete: delete · Backspace: undo	Clic, Invio: seleziona · G: porta con la visuale · R, T: ruota · Frecce, Pag su, Pag giù: sposta · Ins: copia · Canc: elimina · Backspace: annulla
+Click, Enter: select · N: entities and keys · G: carry with the view · R, T: turn · Arrows, Page Up, Page Down: move · Insert: copy · Delete: delete · Backspace: undo	Clic, Invio: seleziona · N: entità e chiavi · G: porta con la visuale · R, T: ruota · Frecce, Pag su, Pag giù: sposta · Ins: copia · Canc: elimina · Backspace: annulla
+Add where the crosshair is:	Aggiungi dove punta il mirino:
+Spawns	Punti di partenza
+Items	Oggetti
+Other	Altro
+Keys of the selection:	Chiavi della selezione:
+New key	Nuova chiave
+Apply	Applica
+Close (N)	Chiudi (N)

@@ -88,6 +88,17 @@ pub fn registered_class(classname: &str, rm: bool) -> Option<&'static str> {
 
 /// The short name a weapon's model files use (`WEAPON_REGISTER`'s model
 /// name): `rl` for `rocketlauncher`, as in `models/weapons/h_rl.dpm`.
+/// Every item class with a model (`item_health_mega`...), for an
+/// editor's palette.
+pub fn item_classes() -> impl Iterator<Item = &'static str> {
+    ITEMS.iter().map(|(c, _)| *c)
+}
+
+/// Every weapon's class (`weapon_nex`...), for an editor's palette.
+pub fn weapon_classes() -> impl Iterator<Item = String> {
+    WEAPONS.iter().map(|(w, _)| format!("weapon_{w}"))
+}
+
 pub fn weapon_model_name(weapon: &str) -> Option<&'static str> {
     WEAPONS.iter().find(|(w, _)| *w == weapon).map(|(_, m)| *m)
 }

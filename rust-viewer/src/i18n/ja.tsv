@@ -464,4 +464,12 @@ Set the sound card to its surround profile in the system's sound settings too.	�
 Rust servers only	Rustサーバーのみ
 Map editor	マップエディター
 Nothing selected: aim at an entity and click.	何も選択されていません：エンティティに照準を合わせてクリックしてください。
-Click, Enter: select · G: carry with the view · R, T: turn · Arrows, Page Up, Page Down: move · Insert: copy · Delete: delete · Backspace: undo	クリック、Enter：選択 · G：視点で運ぶ · R、T：回転 · 矢印、Page Up、Page Down：移動 · Insert：コピー · Delete：削除 · Backspace：元に戻す
+Click, Enter: select · N: entities and keys · G: carry with the view · R, T: turn · Arrows, Page Up, Page Down: move · Insert: copy · Delete: delete · Backspace: undo	クリック、Enter：選択 · N：エンティティとキー · G：視点で運ぶ · R、T：回転 · 矢印、Page Up、Page Down：移動 · Insert：コピー · Delete：削除 · Backspace：元に戻す
+Add where the crosshair is:	照準の位置に追加：
+Spawns	出現地点
+Items	アイテム
+Other	その他
+Keys of the selection:	選択のキー：
+New key	新しいキー
+Apply	適用
+Close (N)	閉じる（N）

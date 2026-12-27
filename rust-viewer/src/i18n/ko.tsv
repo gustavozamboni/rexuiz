@@ -464,4 +464,12 @@ Set the sound card to its surround profile in the system's sound settings too.	�
 Rust servers only	Rust 서버 전용
 Map editor	맵 편집기
 Nothing selected: aim at an entity and click.	선택된 것이 없습니다: 엔티티를 조준하고 클릭하세요.
-Click, Enter: select · G: carry with the view · R, T: turn · Arrows, Page Up, Page Down: move · Insert: copy · Delete: delete · Backspace: undo	클릭, Enter: 선택 · G: 시점으로 옮기기 · R, T: 회전 · 화살표, Page Up, Page Down: 이동 · Insert: 복사 · Delete: 삭제 · Backspace: 실행 취소
+Click, Enter: select · N: entities and keys · G: carry with the view · R, T: turn · Arrows, Page Up, Page Down: move · Insert: copy · Delete: delete · Backspace: undo	클릭, Enter: 선택 · N: 엔티티와 키 · G: 시점으로 옮기기 · R, T: 회전 · 화살표, Page Up, Page Down: 이동 · Insert: 복사 · Delete: 삭제 · Backspace: 실행 취소
+Add where the crosshair is:	조준점 위치에 추가:
+Spawns	시작 지점
+Items	아이템
+Other	기타
+Keys of the selection:	선택 항목의 키:
+New key	새 키
+Apply	적용
+Close (N)	닫기 (N)

@@ -464,4 +464,12 @@ Set the sound card to its surround profile in the system's sound settings too.	A
 Rust servers only	Hanya server Rust
 Map editor	Editor peta
 Nothing selected: aim at an entity and click.	Tidak ada yang dipilih: arahkan ke entitas lalu klik.
-Click, Enter: select · G: carry with the view · R, T: turn · Arrows, Page Up, Page Down: move · Insert: copy · Delete: delete · Backspace: undo	Klik, Enter: pilih · G: bawa dengan pandangan · R, T: putar · Panah, Page Up, Page Down: pindah · Insert: salin · Delete: hapus · Backspace: urungkan
+Click, Enter: select · N: entities and keys · G: carry with the view · R, T: turn · Arrows, Page Up, Page Down: move · Insert: copy · Delete: delete · Backspace: undo	Klik, Enter: pilih · N: entitas dan kunci · G: bawa dengan pandangan · R, T: putar · Panah, Page Up, Page Down: pindah · Insert: salin · Delete: hapus · Backspace: urungkan
+Add where the crosshair is:	Tambahkan di titik bidikan:
+Spawns	Titik muncul
+Items	Barang
+Other	Lainnya
+Keys of the selection:	Kunci pilihan:
+New key	Kunci baru
+Apply	Terapkan
+Close (N)	Tutup (N)

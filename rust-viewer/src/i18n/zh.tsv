@@ -464,4 +464,12 @@ Set the sound card to its surround profile in the system's sound settings too.	�
 Rust servers only	仅限 Rust 服务器
 Map editor	地图编辑器
 Nothing selected: aim at an entity and click.	未选择任何内容：瞄准一个实体并点击。
-Click, Enter: select · G: carry with the view · R, T: turn · Arrows, Page Up, Page Down: move · Insert: copy · Delete: delete · Backspace: undo	点击、Enter：选择 · G：随视角携带 · R、T：旋转 · 方向键、Page Up、Page Down：移动 · Insert：复制 · Delete：删除 · Backspace：撤销
+Click, Enter: select · N: entities and keys · G: carry with the view · R, T: turn · Arrows, Page Up, Page Down: move · Insert: copy · Delete: delete · Backspace: undo	点击、Enter：选择 · N：实体与键 · G：随视角携带 · R、T：旋转 · 方向键、Page Up、Page Down：移动 · Insert：复制 · Delete：删除 · Backspace：撤销
+Add where the crosshair is:	在准星处添加：
+Spawns	出生点
+Items	物品
+Other	其他
+Keys of the selection:	所选项的键：
+New key	新键
+Apply	应用
+Close (N)	关闭（N）

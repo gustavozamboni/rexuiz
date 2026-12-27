@@ -547,6 +547,8 @@ struct App {
     /// `messagemode` (false) or `messagemode2` (true) asked for the chat
     /// line, until the menus open it.
     chat_request: Option<bool>,
+    /// N in the map editor: open or close its panel (the shell's).
+    editor_panel_request: bool,
     captured: bool,
     last_frame: Instant,
     /// Start of the animation clock.
@@ -2394,6 +2396,10 @@ impl App {
         // Along the view, flattened to the nearest axis.
         let ahead = if dir.x.abs() > dir.y.abs() { Vec3::X * dir.x.signum() } else { Vec3::Y * dir.y.signum() };
         let left = Vec3::Z.cross(ahead);
+        if code == KeyCode::KeyN {
+            self.editor_panel_request = true;
+            return true;
+        }
         let Some(e) = &mut self.editor else { return false };
         let result = match code {
             KeyCode::KeyG => {
@@ -2452,6 +2458,44 @@ impl App {
         let edges = editor::box_edges(p.origin + p.mins, p.origin + p.maxs).iter().filter_map(|(a, b)| Some((project(*a)?, project(*b)?))).collect();
         let grabbed = if e.grab.is_some() { " ✋" } else { "" };
         Some((edges, Some(format!("{}  ({}, {}, {})  {}°{grabbed}", p.classname, p.origin.x, p.origin.y, p.origin.z, p.angle))))
+    }
+
+    /// N pressed in the map editor, once.
+    pub fn take_editor_panel_request(&mut self) -> bool {
+        std::mem::take(&mut self.editor_panel_request)
+    }
+
+    /// For the editor's panel: the selection (its number in the file),
+    /// its class and keys; `None` when the editor is not at work.
+    pub fn editor_keys(&self) -> Option<(Option<usize>, Vec<(String, String)>)> {
+        if !self.editing() {
+            return None;
+        }
+        let e = self.editor.as_ref()?;
+        Some((e.selected, e.keys()))
+    }
+
+    /// Give the selection these keys ([`editor::Editor::set_keys`]).
+    pub fn editor_apply_keys(&mut self, keys: &[(String, String)]) {
+        if let Some(e) = &mut self.editor
+            && let Err(err) = e.set_keys(keys)
+        {
+            eprintln!("map editor: cannot write {}: {err}", e.path.display());
+        }
+    }
+
+    /// Add an entity of `class` where the crosshair meets the world (256
+    /// units ahead when it meets nothing near), and select it.
+    pub fn editor_add(&mut self, class: &str) {
+        let (eye, dir) = (self.camera.position, self.camera.forward());
+        let t = self.movers.trace_mask(&self.map.collision, eye, eye + dir * 8192.0, Vec3::ZERO, Vec3::ZERO, CONTENTS_SOLID);
+        let origin = if t.fraction < 1.0 { editor::place(class, Vec3::from(t.end), Vec3::from(t.normal)) } else { editor::snap(eye + dir * 256.0) };
+        if let Some(e) = &mut self.editor {
+            match e.add(class, origin) {
+                Ok(()) => println!("map editor: {class} added at {origin}"),
+                Err(err) => eprintln!("map editor: cannot write {}: {err}", e.path.display()),
+            }
+        }
     }
 
     /// The editor's selection, kept over a reload of the map.
@@ -5747,6 +5791,7 @@ fn build_game(o: &Options, mut vfs: Vfs, map_name: Option<String>, connection: O
         ammo_warning: None,
         ammo_warned_until: HashMap::new(),
         chat_request: None,
+        editor_panel_request: false,
         captured: false,
         last_frame: Instant::now(),
         started: Instant::now(),

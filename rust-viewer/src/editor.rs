@@ -56,6 +56,34 @@ pub fn class_box(class: &str) -> (Vec3, Vec3) {
     }
 }
 
+/// The palette of entities to add, by group: spawns, weapons, items,
+/// the rest. Group names are menu texts.
+pub fn palette() -> Vec<(&'static str, Vec<String>)> {
+    vec![
+        ("Spawns", ["info_player_deathmatch", "info_player_team1", "info_player_team2", "info_player_team3", "info_player_team4", "info_player_start"].map(String::from).to_vec()),
+        ("Weapons", rexuiz_assets::items::weapon_classes().collect()),
+        ("Items", rexuiz_assets::items::item_classes().map(String::from).collect()),
+        ("Other", ["light", "vehicle_car", "target_position", "info_notnull"].map(String::from).to_vec()),
+    ]
+}
+
+/// Where an entity of `class` goes when added at `hit`, a point of a
+/// surface facing `normal`: standing on a floor (its box's bottom on
+/// it), else its box just off the wall or ceiling; on the grid.
+pub fn place(class: &str, hit: Vec3, normal: Vec3) -> Vec3 {
+    let (mins, maxs) = class_box(class);
+    let off = if normal.z > 0.5 {
+        Vec3::Z * (-mins.z + 1.0)
+    } else if normal.z < -0.5 {
+        -Vec3::Z * (maxs.z + 1.0)
+    } else {
+        normal * (maxs.x.max(maxs.y) + 1.0)
+    };
+    let p = hit + off;
+    // On the grid across the surface, not into it.
+    Vec3::new(if normal.x.abs() > 0.5 { p.x.round() } else { snap(p).x }, if normal.y.abs() > 0.5 { p.y.round() } else { snap(p).y }, if normal.z.abs() > 0.5 { p.z.round() } else { snap(p).z })
+}
+
 /// The point entities of a `.map` text: those with an origin and no
 /// brushes.
 pub fn points(text: &str) -> Vec<Point> {
@@ -209,6 +237,45 @@ impl Editor {
         self.save(text)
     }
 
+    /// The selection's keys, in the file's order.
+    pub fn keys(&self) -> Vec<(String, String)> {
+        let Some(index) = self.selected else { return Vec::new() };
+        mapfile::entity_spans(&self.text).into_iter().nth(index).map(|e| e.keys).unwrap_or_default()
+    }
+
+    /// Give the selection exactly `keys`: those it has and `keys` lacks
+    /// go, the others are set (an empty key is skipped).
+    pub fn set_keys(&mut self, keys: &[(String, String)]) -> std::io::Result<()> {
+        let Some(index) = self.selected else { return Ok(()) };
+        let mut text = self.text.clone();
+        for (k, _) in self.keys() {
+            if !keys.iter().any(|(n, _)| n.eq_ignore_ascii_case(&k)) {
+                text = mapfile::set_key(&text, index, &k, None).unwrap_or(text);
+            }
+        }
+        for (k, v) in keys.iter().filter(|(k, _)| !k.trim().is_empty()) {
+            text = mapfile::set_key(&text, index, k.trim(), Some(v)).unwrap_or(text);
+        }
+        if text == self.text {
+            return Ok(());
+        }
+        self.undo_point();
+        self.save(text)
+    }
+
+    /// Add an entity of `class` at `origin`, and select it.
+    pub fn add(&mut self, class: &str, origin: Vec3) -> std::io::Result<()> {
+        let mut keys = vec![("classname".to_string(), class.to_string()), ("origin".to_string(), format!("{} {} {}", number(origin.x), number(origin.y), number(origin.z)))];
+        if class == "light" {
+            keys.push(("light".into(), "300".into()));
+        }
+        let (text, index) = mapfile::insert_entity(&self.text, &keys);
+        self.undo_point();
+        self.save(text)?;
+        self.selected = Some(index);
+        Ok(())
+    }
+
     /// Delete the selection.
     pub fn delete(&mut self) -> std::io::Result<()> {
         let Some(index) = self.selected.take() else { return Ok(()) };
@@ -308,6 +375,15 @@ mod tests {
     }
 
     #[test]
+    fn new_entities_stand_on_what_is_aimed_at() {
+        // On a floor at z 0: a spawn's box bottom (-24) on it.
+        assert_eq!(place("info_player_deathmatch", Vec3::new(13.0, 3.0, 0.0), Vec3::Z), Vec3::new(16.0, 0.0, 25.0));
+        // On a wall facing +x: its box off the wall.
+        assert_eq!(place("item_health_mega", Vec3::new(100.0, 3.0, 40.0), Vec3::X), Vec3::new(117.0, 0.0, 40.0));
+        assert!(palette().iter().any(|(_, c)| c.iter().any(|c| c == "weapon_nex")));
+    }
+
+    #[test]
     fn changes_go_into_the_file_and_undo() {
         let dir = std::env::temp_dir().join(format!("rexuiz-editor-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -340,7 +416,16 @@ mod tests {
         assert_eq!(e.points.len(), 3);
         e.delete().unwrap();
         assert_eq!(e.points.len(), 2);
-        for _ in 0..4 {
+        // Keys set and removed; an entity added.
+        e.selected = Some(2);
+        let mut keys = e.keys();
+        keys.retain(|(k, _)| k != "angle");
+        keys.push(("spawnflags".into(), "1".into()));
+        e.set_keys(&keys).unwrap();
+        assert_eq!(e.keys(), vec![("spawnflags".to_string(), "1".to_string()), ("classname".into(), "item_health_mega".into()), ("origin".into(), "200 0 0".into())]);
+        e.add("light", Vec3::new(1.0, 2.0, 3.0)).unwrap();
+        assert_eq!(e.keys()[2], ("light".to_string(), "300".to_string()));
+        for _ in 0..6 {
             e.undo().unwrap();
         }
         assert_eq!(std::fs::read_to_string(&path).unwrap(), MAP);

@@ -464,4 +464,12 @@ Set the sound card to its surround profile in the system's sound settings too.	Z
 Rust servers only	Alleen Rust-servers
 Map editor	Kaarteditor
 Nothing selected: aim at an entity and click.	Niets geselecteerd: richt op een entiteit en klik.
-Click, Enter: select · G: carry with the view · R, T: turn · Arrows, Page Up, Page Down: move · Insert: copy · Delete: delete · Backspace: undo	Klik, Enter: selecteren · G: meenemen met het zicht · R, T: draaien · Pijltjes, Page Up, Page Down: verplaatsen · Insert: kopiëren · Delete: verwijderen · Backspace: ongedaan maken
+Click, Enter: select · N: entities and keys · G: carry with the view · R, T: turn · Arrows, Page Up, Page Down: move · Insert: copy · Delete: delete · Backspace: undo	Klik, Enter: selecteren · N: entiteiten en sleutels · G: meenemen met het zicht · R, T: draaien · Pijltjes, Page Up, Page Down: verplaatsen · Insert: kopiëren · Delete: verwijderen · Backspace: ongedaan maken
+Add where the crosshair is:	Toevoegen waar het vizier is:
+Spawns	Startpunten
+Items	Voorwerpen
+Other	Overig
+Keys of the selection:	Sleutels van de selectie:
+New key	Nieuwe sleutel
+Apply	Toepassen
+Close (N)	Sluiten (N)

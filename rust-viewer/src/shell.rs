@@ -1670,6 +1670,11 @@ struct Joining {
 /// What a click in a menu asks for, done once the frame is drawn.
 enum Action {
     Resume,
+    /// The map editor's panel: add an entity of this class.
+    EditorAdd(String),
+    /// The map editor's panel: give the selection these keys.
+    EditorKeys(Vec<(String, String)>),
+    EditorClose,
     /// Vote for a map vote's slot ([`crate::mapvote`]).
     VoteMap(usize),
     /// Leave the game for the main menu.
@@ -1818,6 +1823,70 @@ const DEMO_HUD_BUTTONS: [(&str, Option<DemoControl>, &str); 7] = [
 const DEMO_SPEEDS: [f32; 6] = [0.25, 0.5, 1.0, 1.5, 2.0, 4.0];
 
 /// What [`Shell::host`] starts.
+/// The map editor's panel: what it edits now.
+#[derive(Default)]
+struct EditorPanel {
+    /// The selection the keys are of.
+    selected: Option<usize>,
+    /// Its keys as the file has them, to see a change made elsewhere.
+    shown: Vec<(String, String)>,
+    /// Its keys being edited.
+    keys: Vec<(String, String)>,
+}
+
+/// The map editor's panel ([`EditorPanel`]): the palette of entities to
+/// add where the crosshair is, and the selection's keys to edit.
+fn editor_panel(ctx: &egui::Context, panel: &mut EditorPanel, actions: &mut Vec<Action>) {
+    egui::Window::new(crate::i18n::tr("Map editor")).id(egui::Id::unique("editor panel")).anchor(egui::Align2::RIGHT_TOP, egui::vec2(-8.0, 8.0)).resizable(false).collapsible(false).show(ctx, |ui| {
+        ui.label(crate::i18n::tr("Add where the crosshair is:"));
+        egui::ScrollArea::vertical().id_salt("palette").max_height(220.0).show(ui, |ui| {
+            for (group, classes) in crate::editor::palette() {
+                egui::CollapsingHeader::new(crate::i18n::tr(group)).show(ui, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        for class in classes {
+                            if ui.small_button(&class).clicked() {
+                                actions.push(Action::EditorAdd(class));
+                            }
+                        }
+                    });
+                });
+            }
+        });
+        ui.separator();
+        if panel.selected.is_none() {
+            ui.label(crate::i18n::tr("Nothing selected: aim at an entity and click."));
+        } else {
+            ui.label(crate::i18n::tr("Keys of the selection:"));
+            let mut remove = None;
+            egui::Grid::new("editor keys").num_columns(3).show(ui, |ui| {
+                for (i, (k, v)) in panel.keys.iter_mut().enumerate() {
+                    ui.add(egui::TextEdit::singleline(k).desired_width(110.0));
+                    ui.add(egui::TextEdit::singleline(v).desired_width(170.0));
+                    if ui.small_button("✕").clicked() {
+                        remove = Some(i);
+                    }
+                    ui.end_row();
+                }
+            });
+            if let Some(i) = remove {
+                panel.keys.remove(i);
+            }
+            ui.horizontal(|ui| {
+                if ui.button(crate::i18n::tr("New key")).clicked() {
+                    panel.keys.push((String::new(), String::new()));
+                }
+                if ui.button(crate::i18n::tr("Apply")).clicked() {
+                    actions.push(Action::EditorKeys(panel.keys.clone()));
+                }
+            });
+        }
+        ui.separator();
+        if ui.button(crate::i18n::tr("Close (N)")).clicked() {
+            actions.push(Action::EditorClose);
+        }
+    });
+}
+
 /// The map editor over the game ([`crate::editor`]): the selection's box
 /// (`edges` from -1 to 1, y up), a card with what is selected and the
 /// keys.
@@ -1832,7 +1901,7 @@ fn editor_overlay(ctx: &egui::Context, edges: &[([f32; 2], [f32; 2])], selected:
         egui::Frame::popup(ui.style()).show(ui, |ui| {
             ui.strong(crate::i18n::tr("Map editor"));
             ui.label(selected.unwrap_or(crate::i18n::tr("Nothing selected: aim at an entity and click.")));
-            ui.small(crate::i18n::tr("Click, Enter: select · G: carry with the view · R, T: turn · Arrows, Page Up, Page Down: move · Insert: copy · Delete: delete · Backspace: undo"));
+            ui.small(crate::i18n::tr("Click, Enter: select · N: entities and keys · G: carry with the view · R, T: turn · Arrows, Page Up, Page Down: move · Insert: copy · Delete: delete · Backspace: undo"));
         });
     });
 }
@@ -2027,6 +2096,8 @@ pub struct Shell {
     joining: Option<Joining>,
     /// Live mode: the local map's file, watched for a new build.
     live: Option<Live>,
+    /// The map editor's panel (N): entities to add, the selection's keys.
+    editor_panel: Option<EditorPanel>,
     /// The server the player hosts, stopped when the game ends.
     hosted: Option<crate::server::Hosted>,
     /// The hosted campaign's progress file, watched for its end
@@ -2072,6 +2143,7 @@ impl Shell {
             menus: Menus { display: Display { mode }, sort: (3, true), ..Menus::default() },
             joining: None,
             live: None,
+            editor_panel: None,
             hosted: None,
             campaign_watch: None,
             load: None,
@@ -2315,7 +2387,7 @@ impl Shell {
     /// (at the ceiling) its pointing axis, and the game takes the rest
     /// while it has the input (and every release, so none stays held).
     fn joycon_keys(&mut self) {
-        let menus_shown = self.game.is_none() || self.menu_open || self.typing.is_some() || self.console.open;
+        let menus_shown = self.game.is_none() || self.menu_open || self.typing.is_some() || self.console.open || self.editor_panel.is_some();
         for (name, pressed) in crate::joycon::take_keys() {
             match name {
                 // The menus' pointer clicks with ZR or A.
@@ -2467,6 +2539,20 @@ impl Shell {
                 {
                     self.console.print(format!("^1cannot apply the graphics settings: {e:#}"));
                 }
+            }
+            Action::EditorAdd(class) => {
+                if let Some(game) = &mut self.game {
+                    game.editor_add(&class);
+                }
+            }
+            Action::EditorKeys(keys) => {
+                if let Some(game) = &mut self.game {
+                    game.editor_apply_keys(&keys);
+                }
+            }
+            Action::EditorClose => {
+                self.editor_panel = None;
+                self.take_mouse();
             }
             Action::CloseChat => {
                 self.typing = None;
@@ -2689,7 +2775,7 @@ impl Shell {
     /// Joining, a new level and Resume take it so, without a click; a
     /// window without focus keeps it free (the next click takes it).
     fn take_mouse(&mut self) {
-        let free = self.menu_open || self.typing.is_some() || self.console.open || self.demo_hud() || self.voting();
+        let free = self.menu_open || self.typing.is_some() || self.console.open || self.demo_hud() || self.voting() || self.editor_panel.is_some();
         if let Some(game) = &mut self.game
             && !free
         {
@@ -2935,6 +3021,14 @@ impl Shell {
             // the keys.
             if let Some((edges, selected)) = game.editor_view() {
                 editor_overlay(&ctx, &edges, selected.as_deref());
+            }
+            if let (Some(panel), Some((selected, keys))) = (&mut self.editor_panel, game.editor_keys()) {
+                if panel.selected != selected || panel.shown != keys {
+                    panel.selected = selected;
+                    panel.keys.clone_from(&keys);
+                    panel.shown = keys;
+                }
+                editor_panel(&ctx, panel, &mut actions);
             }
             // Whether you observe, follow a player or are dead, at the top.
             if let Some(note) = game.mode_note() {
@@ -4751,6 +4845,10 @@ impl ApplicationHandler for Shell {
                     self.act(Action::CloseChat, event_loop);
                     return;
                 }
+                if self.editor_panel.take().is_some() {
+                    self.take_mouse();
+                    return;
+                }
                 if self.demo_hud() && !self.menu_open {
                     self.act(Action::Leave, event_loop);
                     return;
@@ -4774,7 +4872,7 @@ impl ApplicationHandler for Shell {
         // The menus take the input while they show; the game the rest.
         let hud = self.demo_hud();
         let voting = self.voting() && self.typing.is_none() && !self.console.open;
-        let menus_shown = self.game.is_none() || self.menu_open || self.typing.is_some() || self.console.open || hud || voting;
+        let menus_shown = self.game.is_none() || self.menu_open || self.typing.is_some() || self.console.open || hud || voting || self.editor_panel.is_some();
         // `map_vote_input_event`: 1 to 9 and 0 (the tenth) vote.
         if voting
             && let WindowEvent::KeyboardInput { event: key, .. } = &event
@@ -4841,6 +4939,22 @@ impl ApplicationHandler for Shell {
         for line in self.game.as_mut().map(App::take_console_requests).unwrap_or_default() {
             for words in crate::client::commands(&line) {
                 self.run_console(&words, event_loop);
+            }
+        }
+        // The panel goes with the editor (walking, another map).
+        if self.editor_panel.is_some() && self.game.as_ref().is_some_and(|g| g.editor_keys().is_none()) {
+            self.editor_panel = None;
+            self.take_mouse();
+        }
+        // N in the map editor: its panel, the mouse free to click in it.
+        if self.game.as_mut().is_some_and(App::take_editor_panel_request) {
+            if self.editor_panel.take().is_some() {
+                self.take_mouse();
+            } else {
+                self.editor_panel = Some(EditorPanel::default());
+                if let Some(game) = &mut self.game {
+                    game.release_input();
+                }
             }
         }
         // `messagemode`: open the chat line.

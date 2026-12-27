@@ -624,6 +624,13 @@ a card at the bottom left says what it is, where and its angle. Then:
 | Insert | copy it, 64 units along x, and select the copy |
 | Delete | delete it |
 | Backspace | undo, 50 steps |
+| N | open or close the panel (the mouse is free while it is open) |
+
+The panel adds an entity where the crosshair meets the world: pick a
+spawn, weapon, item, light or car from its groups and it is placed
+standing on the floor (or just off the wall) on the grid, then
+selected. Below, the selection's keys can be edited, removed or added
+(`spawnflags`, `target`, `light`, `team`...); Apply writes them.
 
 Each change goes into the `.map` at once, only the keys changed (the rest
 of the file stays as written, comments included), and the map loads

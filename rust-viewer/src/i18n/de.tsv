@@ -464,4 +464,12 @@ Set the sound card to its surround profile in the system's sound settings too.	S
 Rust servers only	Nur Rust-Server
 Map editor	Karteneditor
 Nothing selected: aim at an entity and click.	Nichts ausgewählt: auf ein Objekt zielen und klicken.
-Click, Enter: select · G: carry with the view · R, T: turn · Arrows, Page Up, Page Down: move · Insert: copy · Delete: delete · Backspace: undo	Klick, Eingabe: auswählen · G: mit der Ansicht tragen · R, T: drehen · Pfeiltasten, Bild auf, Bild ab: bewegen · Einfg: kopieren · Entf: löschen · Rücktaste: rückgängig
+Click, Enter: select · N: entities and keys · G: carry with the view · R, T: turn · Arrows, Page Up, Page Down: move · Insert: copy · Delete: delete · Backspace: undo	Klick, Eingabe: auswählen · N: Objekte und Schlüssel · G: mit der Ansicht tragen · R, T: drehen · Pfeiltasten, Bild auf, Bild ab: bewegen · Einfg: kopieren · Entf: löschen · Rücktaste: rückgängig
+Add where the crosshair is:	Hinzufügen, wo das Fadenkreuz ist:
+Spawns	Startpunkte
+Items	Gegenstände
+Other	Sonstiges
+Keys of the selection:	Schlüssel der Auswahl:
+New key	Neuer Schlüssel
+Apply	Anwenden
+Close (N)	Schließen (N)
