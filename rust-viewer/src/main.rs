@@ -2328,7 +2328,7 @@ impl App {
         self.sounds.move_entities(&origins);
         let forward = self.camera.forward();
         let right = forward.cross(Vec3::Z).try_normalize().unwrap_or(Vec3::NEG_Y);
-        let listener = audio::Listener { origin: self.camera.position, right };
+        let listener = audio::Listener { origin: self.camera.position, forward, right };
         let bsp = &self.map.bsp;
         let here = bsp.cluster_at(listener.origin.into());
         let audible = |p: Vec3| {
@@ -2915,7 +2915,7 @@ impl App {
             // `r_refdef.view.matrix`), halved out of its PVS.
             let forward = self.camera.forward();
             let right = forward.cross(Vec3::Z).try_normalize().unwrap_or(Vec3::NEG_Y);
-            let listener = audio::Listener { origin: self.camera.position, right };
+            let listener = audio::Listener { origin: self.camera.position, forward, right };
             let bsp = &self.map.bsp;
             let here = bsp.cluster_at(listener.origin.into());
             let audible = |p: Vec3| {

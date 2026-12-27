@@ -454,3 +454,10 @@ Texture compression	纹理压缩
 Fast	快速
 High quality	高质量
 Less video memory, on GPUs that support BC compression	在支持 BC 压缩的 GPU 上占用更少显存
+4.0 surround	4.0 环绕声
+5.1 surround	5.1 环绕声
+7.1 surround	7.1 环绕声
+Speaker order	扬声器顺序
+Windows, macOS, Android	Windows, macOS, Android
+Linux (ALSA)	Linux (ALSA)
+Set the sound card to its surround profile in the system's sound settings too.	也请在系统的声音设置中将声卡设为其环绕声配置。

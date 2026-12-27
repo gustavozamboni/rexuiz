@@ -1,7 +1,7 @@
 //! DarkPlacesRM's sound mixer (`snd_main.c`, `snd_mix.c`) with its
-//! default cvars and a stereo output: channels started by entities or at
-//! points, spatialised from the listener, mixed with linear
-//! interpolation. The output device is [`crate::audio_out`]'s; this
+//! default cvars: channels started by entities or at points, spatialised
+//! from the listener over mono, stereo or surround speakers (4.0, 5.1,
+//! 7.1: `snd_channels`, [`layout`]), mixed with linear interpolation. The output device is [`crate::audio_out`]'s; this
 //! module only computes samples, so it is tested without one.
 
 use std::collections::HashMap;
@@ -30,8 +30,18 @@ pub struct Settings {
     pub occlusion: bool,
     /// `snd_swapstereo`: the left and right outputs exchanged.
     pub swap_stereo: bool,
-    /// `snd_channels 1`: both outputs carry their average.
-    pub mono: bool,
+    /// `snd_channels`: the speakers asked for, 1 (mono), 2 (stereo), 4
+    /// (4.0), 6 (5.1) or 8 (7.1); another number takes the largest layout
+    /// below it. A device with fewer channels lowers it
+    /// ([`Mixer::device_channels`]).
+    pub channels: u8,
+    /// `snd_channellayout`, the order of 5.1 and 7.1 channels on the
+    /// device: 0 the system's own ([`alsa_order_by_default`]), 1 the
+    /// standard order (front left, front right, centre, LFE, rear left,
+    /// rear right, side left, side right: Windows, macOS, Android), 2
+    /// ALSA's (front left, front right, rear left, rear right, centre,
+    /// LFE, side left, side right: Linux).
+    pub channel_layout: u8,
     /// `snd_spatialization_control` (the menu's headphone friendly mode):
     /// sounds pan less, the more so the farther they are
     /// ([`headphone_pan`]).
@@ -66,7 +76,8 @@ impl Default for Settings {
             static_volume: 1.0,
             occlusion: true,
             swap_stereo: false,
-            mono: false,
+            channels: 2,
+            channel_layout: 0,
             headphones: false,
             channel_volumes: None,
             music_volume: 1.0,
@@ -115,16 +126,105 @@ pub const ATTN_STATIC: f32 = 3.0;
 /// `MAX_DYNAMIC_CHANNELS`: sounds playing at once, ambient ones aside.
 const MAX_DYNAMIC_CHANNELS: usize = 512;
 
-/// The stereo layout's ears (`snd_speakerlayouts`, "stereo"): each takes
-/// `max(0, dot * 0.5 + 0.5)` of a sound, `dot` being the cosine between
-/// the ear's side and the sound's direction.
-const DOT_SCALE: f32 = 0.5;
-const DOT_BIAS: f32 = 0.5;
+/// Most speakers of a layout (`SND_LISTENERS`).
+pub const MAX_SPEAKERS: usize = 8;
 
-/// Where the sounds are heard from: the eyes, and the view's right.
+/// Which part of a stereo sound a speaker plays (`snd_mix.c`'s surround
+/// mixing): its left, its right, or their mean.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Side {
+    Left,
+    Right,
+    Centre,
+}
+
+/// One speaker of a layout (`listener_t`): it takes `max(0, dot ×
+/// dot_scale + dot_bias)` of a sound, `dot` being the cosine between the
+/// sound's direction and the speaker's (`yaw` degrees counter-clockwise
+/// from straight ahead, level with the eyes), and `ambient` of the sounds
+/// heard everywhere (the view's own, the music).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Speaker {
+    pub yaw: f32,
+    pub dot_scale: f32,
+    pub dot_bias: f32,
+    pub ambient: f32,
+    pub side: Side,
+}
+
+const fn speaker(yaw: f32, dot_scale: f32, dot_bias: f32, ambient: f32, side: Side) -> Speaker {
+    Speaker { yaw, dot_scale, dot_bias, ambient, side }
+}
+
+/// `snd_speakerlayouts`, in ALSA's channel order (the engine's own). The
+/// low-frequency channel stays silent, as in the engine: game sounds
+/// have no bass track of their own.
+const SURROUND71: [Speaker; 8] = [
+    speaker(45.0, 0.2, 0.2, 0.5, Side::Left),
+    speaker(315.0, 0.2, 0.2, 0.5, Side::Right),
+    speaker(135.0, 0.2, 0.2, 0.5, Side::Left),
+    speaker(225.0, 0.2, 0.2, 0.5, Side::Right),
+    speaker(0.0, 0.2, 0.2, 0.5, Side::Centre),
+    speaker(0.0, 0.0, 0.0, 0.0, Side::Centre),
+    speaker(90.0, 0.2, 0.2, 0.5, Side::Left),
+    // The engine gives the side right speaker 180°, behind the listener;
+    // 270° is where it stands.
+    speaker(270.0, 0.2, 0.2, 0.5, Side::Right),
+];
+const SURROUND40: [Speaker; 4] = [
+    speaker(45.0, 0.3, 0.3, 0.8, Side::Left),
+    speaker(315.0, 0.3, 0.3, 0.8, Side::Right),
+    speaker(135.0, 0.3, 0.3, 0.8, Side::Left),
+    speaker(225.0, 0.3, 0.3, 0.8, Side::Right),
+];
+const STEREO: [Speaker; 2] = [speaker(90.0, 0.5, 0.5, 1.0, Side::Left), speaker(270.0, 0.5, 0.5, 1.0, Side::Right)];
+const MONO: [Speaker; 1] = [speaker(0.0, 0.0, 1.0, 1.0, Side::Centre)];
+
+/// The speakers of `channels` (`S_SetChannelLayout`): 8 is 7.1, 6 is 5.1
+/// (7.1 without the sides), 4 is 4.0, 2 stereo, 1 mono; another count
+/// takes the largest layout below it, where the engine falls back to
+/// mono.
+pub fn layout(channels: usize) -> &'static [Speaker] {
+    match channels {
+        8.. => &SURROUND71,
+        6 | 7 => &SURROUND71[..6],
+        4 | 5 => &SURROUND40,
+        2 | 3 => &STEREO,
+        _ => &MONO,
+    }
+}
+
+/// Whether `snd_channellayout 0` means ALSA's order: on Linux and the
+/// BSDs, whose sound servers take ALSA's order; Windows, macOS and
+/// Android take the standard one.
+pub fn alsa_order_by_default() -> bool {
+    cfg!(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd", target_os = "dragonfly"))
+}
+
+/// The device channel of each speaker of [`layout`]`(channels)`: the
+/// same index, but with 5.1 and 7.1 in the standard order the centre
+/// and LFE come before the rear speakers (`S_SetChannelLayout` swaps
+/// listeners 2 and 4, 3 and 5).
+pub fn device_order(channels: usize, channel_layout: u8) -> [usize; MAX_SPEAKERS] {
+    let mut order = std::array::from_fn(|i| i);
+    let alsa = match channel_layout {
+        1 => false,
+        2 => true,
+        _ => alsa_order_by_default(),
+    };
+    if channels >= 6 && !alsa {
+        order.swap(2, 4);
+        order.swap(3, 5);
+    }
+    order
+}
+
+/// Where the sounds are heard from: the eyes, the view's forward and its
+/// right (level).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Listener {
     pub origin: Vec3,
+    pub forward: Vec3,
     pub right: Vec3,
 }
 
@@ -143,8 +243,8 @@ struct Channel {
     is_static: bool,
     /// Frames into the sound, fractional.
     position: f64,
-    /// Left and right gains from the last [`Mixer::spatialize`].
-    gains: [f32; 2],
+    /// Each speaker's gain from the last [`Mixer::spatialize`].
+    gains: [f32; MAX_SPEAKERS],
 }
 
 impl Channel {
@@ -170,12 +270,39 @@ pub struct Mixer {
     music: Option<crate::music::Track>,
     /// `cd remap`'s names: track N plays the Nth.
     pub music_remap: Vec<String>,
+    /// The output device's channels: the layout has no more speakers.
+    pub device_channels: usize,
+    /// The music's stereo frames before they go to the speakers.
+    music_buffer: Vec<f32>,
 }
 
 impl Mixer {
     #[cfg_attr(not(any(test, feature = "sound")), allow(dead_code))]
     pub fn new(rate: u32, settings: Settings) -> Self {
-        Self { settings, rate, dynamic: Vec::new(), statics: Vec::new(), listener: Listener { origin: Vec3::ZERO, right: Vec3::NEG_Y }, max_clients: 0, music: None, music_remap: Vec::new() }
+        Self {
+            settings,
+            rate,
+            dynamic: Vec::new(),
+            statics: Vec::new(),
+            listener: Listener { origin: Vec3::ZERO, forward: Vec3::X, right: Vec3::NEG_Y },
+            max_clients: 0,
+            music: None,
+            music_remap: Vec::new(),
+            device_channels: MAX_SPEAKERS,
+            music_buffer: Vec::new(),
+        }
+    }
+
+    /// Output samples per second, the device's.
+    #[cfg_attr(not(any(test, feature = "sound")), allow(dead_code))]
+    pub fn set_rate(&mut self, rate: u32) {
+        self.rate = rate.max(1);
+    }
+
+    /// The speakers mixed for: `snd_channels`' layout, within the
+    /// device's channels.
+    pub fn speakers(&self) -> &'static [Speaker] {
+        layout(usize::from(self.settings.channels.max(1)).min(self.device_channels.max(1)))
     }
 
     /// `S_StartSound`: `sound` from `entity` on `channel`, at `origin`,
@@ -194,7 +321,7 @@ impl Mixer {
             force_loop: false,
             is_static: false,
             position: 0.0,
-            gains: [0.0; 2],
+            gains: [0.0; MAX_SPEAKERS],
         };
         c.gains = self.gains(&c, &|_| true);
         match slot {
@@ -216,7 +343,7 @@ impl Mixer {
             force_loop: true,
             is_static: true,
             position: 0.0,
-            gains: [0.0; 2],
+            gains: [0.0; MAX_SPEAKERS],
         };
         c.gains = self.gains(&c, &|_| true);
         self.statics.push(c);
@@ -264,7 +391,7 @@ impl Mixer {
     /// in the listener's PVS, for the occlusion.
     pub fn spatialize(&mut self, listener: Listener, audible: &dyn Fn(Vec3) -> bool) {
         self.listener = listener;
-        let gains: Vec<[f32; 2]> = self.dynamic.iter().chain(&self.statics).map(|c| self.gains(c, audible)).collect();
+        let gains: Vec<[f32; MAX_SPEAKERS]> = self.dynamic.iter().chain(&self.statics).map(|c| self.gains(c, audible)).collect();
         for (c, g) in self.dynamic.iter_mut().chain(self.statics.iter_mut()).zip(gains) {
             c.gains = g;
         }
@@ -300,14 +427,15 @@ impl Mixer {
         best.map(|(i, _)| Some(i))
     }
 
-    /// `SND_Spatialize_WithSfx` for a stereo layout without
-    /// `snd_spatialization_control` or Pro Logic: the volume, `volume`
+    /// `SND_Spatialize_WithSfx` without Pro Logic: the volume, `volume`
     /// and `mastervolume` applied and clamped to `snd_maxchannelvolume`;
     /// the view entity's sounds and those without attenuation at that
-    /// volume in both ears; others fading linearly with distance
-    /// (`snd_attenuation_exponent 1`), halved when occluded, and shared
-    /// between the ears by direction.
-    fn gains(&self, c: &Channel, audible: &dyn Fn(Vec3) -> bool) -> [f32; 2] {
+    /// volume times each speaker's ambient share; others fading linearly
+    /// with distance (`snd_attenuation_exponent 1`), halved when
+    /// occluded, and shared between the speakers by direction.
+    fn gains(&self, c: &Channel, audible: &dyn Fn(Vec3) -> bool) -> [f32; MAX_SPEAKERS] {
+        let speakers = self.speakers();
+        let mut gains = [0.0; MAX_SPEAKERS];
         let s = &self.settings;
         let mut volume = c.volume;
         if c.is_static {
@@ -327,35 +455,48 @@ impl Mixer {
         volume *= s.master_volume;
         volume = volume.min(s.max_channel_volume).max(0.0);
         if c.entity == VIEW_ENTITY || c.distfade == 0.0 {
-            return [volume; 2];
+            for (g, sp) in gains.iter_mut().zip(speakers) {
+                *g = volume * sp.ambient;
+            }
+            return gains;
         }
         let to = c.origin - self.listener.origin;
         let dist = to.length();
         let mut intensity = volume * (1.0 - (dist * c.distfade).min(1.0));
         if intensity <= 0.0 {
-            return [0.0; 2];
+            return gains;
         }
         if s.occlusion && !audible(c.origin) {
             intensity *= 0.5;
         }
-        // `VectorNormalize` leaves a zero vector at zero length.
-        let dir = to.normalize_or_zero();
-        let mut right = dir.dot(self.listener.right);
+        // `VectorNormalize` leaves a zero vector at zero length; the
+        // headphone mode shortens it (`SPATIAL_LOG`), so sounds pan less.
+        let mut dir = to.normalize_or_zero();
         if s.headphones {
-            right *= headphone_pan(dist);
+            dir *= headphone_pan(dist);
         }
-        let ear = |dot: f32| intensity * (dot * DOT_SCALE + DOT_BIAS).max(0.0);
-        [ear(-right), ear(right)]
+        let (forward, left) = (self.listener.forward, -self.listener.right);
+        for (g, sp) in gains.iter_mut().zip(speakers) {
+            // Exact at right angles, so the stereo ears stay alike.
+            let (sin, cos) = sp.yaw.to_radians().sin_cos();
+            let (sin, cos) = (if sin.abs() < 1e-6 { 0.0 } else { sin }, if cos.abs() < 1e-6 { 0.0 } else { cos });
+            let dot = dir.dot(forward * cos + left * sin);
+            *g = intensity * (dot * sp.dot_scale + sp.dot_bias).max(0.0);
+        }
+        gains
     }
 
-    /// `S_PaintChannels`: add the next `out.len() / 2` stereo frames to
-    /// `out` (interleaved left, right; 1.0 is full scale), then clamp.
-    /// Each channel steps through its sound at its rate over the output
-    /// rate, interpolating linearly; a looping one starts again at its
-    /// loop start, the others end.
+    /// `S_PaintChannels`: add the next frames to `out`, interleaved, one
+    /// sample per speaker of [`Mixer::speakers`] in its order (1.0 is
+    /// full scale), then clamp. Each channel steps through its sound at
+    /// its rate over the output rate, interpolating linearly; a looping
+    /// one starts again at its loop start, the others end. A stereo
+    /// sound gives each speaker its side ([`Side`]).
     #[cfg_attr(not(any(test, feature = "sound")), allow(dead_code))]
     pub fn mix(&mut self, out: &mut [f32]) {
-        let frames = out.len() / 2;
+        let speakers = self.speakers();
+        let n = speakers.len();
+        let frames = out.len() / n;
         let rate = self.rate as f64;
         let mut ended = Vec::new();
         for (i, c) in self.dynamic.iter_mut().chain(self.statics.iter_mut()).enumerate() {
@@ -368,11 +509,8 @@ impl Mixer {
             let loop_start = if c.loops() { Some(sound.loop_start.unwrap_or(0)) } else { None };
             let step = sound.rate as f64 / rate;
             let channels = sound.channels as usize;
-            let at = |frame: usize, side: usize| -> f32 {
-                let k = if channels == 2 { side } else { 0 };
-                sound.samples[frame * channels + k] as f32 / 32768.0
-            };
-            let silent = c.gains == [0.0; 2];
+            let at = |frame: usize, k: usize| -> f32 { sound.samples[frame * channels + k.min(channels - 1)] as f32 / 32768.0 };
+            let silent = c.gains == [0.0; MAX_SPEAKERS];
             for f in 0..frames {
                 let index = c.position as usize;
                 if index >= total {
@@ -391,10 +529,19 @@ impl Mixer {
                     } else {
                         loop_start
                     };
-                    for side in 0..2 {
-                        let a = at(index, side);
-                        let b = next.map_or(0.0, |n| at(n, side));
-                        out[f * 2 + side] += (a + (b - a) * frac) * c.gains[side];
+                    let sample = |k: usize| {
+                        let a = at(index, k);
+                        a + (next.map_or(0.0, |n| at(n, k)) - a) * frac
+                    };
+                    let (left, right) = (sample(0), sample(1));
+                    let centre = (left + right) * 0.5;
+                    for (i, sp) in speakers.iter().enumerate() {
+                        let v = match sp.side {
+                            Side::Left => left,
+                            Side::Right => right,
+                            Side::Centre => centre,
+                        };
+                        out[f * n + i] += v * c.gains[i];
                     }
                 }
                 c.position += step;
@@ -413,19 +560,35 @@ impl Mixer {
         }
         // The music, at `bgmvolume` × `mastervolume`; paused at 0.
         let gain = self.settings.music_volume * self.settings.master_volume;
+        // In stereo it goes to the speakers as a sound heard everywhere.
         if let (Some(track), true) = (&mut self.music, gain > 0.0) {
-            track.mix(out, self.rate, gain);
+            self.music_buffer.clear();
+            self.music_buffer.resize(frames * 2, 0.0);
+            track.mix(&mut self.music_buffer, self.rate, gain);
+            for (frame, music) in out.chunks_exact_mut(n).zip(self.music_buffer.chunks_exact(2)) {
+                for (o, sp) in frame.iter_mut().zip(speakers) {
+                    let v = match sp.side {
+                        Side::Left => music[0],
+                        Side::Right => music[1],
+                        Side::Centre => (music[0] + music[1]) * 0.5,
+                    };
+                    *o += v * sp.ambient;
+                }
+            }
             if track.ended() {
                 self.music = None;
             }
         }
-        if self.settings.mono || self.settings.swap_stereo {
-            for pair in out.chunks_exact_mut(2) {
-                if self.settings.mono {
-                    let m = (pair[0] + pair[1]) * 0.5;
-                    pair.fill(m);
-                } else {
-                    pair.swap(0, 1);
+        // `snd_swapstereo`: each left speaker with its right one.
+        if self.settings.swap_stereo && n >= 2 {
+            let pairs: &[(usize, usize)] = match n {
+                8 => &[(0, 1), (2, 3), (6, 7)],
+                4 | 6 => &[(0, 1), (2, 3)],
+                _ => &[(0, 1)],
+            };
+            for frame in out.chunks_exact_mut(n) {
+                for &(a, b) in pairs {
+                    frame.swap(a, b);
                 }
             }
         }
@@ -635,7 +798,7 @@ mod tests {
     }
 
     fn listener() -> Listener {
-        Listener { origin: Vec3::ZERO, right: Vec3::NEG_Y }
+        Listener { origin: Vec3::ZERO, forward: Vec3::X, right: Vec3::NEG_Y }
     }
 
     #[test]
@@ -696,6 +859,7 @@ mod tests {
 
     #[test]
     fn stereo_swaps_or_becomes_mono() {
+        // Mono: one output, every sound at full intensity.
         let mut m = Mixer::new(100, Settings { volume: 1.0, swap_stereo: true, ..Settings::default() });
         m.start(WORLD, CHAN_AUTO, tone(10, 100, None), Vec3::new(0.0, -600.0, 0.0), 1.0, ATTN_NORM);
         m.spatialize(listener(), &|_| true);
@@ -703,11 +867,65 @@ mod tests {
         m.mix(&mut out);
         // Heard on the right, played on the left.
         assert!(out[0] > 0.0 && out[1].abs() < 1e-6, "{out:?}");
-        m.settings = Settings { volume: 1.0, mono: true, ..Settings::default() };
+        m.settings = Settings { volume: 1.0, channels: 1, ..Settings::default() };
         m.spatialize(listener(), &|_| true);
-        let mut out = vec![0.0; 4];
+        assert_eq!(m.speakers().len(), 1);
+        let mut out = vec![0.0; 2];
         m.mix(&mut out);
         assert!(out[0] > 0.0 && out[0] == out[1], "{out:?}");
+    }
+
+    #[test]
+    fn surround_speakers_hear_sounds_from_their_direction() {
+        let mut m = Mixer::new(100, Settings { volume: 1.0, channels: 8, ..Settings::default() });
+        assert_eq!(m.speakers().len(), 8);
+        let gains_from = |m: &mut Mixer, at: Vec3| {
+            m.clear();
+            m.start(WORLD, CHAN_AUTO, tone(10, 100, None), at, 1.0, ATTN_NORM);
+            m.spatialize(listener(), &|_| true);
+            m.dynamic[0].gains
+        };
+        let loudest = |g: [f32; 8]| (0..8).max_by(|&a, &b| g[a].total_cmp(&g[b])).unwrap();
+        // ALSA order: FL FR RL RR FC LFE SL SR. Facing +X, left is +Y.
+        assert_eq!(loudest(gains_from(&mut m, Vec3::new(100.0, 0.0, 0.0))), 4);
+        assert_eq!(loudest(gains_from(&mut m, Vec3::new(-100.0, 100.0, 0.0))), 2);
+        assert_eq!(loudest(gains_from(&mut m, Vec3::new(-100.0, -100.0, 0.0))), 3);
+        assert_eq!(loudest(gains_from(&mut m, Vec3::new(0.0, 100.0, 0.0))), 6);
+        assert_eq!(loudest(gains_from(&mut m, Vec3::new(0.0, -100.0, 0.0))), 7);
+        // Behind: the rear speakers alike, nothing from the front centre
+        // beyond its bias; the LFE silent.
+        let g = gains_from(&mut m, Vec3::new(-100.0, 0.0, 0.0));
+        assert!((g[2] - g[3]).abs() < 1e-6 && g[2] > g[0] && g[4] < g[2] && g[5] == 0.0, "{g:?}");
+        // Turning the listener turns the sound: ahead of a listener
+        // facing +Y, it is on the front centre.
+        m.clear();
+        m.start(WORLD, CHAN_AUTO, tone(10, 100, None), Vec3::new(0.0, 100.0, 0.0), 1.0, ATTN_NORM);
+        m.spatialize(Listener { origin: Vec3::ZERO, forward: Vec3::Y, right: Vec3::X }, &|_| true);
+        assert_eq!(loudest(m.dynamic[0].gains), 4);
+        // A stereo sound: left on the left speakers, mean on the centre.
+        m.clear();
+        let stereo = Arc::new(Sound { rate: 100, channels: 2, samples: vec![16384, 0, 16384, 0], loop_start: None });
+        m.start(VIEW_ENTITY, CHAN_AUTO, stereo, Vec3::ZERO, 1.0, ATTN_NONE);
+        let mut out = vec![0.0; 8];
+        m.mix(&mut out);
+        assert!(out[0] > 0.0 && out[1] == 0.0 && out[2] > 0.0 && out[3] == 0.0 && out[4] > 0.0 && out[4] < out[0] && out[5] == 0.0, "{out:?}");
+        // A device of 2 channels keeps it stereo; 5 channels give 4.0.
+        m.device_channels = 2;
+        assert_eq!(m.speakers().len(), 2);
+        m.device_channels = 8;
+        m.settings.channels = 5;
+        assert_eq!(m.speakers().len(), 4);
+    }
+
+    #[test]
+    fn the_device_order_follows_the_system() {
+        // Standard order: the centre (ALSA's 4) and LFE (5) come third
+        // and fourth.
+        let standard = device_order(8, 1);
+        assert_eq!(&standard[..6], &[0, 1, 4, 5, 2, 3]);
+        assert_eq!(device_order(8, 2), std::array::from_fn(|i| i));
+        assert_eq!(device_order(4, 1), std::array::from_fn(|i| i));
+        assert_eq!(device_order(6, 0)[2] == 2, alsa_order_by_default());
     }
 
     #[test]

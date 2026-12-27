@@ -579,8 +579,20 @@ fn audio_settings(ui: &mut egui::Ui, c: &mut crate::config::Config) {
         } else {
             egui::Grid::new("audio settings 2").num_columns(2).show(ui, |ui| {
                 ui.label(crate::i18n::tr("Channels"));
-                game_choice(ui, c, "snd_channels", &[(1, "Mono"), (2, "Stereo")], 2.0);
+                // Real speakers, one signal each (`snd_channels`); the
+                // device reopens at once.
+                game_choice(ui, c, "snd_channels", &[(1, "Mono"), (2, "Stereo"), (4, "4.0 surround"), (6, "5.1 surround"), (8, "7.1 surround")], 2.0);
                 ui.end_row();
+                if c.game_number("snd_channels", 2.0) >= 6.0 {
+                    ui.label(crate::i18n::tr("Speaker order"));
+                    game_choice(ui, c, "snd_channellayout", &[(0, "Automatic"), (1, "Windows, macOS, Android"), (2, "Linux (ALSA)")], 0.0);
+                    ui.end_row();
+                }
+                if c.game_number("snd_channels", 2.0) >= 4.0 {
+                    ui.label("");
+                    ui.label(crate::i18n::tr("Set the sound card to its surround profile in the system's sound settings too."));
+                    ui.end_row();
+                }
                 game_check(ui, c, "snd_swapstereo", "Swap stereo", false);
                 ui.end_row();
                 game_check(ui, c, "snd_spatialization_control", "Headphone friendly mode", false);
@@ -2332,11 +2344,19 @@ impl Shell {
         if let Some(game) = &mut self.game {
             game.set_config(&c);
         }
-        // The Audio settings, heard at once.
-        if let Some(Some((mixer, _))) = &self.audio
-            && let Ok(mut m) = mixer.lock()
-        {
-            m.settings = c.sound_settings();
+        // The Audio settings, heard at once; another speaker count
+        // reopens the device around the same mixer, which the games keep.
+        if let Some(Some((mixer, output))) = &mut self.audio {
+            let settings = c.sound_settings();
+            if let Ok(mut m) = mixer.lock() {
+                m.settings = settings;
+            }
+            if output.requested != settings.channels {
+                let mixer = mixer.clone();
+                // The old stream closes first: a device may take one.
+                self.audio = Some(None);
+                self.audio = Some(crate::audio_out::reopen(mixer.clone(), settings.channels).map(|o| (mixer, o)));
+            }
         }
         self.options.config = c.clone();
         self.menus.saved = Some(c);

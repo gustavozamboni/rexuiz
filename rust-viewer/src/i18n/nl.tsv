@@ -454,3 +454,10 @@ Texture compression	Textuurcompressie
 Fast	Snel
 High quality	Hoge kwaliteit
 Less video memory, on GPUs that support BC compression	Minder videogeheugen, op GPU's met BC-compressie
+4.0 surround	4.0-surround
+5.1 surround	5.1-surround
+7.1 surround	7.1-surround
+Speaker order	Volgorde van de luidsprekers
+Windows, macOS, Android	Windows, macOS, Android
+Linux (ALSA)	Linux (ALSA)
+Set the sound card to its surround profile in the system's sound settings too.	Zet de geluidskaart ook op haar surroundprofiel in de geluidsinstellingen van het systeem.

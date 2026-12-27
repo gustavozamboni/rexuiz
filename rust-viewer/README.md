@@ -328,8 +328,26 @@ Options has the game's Audio tab, heard at once:
   every cvar of its group, `snd_csqcchannelN` included). Players are the
   view, the local map's other players and a server's entities 1 to
   `maxclients`.
-- `snd_channels` 1 (mono: both outputs carry their average) or 2,
-  `snd_swapstereo`, and `snd_spatialization_control`, the headphone
+- `snd_channels` (default 2), the speakers: 1 mono, 2 stereo, and real
+  surround, one signal per speaker, as DarkPlacesRM: 4 (4.0), 6 (5.1),
+  8 (7.1). Each speaker hears a sound by the angle between its direction
+  and the sound's (`snd_speakerlayouts`: front speakers at ±45°, rear
+  ones at ±135°, sides at ±90°, centre ahead; height lowers them all),
+  so a rocket behind you comes from the rear speakers; the LFE channel
+  stays silent, as in the engine. The engine's side-right speaker at
+  180° is put at 270°. Stereo sounds and the music give the left
+  speakers their left, the right ones their right, the centre their
+  mean. The device is reopened with that many channels as soon as the
+  menu changes it (the sound card must also be on its surround profile
+  in the system's settings, or the system mixes it down); a device with
+  fewer channels keeps fewer speakers. `snd_channellayout` (0) orders
+  5.1 and 7.1 on the device: 0 the system's (ALSA order on Linux and the
+  BSDs, the standard order elsewhere), 1 standard (FL FR C LFE RL RR SL
+  SR: Windows, macOS, Android), 2 ALSA (FL FR RL RR C LFE SL SR). Back to
+  stereo: `snd_channels 2`. 5.1 or 7.1 music files are still mixed down
+  to stereo first.
+- `snd_swapstereo` (every left speaker with its right one), and
+  `snd_spatialization_control`, the headphone
   friendly mode: a sound's side is kept from 0.95 near (100 units) to
   0.7 far (10000 units), on a log scale (`snd_spatialization_min`,
   `_max`, `_min_radius`, `_max_radius`, `_power 0`).

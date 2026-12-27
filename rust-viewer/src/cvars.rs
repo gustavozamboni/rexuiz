@@ -58,7 +58,7 @@ fn visit(text: &str, read: &dyn Fn(&str) -> Option<String>, depth: usize, found:
 /// `_cl_rate` falls back to the game's `rate`, `vid_touchscreen` is on
 /// on a phone) and description. Only the settings editor reads them; the
 /// code keeps its own fallbacks.
-pub const ENGINE: [(&str, Option<&str>, &str); 25] = [
+pub const ENGINE: [(&str, Option<&str>, &str); 26] = [
     ("_cl_rate", None, "internal storage cvar for current rate (changed by rate command)"),
     ("cl_forwardspeed", Some("400"), "forward movement speed"),
     ("cl_pitchspeed", Some("150"), "keyboard pitch turning speed"),
@@ -74,7 +74,8 @@ pub const ENGINE: [(&str, Option<&str>, &str); 25] = [
     ("shownetgraph", Some("0"), "shows a graph of packet sizes and other information"),
     ("showtime", Some("0"), "shows current time of day (useful on screenshots)"),
     ("showtime_format", Some("%H:%M:%S"), "format string for time of day"),
-    ("snd_channels", Some("2"), "number of channels for the sound output (1 mono, 2 stereo)"),
+    ("snd_channellayout", Some("0"), "channel layout. Can be 0 (auto - snd_restart needed), 1 (standard layout), or 2 (ALSA layout)"),
+    ("snd_channels", Some("2"), "number of channels for the sound output (2 for stereo; up to 8 supported for 3D sound)"),
     ("snd_spatialization_control", Some("0"), "enable spatialization control (headphone friendly mode)"),
     ("snd_swapstereo", Some("0"), "swaps left/right speakers for old ISA soundblaster cards"),
     ("v_brightness", Some("0"), "brightness of black, useful for monitors that are too dark"),

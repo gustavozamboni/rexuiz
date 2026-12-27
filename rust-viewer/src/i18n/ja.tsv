@@ -454,3 +454,10 @@ Texture compression	テクスチャ圧縮
 Fast	高速
 High quality	高品質
 Less video memory, on GPUs that support BC compression	BC 圧縮に対応した GPU でビデオメモリを節約
+4.0 surround	4.0サラウンド
+5.1 surround	5.1サラウンド
+7.1 surround	7.1サラウンド
+Speaker order	スピーカーの順序
+Windows, macOS, Android	Windows, macOS, Android
+Linux (ALSA)	Linux (ALSA)
+Set the sound card to its surround profile in the system's sound settings too.	システムのサウンド設定でも、サウンドカードをサラウンドのプロファイルにしてください。

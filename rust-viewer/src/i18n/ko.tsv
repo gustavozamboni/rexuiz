@@ -454,3 +454,10 @@ Texture compression	텍스처 압축
 Fast	빠름
 High quality	고품질
 Less video memory, on GPUs that support BC compression	BC 압축을 지원하는 GPU에서 비디오 메모리 절약
+4.0 surround	4.0 서라운드
+5.1 surround	5.1 서라운드
+7.1 surround	7.1 서라운드
+Speaker order	스피커 순서
+Windows, macOS, Android	Windows, macOS, Android
+Linux (ALSA)	Linux (ALSA)
+Set the sound card to its surround profile in the system's sound settings too.	시스템 사운드 설정에서도 사운드 카드를 서라운드 프로필로 설정하세요.

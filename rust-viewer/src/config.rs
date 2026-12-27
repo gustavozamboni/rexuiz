@@ -927,7 +927,8 @@ impl Config {
             master_volume: n("mastervolume", 1.0).max(0.0),
             static_volume: n("snd_staticvolume", 1.0).max(0.0),
             swap_stereo: n("snd_swapstereo", 0.0) != 0.0,
-            mono: n("snd_channels", 2.0) == 1.0,
+            channels: n("snd_channels", 2.0).clamp(1.0, 8.0) as u8,
+            channel_layout: n("snd_channellayout", 0.0).clamp(0.0, 2.0) as u8,
             headphones: n("snd_spatialization_control", 0.0) != 0.0,
             channel_volumes: (n("snd_perchannelvolumecontrol", 0.0) != 0.0).then(|| [channels("world"), channels("player"), channels("ent")]),
             music_volume: n("bgmvolume", 1.0).max(0.0),
@@ -999,7 +1000,7 @@ mod tests {
     fn the_audio_cvars_set_the_mixer() {
         let c = Config::parse("seta volume 0.25\nseta snd_swapstereo 1\nseta snd_channels 1\nseta snd_perchannelvolumecontrol 1\nseta snd_playerchannel1volume 0.5\n");
         let s = c.sound_settings();
-        assert_eq!((s.volume, s.swap_stereo, s.mono, s.headphones), (0.25, true, true, false));
+        assert_eq!((s.volume, s.swap_stereo, s.channels, s.headphones), (0.25, true, 1, false));
         let v = s.channel_volumes.unwrap();
         assert_eq!((v[1][1], v[0][1], v[2][7]), (0.5, 1.0, 1.0));
         assert_eq!(Config::parse("").sound_settings().channel_volumes, None);
