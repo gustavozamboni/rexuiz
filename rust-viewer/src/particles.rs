@@ -47,8 +47,10 @@ use rexuiz_assets::bsp::Vertex;
 
 use crate::shots::View;
 
-/// Particles alive at once for each blend; more are not spawned.
-pub const CAPACITY: usize = 2048;
+/// Particles alive at once for each blend; more are not spawned. Only
+/// the quads in use are sent to the GPU ([`Particles::vertices`]), so a
+/// high limit costs nothing until a fight fills it.
+pub const CAPACITY: usize = 8192;
 /// The particle font: 64 tiles in an 8 by 8 grid unless
 /// `particles/particlefont.txt` gives their rectangles.
 pub const FONT: &str = "particles/particlefont";
@@ -583,13 +585,20 @@ impl Particles {
         self.list.iter().any(|p| p.blend == blend)
     }
 
-    /// The vertices of the [`CAPACITY`] quads of `blend`, 4 per particle in
-    /// the order of [`quad_indices`]. For `Add` the alpha is folded into
-    /// the colour (`PBLEND_ADD`); for `Alpha` it is the vertex alpha. The
-    /// colour is divided by `overbright`, which the renderer applies to
-    /// models but DarkPlacesRM not to particles.
-    pub fn vertices(&self, blend: Blend, view: View, overbright: f32) -> Vec<Vertex> {
-        let mut out = Vec::with_capacity(CAPACITY * 4);
+    /// The particles of `blend` drawn, at most [`CAPACITY`].
+    pub fn live(&self, blend: Blend) -> usize {
+        self.list.iter().filter(|p| p.blend == blend).take(CAPACITY).count()
+    }
+
+    /// The vertices of the quads of `blend` in use, 4 per particle in the
+    /// order of [`quad_indices`], then collapsed ones up to `clear` quads
+    /// (those drawn last time, to empty; at most [`CAPACITY`]): the GPU
+    /// gets what changed, not every slot. For `Add` the alpha is folded
+    /// into the colour (`PBLEND_ADD`); for `Alpha` it is the vertex alpha.
+    /// The colour is divided by `overbright`, which the renderer applies
+    /// to models but DarkPlacesRM not to particles.
+    pub fn vertices(&self, blend: Blend, view: View, overbright: f32, clear: usize) -> Vec<Vertex> {
+        let mut out = Vec::with_capacity(self.live(blend).max(clear).min(CAPACITY) * 4);
         let byte = |x: f32| (x.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
         for p in self.list.iter().filter(|p| p.blend == blend).take(CAPACITY) {
             let (axis_a, axis_b) = match p.orientation {
@@ -632,7 +641,8 @@ impl Particles {
                 });
             }
         }
-        out.resize(CAPACITY * 4, Vertex::default());
+        let quads = (out.len() / 4).max(clear.min(CAPACITY));
+        out.resize(quads * 4, Vertex::default());
         out
     }
 
@@ -951,8 +961,12 @@ lightcolor 6 3 1
     fn quads_face_the_camera_and_unused_ones_collapse() {
         let mut p = particles();
         p.effect("laser_impact", Vec3::new(494.0, 0.0, 0.0), -Vec3::X * 1000.0, false);
-        let v = p.vertices(Blend::Add, view(), 2.0);
+        let v = p.vertices(Blend::Add, view(), 2.0, CAPACITY);
         assert_eq!(v.len(), CAPACITY * 4);
+        // Only the quads in use, or those to clear.
+        let live = p.live(Blend::Add);
+        assert_eq!(p.vertices(Blend::Add, view(), 2.0, 0).len(), live * 4);
+        assert_eq!(p.vertices(Blend::Add, view(), 2.0, live + 10).len(), (live + 10) * 4);
         // The flare: 24 units each side, in the plane facing the camera.
         for corner in &v[..4] {
             let d = Vec3::from(corner.position) - Vec3::new(494.0, 0.0, 0.0);
@@ -972,7 +986,7 @@ lightcolor 6 3 1
     fn alpha_blended_dust_keeps_its_alpha_and_turns() {
         let mut p = particles();
         p.list.push(Particle { blend: Blend::Alpha, alpha: 128.0, angle: 90.0, color: Vec3::splat(0.5), ..particle(Orientation::Billboard, Vec3::ZERO) });
-        let v = p.vertices(Blend::Alpha, view(), 1.0);
+        let v = p.vertices(Blend::Alpha, view(), 1.0, 0);
         assert_eq!(v[0].color, [128, 128, 128, 128]);
         // Turned a quarter: right becomes up and up becomes -right, so the
         // top left corner (-right + up) is at -up - right.
@@ -984,7 +998,7 @@ lightcolor 6 3 1
     fn a_spark_is_a_strip_along_its_velocity() {
         let mut p = particles();
         p.list.push(Particle { stretch: 0.5, ..particle(Orientation::Spark, Vec3::Z * 400.0) });
-        let v = p.vertices(Blend::Add, view(), 1.0);
+        let v = p.vertices(Blend::Add, view(), 1.0, 0);
         // 0.5 * 0.04 * 400 = 8 units each way along Z, 4 across (Y).
         for corner in &v[..4] {
             let d = Vec3::from(corner.position);

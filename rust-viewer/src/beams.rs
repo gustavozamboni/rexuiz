@@ -20,8 +20,9 @@
 use glam::Vec3;
 use rexuiz_assets::bsp::Vertex;
 
-/// Quads of one texture drawn at once; more are not drawn.
-pub const CAPACITY: usize = 64;
+/// Quads of one texture drawn at once; more are not drawn (a coop map's
+/// many lightning monsters). Sent only when some are drawn.
+pub const CAPACITY: usize = 256;
 
 /// One `draw_cylindric_line` call.
 #[derive(Debug, Clone, Copy, PartialEq)]

@@ -125,6 +125,8 @@ fn local_matrix(origin: [f32; 3], angles: [f32; 3], scale: i32, alias: bool) -> 
 pub const VARIANTS: usize = 8;
 /// Copies in each of those sets.
 const VARIANT_POOL: usize = 2;
+/// The sets [`NetModels::grow`] adds at a time to a model with looks.
+const GROWN_SETS: usize = 4;
 
 /// What a copy wears: a skin number (below the model's skin count), and
 /// the colours (shirt × 16 + pants) when the model has colour masks and
@@ -294,9 +296,34 @@ struct NetModel {
     skins: Vec<Vec<SkinPart>>,
     /// Some part has a colour mask.
     colored: bool,
-    /// The armour glow's copies ([`glow_part`]): the renderer's model,
-    /// the first copy's number and how many; none for sprites.
-    glow: Option<(usize, usize, usize)>,
+    /// The auras' copies ([`glow_part`]), in runs: the renderer's model,
+    /// the first copy's number and how many; empty for the models
+    /// without colour masks. [`NetModels::grow`] adds runs.
+    glow: Vec<(usize, usize, usize)>,
+}
+
+impl NetModel {
+    /// The `k`th aura copy, counting through the runs.
+    fn glow_copy(&self, mut k: usize) -> Option<usize> {
+        for &(_, first, count) in &self.glow {
+            if k < count {
+                return Some(first + k);
+            }
+            k -= count;
+        }
+        None
+    }
+
+    /// Whether the model shows looks (colours or skins) and so has
+    /// several sets, rather than one set of copies all alike.
+    fn has_looks(&self) -> bool {
+        self.colored || self.skins.len() > 1
+    }
+
+    /// The copies of its opaque sets.
+    fn opaque_copies(&self) -> usize {
+        self.variants.iter().filter(|v| !v.ghost).map(|v| v.pool).sum()
+    }
 }
 
 impl NetModel {
@@ -358,6 +385,9 @@ pub struct NetModels {
     painted: HashMap<(usize, Look), Vec<Option<Image>>>,
     /// Entity number to its frame groups.
     started: HashMap<u32, FrameGroups>,
+    /// The models that ran short of copies (an entity not drawn, or drawn
+    /// in another's look), for [`NetModels::grow`].
+    short: std::collections::BTreeSet<usize>,
 }
 
 /// Where a copy goes this frame: its number, and its origin and bounds
@@ -394,6 +424,55 @@ impl NetModels {
                 variant.look = Look::default();
             }
         }
+    }
+
+    /// Whether some model ran short of copies since the last
+    /// [`NetModels::grow`].
+    pub fn short_of_copies(&self) -> bool {
+        !self.short.is_empty()
+    }
+
+    /// Add copies to the models that ran short, appended to `models`
+    /// (after every copy there, so no copy's number changes), with their
+    /// auras: a model with looks gets [`GROWN_SETS`] more sets of
+    /// [`VARIANT_POOL`], one without as many copies as it has, up to
+    /// [`MAX_POOL`] opaque copies a model. Returns the copies added; the
+    /// caller builds the renderer again for them to be drawn. A coop map
+    /// with many monsters of one kind, or a full server's players on one
+    /// model, would otherwise leave some undrawn or in others' colours.
+    pub fn grow(&mut self, models: &mut Vec<crate::render::PlacedModel>) -> usize {
+        let mut added = 0;
+        for index in std::mem::take(&mut self.short) {
+            let Some(Some(model)) = self.models.get_mut(index) else { continue };
+            let have = model.opaque_copies();
+            let Some(source) = model.variants.iter().find(|v| !v.ghost).map(|v| v.model) else { continue };
+            let room = MAX_POOL.saturating_sub(have);
+            let sets: Vec<usize> = if model.has_looks() {
+                vec![VARIANT_POOL; (room / VARIANT_POOL).min(GROWN_SETS)]
+            } else {
+                Some(have.min(room)).filter(|&n| n > 0).into_iter().collect()
+            };
+            let parts = models[source].parts.clone();
+            let base = models[source].instances[0].parts.clone();
+            let copies = |n: usize| (0..n).map(|_| crate::render::Instance { origin: [0.0; 3], spins: false, parts: base.clone() }).collect();
+            for &pool in &sets {
+                let first = models.iter().map(|m| m.instances.len()).sum::<usize>();
+                models.push(crate::render::PlacedModel { parts: parts.clone(), instances: copies(pool) });
+                model.variants.push(Variant { model: models.len() - 1, first, pool, look: Look::default(), ghost: false });
+                added += pool;
+            }
+            let new: usize = sets.iter().sum();
+            if new > 0
+                && let Some(&(glow_model, _, _)) = model.glow.first()
+            {
+                let first = models.iter().map(|m| m.instances.len()).sum::<usize>();
+                let glow_parts = models[glow_model].parts.clone();
+                models.push(crate::render::PlacedModel { parts: glow_parts, instances: copies(new * AURA_RINGS) });
+                model.glow.push((models.len() - 1, first, new * AURA_RINGS));
+                added += new * AURA_RINGS;
+            }
+        }
+        added
     }
 
     /// Load each model of `names` (the server's model list; index 1 is
@@ -532,10 +611,10 @@ impl NetModels {
                     models.push(crate::render::PlacedModel { parts: parts.iter().cloned().map(glow_part).collect(), instances });
                     (models.len() - 1, first, glow_pool)
                 });
-                NetModel { shape, variants, skins, colored, glow }
+                NetModel { shape, variants, skins, colored, glow: glow.into_iter().collect() }
             }));
         }
-        Self { models: out, names: std::iter::once(String::new()).chain(names.iter().cloned()).collect(), palette: Colormap::load(vfs), started: HashMap::new(), painted: HashMap::new() }
+        Self { models: out, names: std::iter::once(String::new()).chain(names.iter().cloned()).collect(), palette: Colormap::load(vfs), started: HashMap::new(), painted: HashMap::new(), short: Default::default() }
     }
 
     /// The models with skins or colour masks: their index and skins, and
@@ -554,7 +633,7 @@ impl NetModels {
     /// No models: places entities without poses or alias pitch, for
     /// reports.
     pub fn none() -> Self {
-        Self { models: Vec::new(), names: Vec::new(), palette: None, started: HashMap::new(), painted: HashMap::new() }
+        Self { models: Vec::new(), names: Vec::new(), palette: None, started: HashMap::new(), painted: HashMap::new(), short: Default::default() }
     }
 
     /// Where entity `n` stands in the world ([`Self::world`], without
@@ -667,14 +746,11 @@ impl NetModels {
             }
             update(copy, &placed);
             out.push((copy, Some((origin, lo, hi))));
-            if let Some((_, first, pool)) = model.glow.filter(|_| e.alpha >= 255) {
+            if e.alpha >= 255 {
                 // The rings, the most important one closest to the body.
                 for (ring, look) in auras(e.effects, mega.contains(&n), armor.get(&n).copied()).into_iter().enumerate() {
                     let used = glows_used.entry(index).or_default();
-                    if *used >= pool {
-                        break;
-                    }
-                    let glow = first + *used;
+                    let Some(glow) = model.glow_copy(*used) else { break };
                     *used += 1;
                     let inflate = GLOW_INFLATE * (ring + 1) as f32;
                     update(glow, &armor_glow(&placed, look, (lo + hi) / 2.0, inflate));
@@ -684,7 +760,7 @@ impl NetModels {
         }
         let shown: std::collections::HashSet<usize> = out.iter().map(|(c, _)| *c).collect();
         for model in self.models.iter().flatten() {
-            let glow = model.glow.map(|(_, first, pool)| first..first + pool);
+            let glow = model.glow.iter().map(|&(_, first, count)| first..first + count);
             for copies in model.variants.iter().map(|v| v.first..v.first + v.pool).chain(glow) {
                 for copy in copies {
                     if !shown.contains(&copy) {
@@ -825,6 +901,8 @@ impl NetModels {
                 }
                 continue;
             }
+            // Short of sets in this look: grow the model.
+            self.short.insert(index);
             if let Some((v, slot)) =
                 model.variants.iter().enumerate().filter(|(_, variant)| !variant.ghost).find_map(|(v, variant)| take(&mut used, index, v, variant.pool).map(|slot| (v, slot)))
             {
@@ -1043,7 +1121,7 @@ mod tests {
                 .collect(),
             skins: (0..skins).map(|n| vec![part(n)]).collect(),
             colored,
-            glow: None,
+            glow: Vec::new(),
         }
     }
 
@@ -1068,7 +1146,7 @@ mod tests {
 
     #[test]
     fn sets_change_looks_only_when_a_new_look_comes() {
-        let mut models = NetModels { models: vec![None, Some(model(true, 1))], names: Vec::new(), palette: None, started: HashMap::new(), painted: HashMap::new() };
+        let mut models = NetModels { models: vec![None, Some(model(true, 1))], names: Vec::new(), palette: None, started: HashMap::new(), painted: HashMap::new(), short: Default::default() };
         let scores = vec![Score { colors: 0x11, ..Score::default() }, Score { colors: 0x22, ..Score::default() }];
         let entity = |slot: i32| NetEntity { active: true, model: 1, colormap: slot, ..NetEntity::default() };
         let entities: Entities = [(3, entity(1)), (4, entity(2)), (5, entity(1))].into_iter().collect();
@@ -1100,8 +1178,55 @@ mod tests {
     }
 
     #[test]
+    fn models_short_of_copies_grow_new_sets() {
+        // The renderer's models: one per set, two copies each, the ghost
+        // set last, numbered as the test model numbers them.
+        let mut m = model(true, 1);
+        let mut placed = Vec::new();
+        for (k, v) in m.variants.iter_mut().enumerate() {
+            v.model = k;
+            v.first = placed.iter().map(|p: &crate::render::PlacedModel| p.instances.len()).sum();
+            let instances = (0..v.pool).map(|_| crate::render::Instance { origin: [0.0; 3], spins: false, parts: vec![Vec::new()] }).collect();
+            placed.push(crate::render::PlacedModel { parts: vec![test_part()], instances });
+        }
+        let mut models = NetModels { models: vec![None, Some(m)], names: Vec::new(), palette: None, started: HashMap::new(), painted: HashMap::new(), short: Default::default() };
+        let scores = vec![Score::default()];
+        // One look more than there are sets: one entity in another's look.
+        let many: Entities = (0..=VARIANTS as u32).map(|n| (n + 10, NetEntity { active: true, model: 1, flags: RENDER_COLORMAPPED, colormap: n as i32, ..NetEntity::default() })).collect();
+        let numbers: Vec<u32> = (10..=VARIANTS as u32 + 10).collect();
+        models.assign(&many, &numbers, &scores);
+        assert!(models.short_of_copies());
+        let copies_before: usize = placed.iter().map(|p| p.instances.len()).sum();
+        assert_eq!(models.grow(&mut placed), GROWN_SETS * VARIANT_POOL);
+        assert!(!models.short_of_copies());
+        // The new sets come after every copy there was.
+        let grown = models.models[1].as_ref().unwrap();
+        assert_eq!(grown.variants.len(), VARIANTS + 1 + GROWN_SETS);
+        assert_eq!(grown.variants[VARIANTS + 1].first, copies_before);
+        // Each entity now has a set in its own look.
+        let (copies, _) = models.assign(&many, &numbers, &scores);
+        let sets: std::collections::HashSet<usize> = copies.iter().map(|c| c.1).collect();
+        assert_eq!(sets.len(), VARIANTS + 1);
+        assert!(!models.short_of_copies());
+        // Up to the limit, no further.
+        for _ in 0..20 {
+            models.short.insert(1);
+            models.grow(&mut placed);
+        }
+        assert_eq!(models.models[1].as_ref().unwrap().opaque_copies(), MAX_POOL);
+    }
+
+    fn test_part() -> ModelPart {
+        ModelPart {
+            material: Material { name: "test".into(), info: None, image: None, frames: Vec::new() },
+            vertices: Vec::new(),
+            indices: Vec::new(),
+        }
+    }
+
+    #[test]
     fn attached_entities_follow_their_parent_and_its_bones() {
-        let models = NetModels { models: vec![None], names: Vec::new(), palette: None, started: HashMap::new(), painted: HashMap::new() };
+        let models = NetModels { models: vec![None], names: Vec::new(), palette: None, started: HashMap::new(), painted: HashMap::new(), short: Default::default() };
         let mut state = crate::client::ParseState::default();
         let at = |origin: [f32; 3], yaw: f32| NetEntity { active: true, origin, angles: [0.0, yaw, 0.0], ..NetEntity::default() };
         // A parent turned 90 degrees; a child 10 units ahead of it.

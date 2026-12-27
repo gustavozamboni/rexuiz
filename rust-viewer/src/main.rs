@@ -424,6 +424,11 @@ struct App {
     /// third the strength powerup adds (`g_powerup_strength_akimbo`,
     /// centred).
     left_weapons: Vec<Vec<(usize, Option<usize>)>>,
+    /// The particle quads sent last frame, per blend ([`place_particles`]).
+    particles_sent: [usize; 2],
+    /// When the server's model copies last grew ([`App::grow_net_models`]),
+    /// on the clock of `started`.
+    grown_at: f32,
     /// On a server, the aura copy of each first-person weapon copy (hand
     /// or gun, [`App::view_weapons`] and [`App::left_weapons`]), by the
     /// weapon copy's instance: your own aura around the weapon in hand.
@@ -671,6 +676,24 @@ fn net_buttons(keys: &Keys, fire: (bool, bool), held: u32) -> u32 {
 /// How far your aura stands out of the weapon in hand, in units: thin,
 /// as the weapon is a few units from the eye.
 const VIEW_AURA_INFLATE: f32 = 0.6;
+
+/// Where a copy stands as built: its cluster and bounds (a spinning one
+/// as wide as it turns), until it is placed.
+fn instance_bounds_of(map: &Map, instance: &Instance) -> InstanceBounds {
+    let origin = Vec3::from(instance.origin);
+    let points = instance.parts.iter().flatten().map(|v| Vec3::from(v.position));
+    let (mut mins, mut maxs) = points.fold((origin, origin), |(lo, hi), p| (lo.min(p), hi.max(p)));
+    if instance.spins {
+        let radius = (mins - origin).truncate().abs().max((maxs - origin).truncate().abs()).length();
+        mins = Vec3::new(origin.x - radius, origin.y - radius, mins.z);
+        maxs = Vec3::new(origin.x + radius, origin.y + radius, maxs.z);
+    }
+    InstanceBounds { cluster: map.bsp.cluster_at(instance.origin), mins, maxs }
+}
+
+/// The least time between two growths of the server's model copies
+/// ([`App::grow_net_models`]), seconds: each builds the renderer again.
+const GROW_INTERVAL: f32 = 5.0;
 
 /// Hide every first-person weapon copy but the posed ones, which take
 /// their vertices.
@@ -2935,6 +2958,37 @@ impl App {
         }
     }
 
+    /// On a server, when a model ran short of copies (more of its
+    /// entities in view than copies, or than looks for their colours):
+    /// add copies ([`netview::NetModels::grow`]) and build the renderer
+    /// again for them, at most every [`GROW_INTERVAL`] seconds, as that
+    /// takes a moment. Each model stops at its limit.
+    fn grow_net_models(&mut self) {
+        let clock = self.started.elapsed().as_secs_f32();
+        let Some(net) = &mut self.net else { return };
+        if !net.models.short_of_copies() || clock < self.grown_at + GROW_INTERVAL {
+            return;
+        }
+        self.grown_at = clock;
+        let before = self.models.len();
+        let added = net.models.grow(&mut self.models);
+        if added == 0 {
+            return;
+        }
+        for model in &self.models[before..] {
+            for instance in &model.instances {
+                self.instance_bounds.push(instance_bounds_of(&self.map, instance));
+            }
+        }
+        println!("{added} more model copies");
+        if let Some(renderer) = self.renderer.take()
+            && let Err((gpu, e)) = self.attach(renderer.into_gpu())
+        {
+            eprintln!("{e:#}");
+            let _ = self.attach(*gpu);
+        }
+    }
+
     /// Draw with `quality` from now: the renderer is built again on the
     /// same GPU (textures, lightmaps, sky). If that fails, it is built
     /// with the quality before, and the error returned.
@@ -3248,6 +3302,7 @@ impl App {
                 }
             }
             WindowEvent::RedrawRequested => {
+                self.grow_net_models();
                 self.profile.begin();
                 let now = Instant::now();
                 let dt = (now - self.last_frame).as_secs_f32().min(0.1);
@@ -3398,7 +3453,7 @@ impl App {
                         self.profile.part("scene: portals");
                         place_debris(&self.debris_copies, &self.debris, &self.map, renderer, &mut instances);
                         self.profile.part("scene: debris");
-                        place_particles(self.particles.as_ref(), shots::View::looking(self.camera.forward()), self.settings.overbright, renderer, &mut instances);
+                        place_particles(self.particles.as_ref(), &mut self.particles_sent, shots::View::looking(self.camera.forward()), self.settings.overbright, renderer, &mut instances);
                         self.profile.part("scene: particles");
                         place_beams(&self.beam_copies, &beam_list, self.camera.position, self.settings.overbright, renderer, &mut instances);
                         self.profile.part("scene: beams");
@@ -3430,7 +3485,7 @@ impl App {
                         place_shots(&self.shots, &self.arsenal, &self.portals, &net_flying, shots::View::looking(self.camera.forward()), renderer, &mut instances);
                         place_portals(&self.portal_copies, &self.portals, renderer, &mut instances);
                         place_debris(&self.debris_copies, &self.debris, &self.map, renderer, &mut instances);
-                        place_particles(self.particles.as_ref(), shots::View::looking(self.camera.forward()), self.settings.overbright, renderer, &mut instances);
+                        place_particles(self.particles.as_ref(), &mut self.particles_sent, shots::View::looking(self.camera.forward()), self.settings.overbright, renderer, &mut instances);
                         place_beams(&self.beam_copies, &beam_list, self.camera.position, self.settings.overbright, renderer, &mut instances);
                         place_decals(self.decals.as_mut(), renderer, &mut instances);
                         recolor_view_weapons(&mut self.view_masks, self.view_palette.as_ref(), self.view_colors, &view_weapon, renderer);
@@ -5300,21 +5355,7 @@ fn build_game(o: &Options, mut vfs: Vfs, map_name: Option<String>, connection: O
         let level = connection.joined.session.levels;
         NetPlay { connection, level, effect_names: effect_names.clone(), models, held: 0, weapons_seen: (0, 0, 0, f32::NEG_INFINITY), pinged: f32::NEG_INFINITY }
     });
-    let instance_bounds: Vec<InstanceBounds> = models
-        .iter()
-        .flat_map(|m| &m.instances)
-        .map(|instance| {
-            let origin = Vec3::from(instance.origin);
-            let points = instance.parts.iter().flatten().map(|v| Vec3::from(v.position));
-            let (mut mins, mut maxs) = points.fold((origin, origin), |(lo, hi), p| (lo.min(p), hi.max(p)));
-            if instance.spins {
-                let radius = (mins - origin).truncate().abs().max((maxs - origin).truncate().abs()).length();
-                mins = Vec3::new(origin.x - radius, origin.y - radius, mins.z);
-                maxs = Vec3::new(origin.x + radius, origin.y + radius, maxs.z);
-            }
-            InstanceBounds { cluster: map.bsp.cluster_at(instance.origin), mins, maxs }
-        })
-        .collect();
+    let instance_bounds: Vec<InstanceBounds> = models.iter().flat_map(|m| &m.instances).map(|i| instance_bounds_of(&map, i)).collect();
     println!(
         "{} entity models ({} distinct), sky box: {}",
         models.iter().map(|m| m.instances.len()).sum::<usize>(),
@@ -5425,6 +5466,8 @@ fn build_game(o: &Options, mut vfs: Vfs, map_name: Option<String>, connection: O
         profile: profile::Profile::from_env(),
         view_anims: HashMap::new(),
         left_weapons,
+        grown_at: f32::NEG_INFINITY,
+        particles_sent: [0; 2],
         view_auras,
         view_palette: rexuiz_assets::colormap::Colormap::load(&vfs),
         view_masks,
@@ -5686,16 +5729,19 @@ fn place_beams(
 /// Rewrite the particle quads, shown only while some are alive.
 fn place_particles(
     particles: Option<&(particles::Particles, [usize; 2])>,
+    sent: &mut [usize; 2],
     view: shots::View,
     overbright: f32,
     renderer: &mut Renderer,
     visible: &mut [bool],
 ) {
     let Some((particles, instances)) = particles else { return };
-    for (blend, &instance) in [particles::Blend::Add, particles::Blend::Alpha].into_iter().zip(instances) {
+    for (k, (blend, &instance)) in [particles::Blend::Add, particles::Blend::Alpha].into_iter().zip(instances).enumerate() {
         let alive = particles.any(blend);
+        // The quads in use, and those used last time to collapse.
         if alive {
-            renderer.update_instance(instance, &[particles.vertices(blend, view, overbright)]);
+            renderer.update_instance(instance, &[particles.vertices(blend, view, overbright, sent[k])]);
+            sent[k] = particles.live(blend);
         }
         if let Some(v) = visible.get_mut(instance) {
             *v = alive;

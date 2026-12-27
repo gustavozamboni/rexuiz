@@ -279,7 +279,7 @@ Graphics also has the game's Video settings that apply at once:
   `cl_nogibs` (0; the menu's Lots, Many 0.5, Few 0.75, None 1) cuts each
   gib splash's amount by its share; `cl_gibs_maxcount` (100);
   `cl_casings` (1) and `cl_casings_maxcount` (30); `cl_decals_max` (192,
-  at most 1024 drawn) and `cl_decals_time` (2 s, then a 1 s fade).
+  at most 4096 drawn) and `cl_decals_time` (2 s, then a 1 s fade).
   Not read: `r_drawparticles_drawdistance` and
   `r_drawdecals_drawdistance`, which DarkPlaces multiplies by each
   particle's or mark's size (1000 and 300 times it: past the maps' reach).
@@ -1397,7 +1397,7 @@ rail along the aim (left click only, refire 1.5 s, 10 cells). It goes
 through every player on its way to the first wall: 110 damage each, force
 600 along the rail. The rail is drawn by the `nex_beam` particle trail and
 the wall shows `nex_impact`. A rail into the open sky can reach the
-viewer's limit of 2048 particles per blend, so only its first part shows.
+viewer's limit of 8192 particles per blend, so only its first part shows.
 The hagar (key 8, to pick up on the map; `weapon/hagar.qc`) uses rockets
 and draws its projectiles with `models/hagarmissile.mdl` and the
 `TR_GRENADE` trail. Left click (every 0.125 s, 1 rocket): small missiles

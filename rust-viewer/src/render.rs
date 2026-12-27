@@ -429,8 +429,13 @@ impl Gpu {
             required_features: if specific { wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES } else { wgpu::Features::empty() },
             // The adapter's own largest buffer, not WebGPU's 256 MiB: a
             // map with a thousand models (coop's monsters) needs more
-            // vertices than that in one buffer.
-            required_limits: wgpu::Limits { max_buffer_size: adapter.limits().max_buffer_size, ..Default::default() },
+            // vertices than that in one buffer. Likewise its largest
+            // texture, not 8192 pixels (high resolution texture packs).
+            required_limits: wgpu::Limits {
+                max_buffer_size: adapter.limits().max_buffer_size,
+                max_texture_dimension_2d: adapter.limits().max_texture_dimension_2d,
+                ..Default::default()
+            },
             ..Default::default()
         }))?;
 

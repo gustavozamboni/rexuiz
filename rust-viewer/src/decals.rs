@@ -22,8 +22,9 @@ use rexuiz_assets::bsp::Vertex;
 
 use crate::particles::DecalRequest;
 
-/// Marks drawn at most (the vertex buffer's size).
-pub const CAPACITY: usize = 1024;
+/// Marks drawn at most (the vertex buffer's size): DarkPlaces' default
+/// `cl_decals_max`.
+pub const CAPACITY: usize = 4096;
 /// `cl_decals_fadetime`, in seconds.
 const FADE: f32 = 1.0;
 
@@ -48,6 +49,8 @@ pub struct Decals {
     seed: u32,
     /// The vertices must be rebuilt.
     dirty: bool,
+    /// The squares sent last time ([`Decals::take_vertices`]).
+    sent: usize,
     /// `cl_decals_time`, seconds a mark stays before fading.
     pub stay: f32,
     /// `cl_decals_max`, bounded to [`CAPACITY`].
@@ -56,7 +59,7 @@ pub struct Decals {
 
 impl Decals {
     pub fn new(tiles: [[f32; 4]; 64]) -> Self {
-        Self { list: Vec::new(), tiles, seed: 0x9e37_79b9, dirty: false, stay: 20.0, max: CAPACITY }
+        Self { list: Vec::new(), tiles, seed: 0x9e37_79b9, dirty: false, sent: 0, stay: 20.0, max: CAPACITY }
     }
 
     pub fn len(&self) -> usize {
@@ -99,8 +102,10 @@ impl Decals {
         self.dirty |= self.list.len() != before;
     }
 
-    /// The vertices of the [`CAPACITY`] squares when they changed since the
-    /// last call, in the order of [`crate::particles::quad_indices`].
+    /// The vertices of the squares in use when they changed since the last
+    /// call, in the order of [`crate::particles::quad_indices`], then
+    /// collapsed ones up to those sent last time: what changed, not all
+    /// [`CAPACITY`] squares.
     pub fn take_vertices(&mut self) -> Option<Vec<Vertex>> {
         if !std::mem::take(&mut self.dirty) {
             return None;
@@ -121,7 +126,9 @@ impl Decals {
                 });
             }
         }
-        out.resize(CAPACITY * 4, Vertex::default());
+        let quads = self.list.len().max(self.sent);
+        self.sent = self.list.len();
+        out.resize(quads * 4, Vertex::default());
         Some(out)
     }
 
