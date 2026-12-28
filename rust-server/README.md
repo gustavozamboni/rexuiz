@@ -157,6 +157,19 @@ rule gives no result for.
     `aggressor` with 8 bots: 31,373 calls, no difference. The same cvar
     switches `score_compare_teams`, the teams' order (69,426 calls
     compared in team deathmatch, no difference).
+  - `sv_rust_weapon_info`: `weapon_info` (`common/weapon.qc`), the
+    entity describing a weapon number, the dummy one for none (its
+    table read as FTEQCC's array getter does: fractions cut, NaN and
+    past the end the last element).
+  - `sv_rust_akimbo`: `akimbo_owner`, `akimbo_ghost_get_if_exists` and
+    `akimbo_weapon_have` (`server/akimbo.qc`), a ghost's player, a
+    player's ghosts, and whether a ghost holds a weapon.
+  - `sv_rust_melee_possible`: `weapon_melee_possible`
+    (`server/weapon/melee.qc`), whether a player may strike now.
+
+    These five are the weapons' lookups, over 200,000 calls a minute
+    with 16 bots: the frame goes from 2.16 to 2.13 ms. Compared on
+    `aggressor` with 16 bots, normal and akimbo: no difference.
 
   The damage indicators (`rm_damage_indicator`,
   `rm_damage_received_indicator`) stay QuakeC: they only send messages
@@ -168,7 +181,9 @@ rule gives no result for.
 Each rule is checked against Rexuiz's own `progs.dat` by ignored tests:
 the same bits for 1,530 argument sets of `player_calc_rot_regen`, every
 pair of 3 entities in and out of team games (`-0.0` included) for
-`team_is_different_teams`, and 600 cases of buffs, death types (weapons,
+`team_is_different_teams`, the weapons' lookups over weapon numbers
+(fractions, both ends, NaN, infinities), akimbo chains and settings,
+and 600 cases of buffs, death types (weapons,
 splash, nadgets, the special ones) and damage for the Tenacity. And in
 play, compared on `aggressor` with 3 bots: no difference.
 

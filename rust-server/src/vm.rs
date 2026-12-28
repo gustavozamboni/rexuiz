@@ -256,9 +256,33 @@ impl RuleCtx<'_> {
         (entity < self.vm.max_edicts).then(|| self.vm.field_float(entity, self.offsets[k]))
     }
 
+    /// Field `k` of entity `entity`, its bits (an entity's number, a
+    /// string's offset…); `None` past the entities, as
+    /// [`RuleCtx::field_float`].
+    pub fn field(&self, entity: u32, k: usize) -> Option<u32> {
+        (entity < self.vm.max_edicts).then(|| self.vm.field_int(entity, self.offsets[k]) as u32)
+    }
+
+    /// QuakeC's truth of field `k` of `entity` ([`Vm::truth`]).
+    pub fn field_true(&self, entity: u32, k: usize) -> Option<bool> {
+        self.field(entity, k).map(Vm::truth)
+    }
+
+    /// Global `k`, its bits.
+    pub fn global(&self, k: usize) -> u32 {
+        self.vm.globals[self.offsets[self.fields + k] as usize]
+    }
+
     /// Global `k` as a float.
     pub fn global_float(&self, k: usize) -> f32 {
         f32::from_bits(self.vm.globals[self.offsets[self.fields + k] as usize])
+    }
+
+    /// Element `i` of global array `k`, its bits, as
+    /// [`RuleCtx::global_float_at`].
+    pub fn global_at(&self, k: usize, i: usize) -> u32 {
+        let at = self.offsets[self.fields + k] as usize + i;
+        self.vm.globals.get(at).copied().unwrap_or(0)
     }
 
     /// Element `i` of field array `k` (`.float f[N]`, whose fields follow

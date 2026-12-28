@@ -20,12 +20,13 @@
 //! By area, each rule's declaration beside its code: `health` (health
 //! and armour over time, healing), `damage` (hits, splash, players' and
 //! corpses' damage, teams), `buffs` (RocketMinsta's buffs on damage) and
-//! `score` (the scoreboard's order).
+//! `score` (the scoreboard's order) and `weapons` (the weapons' lookups).
 
 mod buffs;
 mod damage;
 mod health;
 mod score;
+mod weapons;
 
 use crate::console::Cvars;
 use crate::vm::{Rule, RuleMode, RuleRun, Vm};
@@ -52,6 +53,11 @@ pub static RULES: &[Rule] = &[
     health::RM_HEAL,
     score::SCORE_COMPARE_PLAYERS,
     score::SCORE_COMPARE_TEAMS,
+    weapons::WEAPON_INFO,
+    weapons::AKIMBO_OWNER,
+    weapons::AKIMBO_GHOST_GET_IF_EXISTS,
+    weapons::AKIMBO_WEAPON_HAVE,
+    weapons::WEAPON_MELEE_POSSIBLE,
 ];
 
 /// A float argument's slots.
@@ -134,7 +140,7 @@ mod tests {
         let mut vfs = rexuiz_assets::vfs::Vfs::new();
         vfs.mount_game_dir(std::path::Path::new(&format!("{home}/Rexuiz/data"))).unwrap();
         let progs = crate::progs::Progs::parse(&vfs.read("progs.dat").expect("progs.dat")).unwrap();
-        let mut vm = Vm::new(progs, crate::offsets::ENGINE_FIELDS, crate::offsets::ENGINE_GLOBALS, 4);
+        let mut vm = Vm::new(progs, crate::offsets::ENGINE_FIELDS, crate::offsets::ENGINE_GLOBALS, 16);
         assert!(vm.install_rules(RULES).is_empty(), "every rule fits this progs.dat");
         vm
     }
@@ -150,7 +156,11 @@ mod tests {
             vm.globals[at] = a;
         }
         let rust = vm.rule_result(i).expect("a Rust result")[0];
+        // The QuakeC alone, the functions it calls included.
+        let modes: Vec<RuleMode> = vm.rules.iter().map(|r| r.mode).collect();
+        vm.rules.iter_mut().for_each(|r| r.mode = RuleMode::QuakeC);
         vm.execute(f, &mut NoBuiltins).unwrap();
+        vm.rules.iter_mut().zip(modes).for_each(|(r, m)| r.mode = m);
         assert_eq!(rust, vm.globals[OFS_RETURN], "{name}{args:?}: Rust {}, QuakeC {}", f32::from_bits(rust), vm.float(OFS_RETURN));
     }
 
@@ -207,6 +217,89 @@ mod tests {
                 for &dt in &deathtypes {
                     for damage in [0.0f32, 1.0, 37.5, 100.0] {
                         same_as_quakec(&mut vm, "rm_buffs_tenacity_damage", &[1, attacker, damage.to_bits(), f32::to_bits(dt)]);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "needs the Rexuiz data in ~/Rexuiz/data"]
+    fn weapon_rules_give_the_quakec_results() {
+        let mut vm = rexuiz_vm();
+        let field = |vm: &Vm, name: &str| vm.progs.field(name).unwrap().ofs;
+        let global = |vm: &Vm, name: &str| vm.progs.global(name).unwrap().ofs as usize;
+        let (owner, ghost, weapons, extra) = (field(&vm, "owner"), field(&vm, "akimbo_ghost"), field(&vm, "weapons"), field(&vm, "weapons_extra"));
+        let (finished, crouch, abilities) = (field(&vm, "akimbo_finished"), field(&vm, "crouch"), field(&vm, "abilities"));
+        let (table, dummy) = (global(&vm, "_weapon_info"), global(&vm, "weapon_info_dummy"));
+        // Weapon infos 10 (laser), 11 (shotgun), 12 (an extra weapon at
+        // the end); dummy 13. The rest of the table empty.
+        for (k, e, w, x) in [(0, 10, 1.0, 0.0), (1, 11, 2.0, 0.0), (38, 12, 0.0, 524288.0)] {
+            vm.globals[table + k] = e;
+            vm.set_field_float(e, weapons, w);
+            vm.set_field_float(e, extra, x);
+        }
+        // Player 1 with ghosts 2 and 3; 4 owned by 1 but no ghost; 5
+        // owned by 4; 6 alone.
+        let ents = [(1, 0, 2), (2, 1, 3), (3, 1, 0), (4, 1, 0), (5, 4, 0), (6, 0, 0)];
+        for (e, o, g) in ents {
+            vm.set_field_int(e, owner, o);
+            vm.set_field_int(e, ghost, g);
+        }
+        let ids = [-1.0f32, -0.0, 0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 37.9, 38.9, 39.0, 39.5, 40.0, f32::NAN, f32::INFINITY, f32::NEG_INFINITY];
+        // Without the dummy, only ids that find an info: the QuakeC
+        // would spawn the dummy.
+        vm.globals[dummy] = 0;
+        for id in [1.0f32, 1.5, 2.0, 2.9, 39.0] {
+            same_as_quakec(&mut vm, "weapon_info", &[id.to_bits()]);
+        }
+        vm.globals[dummy] = 13;
+        for &id in &ids {
+            same_as_quakec(&mut vm, "weapon_info", &[id.to_bits()]);
+        }
+        for e in 0..8 {
+            same_as_quakec(&mut vm, "akimbo_owner", &[e]);
+            for deep in [0.0f32, 2.0, 3.0, 4.0, 10.0, f32::NAN] {
+                same_as_quakec(&mut vm, "akimbo_ghost_get_if_exists", &[e, deep.to_bits()]);
+            }
+        }
+        let g_akimbo_supported_weapons = global(&vm, "akimbo_supported_weapons");
+        let time = global(&vm, "time");
+        vm.globals[time] = 50.0f32.to_bits();
+        for supported in [0.0f32, 1.0, 3.0] {
+            vm.globals[g_akimbo_supported_weapons] = supported.to_bits();
+            for (gw, gx) in [(0.0f32, 0.0f32), (2.0, 0.0), (0.0, 524288.0), (3.0, 524288.0)] {
+                vm.set_field_float(2, weapons, gw);
+                vm.set_field_float(2, extra, gx);
+                for powered in [0.0f32, 50.0, 60.0] {
+                    for e in [1, 2, 4, 6] {
+                        vm.set_field_float(e, finished, powered);
+                        for &wpn in &[0.0f32, 1.0, 2.0, 3.0, 39.0] {
+                            for deep in [1.0f32, 2.0, 3.0, 4.0] {
+                                same_as_quakec(&mut vm, "akimbo_weapon_have", &[e, wpn.to_bits(), deep.to_bits()]);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let g_weapon_melee_ability = global(&vm, "WEAPON_MELEE_ABILITY");
+        let g_g_balance_melee_button_reload = global(&vm, "g_balance_melee_button_reload");
+        let g_g_balance_melee_allow_crouched = global(&vm, "g_balance_melee_allow_crouched");
+        let g_g_balance_melee = global(&vm, "g_balance_melee");
+        let self_ = global(&vm, "self");
+        vm.globals[g_weapon_melee_ability] = 4.0f32.to_bits();
+        for (button, crouched, melee) in [(0.0f32, 0.0f32, 0.0f32), (1.0, 0.0, 1.0), (0.0, 1.0, 2.0), (1.0, 1.0, 0.0), (-0.0, 0.0, -0.0)] {
+            vm.globals[g_g_balance_melee_button_reload] = button.to_bits();
+            vm.globals[g_g_balance_melee_allow_crouched] = crouched.to_bits();
+            vm.globals[g_g_balance_melee] = melee.to_bits();
+            for (c, ab) in [(0.0f32, 0.0f32), (1.0, 4.0), (0.0, 5.0), (1.0, 3.0)] {
+                vm.set_field_float(1, crouch, c);
+                vm.set_field_float(1, abilities, ab);
+                for s in [1, 2, 4, 6] {
+                    vm.globals[self_] = s;
+                    for reload in [0.0f32, 1.0, -0.0] {
+                        same_as_quakec(&mut vm, "weapon_melee_possible", &[reload.to_bits()]);
                     }
                 }
             }

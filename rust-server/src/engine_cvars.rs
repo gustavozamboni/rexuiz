@@ -428,7 +428,11 @@ pub const ENGINE_CVARS: &[(&str, &str, bool, bool)] = &[
     // buffs' `rm_buffs_*_damage` and `rm_buffs_reaper_frag`,
     // `sv_rust_buffs_medic` for `rm_buffs_medic_damage`,
     // `sv_rust_corpse_damage` for `player_corpse_damage`, `sv_rust_heal`
-    // for `rm_heal`, `sv_rust_score_compare` for `score_compare_players`.
+    // for `rm_heal`, `sv_rust_score_compare` for `score_compare_players`
+    // and `score_compare_teams`, `sv_rust_weapon_info` for `weapon_info`,
+    // `sv_rust_akimbo` for `akimbo_owner`, `akimbo_ghost_get_if_exists`
+    // and `akimbo_weapon_have`, `sv_rust_melee_possible` for
+    // `weapon_melee_possible`.
     ("sv_rust_rules", "1", false, false),
     ("sv_rust_rot_regen", "1", false, false),
     ("sv_rust_teams", "1", false, false),
@@ -447,6 +451,9 @@ pub const ENGINE_CVARS: &[(&str, &str, bool, bool)] = &[
     ("sv_rust_corpse_damage", "1", false, false),
     ("sv_rust_heal", "1", false, false),
     ("sv_rust_score_compare", "1", false, false),
+    ("sv_rust_weapon_info", "1", false, false),
+    ("sv_rust_akimbo", "1", false, false),
+    ("sv_rust_melee_possible", "1", false, false),
     // Not the engine's: `rexuiz-rs` clients may download the map's packs
     // over the game connection (`Engine::start_download`); 0 turns it off.
     ("sv_rust_packdownloads", "1", false, false),

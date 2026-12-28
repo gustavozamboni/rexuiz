@@ -47,6 +47,21 @@ pub fn max(values: &[f32]) -> f32 {
     }
 }
 
+/// The element FTEQCC's getter of an `N`-element array (`name##GET`)
+/// reads for `index`: it searches with `index < k` from 1 to `N - 1`, so
+/// it gives the integer part of a fraction, 0 below 1, and the last
+/// element past the end or for `NaN`.
+pub fn array_index(index: f32, len: usize) -> usize {
+    let last = len.saturating_sub(1);
+    if index < 1.0 {
+        0
+    } else if index < last as f32 {
+        index as usize
+    } else {
+        last
+    }
+}
+
 /// QuakeC's `&` on floats: both truncated to integers.
 pub fn bitand(a: f32, b: i32) -> f32 {
     ((a as i32) & b) as f32
@@ -87,6 +102,13 @@ pub fn vlen(v: [f32; 3]) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn array_getters_floor_and_clamp() {
+        let at = |i| array_index(i, 39);
+        assert_eq!([at(-3.0), at(0.0), at(0.99), at(1.0), at(1.5), at(37.9), at(38.0), at(1e9), at(f32::NAN)], [0, 0, 0, 1, 1, 37, 38, 38, 38]);
+        assert_eq!(array_index(5.0, 1), 0);
+    }
 
     /// The sign of a zero.
     fn negative(x: f32) -> bool {
