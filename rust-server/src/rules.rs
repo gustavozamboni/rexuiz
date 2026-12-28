@@ -37,6 +37,7 @@ pub static RULES: &[Rule] = &[
         fields: &[],
         globals: &[],
         calls: &[],
+        strings: &[],
         run: RuleRun::Reads(player_calc_rot_regen),
     },
     // `team_is_different_teams` (`server/team.qc`): whether two entities
@@ -49,6 +50,7 @@ pub static RULES: &[Rule] = &[
         fields: &["team"],
         globals: &["team_teams"],
         calls: &[],
+        strings: &[],
         run: RuleRun::Reads(team_is_different_teams),
     },
     // `rm_buffs_tenacity_damage` (`server/rm/buffs.qc`): the damage a
@@ -61,6 +63,7 @@ pub static RULES: &[Rule] = &[
         fields: &["effective_buffs"],
         globals: &["g_buffs_tenacity_takedamage", "g_buffs_tenacity_takedamage_aoe", "g_buffs_tenacity_takedamage_self"],
         calls: &[],
+        strings: &[],
         run: RuleRun::Reads(rm_buffs_tenacity_damage),
     },
     // `player_regen` (`server/player.qc`): each frame, a player's health
@@ -99,6 +102,7 @@ pub static RULES: &[Rule] = &[
             "DEATH_ROT",
         ],
         calls: &["plugin_chain_player_health_armor_mods_set"],
+        strings: &[],
         run: RuleRun::Acts(player_regen),
     },
     // `damage` (`server/damage.qc`): every hit's way in. The Medic buff,
@@ -185,9 +189,581 @@ pub static RULES: &[Rule] = &[
             "plugin_chain_MirrorDamageHandle",
             "damage",
         ],
+        strings: &[],
         run: RuleRun::Acts(damage),
     },
+    // `player_damage` (`server/player.qc`): the players' `event_damage`.
+    // The plugins' handling, RocketMinsta's plasma lock, buffs and cloak,
+    // the armour's share, the pain (sounds, animation, bots' aim thrown
+    // off), the kick of the view, who pushed whom, and death: obituary,
+    // weapon thrown, corpse, respawn time. `sv_rust_player_damage`.
+    Rule {
+        function: "player_damage",
+        cvar: "sv_rust_player_damage",
+        parms: &[1, 1, 1, 1, 3, 3],
+        returns: 1,
+        fields: &[
+            "hg_plasmalock",
+            "hg_stealth",
+            "hg_stealth_protectionexpiretime",
+            "hg_shield",
+            "effective_buffs",
+            "team",
+            "health",
+            "armorvalue",
+            "spawnshieldtime",
+            "pauseregen_finished",
+            "pain_finished",
+            "classname",
+            "anim_pain1",
+            "anim_pain2",
+            "playersound_pain100",
+            "playersound_pain75",
+            "playersound_pain50",
+            "playersound_pain25",
+            "v_angle",
+            "punchangle",
+            "angles",
+            "dmg_inflictor",
+            "dmg_save",
+            "dmg_take",
+            "absmin",
+            "absmax",
+            "netname",
+            "pusher",
+            "pushltime",
+            "weapon",
+            "playersound_drown",
+            "playersound_death",
+            "killindicator",
+            "origin",
+            "switchweapon",
+            "avelocity",
+            "solid",
+            "flags",
+            "deadflag",
+            "death_time",
+            "respawn_countdown",
+            "anim_die1",
+            "anim_die2",
+            "body",
+            "dead_frame",
+            "anim_dead1",
+            "anim_dead2",
+            "stand_maxs",
+            "crouch_maxs",
+            "crouch",
+            "stand_mins",
+            "crouch_mins",
+            "event_damage",
+            "think",
+            "fade_time",
+            "nextthink",
+        ],
+        globals: &[
+            "self",
+            "time",
+            "rm_active",
+            "plugin_chain_player_damage_mod",
+            "g_nadgets_cloak_damagereduction_factor",
+            "g_balance_armor_blockpercent",
+            "team_teams",
+            "damage_headshot",
+            "g_spawnfrags",
+            "g_balance_pause_health_regen",
+            "g_balance_laser_primary_damage",
+            "g_balance_selfdamagepercent",
+            "skill",
+            "g_player_damage_punchangle",
+            "v_forward",
+            "v_right",
+            "g_maxpushtime",
+            "g_player_death_sound",
+            "sv_sound_frag",
+            "g_respawn_mapsettings",
+            "g_respawn_mapsettings_delay",
+            "g_respawn_mapsettings_waves",
+            "g_respawn_delay",
+            "g_respawn_waves",
+            "g_player_corpse_fade_time",
+        ],
+        calls: &[
+            "plugin_chain_player_damage_handle",
+            "rm_buffs_arc_damage",
+            "rm_buffs_ignite_damage",
+            "rm_buffs_tenacity_damage",
+            "team_is_different_teams",
+            "nadget_Shield_Adept_ExtendRenew",
+            "violence_gib_splash_at",
+            "plugin_chain_ArmorBlockPercentMod",
+            "vm_sound",
+            "rm_damage_indicator",
+            "rm_damage_received_indicator",
+            "rm_buffs_vampire_damage",
+            "rm_buffs_wrath_damage",
+            "rm_buffs_endurance_damage",
+            "rm_buffs_conduit_damage",
+            "random",
+            "player_body_animation_set",
+            "player_sound",
+            "sound_random_by_str",
+            "makevectors",
+            "setorigin",
+            "print",
+            "player_dmg_inflictor_fix",
+            "plugin_player_death_handle",
+            "rm_buffs_reaper_frag",
+            "debris_throw",
+            "pointparticles",
+            "particleeffectnum",
+            "entity_drop_entities",
+            "plugin_chain_player_death_weapon_throw_handle",
+            "weapon_throw",
+            "randomvec",
+            "player_obituary",
+            "clienttype",
+            "sound_play2",
+            "player_clear",
+            "physics_set_view_offsets",
+            "physics_set_sizes",
+            "player_corpse_damage",
+            "player_corpse_think",
+            "client_kill_now_team_change",
+        ],
+        strings: &["misc/armorimpact.wav", "misc/bodyimpact2.wav", "misc/bodyimpact1.wav", "player_damage:", " have wrong dmg_inflictor\n", "rocket_explode"],
+        run: RuleRun::Acts(player_damage),
+    },
 ];
+
+/// `void(entity inflictor, entity attacker, float _damage, float
+/// deathtype, vector hitloc, vector force)`, on `self`, statement for
+/// statement: every field and global read where the QuakeC reads it,
+/// `self` too, which the functions called may change; the builtins
+/// (`random`, `vm_sound`…) called in the same order, so the games' random
+/// numbers stay the same.
+fn player_damage(env: &mut RuleEnv, a: &[[u32; 3]]) -> anyhow::Result<Option<[u32; 3]>> {
+    use rexuiz_game::damage::*;
+    use rexuiz_game::quakec::{bound, dot, max, min};
+    // Fields.
+    const HG_PLASMALOCK: usize = 0;
+    const HG_STEALTH: usize = 1;
+    const HG_STEALTH_PROTECTIONEXPIRETIME: usize = 2;
+    const HG_SHIELD: usize = 3;
+    const EFFECTIVE_BUFFS: usize = 4;
+    const TEAM: usize = 5;
+    const HEALTH: usize = 6;
+    const ARMORVALUE: usize = 7;
+    const SPAWNSHIELDTIME: usize = 8;
+    const PAUSEREGEN_FINISHED: usize = 9;
+    const PAIN_FINISHED: usize = 10;
+    const CLASSNAME: usize = 11;
+    const ANIM_PAIN1: usize = 12;
+    const ANIM_PAIN2: usize = 13;
+    const PLAYERSOUND_PAIN100: usize = 14;
+    const PLAYERSOUND_PAIN75: usize = 15;
+    const PLAYERSOUND_PAIN50: usize = 16;
+    const PLAYERSOUND_PAIN25: usize = 17;
+    const V_ANGLE: usize = 18;
+    const PUNCHANGLE: usize = 19;
+    const ANGLES: usize = 20;
+    const DMG_INFLICTOR: usize = 21;
+    const DMG_SAVE: usize = 22;
+    const DMG_TAKE: usize = 23;
+    const ABSMIN: usize = 24;
+    const ABSMAX: usize = 25;
+    const NETNAME: usize = 26;
+    const PUSHER: usize = 27;
+    const PUSHLTIME: usize = 28;
+    const WEAPON: usize = 29;
+    const PLAYERSOUND_DROWN: usize = 30;
+    const PLAYERSOUND_DEATH: usize = 31;
+    const KILLINDICATOR: usize = 32;
+    const ORIGIN: usize = 33;
+    const SWITCHWEAPON: usize = 34;
+    const AVELOCITY: usize = 35;
+    const SOLID: usize = 36;
+    const FLAGS: usize = 37;
+    const DEADFLAG: usize = 38;
+    const DEATH_TIME: usize = 39;
+    const RESPAWN_COUNTDOWN: usize = 40;
+    const ANIM_DIE1: usize = 41;
+    const ANIM_DIE2: usize = 42;
+    const BODY: usize = 43;
+    const DEAD_FRAME: usize = 44;
+    const ANIM_DEAD1: usize = 45;
+    const ANIM_DEAD2: usize = 46;
+    const STAND_MAXS: usize = 47;
+    const CROUCH_MAXS: usize = 48;
+    const CROUCH: usize = 49;
+    const STAND_MINS: usize = 50;
+    const CROUCH_MINS: usize = 51;
+    const EVENT_DAMAGE: usize = 52;
+    const THINK: usize = 53;
+    const FADE_TIME: usize = 54;
+    const NEXTTHINK: usize = 55;
+    // Globals.
+    const G_SELF: usize = 0;
+    const G_TIME: usize = 1;
+    const G_RM_ACTIVE: usize = 2;
+    const G_PLUGIN_CHAIN_PLAYER_DAMAGE_MOD: usize = 3;
+    const G_G_NADGETS_CLOAK_DAMAGEREDUCTION_FACTOR: usize = 4;
+    const G_G_BALANCE_ARMOR_BLOCKPERCENT: usize = 5;
+    const G_TEAM_TEAMS: usize = 6;
+    const G_DAMAGE_HEADSHOT: usize = 7;
+    const G_G_SPAWNFRAGS: usize = 8;
+    const G_G_BALANCE_PAUSE_HEALTH_REGEN: usize = 9;
+    const G_G_BALANCE_LASER_PRIMARY_DAMAGE: usize = 10;
+    const G_G_BALANCE_SELFDAMAGEPERCENT: usize = 11;
+    const G_SKILL: usize = 12;
+    const G_G_PLAYER_DAMAGE_PUNCHANGLE: usize = 13;
+    const G_V_FORWARD: usize = 14;
+    const G_V_RIGHT: usize = 15;
+    const G_G_MAXPUSHTIME: usize = 16;
+    const G_G_PLAYER_DEATH_SOUND: usize = 17;
+    const G_SV_SOUND_FRAG: usize = 18;
+    const G_G_RESPAWN_MAPSETTINGS: usize = 19;
+    const G_G_RESPAWN_MAPSETTINGS_DELAY: usize = 20;
+    const G_G_RESPAWN_MAPSETTINGS_WAVES: usize = 21;
+    const G_G_RESPAWN_DELAY: usize = 22;
+    const G_G_RESPAWN_WAVES: usize = 23;
+    const G_G_PLAYER_CORPSE_FADE_TIME: usize = 24;
+    // Strings.
+    const S_ARMORIMPACT: usize = 0;
+    const S_BODYIMPACT2: usize = 1;
+    const S_BODYIMPACT1: usize = 2;
+    const S_PRINT_HEAD: usize = 3;
+    const S_PRINT_TAIL: usize = 4;
+    const S_ROCKET_EXPLODE: usize = 5;
+    // Functions.
+    const F_PLUGIN_CHAIN_PLAYER_DAMAGE_HANDLE: usize = 0;
+    const F_RM_BUFFS_ARC_DAMAGE: usize = 1;
+    const F_RM_BUFFS_IGNITE_DAMAGE: usize = 2;
+    const F_RM_BUFFS_TENACITY_DAMAGE: usize = 3;
+    const F_TEAM_IS_DIFFERENT_TEAMS: usize = 4;
+    const F_NADGET_SHIELD_ADEPT_EXTENDRENEW: usize = 5;
+    const F_VIOLENCE_GIB_SPLASH_AT: usize = 6;
+    const F_PLUGIN_CHAIN_ARMORBLOCKPERCENTMOD: usize = 7;
+    const F_VM_SOUND: usize = 8;
+    const F_RM_DAMAGE_INDICATOR: usize = 9;
+    const F_RM_DAMAGE_RECEIVED_INDICATOR: usize = 10;
+    const F_RM_BUFFS_VAMPIRE_DAMAGE: usize = 11;
+    const F_RM_BUFFS_WRATH_DAMAGE: usize = 12;
+    const F_RM_BUFFS_ENDURANCE_DAMAGE: usize = 13;
+    const F_RM_BUFFS_CONDUIT_DAMAGE: usize = 14;
+    const F_RANDOM: usize = 15;
+    const F_PLAYER_BODY_ANIMATION_SET: usize = 16;
+    const F_PLAYER_SOUND: usize = 17;
+    const F_SOUND_RANDOM_BY_STR: usize = 18;
+    const F_MAKEVECTORS: usize = 19;
+    const F_SETORIGIN: usize = 20;
+    const F_PRINT: usize = 21;
+    const F_PLAYER_DMG_INFLICTOR_FIX: usize = 22;
+    const F_PLUGIN_PLAYER_DEATH_HANDLE: usize = 23;
+    const F_RM_BUFFS_REAPER_FRAG: usize = 24;
+    const F_DEBRIS_THROW: usize = 25;
+    const F_POINTPARTICLES: usize = 26;
+    const F_PARTICLEEFFECTNUM: usize = 27;
+    const F_ENTITY_DROP_ENTITIES: usize = 28;
+    const F_PLUGIN_CHAIN_PLAYER_DEATH_WEAPON_THROW_HANDLE: usize = 29;
+    const F_WEAPON_THROW: usize = 30;
+    const F_RANDOMVEC: usize = 31;
+    const F_PLAYER_OBITUARY: usize = 32;
+    const F_CLIENTTYPE: usize = 33;
+    const F_SOUND_PLAY2: usize = 34;
+    const F_PLAYER_CLEAR: usize = 35;
+    const F_PHYSICS_SET_VIEW_OFFSETS: usize = 36;
+    const F_PHYSICS_SET_SIZES: usize = 37;
+    const F_PLAYER_CORPSE_DAMAGE: usize = 38;
+    const F_PLAYER_CORPSE_THINK: usize = 39;
+    const F_CLIENT_KILL_NOW_TEAM_CHANGE: usize = 40;
+
+    let f = |v: [u32; 3]| f32::from_bits(v[0]);
+    let (inflictor, mut attacker) = (a[0][0], a[1][0]);
+    let (mut damage, deathtype) = (f(a[2]), f(a[3]));
+    let hitloc = a[4].map(f32::from_bits);
+    let mut force = a[5].map(f32::from_bits);
+    let done = |env: &RuleEnv| -> anyhow::Result<Option<[u32; 3]>> { Ok(Some([env.vm.globals[0]; 3])) };
+    let is_true = |r: [u32; 3]| crate::vm::Vm::truth(r[0]);
+    let me = |env: &RuleEnv| env.global(G_SELF);
+    let now = env.global_float(G_TIME);
+    let rm = env.global_true(G_RM_ACTIVE);
+    // `vm_sound(self, chan, sample, VOL_BASE, ATTN_NORM)`.
+    let sound = |env: &mut RuleEnv, chan: f32, sample: [u32; 3]| -> anyhow::Result<()> {
+        env.call(F_VM_SOUND, &[ent(env.global(G_SELF)), arg(chan), sample, arg(VOL_BASE), arg(ATTN_NORM)])?;
+        Ok(())
+    };
+
+    env.set_global_float(G_PLUGIN_CHAIN_PLAYER_DAMAGE_MOD, 1.0);
+    if is_true(env.call(F_PLUGIN_CHAIN_PLAYER_DAMAGE_HANDLE, &[ent(inflictor), ent(attacker), arg(damage), arg(deathtype), vec3(hitloc), vec3(force)])?) {
+        return done(env);
+    }
+    if rm {
+        let unlocked = [DEATH_TEAMCHANGE, DEATH_AUTOTEAMCHANGE, DEATH_KILL, DEATH_FALL, DEATH_DROWN, DEATH_ROT, DEATH_HURTTRIGGER];
+        if now < env.field_float(me(env), HG_PLASMALOCK)? && !unlocked.contains(&deathtype) {
+            damage = 0.0;
+            force = [0.0; 3];
+        }
+        if me(env) != attacker
+            && (!(deathtype >= DEATH_SPECIAL_START) || deathtype == DEATH_RM_MEODP)
+            && deathtype != DEATH_RM_ARC
+            && bitand(deathtype, DEATH_WEAPONMASK) != NADGET_SHIELD
+        {
+            env.call(F_RM_BUFFS_ARC_DAMAGE, &[ent(me(env)), ent(attacker), arg(damage), arg(deathtype)])?;
+        }
+        if damage != 0.0 {
+            damage = f(env.call(F_RM_BUFFS_IGNITE_DAMAGE, &[ent(me(env)), ent(attacker), ent(inflictor), arg(damage), arg(deathtype)])?);
+            damage = f(env.call(F_RM_BUFFS_TENACITY_DAMAGE, &[ent(me(env)), ent(attacker), arg(damage), arg(deathtype)])?);
+            if env.field_true(me(env), HG_STEALTH)? && now < env.field_float(me(env), HG_STEALTH_PROTECTIONEXPIRETIME)? {
+                damage *= env.global_float(G_G_NADGETS_CLOAK_DAMAGEREDUCTION_FACTOR);
+            }
+        }
+        if damage != 0.0
+            && bitand(deathtype, DEATH_WEAPONMASK) == NADGET_SHIELD
+            && bitand(deathtype, HITTYPE_SECONDARY) != 0.0
+            && env.field_true(attacker, HG_SHIELD)?
+            && is_true(env.call(F_TEAM_IS_DIFFERENT_TEAMS, &[ent(me(env)), ent(attacker)])?)
+            && bitand(env.field_float(attacker, EFFECTIVE_BUFFS)?, RM_BUFFS_ADEPT) == RM_BUFFS_ADEPT as f32
+        {
+            env.call(F_NADGET_SHIELD_ADEPT_EXTENDRENEW, &[ent(attacker)])?;
+        }
+    }
+    damage *= env.global_float(G_PLUGIN_CHAIN_PLAYER_DAMAGE_MOD);
+    env.call(F_VIOLENCE_GIB_SPLASH_AT, &[vec3(hitloc), vec3(force), arg(2.0), arg(bound(0.0, damage, 200.0) / 16.0), ent(me(env)), ent(attacker)])?;
+    let block = damage * f(env.call(F_PLUGIN_CHAIN_ARMORBLOCKPERCENTMOD, &[])?) * env.global_float(G_G_BALANCE_ARMOR_BLOCKPERCENT);
+    let save = bound(0.0, block, env.field_float(me(env), ARMORVALUE)?);
+    let mut take = bound(0.0, damage - save, damage);
+    if save > 10.0 {
+        let s = env.string(S_ARMORIMPACT);
+        sound(env, CHAN_PROJECTILE, s)?;
+    } else if take > 30.0 {
+        let s = env.string(S_BODYIMPACT2);
+        sound(env, CHAN_PROJECTILE, s)?;
+    } else if take > 10.0 {
+        let s = env.string(S_BODYIMPACT1);
+        sound(env, CHAN_PROJECTILE, s)?;
+    }
+    for (above, back) in [(50.0, -0.1), (100.0, -0.2)] {
+        if take > above {
+            env.call(F_VIOLENCE_GIB_SPLASH_AT, &[vec3(hitloc), vec3(scale(force, back)), arg(3.0), arg(1.0), ent(me(env)), ent(attacker)])?;
+        }
+    }
+    if rm {
+        if attacker != me(env) {
+            let kind = if env.global_true(G_TEAM_TEAMS) && env.field_float(attacker, TEAM)? == env.field_float(me(env), TEAM)? {
+                RM_DAMAGE_FRIENDLY_FIRE
+            } else if env.global_true(G_DAMAGE_HEADSHOT) {
+                RM_DAMAGE_CRITICAL
+            } else {
+                RM_DAMAGE_DEFAULT
+            };
+            env.call(F_RM_DAMAGE_INDICATOR, &[ent(attacker), vec3(hitloc), arg(take), arg(save), arg(kind)])?;
+        }
+        env.call(F_RM_DAMAGE_RECEIVED_INDICATOR, &[ent(me(env)), arg(take), arg(save)])?;
+        let cdmg = min(&[env.field_float(me(env), HEALTH)?, take]);
+        env.call(F_RM_BUFFS_VAMPIRE_DAMAGE, &[ent(me(env)), ent(attacker), arg(cdmg), arg(deathtype)])?;
+        env.call(F_RM_BUFFS_WRATH_DAMAGE, &[ent(me(env)), ent(attacker), arg(cdmg + save), arg(deathtype)])?;
+        take = f(env.call(F_RM_BUFFS_ENDURANCE_DAMAGE, &[ent(me(env)), ent(attacker), arg(take), arg(deathtype)])?);
+        env.call(F_RM_BUFFS_CONDUIT_DAMAGE, &[ent(me(env)), ent(attacker), arg(take), arg(save), arg(deathtype), arg(0.0)])?;
+    }
+    if now >= env.field_float(me(env), SPAWNSHIELDTIME)? || env.global_true(G_G_SPAWNFRAGS) {
+        let armor = env.field_float(me(env), ARMORVALUE)? - save;
+        env.set_field_float(me(env), ARMORVALUE, armor)?;
+        let health = env.field_float(me(env), HEALTH)? - take;
+        env.set_field_float(me(env), HEALTH, health)?;
+        // Regeneration paused.
+        let paused = max(&[env.field_float(me(env), PAUSEREGEN_FINISHED)?, now + env.global_float(G_G_BALANCE_PAUSE_HEALTH_REGEN)]);
+        env.set_field_float(me(env), PAUSEREGEN_FINISHED, paused)?;
+        if now > env.field_float(me(env), PAIN_FINISHED)? {
+            env.set_field_float(me(env), PAIN_FINISHED, now + 0.5)?;
+            if !env.field_is(me(env), CLASSNAME, b"body")? {
+                let anim = if f(env.call(F_RANDOM, &[])?) > 0.5 { ANIM_PAIN1 } else { ANIM_PAIN2 };
+                let anim = env.field_ofs(anim);
+                env.call(F_PLAYER_BODY_ANIMATION_SET, &[ent(me(env)), [anim, 0, 0], arg(0.0), arg(1.0), arg(1.0), arg(2.0)])?;
+            }
+            // No pain sounds for laser jumps, unless two more would kill.
+            let laser = !(deathtype >= DEATH_SPECIAL_START) && bitand(deathtype, DEATH_WEAPONMASK) == WEAPON_LASER;
+            let lethal = 2.0 * env.global_float(G_G_BALANCE_LASER_PRIMARY_DAMAGE) * env.global_float(G_G_BALANCE_SELFDAMAGEPERCENT) + 1.0;
+            if !laser || attacker != me(env) || env.field_float(me(env), HEALTH)? < lethal {
+                let health = env.field_float(me(env), HEALTH)?;
+                let pain = if health > 75.0 {
+                    Some(PLAYERSOUND_PAIN100)
+                } else if health > 50.0 {
+                    Some(PLAYERSOUND_PAIN75)
+                } else if health > 25.0 {
+                    Some(PLAYERSOUND_PAIN50)
+                } else if health > 1.0 {
+                    Some(PLAYERSOUND_PAIN25)
+                } else {
+                    None
+                };
+                if let Some(k) = pain {
+                    let sounds = env.field(me(env), k)?;
+                    let sample = env.call(F_SOUND_RANDOM_BY_STR, &[[sounds, 0, 0]])?;
+                    env.call(F_PLAYER_SOUND, &[ent(me(env)), arg(CHAN_PAIN), sample, arg(VOL_BASE), arg(ATTN_NORM)])?;
+                }
+            }
+            // The bots' aim thrown off.
+            let shake = damage * 5.0 / (bound(0.0, env.global_float(G_SKILL), 100.0) + 1.0);
+            for c in 0..2 {
+                let angle = env.field_vec(me(env), V_ANGLE)?[c];
+                let angle = angle + (f(env.call(F_RANDOM, &[])?) * 2.0 - 1.0) * shake;
+                let mut v = env.field_vec(me(env), V_ANGLE)?;
+                v[c] = angle;
+                env.set_field_vec(me(env), V_ANGLE, v)?;
+            }
+        }
+    }
+    let punch = env.global_float(G_G_PLAYER_DAMAGE_PUNCHANGLE);
+    if punch != 0.0 && (force[0] != 0.0 || force[1] != 0.0) {
+        let yaw = env.field_vec(me(env), ANGLES)?[1];
+        env.call(F_MAKEVECTORS, &[vec3(scale([0.0, 1.0, 0.0], yaw))])?;
+        let fdir = rexuiz_assets::math::normalize(add(scale([1.0, 0.0, 0.0], force[0]), scale([0.0, 1.0, 0.0], force[1])));
+        let mut kick = env.field_vec(me(env), PUNCHANGLE)?;
+        kick[0] += dot(fdir, env.global_vec(G_V_FORWARD)) * env.global_float(G_G_PLAYER_DAMAGE_PUNCHANGLE) * damage;
+        env.set_field_vec(me(env), PUNCHANGLE, kick)?;
+        let mut kick = env.field_vec(me(env), PUNCHANGLE)?;
+        kick[1] -= dot(fdir, env.global_vec(G_V_RIGHT)) * env.global_float(G_G_PLAYER_DAMAGE_PUNCHANGLE) * damage;
+        env.set_field_vec(me(env), PUNCHANGLE, kick)?;
+    }
+    if env.field(me(env), DMG_INFLICTOR)? != 0 {
+        let v = env.field_float(me(env), DMG_SAVE)? + save;
+        env.set_field_float(me(env), DMG_SAVE, v)?;
+        let v = env.field_float(me(env), DMG_TAKE)? + damage;
+        env.set_field_float(me(env), DMG_TAKE, v)?;
+        let shown = env.field(me(env), DMG_INFLICTOR)?;
+        if env.field_is(shown, CLASSNAME, b"dmg_inflictor")? {
+            let middle = scale(add(env.field_vec(inflictor, ABSMIN)?, env.field_vec(inflictor, ABSMAX)?), 0.5);
+            let shown = env.field(me(env), DMG_INFLICTOR)?;
+            env.call(F_SETORIGIN, &[ent(shown), vec3(middle)])?;
+        } else {
+            let (head, tail) = (env.string(S_PRINT_HEAD), env.string(S_PRINT_TAIL));
+            let name = env.field(me(env), NETNAME)?;
+            env.call(F_PRINT, &[head, [name, 0, 0], tail])?;
+            env.call(F_PLAYER_DMG_INFLICTOR_FIX, &[])?;
+        }
+    }
+    // Who pushed whom: self damage keeps the last pusher, as it may be a
+    // way out of a lava pit.
+    if attacker == me(env) {
+    } else if env.field_is(attacker, CLASSNAME, b"player")? {
+        env.set_field(me(env), PUSHER, attacker)?;
+        env.set_field_float(me(env), PUSHLTIME, now + env.global_float(G_G_MAXPUSHTIME))?;
+    } else if now < env.field_float(me(env), PUSHLTIME)? {
+        attacker = env.field(me(env), PUSHER)?;
+        let until = max(&[env.field_float(me(env), PUSHLTIME)?, now + 0.6]);
+        env.set_field_float(me(env), PUSHLTIME, until)?;
+    } else {
+        env.set_field_float(me(env), PUSHLTIME, 0.0)?;
+    }
+    if env.field_float(me(env), HEALTH)? < 1.0 && !is_true(env.call(F_PLUGIN_PLAYER_DEATH_HANDLE, &[ent(attacker), ent(inflictor), arg(deathtype)])?) {
+        if rm {
+            env.call(F_RM_BUFFS_REAPER_FRAG, &[ent(attacker), ent(me(env))])?;
+        }
+        let mut defer_team_change = false;
+        let switchweapon_save = env.field(me(env), WEAPON)?;
+        env.call(F_DEBRIS_THROW, &[vec3(force)])?;
+        if env.global_true(G_G_PLAYER_DEATH_SOUND) {
+            let k = if deathtype == DEATH_DROWN { PLAYERSOUND_DROWN } else { PLAYERSOUND_DEATH };
+            let sounds = env.field(me(env), k)?;
+            let sample = env.call(F_SOUND_RANDOM_BY_STR, &[[sounds, 0, 0]])?;
+            sound(env, CHAN_PAIN, sample)?;
+        }
+        // The kill indicator goes.
+        if env.field(me(env), KILLINDICATOR)? != 0 {
+            let indicator = env.field(me(env), KILLINDICATOR)?;
+            if env.field_true(indicator, TEAM)? {
+                defer_team_change = true;
+            }
+            if env.field_is(me(env), CLASSNAME, b"body")? && deathtype == DEATH_KILL {
+                // For the lemmings fans, a small harmless explosion.
+                let name = env.string(S_ROCKET_EXPLODE);
+                let effect = env.call(F_PARTICLEEFFECTNUM, &[name])?;
+                let origin = env.field_vector(me(env), ORIGIN)?;
+                env.call(F_POINTPARTICLES, &[effect, origin, [0; 3], arg(1.0)])?;
+            }
+        }
+        env.call(F_ENTITY_DROP_ENTITIES, &[ent(me(env))])?;
+        if !is_true(env.call(F_PLUGIN_CHAIN_PLAYER_DEATH_WEAPON_THROW_HANDLE, &[])?) {
+            let v = env.call(F_RANDOMVEC, &[])?.map(f32::from_bits);
+            env.call(F_WEAPON_THROW, &[vec3(add(scale(v, 125.0), [0.0, 0.0, 200.0])), arg(0.0)])?;
+        }
+        env.set_field(me(env), SWITCHWEAPON, switchweapon_save)?;
+        env.call(F_PLAYER_OBITUARY, &[ent(attacker), ent(inflictor), ent(me(env)), arg(deathtype)])?;
+        let frag = env.global(G_SV_SOUND_FRAG);
+        if !env.vm.string(frag as i32).is_empty()
+            && f(env.call(F_CLIENTTYPE, &[ent(attacker)])?) == VM_CLIENTTYPE_REAL
+            && attacker != me(env)
+            && is_true(env.call(F_TEAM_IS_DIFFERENT_TEAMS, &[ent(attacker), ent(me(env))])?)
+        {
+            let frag = env.global(G_SV_SOUND_FRAG);
+            env.call(F_SOUND_PLAY2, &[ent(attacker), [frag, 0, 0]])?;
+        }
+        env.call(F_PLAYER_CLEAR, &[arg(1.0)])?;
+        // The corpse upright, not spinning, viewed from the floor,
+        // shootable, not stuck to the floor, dying.
+        let mut angles = env.field_vec(me(env), ANGLES)?;
+        angles[0] = 0.0;
+        env.set_field_vec(me(env), ANGLES, angles)?;
+        let mut angles = env.field_vec(me(env), ANGLES)?;
+        angles[2] = 0.0;
+        env.set_field_vec(me(env), ANGLES, angles)?;
+        env.set_field_vec(me(env), AVELOCITY, [0.0; 3])?;
+        env.call(F_PHYSICS_SET_VIEW_OFFSETS, &[ent(me(env)), vec3([0.0, 0.0, -8.0]), vec3([0.0, 0.0, -8.0])])?;
+        env.set_field_float(me(env), SOLID, VM_SOLID_CORPSE)?;
+        let flags = env.field_float(me(env), FLAGS)?;
+        env.set_field_float(me(env), FLAGS, bitand(flags, !FLAG_ONGROUND))?;
+        env.set_field_float(me(env), DEADFLAG, DEAD_DYING)?;
+        // When to allow respawn.
+        let (mut sdelay, mut waves) = (0.0f32, 0.0f32);
+        if env.global_true(G_G_RESPAWN_MAPSETTINGS) {
+            sdelay = env.global_float(G_G_RESPAWN_MAPSETTINGS_DELAY);
+            waves = env.global_float(G_G_RESPAWN_MAPSETTINGS_WAVES);
+        }
+        if sdelay == 0.0 {
+            sdelay = env.global_float(G_G_RESPAWN_DELAY);
+        }
+        if waves == 0.0 {
+            waves = env.global_float(G_G_RESPAWN_WAVES);
+        }
+        let death_time = if waves != 0.0 { ((now + sdelay) / waves).ceil() * waves } else { now + sdelay };
+        env.set_field_float(me(env), DEATH_TIME, death_time)?;
+        // From 10 down, or no count down.
+        let countdown = if sdelay + waves >= 5.0 && env.field_float(me(env), DEATH_TIME)? - now > 1.75 { 10.0 } else { -1.0 };
+        env.set_field_float(me(env), RESPAWN_COUNTDOWN, countdown)?;
+        let (die, dead) = if f(env.call(F_RANDOM, &[])?) < 0.5 { (ANIM_DIE1, ANIM_DEAD1) } else { (ANIM_DIE2, ANIM_DEAD2) };
+        let die = env.field_ofs(die);
+        env.call(F_PLAYER_BODY_ANIMATION_SET, &[ent(me(env)), [die, 0, 0], arg(0.0), arg(1.0), arg(1.0), arg(3.0)])?;
+        let (body, frame) = (env.field(me(env), BODY)?, env.field_vec(me(env), dead)?[0]);
+        env.set_field_float(body, DEAD_FRAME, frame)?;
+        let mut stand_maxs = env.field_vec(me(env), STAND_MAXS)?;
+        let mut crouch_maxs = env.field_vec(me(env), CROUCH_MAXS)?;
+        stand_maxs[2] = 5.0;
+        crouch_maxs[2] = 5.0;
+        env.set_field_float(me(env), CROUCH, 0.0)?;
+        let (stand_mins, crouch_mins) = (env.field_vector(me(env), STAND_MINS)?, env.field_vector(me(env), CROUCH_MINS)?);
+        env.call(F_PHYSICS_SET_SIZES, &[ent(me(env)), stand_mins, vec3(stand_maxs), crouch_mins, vec3(crouch_maxs)])?;
+        // Corpse damage from now on, called at once in case it gibs.
+        let corpse_damage = env.function(F_PLAYER_CORPSE_DAMAGE);
+        env.set_field(me(env), EVENT_DAMAGE, corpse_damage)?;
+        let event = env.field(me(env), EVENT_DAMAGE)?;
+        env.call_function(event as usize, &[ent(inflictor), ent(attacker), arg(0.0), arg(deathtype), vec3(hitloc), vec3(force)])?;
+        let body = env.field(me(env), BODY)?;
+        if body != 0 {
+            let think = env.function(F_PLAYER_CORPSE_THINK);
+            env.set_field(body, THINK, think)?;
+            let body = env.field(me(env), BODY)?;
+            env.set_field_float(body, FADE_TIME, now + env.global_float(G_G_PLAYER_CORPSE_FADE_TIME))?;
+            let body = env.field(me(env), BODY)?;
+            env.set_field_float(body, NEXTTHINK, now)?;
+        }
+        if defer_team_change {
+            let indicator = env.field(me(env), KILLINDICATOR)?;
+            let team = env.field(indicator, TEAM)?;
+            env.call(F_CLIENT_KILL_NOW_TEAM_CHANGE, &[ent(me(env)), [team, 0, 0]])?;
+        }
+    }
+    done(env)
+}
 
 /// A float argument's slots.
 fn arg(x: f32) -> [u32; 3] {

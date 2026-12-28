@@ -91,6 +91,10 @@ pub struct Rule {
     pub fields: &'static [&'static str],
     pub globals: &'static [&'static str],
     pub calls: &'static [&'static str],
+    /// The string constants it passes, which the program must have: the
+    /// QuakeC passes its own constants, and a temporary string in their
+    /// place would change the numbers of the temporary strings after.
+    pub strings: &'static [&'static str],
     pub run: RuleRun,
 }
 
@@ -116,6 +120,7 @@ pub struct RuleEnv<'a> {
     offsets: std::rc::Rc<[u32]>,
     fields: usize,
     globals: usize,
+    calls: usize,
 }
 
 impl RuleEnv<'_> {
@@ -177,10 +182,7 @@ impl RuleEnv<'_> {
         }
         Ok(())
     }
-    /// A temporary string of `text`, as a string value.
-    pub fn temp_string(&mut self, text: &[u8]) -> u32 {
-        self.vm.temp_string(text) as u32
-    }
+
 
     /// Global `k`'s slot.
     fn global_slot(&self, k: usize) -> usize {
@@ -215,9 +217,20 @@ impl RuleEnv<'_> {
     /// the first 8 at most): its Rust rule if it has one in use, else its
     /// QuakeC. Its result.
     pub fn call(&mut self, k: usize, args: &[[u32; 3]]) -> Result<[u32; 3]> {
-        let at = self.offsets[self.fields + self.globals + k];
-        let function = if at & CALL_THROUGH_GLOBAL != 0 { self.vm.globals[(at & !CALL_THROUGH_GLOBAL) as usize] } else { at };
+        let function = self.function(k);
         self.call_function(function as usize, args)
+    }
+
+    /// String constant `k` of [`Rule::strings`], as a string value.
+    pub fn string(&self, k: usize) -> [u32; 3] {
+        [self.offsets[self.fields + self.globals + self.calls + k], 0, 0]
+    }
+
+    /// Function `k` of [`Rule::calls`] as a value (its number), to store
+    /// in a field: a function global's value at this time.
+    pub fn function(&self, k: usize) -> u32 {
+        let at = self.offsets[self.fields + self.globals + k];
+        if at & CALL_THROUGH_GLOBAL != 0 { self.vm.globals[(at & !CALL_THROUGH_GLOBAL) as usize] } else { at }
     }
 
     /// Call the program's function number `function` (a function value,
@@ -455,8 +468,9 @@ impl Vm {
                 Some(d) if d.kind == Type::Function => Some(d.ofs | CALL_THROUGH_GLOBAL),
                 _ => self.progs.function(n).map(|f| f as u32),
             });
-            let Some(offsets) = fields.chain(globals).chain(calls).collect::<Option<std::rc::Rc<[u32]>>>() else {
-                left.push((rule.function, "a field, global or function it uses is missing"));
+            let strings = rule.strings.iter().map(|text| self.progs.constant_string(text.as_bytes()));
+            let Some(offsets) = fields.chain(globals).chain(calls).chain(strings).collect::<Option<std::rc::Rc<[u32]>>>() else {
+                left.push((rule.function, "a field, global, function or string it uses is missing"));
                 continue;
             };
             self.rules.push(RuleState { rule, offsets, function, mode: RuleMode::Rust, calls: 0, rust: 0, mismatches: 0, invalid: 0 });
@@ -508,7 +522,7 @@ impl Vm {
             RuleRun::Acts(act) => {
                 self.rules[i].calls += 1;
                 let offsets = self.rules[i].offsets.clone();
-                let mut env = RuleEnv { vm: self, builtins, offsets, fields: rule.fields.len(), globals: rule.globals.len() };
+                let mut env = RuleEnv { vm: self, builtins, offsets, fields: rule.fields.len(), globals: rule.globals.len(), calls: rule.calls.len() };
                 let Some(result) = act(&mut env, &args[..rule.parms.len()])? else {
                     self.rules[i].invalid += 1;
                     return Ok(false);
@@ -1122,10 +1136,10 @@ mod tests {
         (x <= 100.0).then(|| [(x * 10.0 + ninth).to_bits(), 0, 0])
     }
     static RULES: &[Rule] = &[
-        Rule { function: "rule_test", cvar: "", parms: &[1; 9], returns: 1, fields: &[], globals: &[], calls: &[], run: RuleRun::Reads(rule_test) },
-        Rule { function: "missing", cvar: "", parms: &[1], returns: 1, fields: &[], globals: &[], calls: &[], run: RuleRun::Reads(rule_test) },
-        Rule { function: "rule_test", cvar: "", parms: &[3], returns: 1, fields: &[], globals: &[], calls: &[], run: RuleRun::Reads(rule_test) },
-        Rule { function: "rule_test", cvar: "", parms: &[1; 9], returns: 1, fields: &["no_such_field"], globals: &[], calls: &[], run: RuleRun::Reads(rule_test) },
+        Rule { function: "rule_test", cvar: "", parms: &[1; 9], returns: 1, fields: &[], globals: &[], calls: &[], strings: &[], run: RuleRun::Reads(rule_test) },
+        Rule { function: "missing", cvar: "", parms: &[1], returns: 1, fields: &[], globals: &[], calls: &[], strings: &[], run: RuleRun::Reads(rule_test) },
+        Rule { function: "rule_test", cvar: "", parms: &[3], returns: 1, fields: &[], globals: &[], calls: &[], strings: &[], run: RuleRun::Reads(rule_test) },
+        Rule { function: "rule_test", cvar: "", parms: &[1; 9], returns: 1, fields: &["no_such_field"], globals: &[], calls: &[], strings: &[], run: RuleRun::Reads(rule_test) },
     ];
 
     #[test]
@@ -1157,7 +1171,7 @@ mod tests {
         let mut vm = Vm::new(progs, &[], &[], 4);
         assert_eq!(
             vm.install_rules(RULES),
-            [("missing", "not in the program"), ("rule_test", "other parameters"), ("rule_test", "a field, global or function it uses is missing")]
+            [("missing", "not in the program"), ("rule_test", "other parameters"), ("rule_test", "a field, global, function or string it uses is missing")]
         );
         let run = |vm: &mut Vm, mode| {
             vm.rules[0].mode = mode;

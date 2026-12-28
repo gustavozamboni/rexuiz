@@ -31,6 +31,34 @@ pub const DEATH_MIRRORDAMAGE: f32 = 10014.0;
 pub const DEATH_ROT: f32 = 10013.0;
 pub const DEATH_FIRE: f32 = 10017.0;
 pub const DEATH_RM_ENDURANCE: f32 = 10020.0;
+/// `DEATH_FALL`, `DEATH_DROWN`, `DEATH_RM_MEODP`: more death types
+/// `player_damage` (`server/player.qc`) treats apart.
+pub const DEATH_FALL: f32 = 10000.0;
+pub const DEATH_DROWN: f32 = 10002.0;
+pub const DEATH_RM_MEODP: f32 = 10023.0;
+/// `HITTYPE_SECONDARY`: the bit of a weapon's secondary fire.
+pub const HITTYPE_SECONDARY: i32 = 0x100;
+/// `NADGET_SHIELD`: the Powershield nadget's number, the 6th from 100.
+pub const NADGET_SHIELD: f32 = 105.0;
+/// `RM_BUFFS_ADEPT`: the Adept buff's bit, the 10th.
+pub const RM_BUFFS_ADEPT: i32 = 1 << 9;
+/// `WEAPON_LASER`: the Laser's number (`common/weapon.qh`).
+pub const WEAPON_LASER: f32 = 1.0;
+/// The kinds of damage indicators (`RM_DAMAGE_*`, `client-server/rm.qh`).
+pub const RM_DAMAGE_DEFAULT: f32 = 0.0;
+pub const RM_DAMAGE_CRITICAL: f32 = 3.0;
+pub const RM_DAMAGE_FRIENDLY_FIRE: f32 = 4.0;
+/// Sound channels, volume and attenuation (`client-server/sound.qh`).
+pub const CHAN_PROJECTILE: f32 = 4.0;
+pub const CHAN_PAIN: f32 = 6.0;
+pub const VOL_BASE: f32 = 0.7;
+pub const ATTN_NORM: f32 = 0.5;
+/// `VM_CLIENTTYPE_REAL`: `clienttype` of a human player.
+pub const VM_CLIENTTYPE_REAL: f32 = 1.0;
+/// `VM_SOLID_CORPSE`: what a corpse is to traces.
+pub const VM_SOLID_CORPSE: f32 = 5.0;
+/// `DEAD_DYING`: the `deadflag` of a player dying.
+pub const DEAD_DYING: f32 = 1.0;
 /// `HITTYPE_HEADSHOT`, `HITTYPE_NOTEAMDAMAGE`: death type bits
 /// (`client-server/hittype.qh`).
 pub const HITTYPE_HEADSHOT: i32 = 0x800;

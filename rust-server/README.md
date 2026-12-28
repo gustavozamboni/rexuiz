@@ -121,6 +121,15 @@ rule gives no result for.
     and counts, the push and the stealth lost, then the target's
     `event_damage`. The functions it calls stay in QuakeC unless they
     have a Rust rule.
+  - `sv_rust_player_damage`: `player_damage` (`server/player.qc`), the
+    players' `event_damage`, which acts: the plugins' handling,
+    RocketMinsta's plasma lock, buffs and cloak, the armour's share, the
+    pain (sounds, animation, the bots' aim thrown off), the view's kick,
+    who pushed whom, and death (obituary, weapon thrown, corpse, respawn
+    time). The builtins it calls (`random`, `vm_sound`…) are called in
+    the QuakeC's order, so the random numbers stay the same, and it
+    passes the program's own string constants (`Rule::strings`): a
+    temporary string would shift the numbers of the ones after.
 - `rust_rules` lists the rules with their mode and their counts since
   the map started: calls, results Rust gave, differences, calls without
   a Rust result.
@@ -146,8 +155,13 @@ the same. A difference names the frame and the fields: a rule made to
 add 0.5 to its result shows at frame 48, `entity 1.health` 150 against
 150.5. The rules that change the game's state are checked this way. What bots do not bring
 about is called in both games by
-`rust_damage_keeps_games_identical_in_rare_cases`: `kill`, a team
-change, an independent player, a stealthy one uncloaked.
+`rust_damage_keeps_games_identical_in_rare_cases`, the view kicking
+all along: `kill`, a team change, an independent player, a stealthy one
+uncloaked, a cloaked one protected, a plasma lock, an Adept's
+Powershield, damage shown at its inflictor (and a wrong one), a fall
+credited to the last pusher, a team change put off until death. Only
+the lemmings' explosion (`kill` in a body) and the frag sound (for human
+attackers) are left out.
 
 ## The world
 

@@ -2026,20 +2026,27 @@ mod real {
         }
     }
 
-    /// The `damage` cases bots do not bring about, called in both games
-    /// of a [`lockstep_pair`], which must stay the same: a player killing
-    /// himself (`kill`), and moving to another team, a player hurting an
-    /// independent one, and a hit uncloaking a stealthy player.
+    /// The `damage` and `player_damage` cases bots do not bring about,
+    /// set up and called in both games of a [`lockstep_pair`], which must
+    /// stay the same: a player killing himself (`kill`), and moving to
+    /// another team, a player hurting an independent one, a hit
+    /// uncloaking a stealthy player, a cloaked one protected, a plasma
+    /// lock, the Powershield of an Adept, damage shown at its inflictor
+    /// (and a wrong inflictor), a fall credited to the last pusher, a
+    /// team change put off until death. The view kicks
+    /// (`g_player_damage_punchangle`) all along.
     #[test]
     #[ignore = "needs Rexuiz's data in ~/Rexuiz/data"]
     fn rust_damage_keeps_games_identical_in_rare_cases() {
-        let (mut quakec, mut rust) = lockstep_pair("rm 1");
+        let (mut quakec, mut rust) = lockstep_pair("rm 1; g_player_damage_punchangle 0.2");
         let globals = compared_globals(&quakec.vm);
         let damage = quakec.vm.progs.function("damage").unwrap();
-        let field = |name: &str| quakec.vm.progs.field(name).unwrap().ofs;
-        let (clipgroup, hg_stealth, hg_stealthalpha, origin) = (field("clipgroup"), field("hg_stealth"), field("hg_stealthalpha"), field("origin"));
+        let offsets: std::collections::HashMap<Vec<u8>, u32> = quakec.vm.progs.fields.iter().map(|d| (quakec.vm.progs.string(d.name).to_vec(), d.ofs)).collect();
+        let field = |name: &str| offsets[name.as_bytes()];
         let global = |name: &str| quakec.vm.float(quakec.vm.progs.global(name).unwrap().ofs as usize);
-        let (kill, teamchange) = (global("DEATH_KILL"), global("DEATH_TEAMCHANGE"));
+        let (kill, teamchange, fall) = (global("DEATH_KILL"), global("DEATH_TEAMCHANGE"), global("DEATH_FALL"));
+        let time = quakec.vm.progs.global("time").unwrap().ofs as usize;
+        let inflictor_name = quakec.vm.progs.constant_string(b"dmg_inflictor").unwrap();
         let float = |x: f32| [x.to_bits(), 0, 0];
         let frames = |quakec: &mut Server, rust: &mut Server, n: usize, what: &str| {
             for frame in 0..n {
@@ -2049,32 +2056,53 @@ mod real {
             }
         };
         frames(&mut quakec, &mut rust, 180, "before");
+        /// A field's value: a float, from the time on (`At`), or raw bits
+        /// (an entity, a string).
+        enum V {
+            F(f32),
+            At(f32),
+            Raw(u32),
+        }
         // Each case: what it sets up (entity, field, value), then the call
-        // `damage(targ, inflictor, attacker, damage, deathtype, …)`.
-        let cases: [(&str, Option<(u32, u32, f32)>, [u32; 3], f32, f32); 5] = [
-            ("kill", None, [1, 1, 1], 0.0, kill),
-            ("team change", None, [2, 0, 0], 0.0, teamchange),
-            ("independent", Some((3, clipgroup, 1337.0)), [3, 4, 4], 20.0, 1.0),
-            ("hurting the independent", Some((4, clipgroup, 0.0)), [4, 3, 3], 20.0, 1.0),
-            ("stealth", Some((2, hg_stealth, 1.0)), [2, 4, 4], 20.0, 1.0),
+        // `damage(targ, inflictor, attacker, damage, deathtype, …)`, with a
+        // force.
+        let cases: Vec<(&str, Vec<(u32, &str, V)>, [u32; 3], f32, f32)> = vec![
+            ("inflictor shown", vec![(1, "dmg_inflictor", V::Raw(5)), (5, "classname", V::Raw(inflictor_name))], [1, 3, 3], 10.0, 1.0),
+            ("wrong inflictor", vec![(2, "dmg_inflictor", V::Raw(6))], [2, 3, 3], 10.0, 1.0),
+            ("plasma lock", vec![(3, "hg_plasmalock", V::At(5.0))], [3, 1, 1], 20.0, 1.0),
+            ("cloaked", vec![(2, "hg_stealth", V::F(1.0)), (2, "hg_stealthalpha", V::F(0.1)), (2, "hg_stealth_protectionexpiretime", V::At(5.0))], [2, 4, 4], 20.0, 1.0),
+            ("adept", vec![(4, "effective_buffs", V::F(512.0)), (4, "hg_shield", V::F(1.0))], [1, 4, 4], 10.0, 105.0 + 256.0),
+            ("pushed into a fall", vec![(3, "pusher", V::Raw(4)), (3, "pushltime", V::At(5.0)), (3, "health", V::F(5.0))], [3, 0, 0], 50.0, fall),
+            ("kill", vec![], [1, 1, 1], 0.0, kill),
+            ("team change", vec![], [2, 0, 0], 0.0, teamchange),
+            ("independent", vec![(3, "clipgroup", V::F(1337.0))], [3, 4, 4], 20.0, 1.0),
+            ("hurting the independent", vec![(4, "clipgroup", V::F(0.0))], [4, 3, 3], 20.0, 1.0),
+            ("stealth", vec![(2, "hg_stealth", V::F(1.0)), (2, "hg_stealthalpha", V::F(1.0))], [2, 4, 4], 20.0, 1.0),
+            ("team change at death", vec![(4, "killindicator", V::Raw(1)), (1, "team", V::F(5.0)), (4, "health", V::F(5.0))], [4, 2, 2], 50.0, 1.0),
         ];
         for (what, set, [targ, inflictor, attacker], amount, deathtype) in cases {
             for server in [&mut quakec, &mut rust] {
-                if let Some((e, ofs, v)) = set {
-                    server.vm.set_field_float(e, ofs, v);
-                    if ofs == hg_stealth {
-                        server.vm.set_field_float(e, hg_stealthalpha, 1.0);
+                let now = server.vm.float(time);
+                for (e, name, v) in &set {
+                    let ofs = field(name);
+                    match *v {
+                        V::F(x) => server.vm.set_field_float(*e, ofs, x),
+                        V::At(x) => server.vm.set_field_float(*e, ofs, now + x),
+                        V::Raw(x) => server.vm.set_field_int(*e, ofs, x as i32),
                     }
                 }
-                let hitloc = server.vm.field_vector(targ, origin).map(f32::to_bits);
-                let args = [[targ, 0, 0], [inflictor, 0, 0], [attacker, 0, 0], float(amount), float(deathtype), hitloc, [0; 3]];
+                let hitloc = server.vm.field_vector(targ, field("origin")).map(f32::to_bits);
+                let force = [30.0f32, -40.0, 10.0].map(f32::to_bits);
+                let args = [[targ, 0, 0], [inflictor, 0, 0], [attacker, 0, 0], float(amount), float(deathtype), hitloc, force];
                 server.vm.call(damage, &args, &mut server.engine).unwrap();
             }
             assert_same_games(&quakec, &rust, &globals, what);
             frames(&mut quakec, &mut rust, 60, what);
         }
-        let rule = rust.vm.rules.iter().find(|r| r.rule.function == "damage").unwrap();
-        assert!(rule.rust >= 5, "damage ran {} times in Rust", rule.rust);
+        for function in ["damage", "player_damage"] {
+            let rule = rust.vm.rules.iter().find(|r| r.rule.function == function).unwrap();
+            assert!(rule.rust >= 10, "{function} ran {} times in Rust", rule.rust);
+        }
     }
 
     /// The cost of a busy game: 16 bots on `aggressor`, frame times and

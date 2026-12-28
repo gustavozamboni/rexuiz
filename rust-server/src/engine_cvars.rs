@@ -422,13 +422,14 @@ pub const ENGINE_CVARS: &[(&str, &str, bool, bool)] = &[
     // `player_calc_rot_regen`, `sv_rust_teams` for `team_is_different_teams`,
     // `sv_rust_tenacity` for `rm_buffs_tenacity_damage`,
     // `sv_rust_player_regen` for `player_regen`, `sv_rust_damage` for
-    // `damage`.
+    // `damage`, `sv_rust_player_damage` for `player_damage`.
     ("sv_rust_rules", "1", false, false),
     ("sv_rust_rot_regen", "1", false, false),
     ("sv_rust_teams", "1", false, false),
     ("sv_rust_tenacity", "1", false, false),
     ("sv_rust_player_regen", "1", false, false),
     ("sv_rust_damage", "1", false, false),
+    ("sv_rust_player_damage", "1", false, false),
     // Not the engine's: `rexuiz-rs` clients may download the map's packs
     // over the game connection (`Engine::start_download`); 0 turns it off.
     ("sv_rust_packdownloads", "1", false, false),
