@@ -2171,6 +2171,9 @@ mod real {
             Alpha(u32, u32),
             /// `bot_aim_shouldattack(e)` with `self` the bot.
             ShouldAttack(u32, u32),
+            /// The program's function of this name, without arguments,
+            /// with `self` this entity.
+            OnSelf(&'static str, u32),
         }
         // Items: the first that heals (`max_health`), the first weapon,
         // and others for those taken away by a case.
@@ -2280,6 +2283,12 @@ mod real {
                 Call::ShouldAttack(2, 3),
             ),
             ("attack one seen", vec![(2, "clipgroup", V::F(0.0)), (3, "clipgroup", V::F(0.0))], Call::ShouldAttack(2, 3)),
+            // A bot and its enemy in water: their vertical speeds count.
+            (
+                "aim in water",
+                vec![(2, "nextaim", V::F(0.0)), (2, "enemy", V::Raw(3)), (2, "waterlevel", V::F(2.0)), (3, "waterlevel", V::F(3.0)), (2, "velocity_z", V::F(-120.0)), (3, "velocity_z", V::F(75.0))],
+                Call::OnSelf("havocbot_aim", 2),
+            ),
         ];
         let float = |x: f32| [x.to_bits(), 0, 0];
         for (what, set, call) in cases {
@@ -2331,10 +2340,11 @@ mod real {
                     Call::Aim(_, parms) => (bot_aim, parms.iter().map(|&x| float(x)).collect()),
                     Call::Alpha(plr, viewer) => (alpha, vec![[plr, 0, 0], [viewer, 0, 0]]),
                     Call::ShouldAttack(_, e) => (should_attack, vec![[e, 0, 0]]),
+                    Call::OnSelf(name, _) => (server.vm.progs.function(name).unwrap_or_else(|| panic!("no function {name}")), vec![]),
                 };
                 let (previous, previous_other) = (server.vm.globals[self_], server.vm.globals[other]);
                 match call {
-                    Call::WeaponFrame(e) | Call::AimDir(e, ..) | Call::Aim(e, _) | Call::ShouldAttack(e, _) => server.vm.globals[self_] = e,
+                    Call::WeaponFrame(e) | Call::AimDir(e, ..) | Call::Aim(e, _) | Call::ShouldAttack(e, _) | Call::OnSelf(_, e) => server.vm.globals[self_] = e,
                     Call::Touch(item, player) => {
                         server.vm.globals[self_] = item;
                         server.vm.globals[other] = player;

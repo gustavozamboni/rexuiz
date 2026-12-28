@@ -72,6 +72,8 @@ pub static RULES: &[Rule] = &[
     bots::BOT_AIM_DIR,
     bots::BOT_AIM,
     bots::BOT_AIM_SHOULDATTACK,
+    bots::HAVOCBOT_AIM,
+    bots::HAVOCBOT_CHOOSEENEMY,
     player::PLAYER_ALPHA,
 ];
 

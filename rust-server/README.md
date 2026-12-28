@@ -199,7 +199,12 @@ rule gives no result for.
     skill, the trajectory of a shot with gravity, and the traces that
     keep a bot from shooting through what it should not attack.
     And `bot_aim_shouldattack`: whom a bot should attack (not itself,
-    its team, the harmless, the dead, the chatting, the faint).
+    its team, the harmless, the dead, the chatting, the faint). And the
+    havocbot's own: `havocbot_aim` (where it and its enemy or goal are,
+    and how they move, noted for its reaction time) and
+    `havocbot_chooseenemy` (its enemy kept while seen, near and while
+    it is healthy, else the nearest seen, once more through what is
+    transparent for a bot without weapons).
   - `sv_rust_player_alpha`: `player_alpha` (`server/player.qc`), how
     visible a player is to another: observers and spectators, the dead,
     the player a spectator follows, a teammate fading near, the
@@ -268,7 +273,8 @@ and items in a no-drop brush; bots without skill aiming at far
 targets, firing by chance; a shot of no speed, one out of reach, and
 one blocked ahead; how visible an observer, a spectator, the dead, a
 teammate near and an invisible player are, and through the eyes of the
-one followed; a bot facing a teammate too faint to attack. Each call's
+one followed; a bot facing a teammate too faint to attack; a bot and
+its enemy in water. Each call's
 return value is compared too. Only the lemmings' explosion (`kill` in a
 body), the frag sound (for human attackers) and an akimbo ghost refused
 a weapon are left out.

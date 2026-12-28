@@ -460,6 +460,208 @@ fn bot_aim_shouldattack(env: &mut RuleEnv, a: &[[u32; 3]]) -> anyhow::Result<Opt
     Ok(float(1.0))
 }
 
+/// `havocbot_aim` (`server/havocbot.qc`): ten times a second, a bot
+/// notes where it and its enemy (or its goal) are and how they move, for
+/// its aim to read after its reaction time (`bot_aim_lag_additem`, at
+/// `time + ping`). The vertical speeds count only in water. Switched by
+/// `sv_rust_bot_aim`.
+pub(super) const HAVOCBOT_AIM: Rule = Rule {
+    function: "havocbot_aim",
+    cvar: "sv_rust_bot_aim",
+    parms: &[],
+    returns: 0,
+    fields: &["nextaim", "velocity", "waterlevel", "enemy", "ping", "origin", "goalcurrent"],
+    globals: &["self", "time"],
+    calls: &["bot_aim_lag_additem"],
+    strings: &[],
+    run: RuleRun::Acts(havocbot_aim),
+};
+
+/// `void(void)`.
+fn havocbot_aim(env: &mut RuleEnv, _: &[[u32; 3]]) -> anyhow::Result<Option<[u32; 3]>> {
+    const NEXTAIM: usize = 0;
+    const VELOCITY: usize = 1;
+    const WATERLEVEL: usize = 2;
+    const ENEMY: usize = 3;
+    const PING: usize = 4;
+    const ORIGIN: usize = 5;
+    const GOALCURRENT: usize = 6;
+    const G_SELF: usize = 0;
+    const G_TIME: usize = 1;
+    const F_LAG_ADDITEM: usize = 0;
+    let done = |env: &RuleEnv| Ok(Some([env.vm.globals[0]; 3]));
+    let vec = |v: [f32; 3]| v.map(f32::to_bits);
+    let fl = |x: f32| [x.to_bits(), 0, 0];
+    let me = env.global(G_SELF);
+    let now = env.global_float(G_TIME);
+    if now < env.field_float(me, NEXTAIM)? {
+        return done(env);
+    }
+    env.set_field_float(me, NEXTAIM, now + 0.1)?;
+    let mut selfvel = env.field_vec(me, VELOCITY)?;
+    if !env.field_true(me, WATERLEVEL)? {
+        selfvel[2] = 0.0;
+    }
+    let enemy = env.field(me, ENEMY)?;
+    let (target, origin, velocity) = if Vm::truth(enemy) {
+        let mut enemyvel = env.field_vec(enemy, VELOCITY)?;
+        if !env.field_true(enemy, WATERLEVEL)? {
+            enemyvel[2] = 0.0;
+        }
+        (enemy, env.field_vec(enemy, ORIGIN)?, enemyvel)
+    } else {
+        let goal = env.field(me, GOALCURRENT)?;
+        (0, env.field_vec(goal, ORIGIN)?, [0.0; 3])
+    };
+    let when = now + env.field_float(me, PING)?;
+    let args = [fl(when), fl(0.0), fl(0.0), [target, 0, 0], vec(env.field_vec(me, ORIGIN)?), vec(selfvel), vec(origin), vec(velocity)];
+    env.call(F_LAG_ADDITEM, &args)?;
+    done(env)
+}
+
+/// `havocbot_chooseenemy` (`server/havocbot.qc`): a bot keeps its enemy
+/// while it may attack it and, once it chose it, while it sees it, it is
+/// within 1000 units and its own health is over 30; otherwise, every
+/// `bot_ai_enemydetectioninterval`, it takes the nearest it may attack
+/// and sees (by the middle of its box), within
+/// `bot_ai_enemydetectionradius`, of those marked `bot_attack`. Without
+/// a weapon and nobody in sight, it looks once more through what is
+/// transparent. None for `bot_nofire` or an independent player.
+/// Switched by `sv_rust_bot_aim`.
+pub(super) const HAVOCBOT_CHOOSEENEMY: Rule = Rule {
+    function: "havocbot_chooseenemy",
+    cvar: "sv_rust_bot_aim",
+    parms: &[],
+    returns: 0,
+    fields: &[
+        "clipgroup",
+        "enemy",
+        "havocbot_chooseenemy_finished",
+        "havocbot_stickenemy",
+        "origin",
+        "view_ofs",
+        "health",
+        "bot_attack",
+        "absmin",
+        "absmax",
+        "chain",
+        "weapons",
+        "dphitcontentsmask",
+    ],
+    globals: &["self", "time", "bot_nofire", "bot_ai_enemydetectioninterval", "bot_ai_enemydetectionradius", "trace_ent", "trace_fraction"],
+    calls: &["bot_aim_shouldattack", "vm_traceline", "findchainfloat"],
+    strings: &[],
+    run: RuleRun::Acts(havocbot_chooseenemy),
+};
+
+/// `void(void)`.
+fn havocbot_chooseenemy(env: &mut RuleEnv, _: &[[u32; 3]]) -> anyhow::Result<Option<[u32; 3]>> {
+    const CLIPGROUP: usize = 0;
+    const ENEMY: usize = 1;
+    const FINISHED: usize = 2;
+    const STICKENEMY: usize = 3;
+    const ORIGIN: usize = 4;
+    const VIEW_OFS: usize = 5;
+    const HEALTH: usize = 6;
+    const BOT_ATTACK: usize = 7;
+    const ABSMIN: usize = 8;
+    const ABSMAX: usize = 9;
+    const CHAIN: usize = 10;
+    const WEAPONS: usize = 11;
+    const HITCONTENTSMASK: usize = 12;
+    const G_SELF: usize = 0;
+    const G_TIME: usize = 1;
+    const G_NOFIRE: usize = 2;
+    const G_INTERVAL: usize = 3;
+    const G_RADIUS: usize = 4;
+    const G_TRACE_ENT: usize = 5;
+    const G_TRACE_FRACTION: usize = 6;
+    const F_SHOULDATTACK: usize = 0;
+    const F_TRACELINE: usize = 1;
+    const F_FINDCHAINFLOAT: usize = 2;
+    /// `PLAYER_INDPENDENT_CLIPGROUP`.
+    const INDEPENDENT: f32 = 1337.0;
+    /// `VM_DPCONTENTS_OPAQUE`.
+    const OPAQUE: f32 = 4096.0;
+    let done = |env: &RuleEnv| Ok(Some([env.vm.globals[0]; 3]));
+    let vec = |v: [f32; 3]| v.map(f32::to_bits);
+    let fl = |x: f32| [x.to_bits(), 0, 0];
+    let me = env.global(G_SELF);
+    if env.global_true(G_NOFIRE) || env.field_float(me, CLIPGROUP)? == INDEPENDENT {
+        env.set_field(me, ENEMY, 0)?;
+        return done(env);
+    }
+    let enemy = env.field(me, ENEMY)?;
+    if Vm::truth(enemy) {
+        if !Vm::truth(env.call(F_SHOULDATTACK, &[[enemy, 0, 0]])?[0]) {
+            // Dead or the like: another, now.
+            let me = env.global(G_SELF);
+            env.set_field(me, ENEMY, 0)?;
+            let now = env.global_float(G_TIME);
+            env.set_field_float(me, FINISHED, now)?;
+        } else if env.field_true(me, STICKENEMY)? {
+            // Kept while seen, near, and healthy enough.
+            let eye = add(env.field_vec(me, ORIGIN)?, env.field_vec(me, VIEW_OFS)?);
+            let enemy = env.field(me, ENEMY)?;
+            let at = add(env.field_vec(enemy, ORIGIN)?, scale(env.field_vec(enemy, VIEW_OFS)?, 0.5));
+            env.call(F_TRACELINE, &[vec(eye), vec(at), fl(0.0), [0, 0, 0]])?;
+            let me = env.global(G_SELF);
+            let seen = env.global(G_TRACE_ENT) == env.field(me, ENEMY)? || env.global_float(G_TRACE_FRACTION) == 1.0;
+            if seen {
+                let enemy = env.field(me, ENEMY)?;
+                if vlen(sub(env.field_vec(enemy, ORIGIN)?, env.field_vec(me, ORIGIN)?)) < 1000.0 && env.field_float(me, HEALTH)? > 30.0 {
+                    let until = env.global_float(G_TIME) + env.global_float(G_INTERVAL);
+                    env.set_field_float(me, FINISHED, until)?;
+                    return done(env);
+                }
+            }
+            env.set_field_float(me, STICKENEMY, 0.0)?;
+        }
+    }
+    let me = env.global(G_SELF);
+    if env.global_float(G_TIME) < env.field_float(me, FINISHED)? {
+        return done(env);
+    }
+    let until = env.global_float(G_TIME) + env.global_float(G_INTERVAL);
+    env.set_field_float(me, FINISHED, until)?;
+    let eye = add(env.field_vec(me, ORIGIN)?, env.field_vec(me, VIEW_OFS)?);
+    let (mut best, mut best_rating) = (0u32, 100000000.0f32);
+    let bot_attack = env.field_ofs(BOT_ATTACK);
+    let first = env.call(F_FINDCHAINFLOAT, &[[bot_attack, 0, 0], fl(1.0)])?[0];
+    let mut saved_mask = 0.0;
+    let mut pass = 0.0f32;
+    loop {
+        let mut head = first;
+        while Vm::truth(head) {
+            let v = scale(add(env.field_vec(head, ABSMIN)?, env.field_vec(head, ABSMAX)?), 0.5);
+            let rating = vlen(sub(v, eye));
+            if rating < env.global_float(G_RADIUS) && best_rating > rating && Vm::truth(env.call(F_SHOULDATTACK, &[[head, 0, 0]])?[0]) {
+                env.call(F_TRACELINE, &[vec(eye), vec(v), fl(1.0), [env.global(G_SELF), 0, 0]])?;
+                if env.global(G_TRACE_ENT) == head || env.global_float(G_TRACE_FRACTION) >= 1.0 {
+                    (best, best_rating) = (head, rating);
+                }
+            }
+            head = env.field(head, CHAIN)?;
+        }
+        // Once more through what is transparent, for a bot without
+        // weapons that saw no one.
+        let me = env.global(G_SELF);
+        if Vm::truth(best) || env.field_true(me, WEAPONS)? || Vm::truth(pass.to_bits()) {
+            break;
+        }
+        saved_mask = env.field_float(me, HITCONTENTSMASK)?;
+        env.set_field_float(me, HITCONTENTSMASK, OPAQUE)?;
+        pass += 1.0;
+    }
+    let me = env.global(G_SELF);
+    if Vm::truth(pass.to_bits()) {
+        env.set_field_float(me, HITCONTENTSMASK, saved_mask)?;
+    }
+    env.set_field(me, ENEMY, best)?;
+    env.set_field_float(me, STICKENEMY, 1.0)?;
+    done(env)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
