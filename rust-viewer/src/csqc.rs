@@ -25,7 +25,10 @@ pub const LAST_PLUS_ONE: i32 = 135;
 /// second before Rexuiz's game code of 2026-12-18, 125 since (shown with
 /// three decimals). The message does not say which, so a time is only
 /// decoded knowing the server's version. Code 4 is no longer sent since
-/// then (`RACE_NET_UNUSED`), but older servers still send it.
+/// then (`RACE_NET_UNUSED`), but older servers still send it. From
+/// 2026-12-19 (`3e2dba1f`, `017348e9`), codes 3 and 5 carry less
+/// ([`Race::Checkpoint`], [`Race::SpectatorStart`]); nothing in the
+/// message says so: [`EntityState::short_race`] tells.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Race {
     /// 0: checkpoint, time, previous best time, its holder, speed, best
@@ -41,6 +44,12 @@ pub enum Race {
     Hit { by_opponent: bool, checkpoint: i32, delta: i32, laps_delta: i32, enemy: String },
     /// 6 and 7 (`qualifying`): penalty time, reason.
     Penalty { qualifying: bool, time: i32, reason: String },
+    /// 3 from 2026-12-19 (`RACE_NET_CHECKPOINT_HIT_RACE`): the
+    /// checkpoint reached.
+    Checkpoint(i32),
+    /// 5 from 2026-12-19 (`RACE_NET_SPECTATOR_INIT_QUALIFYING`): when
+    /// the player followed started, as the server's time.
+    SpectatorStart(f32),
     /// Any other code reads nothing more.
     Unknown(i32),
 }
@@ -138,7 +147,8 @@ fn picture(r: &mut Reader) -> (String, Vec<u8>) {
 }
 
 /// `CSQC_Parse_TempEntity` for a type of 100 to 134 already read.
-pub fn read_temp(kind: i32, r: &mut Reader, p: Protocol) -> Option<TempEvent> {
+/// `short_race`: [`EntityState::short_race`].
+pub fn read_temp(kind: i32, r: &mut Reader, p: Protocol, short_race: bool) -> Option<TempEvent> {
     let v = |r: &mut Reader| r.vector(p);
     Some(match kind {
         100 => {
@@ -149,6 +159,8 @@ pub fn read_temp(kind: i32, r: &mut Reader, p: Protocol) -> Option<TempEvent> {
         101 => TempEvent::Race(match r.byte() {
             0 => hit_qualifying(r),
             1 => Race::Clear,
+            3 if short_race => Race::Checkpoint(r.byte()),
+            5 if short_race => Race::SpectatorStart(r.coord(p)),
             c @ (2 | 5) => {
                 let lap_time = (c == 5).then(|| r.coord(p));
                 let checkpoint = r.byte();
@@ -412,6 +424,12 @@ pub struct EntityState {
     map_vote_detail: bool,
     /// The entities the client has, with their type (`enttype`).
     known: std::collections::HashMap<u32, i32>,
+    /// The server sends the race messages of Rexuiz 2026-12-19 on
+    /// (codes 3 and 5 shorter: [`Race`]). No version says so: its INIT
+    /// entity's weapon list of 2026-12-24 on ([`WeaponInfo`]) does;
+    /// false before that list arrives and for an older one. A server
+    /// built from 2026-12-19 to 12-23 is read as the older one.
+    pub short_race: bool,
 }
 
 impl EntityState {
@@ -741,7 +759,7 @@ fn read_entity(r: &mut Reader, p: Protocol, st: &mut EntityState) -> Option<Enti
                 e.vector("server_angles");
             }
         }
-        12 => main_init_read(&mut e)?,
+        12 => main_init_read(&mut e, st)?,
         13 => {
             // map_vote_read
             let sf = e.byte("sendflags");
@@ -1272,7 +1290,7 @@ fn weapon_info_fits(mut r: Reader, p: Protocol, format: WeaponInfo) -> bool {
 
 /// `main_init_read` (`NET_CSQC_INIT`), with `weapon_info_read`,
 /// `vote_commands_read`, `game_menu_read` and `projectile_info_read`.
-fn main_init_read(e: &mut Rec) -> Option<()> {
+fn main_init_read(e: &mut Rec, st: &mut EntityState) -> Option<()> {
     let sf = e.short("sendflags");
     if sf & 1 != 0 {
         // Rexuiz 2026-12 (`weapon_info_send`) puts the low-ammo levels
@@ -1285,6 +1303,7 @@ fn main_init_read(e: &mut Rec) -> Option<()> {
             .find(|&f| weapon_info_fits(e.r.clone(), e.p, f))
             .unwrap_or(WeaponInfo::Old);
         let new = format != WeaponInfo::Old;
+        st.short_race = new;
         let names = ["weapon_ammo_shells_low", "weapon_ammo_rockets_low", "weapon_ammo_cells_low", "weapon_ammo_bullets_low", "weapon_ammo_warning"];
         for n in &names[..format.levels()] {
             e.byte(n);
@@ -1508,7 +1527,9 @@ mod tests {
             }
             let mut r = Reader::new(&data);
             let mut e = Rec { r: &mut r, p: Protocol::Dp7, out: Vec::new() };
-            main_init_read(&mut e).unwrap();
+            let mut st = EntityState::default();
+            main_init_read(&mut e, &mut st).unwrap();
+            assert_eq!(st.short_race, format != WeaponInfo::Old);
             let entity = Entity { kind: 0, fields: e.out };
             assert!(r.done() && !r.bad);
             assert_eq!(entity.get("weapon[0].netname"), Some(&Value::Text("laser".into())));
@@ -1528,8 +1549,14 @@ mod tests {
     }
 
     fn read(kind: i32, w: &Writer) -> (Option<TempEvent>, bool) {
+        read_from(kind, w, false)
+    }
+
+    /// [`read`] from a server with the race messages of 2026-12-19 on
+    /// or not (`short_race`).
+    fn read_from(kind: i32, w: &Writer, short_race: bool) -> (Option<TempEvent>, bool) {
         let mut r = Reader::new(&w.0);
-        let e = read_temp(kind, &mut r, Protocol::Dp7);
+        let e = read_temp(kind, &mut r, Protocol::Dp7, short_race);
         (e, r.done() && !r.bad)
     }
 
@@ -1671,6 +1698,27 @@ mod tests {
         w.short(-3);
         w.string("cut");
         assert_eq!(read(101, &w), (Some(TempEvent::Race(Race::Penalty { qualifying: true, time: -3, reason: "cut".into() })), true));
+        // A checkpoint reached, from a server of 2026-12-19 on: the
+        // checkpoint alone; the older layout would read past the end.
+        let mut w = Writer::default();
+        w.byte(3);
+        w.byte(2);
+        assert_eq!(read_from(101, &w, true), (Some(TempEvent::Race(Race::Checkpoint(2))), true));
+        assert!(!read_from(101, &w, false).1);
+        // A spectator's start time, then the older checkpoint layout.
+        let mut w = Writer::default();
+        w.byte(5);
+        w.float(12.5);
+        assert_eq!(read_from(101, &w, true), (Some(TempEvent::Race(Race::SpectatorStart(12.5))), true));
+        let mut w = Writer::default();
+        w.byte(3);
+        w.byte(2);
+        // An int24: a short of the high bits, then the low byte.
+        w.short(0);
+        w.byte(10);
+        w.byte(255);
+        w.string("bot");
+        assert_eq!(read_from(101, &w, false), (Some(TempEvent::Race(Race::Hit { by_opponent: false, checkpoint: 2, delta: 10, laps_delta: -1, enemy: "bot".into() })), true));
         assert_eq!(read(99, &Writer::default()).0, None);
     }
 }

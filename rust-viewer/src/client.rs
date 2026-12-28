@@ -463,7 +463,7 @@ pub fn parse(data: &[u8], mut protocol: Option<Protocol>, state: &mut ParseState
             svc::TEMP_ENTITY => {
                 let kind = r.byte();
                 if (crate::csqc::FIRST..crate::csqc::LAST_PLUS_ONE).contains(&kind) {
-                    match crate::csqc::read_temp(kind, &mut r, p) {
+                    match crate::csqc::read_temp(kind, &mut r, p, state.csqc.short_race) {
                         Some(e) => Message::CsqcTemp(e),
                         None => return (out, Some(Stop::BadRead)),
                     }
