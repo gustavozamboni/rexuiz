@@ -1,6 +1,6 @@
 //! Health and armour arithmetic of Rexuiz's `server/player.qc`, shared by
 //! the Rust server (in place of the QuakeC functions, see
-//! `rust-server/src/rules.rs`) and the viewer's offline game.
+//! `rust-server/src/rules/`) and the viewer's offline game.
 //!
 //! Every computation keeps QuakeC's single-precision operations in their
 //! order, so that a result is bit for bit the QuakeC one: the server

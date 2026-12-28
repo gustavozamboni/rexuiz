@@ -79,7 +79,7 @@ They read their arguments with `Vm::parm*` and answer with
 
 ## The game's rules in Rust
 
-`rules.rs` lists QuakeC functions the VM runs as Rust code instead
+`rules/` lists QuakeC functions the VM runs as Rust code instead
 (`vm::Rule`), their logic in the `rexuiz-game` crate, which the viewer's
 offline game shares. A rule names the entity fields, globals and
 functions it uses; a program lacking one keeps its QuakeC. A function
