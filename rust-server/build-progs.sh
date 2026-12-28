@@ -1,9 +1,9 @@
 #!/bin/sh
-# Build the server's progs.dat and rexuiz-extra.cfg from the 1vs1
-# submodule, out of the sources: the game code and settings a Rexuiz
-# release built from that revision would ship (as the main Makefile's
-# update-qc does). The Rust rules (src/rules) carry fingerprints of this code; the
-# lockstep tests run on it with REXUIZ_TEST_PROGS.
+# Build Rexuiz's game code from the 1vs1 submodule, out of the sources:
+# progs.dat (server), csprogs.dat (client), menu.dat, rexuiz-extra.cfg
+# and the translations, what the main Makefile's update-qc puts in
+# rexuiz.pk3. The Rust rules (src/rules) carry fingerprints of this
+# progs.dat; the lockstep tests run on it with REXUIZ_TEST_PROGS.
 #
 #   rust-server/build-progs.sh [revision]
 #
@@ -11,10 +11,15 @@
 # its uncommitted edits) is exported with git archive. gmqcc is built
 # from the gmqcc submodule with CMake, out of its tree. Everything goes in
 # target/progs (not in Git); the last line printed is the folder holding
-# them, for REXUIZ_TEST_PROGS:
+# the files, for REXUIZ_TEST_PROGS:
 #
 #   REXUIZ_TEST_PROGS=$(rust-server/build-progs.sh | tail -n1) \
 #       cargo test --release -p rexuiz-server -- --ignored
+#
+# The folder also holds rexuiz_qc-COMMIT.pk3 with those files: put in a
+# server's game folder, it goes over its rexuiz.pk3 (packs load in name
+# order, the later winning; `_` sorts after `.`), and the server offers
+# its csprogs.dat to the clients. Removing it brings the release back.
 set -eu
 cd "$(dirname "$0")/.."
 REV=${1:-HEAD}
@@ -34,5 +39,7 @@ mkdir -p "$SRC"
 git -C 1vs1 archive "$REV" | tar -x -C "$SRC"
 # 1vs1/Makefile's own rules and flags, with the main Makefile's names.
 make -s -C "$SRC" QCC="$GMQCC" SV_PROGNAME=progs.dat CL_PROGNAME=csprogs.dat CFG_NAME=rexuiz-extra.cfg \
-    SET_CURL_PACKAGE=no progs.dat rexuiz-extra.cfg >/dev/null
+    SET_CURL_PACKAGE=no progs.dat csprogs.dat menu.dat rexuiz-extra.cfg >/dev/null
+cp "$SRC"/translations/*.po "$SRC"/
+(cd "$SRC" && zip -q -X "rexuiz_qc-$COMMIT.pk3" progs.dat csprogs.dat menu.dat rexuiz-extra.cfg ./*.po)
 realpath "$SRC"

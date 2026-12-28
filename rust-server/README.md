@@ -111,8 +111,12 @@ is safe. A rule ported again gets the new fingerprint.
 The rules follow the `1vs1` submodule's revision, which moves to
 upstream's latest. A Rexuiz release older than it keeps the QuakeC of
 the functions changed since. `build-progs.sh` builds that revision's
-`progs.dat` and `rexuiz-extra.cfg` as a release would (gmqcc from the
-`gmqcc` submodule, 1vs1's Makefile, all in `target/progs`); the
+game code as a release would (gmqcc from the `gmqcc` submodule, 1vs1's
+Makefile, all in `target/progs`): `progs.dat`, `csprogs.dat`,
+`menu.dat`, `rexuiz-extra.cfg`, the translations, and
+`rexuiz_qc-COMMIT.pk3` holding them. That pack, in a server's game
+folder, goes over the release's `rexuiz.pk3` (the server offers its
+`csprogs.dat` to the clients); removing it brings the release back. The
 ignored tests run on them with `REXUIZ_TEST_PROGS`, and then require
 every rule installed:
 
