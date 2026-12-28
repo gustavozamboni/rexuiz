@@ -589,15 +589,11 @@ impl Engine {
                 let to_box = self.console.cvars.number("sv_gameplayfix_findradiusdistancetobox") != 0.0;
                 let zombies = self.console.cvars.number("sv_gameplayfix_blowupfallenzombies") != 0.0;
                 let (lo, hi) = (math::sub(org, [radius + 1.0; 3]), math::add(org, [radius + 1.0; 3]));
-                let near: Vec<u32> = (1..self.num_edicts)
-                    .filter(|&e| {
-                        let d = &self.edicts[e as usize];
-                        !d.free && d.linked && (0..3).all(|i| d.absmin[i] <= hi[i] && d.absmax[i] >= lo[i])
-                    })
-                    .collect();
+                // In ascending order.
+                let near: Vec<u32> = self.linked_in(lo, hi).collect();
                 let fields = f;
                 let chain = self.find_chain(vm, 2, |vm, e| {
-                    if !near.contains(&e) || (vm.field_float(e, fields.solid) == 0.0 && !zombies) {
+                    if near.binary_search(&e).is_err() || (vm.field_float(e, fields.solid) == 0.0 && !zombies) {
                         return false;
                     }
                     let (mins, maxs) = (vm.field_vector(e, fields.mins), vm.field_vector(e, fields.maxs));

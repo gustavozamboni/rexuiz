@@ -100,6 +100,11 @@ struct Node {
     count: u32,
 }
 
+thread_local! {
+    /// [`Collision::trace_masked`]'s candidate hulls, kept between traces.
+    static CANDIDATES: std::cell::Cell<Vec<u32>> = const { std::cell::Cell::new(Vec::new()) };
+}
+
 /// Hulls per leaf at most.
 const LEAF_SIZE: usize = 4;
 
@@ -156,18 +161,24 @@ impl Tree {
         self.split(first + 1, right, start + half, hulls);
     }
 
-    /// Call `f` with every hull whose bounds `sweep` may touch.
-    fn visit_sweep(&self, sweep: &Sweep, mut f: impl FnMut(usize)) {
+    /// Call `f` with every hull of the nodes `enter` accepts (by their
+    /// bounds), and with the hulls always tested. The walk keeps its
+    /// stack on the stack: a node holds at least half its parent's hulls
+    /// less one, so the depth stays under 33 for 2^32 hulls, and the
+    /// stack holds at most one node a level plus one.
+    fn walk(&self, enter: impl Fn(&Node) -> bool, mut f: impl FnMut(usize)) {
         for &i in &self.always {
             f(i as usize);
         }
         if self.nodes.is_empty() {
             return;
         }
-        let mut stack = vec![0usize];
-        while let Some(n) = stack.pop() {
-            let node = &self.nodes[n];
-            if !sweep.touches(node.mins, node.maxs) {
+        let mut stack = [0u32; 64];
+        let mut depth = 1;
+        while depth > 0 {
+            depth -= 1;
+            let node = &self.nodes[stack[depth] as usize];
+            if !enter(node) {
                 continue;
             }
             if node.count > 0 {
@@ -176,36 +187,21 @@ impl Tree {
                     f(i as usize);
                 }
             } else {
-                stack.push(node.first as usize);
-                stack.push(node.first as usize + 1);
+                stack[depth] = node.first;
+                stack[depth + 1] = node.first + 1;
+                depth += 2;
             }
         }
     }
 
+    /// Call `f` with every hull whose bounds `sweep` may touch.
+    fn visit_sweep(&self, sweep: &Sweep, f: impl FnMut(usize)) {
+        self.walk(|node| sweep.touches(node.mins, node.maxs), f);
+    }
+
     /// Call `f` with every hull whose bounds may overlap `lo..hi`.
-    fn visit(&self, lo: [f32; 3], hi: [f32; 3], mut f: impl FnMut(usize)) {
-        for &i in &self.always {
-            f(i as usize);
-        }
-        if self.nodes.is_empty() {
-            return;
-        }
-        let mut stack = vec![0usize];
-        while let Some(n) = stack.pop() {
-            let node = &self.nodes[n];
-            if (0..3).any(|a| node.maxs[a] < lo[a] || node.mins[a] > hi[a]) {
-                continue;
-            }
-            if node.count > 0 {
-                let run = node.first as usize..(node.first + node.count) as usize;
-                for &i in &self.items[run] {
-                    f(i as usize);
-                }
-            } else {
-                stack.push(node.first as usize);
-                stack.push(node.first as usize + 1);
-            }
-        }
+    fn visit(&self, lo: [f32; 3], hi: [f32; 3], f: impl FnMut(usize)) {
+        self.walk(|node| !(0..3).any(|a| node.maxs[a] < lo[a] || node.mins[a] > hi[a]), f);
     }
 }
 
@@ -256,17 +252,24 @@ impl Sweep {
     }
 }
 
-/// The six outward planes of an axis-aligned box.
-fn box_planes(mins: [f32; 3], maxs: [f32; 3]) -> Vec<([f32; 3], f32)> {
-    let mut planes = Vec::with_capacity(6);
-    for axis in 0..3 {
+/// The six outward planes of an axis-aligned box: +x, -x, +y, -y, +z, -z.
+fn box_plane_array(mins: [f32; 3], maxs: [f32; 3]) -> [([f32; 3], f32); 6] {
+    std::array::from_fn(|i| {
+        let axis = i / 2;
         let mut n = [0.0; 3];
-        n[axis] = 1.0;
-        planes.push((n, maxs[axis]));
-        n[axis] = -1.0;
-        planes.push((n, -mins[axis]));
-    }
-    planes
+        if i % 2 == 0 {
+            n[axis] = 1.0;
+            (n, maxs[axis])
+        } else {
+            n[axis] = -1.0;
+            (n, -mins[axis])
+        }
+    })
+}
+
+/// [`box_plane_array`] for a [`Hull`].
+fn box_planes(mins: [f32; 3], maxs: [f32; 3]) -> Vec<([f32; 3], f32)> {
+    box_plane_array(mins, maxs).to_vec()
 }
 
 fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {
@@ -471,17 +474,23 @@ impl Collision {
         // Only the hulls near the move's segment: the same as the swept
         // box finds, fewer for long diagonal moves.
         let sweep = Sweep::new(start, end, mins, maxs);
-        let mut candidates = Vec::new();
-        self.tree().visit_sweep(&sweep, |i| candidates.push(i));
-        // In map order, as without the tree.
-        candidates.sort_unstable();
-        for hull in candidates.into_iter().map(|i| &self.hulls[i]) {
-            if !keep(hull.contents) || (0..3).any(|i| hull.maxs[i] < lo[i] || hull.mins[i] > hi[i]) || !sweep.touches(hull.mins, hull.maxs) {
-                continue;
-            }
-            if clip_hull(hull, start, end, mins, maxs, &mut result) {
-                return result;
-            }
+        // The candidates, in a buffer each thread keeps (a trace allocates
+        // nothing once it has grown). The hulls are clipped in map order,
+        // as without the tree; `clip_hull` does not trace again.
+        let stuck = CANDIDATES.with(|buffer| {
+            let mut candidates = buffer.take();
+            candidates.clear();
+            self.tree().visit_sweep(&sweep, |i| candidates.push(i as u32));
+            candidates.sort_unstable();
+            let stuck = candidates.iter().map(|&i| &self.hulls[i as usize]).any(|hull| {
+                let skip = !keep(hull.contents) || (0..3).any(|i| hull.maxs[i] < lo[i] || hull.mins[i] > hi[i]) || !sweep.touches(hull.mins, hull.maxs);
+                !skip && clip_hull(hull, start, end, mins, maxs, &mut result)
+            });
+            buffer.set(candidates);
+            stuck
+        });
+        if stuck {
+            return result;
         }
         if result.fraction < 1.0 {
             result.end = std::array::from_fn(|i| start[i] + (end[i] - start[i]) * result.fraction);
@@ -494,11 +503,18 @@ impl Collision {
 /// keeping the nearest hit in `result`. Returns true when the whole move
 /// stays inside the hull (`result` is then final).
 fn clip_hull(hull: &Hull, start: [f32; 3], end: [f32; 3], mins: [f32; 3], maxs: [f32; 3], result: &mut Trace) -> bool {
+    clip_planes(&hull.planes, &hull.flags, hull.contents, start, end, mins, maxs, result)
+}
+
+/// [`clip_hull`] for a hull given by its `planes`, their surface `flags`
+/// (empty when all are 0) and its `contents`.
+#[allow(clippy::too_many_arguments)]
+fn clip_planes(planes: &[([f32; 3], f32)], flags: &[i32], contents: i32, start: [f32; 3], end: [f32; 3], mins: [f32; 3], maxs: [f32; 3], result: &mut Trace) -> bool {
     let (mut enter, mut leave) = (-1.0f32, 1.0f32);
     let mut enter_normal = [0.0; 3];
     let mut enter_flags = 0;
     let (mut starts_out, mut ends_out, mut misses) = (false, false, false);
-    for (side, &(normal, plane_dist)) in hull.planes.iter().enumerate() {
+    for (side, &(normal, plane_dist)) in planes.iter().enumerate() {
         // Push the plane out by the box corner that reaches it first.
         let offset: [f32; 3] = std::array::from_fn(|i| if normal[i] < 0.0 { maxs[i] } else { mins[i] });
         let dist = plane_dist - dot(offset, normal);
@@ -523,7 +539,7 @@ fn clip_hull(hull: &Hull, start: [f32; 3], end: [f32; 3], mins: [f32; 3], maxs: 
             if f > enter {
                 enter = f;
                 enter_normal = normal;
-                enter_flags = hull.flags.get(side).copied().unwrap_or(0);
+                enter_flags = flags.get(side).copied().unwrap_or(0);
             }
         } else {
             leave = leave.min(((d1 + EPSILON) / (d1 - d2)).min(1.0));
@@ -555,7 +571,7 @@ fn clip_hull(hull: &Hull, start: [f32; 3], end: [f32; 3], mins: [f32; 3], maxs: 
         result.fraction = enter.max(0.0);
         result.normal = enter_normal;
         result.surface_flags = enter_flags;
-        result.contents = hull.contents;
+        result.contents = contents;
     }
     false
 }
@@ -580,9 +596,10 @@ pub fn rotation(angles: [f32; 3]) -> [[f32; 3]; 3] {
 /// box `box_mins..box_maxs` (world space) of contents `contents`: an
 /// entity without a brush model, such as a player or an item.
 pub fn trace_box(box_mins: [f32; 3], box_maxs: [f32; 3], contents: i32, start: [f32; 3], end: [f32; 3], mins: [f32; 3], maxs: [f32; 3]) -> Trace {
-    let hull = Hull { planes: box_planes(box_mins, box_maxs), mins: box_mins, maxs: box_maxs, contents, flags: Vec::new() };
+    // On the stack: the players' and items' boxes are met by most traces.
+    let planes = box_plane_array(box_mins, box_maxs);
     let mut t = Trace::miss(end);
-    if !clip_hull(&hull, start, end, mins, maxs, &mut t) && t.fraction < 1.0 {
+    if !clip_planes(&planes, &[], contents, start, end, mins, maxs, &mut t) && t.fraction < 1.0 {
         t.end = std::array::from_fn(|i| start[i] + (end[i] - start[i]) * t.fraction);
     }
     t

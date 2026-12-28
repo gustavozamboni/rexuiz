@@ -5,7 +5,8 @@
 //! Masks and contents are DarkPlaces' supercontents
 //! ([`supercontents`], the QuakeC's `DPCONTENTS_*`). Every linked entity
 //! is tested: DarkPlacesRM first narrows them with its area grid, which
-//! gives the same result.
+//! gives the same result. They are found by a scan of the compact boxes
+//! ([`Engine::linked_in`]), a few hundred a trace.
 
 use rexuiz_assets::collision::{Collision, Trace, supercontents, trace_box};
 
@@ -122,11 +123,7 @@ impl Engine {
         let hi: Vec3 = std::array::from_fn(|i| start[i].max(reach[i]) + maxs[i].max(maxs2[i]) + 1.0);
         let owner = if pass != 0 { vm.field_int(pass, f.owner) } else { 0 };
         let clipgroup = if pass != 0 { vm.field_float(pass, f.clipgroup) as i32 } else { 0 };
-        for touch in 1..self.num_edicts {
-            let e = &self.edicts[touch as usize];
-            if e.free || !e.linked || (0..3).any(|i| e.absmax[i] < lo[i] || e.absmin[i] > hi[i]) {
-                continue;
-            }
+        for touch in self.linked_in(lo, hi) {
             let touch_solid = vm.field_float(touch, f.solid);
             if touch_solid < solid::BBOX || (kind == kind::NOMONSTERS && touch_solid != solid::BSP) {
                 continue;
@@ -172,9 +169,8 @@ impl Engine {
         let Some(world) = self.world.as_ref() else { return 0 };
         let mut c = supercontents::from_map(world.collision.point_contents(point));
         let f = self.fields;
-        for n in 1..self.num_edicts {
-            let e = &self.edicts[n as usize];
-            if e.free || !e.linked || (0..3).any(|i| point[i] < e.absmin[i] || point[i] > e.absmax[i]) || vm.field_float(n, f.solid) != solid::BSP {
+        for n in self.linked_in(point, point) {
+            if vm.field_float(n, f.solid) != solid::BSP {
                 continue;
             }
             if let Some(m) = self.brush_of(vm, n) {

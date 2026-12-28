@@ -137,6 +137,18 @@ pub struct Edict {
     pub moved_from_angles: Vec3,
 }
 
+/// An entity's absolute box in [`Engine::links`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Link {
+    pub min: Vec3,
+    pub max: Vec3,
+}
+
+impl Link {
+    /// Not linked: a box no test meets.
+    pub const NONE: Link = Link { min: [f32::INFINITY; 3], max: [f32::NEG_INFINITY; 3] };
+}
+
 /// `PRVM_EDICT_MARK_WAIT_FOR_SETORIGIN` and `_SETORIGIN_CAUGHT`.
 pub const MARK_WAIT_FOR_SETORIGIN: i8 = -1;
 pub const MARK_SETORIGIN_CAUGHT: i8 = -2;
@@ -289,6 +301,12 @@ pub struct Engine {
     pub start_time: f64,
     pub max_clients: u32,
     pub edicts: Vec<Edict>,
+    /// Each entity's linked box, [`Link::NONE`] when unlinked: what
+    /// [`Engine::linked_in`] scans, 24 bytes an entity where an [`Edict`]
+    /// takes 96. Kept by [`Engine::link`] and [`Engine::unlink`]; the
+    /// edict's `free` and `linked` stay the authority, so a box left over
+    /// costs only a check.
+    pub links: Vec<Link>,
     /// Entities in use or freed, world included (`num_edicts`).
     pub num_edicts: u32,
     pub fields: Fields,
@@ -481,6 +499,9 @@ impl Engine {
         if self.edicts.len() < count as usize {
             self.edicts.resize(count as usize, Edict { free: true, ..Edict::default() });
         }
+        if self.links.len() < count as usize {
+            self.links.resize(count as usize, Link::NONE);
+        }
     }
 
     /// `PRVM_ED_ClearEdict`: zeroed, in use, with a player's own values
@@ -488,6 +509,7 @@ impl Engine {
     pub fn clear(&mut self, vm: &mut Vm, n: u32) {
         vm.clear_entity(n);
         self.edicts[n as usize] = Edict::default();
+        self.links[n as usize] = Link::NONE;
         if (1..=self.max_clients).contains(&n) {
             let f = self.fields;
             let c = &self.clients[n as usize - 1];
@@ -537,6 +559,22 @@ impl Engine {
         if let Some(e) = self.edicts.get_mut(n as usize) {
             e.linked = false;
         }
+        if let Some(l) = self.links.get_mut(n as usize) {
+            *l = Link::NONE;
+        }
+    }
+
+    /// The entities linked (and in use) whose box meets `lo..hi`, by
+    /// number, world left out: `World_EntitiesInBox` without its grid.
+    /// A box with a NaN bound meets every box, as the traces' test
+    /// always found (`SV_EntitiesInBox` and `findradius` left it out).
+    pub fn linked_in(&self, lo: Vec3, hi: Vec3) -> impl Iterator<Item = u32> + '_ {
+        let count = (self.num_edicts as usize).min(self.links.len());
+        self.links[..count].iter().enumerate().skip(1).filter_map(move |(n, l)| {
+            let apart = (l.max[0] < lo[0]) | (l.min[0] > hi[0]) | (l.max[1] < lo[1]) | (l.min[1] > hi[1]) | (l.max[2] < lo[2]) | (l.min[2] > hi[2]);
+            let e = &self.edicts[n];
+            (!apart && !e.free && e.linked).then_some(n as u32)
+        })
     }
 
     /// `SV_LinkEdict`: the absolute box (`absmin`, `absmax`), widened by
@@ -577,6 +615,7 @@ impl Engine {
         e.absmin = absmin;
         e.absmax = absmax;
         e.linked = true;
+        self.links[n as usize] = Link { min: absmin, max: absmax };
     }
 
     /// A model's bounds, loaded once (`Mod_ForName`); `None` when the
@@ -862,6 +901,7 @@ impl Server {
             start_time: 0.0,
             max_clients: max_clients.max(1),
             edicts: Vec::new(),
+            links: Vec::new(),
             num_edicts: 0,
             fields,
             globals,
@@ -1312,6 +1352,7 @@ impl Server {
 
         // The world entity and the players' entities.
         e.edicts.clear();
+        e.links.clear();
         e.num_edicts = e.max_clients + 1;
         let vm = &mut self.vm;
         vm.fields.fill(0);

@@ -217,12 +217,7 @@ impl Engine {
     /// `SV_EntitiesInBox`: the linked entities whose box meets
     /// `mins..maxs`, by number.
     pub fn entities_in_box(&self, mins: Vec3, maxs: Vec3) -> Vec<u32> {
-        (1..self.num_edicts)
-            .filter(|&n| {
-                let e = &self.edicts[n as usize];
-                !e.free && e.linked && (0..3).all(|i| e.absmin[i] <= maxs[i] && e.absmax[i] >= mins[i])
-            })
-            .collect()
+        self.linked_in(mins, maxs).collect()
     }
 
     /// `existsonlyfor`: whether `a` and `b` may meet. An entity that
