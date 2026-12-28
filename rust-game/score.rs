@@ -13,6 +13,22 @@ pub const FLAG_LOWER_IS_BETTER: i32 = 1;
 pub const FLAG_SORT_PRIO_MASK: i32 = 12;
 /// `SCORE_FLAG_ZERO_IS_WORST`, which is `SCORE_FLAG_TIME`.
 pub const FLAG_ZERO_IS_WORST: i32 = 64;
+/// The priorities under [`FLAG_SORT_PRIO_MASK`].
+pub const FLAG_SORT_PRIO_PRIMARY: i32 = 8;
+pub const FLAG_SORT_PRIO_SECONDARY: i32 = 4;
+
+/// Whether a field with `flags` goes in part `part` of a status string
+/// (`score_player_string`, `score_team_string`): 0 the primary fields,
+/// 1 the secondary, 2 the others. `short` (0 to 2) leaves out the
+/// parts from `2 - short + 1` on: 2 keeps only the primary.
+pub fn status_part(flags: f32, part: usize, short: f32) -> bool {
+    let prio = bitand(flags, FLAG_SORT_PRIO_MASK);
+    match part {
+        0 => prio == FLAG_SORT_PRIO_PRIMARY as f32,
+        1 => short < 2.0 && prio == FLAG_SORT_PRIO_SECONDARY as f32,
+        _ => short < 1.0 && prio != FLAG_SORT_PRIO_PRIMARY as f32 && prio != FLAG_SORT_PRIO_SECONDARY as f32,
+    }
+}
 
 /// `score_field_compare`: one field's say in a comparison so far,
 /// `previous` (x: the difference, positive when the first player ranks
@@ -53,6 +69,17 @@ pub fn compare_players(fields: impl Iterator<Item = (f32, f32, f32)>) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn status_strings_take_fields_by_priority() {
+        let parts = |flags: f32, short: f32| [0, 1, 2].map(|p| status_part(flags, p, short));
+        assert_eq!(parts(8.0 + 1.0, 2.0), [true, false, false]);
+        assert_eq!(parts(4.0, 2.0), [false, false, false]);
+        assert_eq!(parts(4.0, 1.0), [false, true, false]);
+        assert_eq!(parts(0.0, 1.0), [false, false, false]);
+        assert_eq!(parts(64.0, 0.0), [false, false, true]);
+        assert_eq!(parts(12.0, 0.0), [false, false, true]);
+    }
 
     const PRIMARY: f32 = 8.0;
     const SECONDARY: f32 = 4.0;

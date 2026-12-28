@@ -227,6 +227,11 @@ impl RuleEnv<'_> {
         let at = self.global_slot(k);
         self.globals_mut()[at] = v.to_bits();
     }
+    /// Element `i` of global array `k` (`float g[N]`, in the slots after
+    /// the first), its bits.
+    pub fn global_at(&self, k: usize, i: usize) -> u32 {
+        self.vm.globals.get(self.global_slot(k) + i).copied().unwrap_or(0)
+    }
     /// Set the vector global `k`, its 3 slots.
     pub fn set_global_vec(&mut self, k: usize, v: [f32; 3]) {
         let at = self.global_slot(k);

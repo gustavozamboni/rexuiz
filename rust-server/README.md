@@ -194,6 +194,13 @@ rule gives no result for.
     numbers drawn from the server in the QuakeC's order, and its
     arithmetic as FTEQCC compiled it (`x / 360` as `x * (1 / 360)`).
     About 2 % of a busy frame in QuakeC.
+  - `sv_rust_score_strings`: `score_player_string` (`server/score.qc`),
+    a player's scores as a status string (the fields' labels for the
+    world), which `score_winning_condition_helper` makes every frame for
+    the server and each client. The fields' order is
+    `rexuiz_game::score::status_part`; the strings are made by the same
+    builtins in the same order, the score arrays read directly. The
+    helper goes from 78 to 37 ms over 1200 busy frames.
 
   The damage indicators (`rm_damage_indicator`,
   `rm_damage_received_indicator`) stay QuakeC: they only send messages
@@ -225,8 +232,8 @@ and two of 15 s for the bots' aim: low skill in a side view, and from
 the top. Every frame must end with the same
 entity fields and globals, bit for bit (the functions' own
 slots, the temporaries and the arguments aside, which a function done
-in Rust leaves alone; every empty string counts as one, as the engine
-compares strings by their text); the server's random numbers have a fixed seed, so the games are
+in Rust leaves alone; strings count by their text, hashed, as the
+game compares them: a `strzone`d string's handle is only the next one); the server's random numbers have a fixed seed, so the games are
 the same. A difference names the frame and the fields: a rule made to
 add 0.5 to its result shows at frame 48, `entity 1.health` 150 against
 150.5. The rules that change the game's state are checked this way. What bots do not bring

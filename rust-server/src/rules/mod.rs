@@ -56,6 +56,7 @@ pub static RULES: &[Rule] = &[
     health::RM_HEAL,
     score::SCORE_COMPARE_PLAYERS,
     score::SCORE_COMPARE_TEAMS,
+    score::SCORE_PLAYER_STRING,
     weapons::WEAPON_INFO,
     weapons::AKIMBO_OWNER,
     weapons::AKIMBO_GHOST_GET_IF_EXISTS,

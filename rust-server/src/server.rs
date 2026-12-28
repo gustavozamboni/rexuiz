@@ -1927,10 +1927,12 @@ mod real {
     }
 
     /// The program's state a frame ends with: the compared globals, then
-    /// every field of the entities in use. Every empty string reads as
-    /// 0: FTEQCC's `""` constants sit at other offsets than the table's
-    /// first, and the engine compares strings by their text, so the game
-    /// cannot tell them apart (a rule passes the first, [`Rule::strings`]).
+    /// every field of the entities in use. A string reads as a hash of its
+    /// text, 0 when empty: the game compares strings by their text, and
+    /// their handles say nothing of it (a string made with `strzone`
+    /// takes the next handle whatever it holds), while FTEQCC's `""`
+    /// constants sit at other offsets than the table's first, which a
+    /// rule passes ([`Rule::strings`]).
     ///
     /// [`Rule::strings`]: crate::vm::Rule::strings
     fn game_state(server: &Server, globals: &[(usize, String)]) -> Vec<u32> {
@@ -1943,7 +1945,8 @@ mod real {
                 *f = true;
             }
         }
-        let text = |v: u32| if vm.string(v as i32).is_empty() { 0 } else { v };
+        // FNV-1a.
+        let text = |v: u32| vm.string(v as i32).iter().fold(0x811c_9dc5u32, |h, &b| (h ^ u32::from(b)).wrapping_mul(0x0100_0193)) * u32::from(!vm.string(v as i32).is_empty());
         let mut state: Vec<u32> = globals.iter().map(|(at, _)| if is_string_global.contains(at) { text(vm.globals[*at]) } else { vm.globals[*at] }).collect();
         let fields = &vm.fields[..(server.engine.num_edicts * vm.entity_fields) as usize];
         state.extend(fields.iter().enumerate().map(|(k, &v)| if string_field[k % vm.entity_fields as usize] { text(v) } else { v }));

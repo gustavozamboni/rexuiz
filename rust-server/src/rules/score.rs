@@ -2,8 +2,8 @@
 //! [`rexuiz_game::score`].
 
 use super::float;
-use crate::vm::{Rule, RuleCtx, RuleRun};
-use rexuiz_game::score::{FIELDS, TEAM_FIELDS, compare_players};
+use crate::vm::{Rule, RuleCtx, RuleEnv, RuleRun, Vm};
+use rexuiz_game::score::{FIELDS, TEAM_FIELDS, compare_players, status_part};
 
 /// `score_compare_players` (`server/score.qc`): which of two players
 /// ranks first, comparing their score fields (`scores[]`) by the
@@ -61,4 +61,66 @@ fn compare(ctx: &RuleCtx, a: &[[u32; 3]], n: usize) -> Option<[u32; 3]> {
         fields.push((ctx.field_float_at(t1, 0, i)?, ctx.field_float_at(t2, 0, i)?, ctx.global_float_at(0, i)));
     }
     float(compare_players(fields.into_iter()))
+}
+
+/// `score_player_string` (`server/score.qc`): a player's scores as a
+/// status string, `"12,3"`: the primary fields, then the secondary
+/// unless `shortString` is 2, then the others if it is 0; for the world,
+/// the fields' labels (by `score_log_label`). The server's status and
+/// each client's (`score_winning_condition_helper`) every frame. The
+/// strings are made by the same builtins, in the same order, so the
+/// temporary strings keep their numbers; the score arrays are read
+/// directly, not through FTEQCC's getters. `sv_rust_score_strings`.
+pub(super) const SCORE_PLAYER_STRING: Rule = Rule {
+    function: "score_player_string",
+    cvar: "sv_rust_score_strings",
+    parms: &[1, 1],
+    returns: 1,
+    fields: &["scorekeeper", "scores"],
+    globals: &["score_flags", "score_label"],
+    calls: &["vm_ftos", "vm_strcat", "vm_strlen", "vm_substring", "score_log_label"],
+    strings: &["", ","],
+    run: RuleRun::Acts(score_player_string),
+};
+
+/// `string(entity pl, float shortString)`.
+fn score_player_string(env: &mut RuleEnv, a: &[[u32; 3]]) -> anyhow::Result<Option<[u32; 3]>> {
+    const SCOREKEEPER: usize = 0;
+    const SCORES: usize = 1;
+    const G_FLAGS: usize = 0;
+    const G_LABEL: usize = 1;
+    const F_FTOS: usize = 0;
+    const F_STRCAT: usize = 1;
+    const F_STRLEN: usize = 2;
+    const F_SUBSTRING: usize = 3;
+    const F_LOG_LABEL: usize = 4;
+    const S_EMPTY: usize = 0;
+    const S_COMMA: usize = 1;
+    let (pl, short) = (a[0][0], f32::from_bits(a[1][0]));
+    let comma = env.string(S_COMMA);
+    let mut out = env.string(S_EMPTY);
+    let sk = if pl == 0 { 0 } else { env.field(pl, SCOREKEEPER)? };
+    if pl != 0 && !Vm::truth(sk) {
+        return Ok(Some(out));
+    }
+    for part in 0..3 {
+        for i in 0..FIELDS {
+            let flags = f32::from_bits(env.global_at(G_FLAGS, i));
+            if !status_part(flags, part, short) {
+                continue;
+            }
+            let piece = if pl == 0 {
+                let label = env.global_at(G_LABEL, i);
+                env.call(F_LOG_LABEL, &[[label, 0, 0], [flags.to_bits(), 0, 0]])?
+            } else {
+                let Some(score) = env.field_by_ofs(sk, env.field_ofs(SCORES) + i as u32)? else { return Ok(None) };
+                env.call(F_FTOS, &[[score, 0, 0]])?
+            };
+            out = env.call(F_STRCAT, &[out, piece, comma])?;
+        }
+    }
+    // Without the last comma.
+    let length = f32::from_bits(env.call(F_STRLEN, &[out])?[0]);
+    out = env.call(F_SUBSTRING, &[out, [0.0f32.to_bits(), 0, 0], [(length - 1.0).to_bits(), 0, 0]])?;
+    Ok(Some(out))
 }
