@@ -154,7 +154,9 @@ rule gives no result for.
     which of two players ranks first, by the priorities of their score
     fields. Sorting the scoreboard made it the costliest QuakeC: with 16
     bots, a frame went from 2.27 ms to 2.13 ms on average. Compared on
-    `aggressor` with 8 bots: 31,373 calls, no difference.
+    `aggressor` with 8 bots: 31,373 calls, no difference. The same cvar
+    switches `score_compare_teams`, the teams' order (69,426 calls
+    compared in team deathmatch, no difference).
 
   The damage indicators (`rm_damage_indicator`,
   `rm_damage_received_indicator`) stay QuakeC: they only send messages

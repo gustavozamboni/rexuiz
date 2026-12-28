@@ -51,6 +51,7 @@ pub static RULES: &[Rule] = &[
     damage::PLAYER_CORPSE_DAMAGE,
     health::RM_HEAL,
     score::SCORE_COMPARE_PLAYERS,
+    score::SCORE_COMPARE_TEAMS,
 ];
 
 /// A float argument's slots.

@@ -6,6 +6,8 @@ use crate::quakec::bitand;
 
 /// `SCORE_FILEDS_MAX` (sic): the score fields per player.
 pub const FIELDS: usize = 20;
+/// `SCORE_TEAM_FIELDS_MAX`: the score fields per team.
+pub const TEAM_FIELDS: usize = 2;
 /// Score field flags (`client-server/score.qh`).
 pub const FLAG_LOWER_IS_BETTER: i32 = 1;
 pub const FLAG_SORT_PRIO_MASK: i32 = 12;
@@ -40,9 +42,10 @@ pub fn field_compare(first: f32, second: f32, flags: f32, previous: [f32; 3]) ->
     previous
 }
 
-/// `score_compare_players`: positive when the first player ranks first,
-/// negative when the second does, 0 for a tie, from each field's values
-/// (first, second) and flags in order.
+/// `score_compare_players`, `score_compare_teams`: positive when the
+/// first player (or team) ranks first, negative when the second does, 0
+/// for a tie, from each field's values (first, second) and flags in
+/// order.
 pub fn compare_players(fields: impl Iterator<Item = (f32, f32, f32)>) -> f32 {
     fields.fold([0.0; 3], |result, (first, second, flags)| field_compare(first, second, flags, result))[0]
 }
