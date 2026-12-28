@@ -276,6 +276,15 @@ checked for its own function only.
     (`g_climb`), the crease of two planes, `g_velocity_rounding` and
     `g_overbounce`. The lockstep tests never meet a ladder (`aggressor`
     has none).
+  - `sv_rust_physics_jump`: a player's jumps (`client-server/physics.qc`):
+    `physics_player_jump` (wall jumps `g_walljump*`, double jumps
+    `g_doublejump`, CPMA's quick double jump `g_cpmdoublejump`, jumps
+    not lowering or raising the speed up `g_jumpvelocity_nodecrease` and
+    `g_jumpvelocity_noincrease`, the jump button let go first without
+    `g_pogostick`), `physics_player_touch_wall` (the wall to jump off),
+    `physics_check_water_jump` (out of the water onto a ledge) and
+    `physics_check_ladder_surface` (still on a ladder). `aggressor` has
+    neither water nor ladder: rare cases call the last two directly.
   - `sv_rust_score_strings`: `score_player_string` (`server/score.qc`),
     a player's scores as a status string (the fields' labels for the
     world), which `score_winning_condition_helper` makes every frame for

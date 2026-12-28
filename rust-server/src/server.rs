@@ -2083,6 +2083,12 @@ mod real {
             // rounded, steps onto slopes, skimming (Defrag's, with
             // climbing).
             ("g_climb 1; g_overbounce 1; g_velocity_rounding 1; g_steponslope 1; g_skimming_time 0.25", 1800, false),
+            // Jumps: off walls and double, the jump button let go first;
+            // CPMA's double jump never lowering the speed up; a jump at
+            // one speed only.
+            ("g_walljump 1; g_doublejump 1; g_pogostick 0", 1800, false),
+            ("g_cpmdoublejump 1; g_jumpvelocity_nodecrease 1", 900, false),
+            ("g_jumpvelocity_nodecrease 1; g_jumpvelocity_noincrease 1", 900, false),
         ];
         let mut calls: std::collections::HashMap<&str, u64> = std::collections::HashMap::new();
         for (settings, frames, deaths) in games {
@@ -2116,7 +2122,10 @@ mod real {
             eprintln!("  {function}: {n} calls in Rust");
             // `player_calc_rot_regen` runs inside the Rust `player_regen`
             // here; its other caller, the jetpack, is not used.
-            assert!(*n > 0 || *function == "player_calc_rot_regen", "{function} was never called");
+            // `aggressor` has no water nor ladder: the rare cases call
+            // `physics_check_water_jump` and `physics_check_ladder_surface`.
+            let unused = ["player_calc_rot_regen", "physics_check_water_jump", "physics_check_ladder_surface"];
+            assert!(*n > 0 || unused.contains(function), "{function} was never called");
         }
     }
 
@@ -2410,6 +2419,41 @@ mod real {
             ("air control ahead", vec![(0, "physics_movement_x", V::F(320.0)), (0, "physics_velocity_z", V::F(-80.0))], Call::Args("physics_aircontrol", 2, &[[0.6, 0.8, 0.0], [320.0; 3]])),
             ("air control behind", vec![], Call::Args("physics_aircontrol", 2, &[[-1.0, 0.0, 0.0], [320.0; 3]])),
             ("air control off", vec![(0, "sv_aircontrol", V::F(0.0)), (0, "sv_warsowbunny_turnaccel", V::F(0.0))], Call::Args("physics_aircontrol", 2, &[[0.0, 1.0, 0.0], [320.0; 3]])),
+            // Out of the water (`physics_check_water_jump`), wherever a
+            // bot faces; still on a ladder (`physics_check_ladder_surface`,
+            // `aggressor` has none: the normal cleared), dead or alive.
+            ("water jump", vec![], Call::OnSelf("physics_check_water_jump", 2)),
+            ("water jump facing up", vec![(2, "angles_x", V::F(-80.0))], Call::OnSelf("physics_check_water_jump", 3)),
+            // Facing a wall of `aggressor` (north-west of -407.5 10.2):
+            // 57 up, the waist against it and the eyes clear of it (found
+            // by scanning), or at 0 both against it.
+            (
+                "water jump at a ledge",
+                vec![(3, "origin_x", V::F(-407.5)), (3, "origin_y", V::F(10.2)), (3, "origin_z", V::F(57.0)), (3, "mins_z", V::F(-24.0)), (3, "maxs_z", V::F(45.0)), (3, "angles_x", V::F(0.0)), (3, "angles_y", V::F(135.0)), (0, "physics_flags", V::F(4096.0))],
+                Call::OnSelf("physics_check_water_jump", 3),
+            ),
+            ("water jump at a wall", vec![(3, "origin_x", V::F(-407.5)), (3, "origin_y", V::F(10.2)), (3, "origin_z", V::F(0.0)), (3, "angles_y", V::F(135.0))], Call::OnSelf("physics_check_water_jump", 3)),
+            // Jumps (`physics_player_jump`) bots do not make: CPMA's quick
+            // double jump on a ground left or met, a slick ground that
+            // forbids jumping, the button not let go without pogo-stick.
+            (
+                "CPMA double jump leaving",
+                vec![(0, "physics_waterlevel", V::F(0.0)), (0, "physics_cantjump", V::F(0.0)), (0, "physics_movetype", V::F(3.0)), (0, "g_walljump", V::F(0.0)), (0, "g_doublejump", V::F(0.0)), (0, "physics_flags", V::F(4608.0)), (0, "g_cpmdoublejump", V::F(1.0)), (0, "physics_cpmdoublejump_time", V::F(0.2)), (0, "physics_groundvelocity_dotproduct", V::F(1.0)), (0, "physics_velocity_z", V::F(50.0))],
+                Call::OnSelf("physics_player_jump", 2),
+            ),
+            (
+                "CPMA double jump meeting",
+                vec![(0, "physics_waterlevel", V::F(0.0)), (0, "physics_movetype", V::F(3.0)), (0, "physics_flags", V::F(4608.0)), (0, "g_cpmdoublejump", V::F(1.0)), (0, "physics_cpmdoublejump_time", V::F(0.2)), (0, "physics_groundvelocity_dotproduct", V::F(-1.0)), (0, "physics_velocity_z", V::F(-20.0))],
+                Call::OnSelf("physics_player_jump", 2),
+            ),
+            (
+                "no jump on slick",
+                vec![(0, "g_cpmdoublejump", V::F(0.0)), (0, "physics_waterlevel", V::F(0.0)), (0, "physics_movetype", V::F(3.0)), (0, "physics_flags", V::F(524288.0 + 4096.0)), (0, "g_slicksurfaces_allowjump", V::F(0.0))],
+                Call::OnSelf("physics_player_jump", 2),
+            ),
+            ("no jump held", vec![(0, "physics_waterlevel", V::F(0.0)), (0, "physics_movetype", V::F(3.0)), (0, "physics_flags", V::F(512.0)), (0, "sv_pogostick", V::F(0.0))], Call::OnSelf("physics_player_jump", 2)),
+            ("ladder surface", vec![(0, "physics_deadflag", V::F(0.0)), (0, "physics_ladder_normal_x", V::F(1.0))], Call::OnSelf("physics_check_ladder_surface", 2)),
+            ("ladder surface dead", vec![(0, "physics_deadflag", V::F(1.0)), (0, "physics_ladder_normal_y", V::F(-1.0))], Call::OnSelf("physics_check_ladder_surface", 2)),
             // The end of a move (`physics_move`): falling fast to about
             // 0.12 above another player's head (in 1/4000 s), an
             // overbounce off it (with its sound), or none when jumping.

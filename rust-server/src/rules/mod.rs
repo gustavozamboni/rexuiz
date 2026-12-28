@@ -82,6 +82,10 @@ pub static RULES: &[Rule] = &[
     physics::PHYSICS_AIR_ACCELERATE,
     physics::PHYSICS_AIRCONTROL,
     physics::PHYSICS_MOVE,
+    physics::PHYSICS_PLAYER_TOUCH_WALL,
+    physics::PHYSICS_PLAYER_JUMP,
+    physics::PHYSICS_CHECK_WATER_JUMP,
+    physics::PHYSICS_CHECK_LADDER_SURFACE,
 ];
 
 /// A float argument's slots.

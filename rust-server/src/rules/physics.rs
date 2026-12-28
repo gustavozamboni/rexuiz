@@ -1,7 +1,7 @@
 //! The player physics shared by the server and the client QuakeC
 //! (`client-server/physics.qc`), as the server runs it.
 
-use super::{arg, ent, vec3};
+use super::{arg, ent, float, vec3};
 use crate::vm::{Rule, RuleEnv, RuleRun, Vm};
 use rexuiz_assets::math::normalize;
 use rexuiz_game::quakec::{add, bitand, bitor, dot, max, min, scale, sub, vlen};
@@ -760,4 +760,417 @@ fn physics_move(env: &mut RuleEnv, _: &[[u32; 3]]) -> anyhow::Result<Option<[u32
         }
     }
     done(env)
+}
+
+/// `physics_player_touch_wall` (`client-server/physics.qc`): the normal of
+/// a wall `self` can jump off (`g_walljump`), or `'0 0 0'`. Traces 10
+/// units out with the box raised by `sv_stepheight` (not hitting
+/// players): ahead along the horizontal speed first, if any, then east,
+/// west, north and south. A wall is nearly vertical (normal below 0.2
+/// upward), not `NOIMPACT`, and when the last wall jump is recent
+/// (`lastwj`) far enough from its plane (`g_walljump_other_plane_cos`).
+/// Switched by `sv_rust_physics_jump`, with the next three.
+pub(super) const PHYSICS_PLAYER_TOUCH_WALL: Rule = Rule {
+    function: "physics_player_touch_wall",
+    cvar: "sv_rust_physics_jump",
+    code: 0x1d8539430984fa03,
+    parms: &[],
+    returns: 3,
+    fields: &["origin", "mins", "maxs", "lastwj", "lastwjplane"],
+    globals: &[
+        "self",
+        "sv_stepheight",
+        "physics_velocity",
+        "trace_fraction",
+        "trace_plane_normal",
+        "trace_dphitq3surfaceflags",
+        "Q3SURFACEFLAG_NOIMPACT",
+        "g_walljump_other_plane_cos",
+    ],
+    calls: &["vm_tracebox"],
+    strings: &[],
+    run: RuleRun::Acts(physics_player_touch_wall),
+};
+
+/// `vector(void)`.
+fn physics_player_touch_wall(env: &mut RuleEnv, _: &[[u32; 3]]) -> anyhow::Result<Option<[u32; 3]>> {
+    const ORIGIN: usize = 0;
+    const MINS: usize = 1;
+    const MAXS: usize = 2;
+    const LASTWJ: usize = 3;
+    const LASTWJPLANE: usize = 4;
+    const G_SELF: usize = 0;
+    const G_STEPHEIGHT: usize = 1;
+    const G_VELOCITY: usize = 2;
+    const G_TRACE_FRACTION: usize = 3;
+    const G_TRACE_PLANE_NORMAL: usize = 4;
+    const G_TRACE_Q3SURFACEFLAGS: usize = 5;
+    const G_SURF_NOIMPACT: usize = 6;
+    const G_OTHER_PLANE_COS: usize = 7;
+    const F_TRACEBOX: usize = 0;
+    const MOVE_NOMONSTERS: f32 = 1.0;
+    let max_normal = 0.2f32;
+    let me = env.global(G_SELF);
+    let start = env.field_vec(me, ORIGIN)?;
+    let mut mins = env.field_vec(me, MINS)?;
+    mins[2] += env.global_float(G_STEPHEIGHT);
+    let v = env.global_vec(G_VELOCITY);
+    let ahead = (Vm::truth(v[0].to_bits()) || Vm::truth(v[1].to_bits())).then(|| add(start, scale(normalize(sub(v, scale([0.0, 0.0, 1.0], v[2]))), 10.0)));
+    let around = [[10.0, 0.0, 0.0], [-10.0, 0.0, 0.0], [0.0, 10.0, 0.0], [0.0, -10.0, 0.0]].map(|d| add(start, d));
+    for end in ahead.into_iter().chain(around) {
+        let maxs = env.field_vec(me, MAXS)?;
+        env.call(F_TRACEBOX, &[vec3(start), vec3(mins), vec3(maxs), vec3(end), arg(MOVE_NOMONSTERS), ent(me)])?;
+        let normal = env.global_vec(G_TRACE_PLANE_NORMAL);
+        if env.global_float(G_TRACE_FRACTION) < 1.0
+            && normal[2] < max_normal
+            && !Vm::truth(bitand(env.global_float(G_TRACE_Q3SURFACEFLAGS), env.global_float(G_SURF_NOIMPACT) as i32).to_bits())
+            && (env.field_float(me, LASTWJ)? <= 0.0 || dot(env.field_vec(me, LASTWJPLANE)?, normal) <= env.global_float(G_OTHER_PLANE_COS))
+        {
+            return Ok(Some(vec3(normal)));
+        }
+    }
+    Ok(Some(vec3([0.0; 3])))
+}
+
+/// `physics_player_jump` (`client-server/physics.qc`), `self` holding
+/// jump: nothing swimming, unable to jump (`physics_cantjump`) or neither
+/// walking kind of move. In the air: a wall jump off a wall near
+/// (`g_walljump*`, its smoke and sound), then a double jump
+/// (`g_doublejump`, once until the ground, only after letting go of jump
+/// and going up at less than half a jump). On the ground (a slick one
+/// with `g_slicksurfaces_allowjump`), only after letting go of jump
+/// unless `sv_pogostick`: CPMA's quick double jump
+/// (`g_cpmdoublejump`, 1.3704 jumps), a jump not lowering the speed up
+/// (`g_jumpvelocity_nodecrease`, `g_jumpvelocity_noincrease`), or one
+/// added to it; the jump mods of the plugins apply. It leaves the
+/// ground, and `physics_on_jump_hook` animates it.
+pub(super) const PHYSICS_PLAYER_JUMP: Rule = Rule {
+    function: "physics_player_jump",
+    cvar: "sv_rust_physics_jump",
+    code: 0x222ac40bb3bef3c8,
+    parms: &[],
+    returns: 0,
+    fields: &["lastwj", "lastwjplane", "oldvelocity", "origin", "playersound_jump"],
+    globals: &[
+        "self",
+        "physics_waterlevel",
+        "physics_cantjump",
+        "physics_movetype",
+        "g_walljump",
+        "physics_flags",
+        "g_doublejump",
+        "FLAG_ONGROUND_OR_SLICK",
+        "g_slicksurfaces_allowjump",
+        "sv_pogostick",
+        "g_cpmdoublejump",
+        "physics_cpmdoublejump_time",
+        "g_doublejump_nopogostick",
+        "physics_groundvelocity_dotproduct",
+        "sv_jumpvelocity",
+        "physics_velocity",
+        "g_jumpvelocity_nodecrease",
+        "g_jumpvelocity_noincrease",
+        "g_doublejump_speed",
+        "g_walljump_delay_other_plane",
+        "g_walljump_delay",
+        "g_walljump_other_plane_cos",
+        "g_walljump_velocity_reflection",
+        "g_walljump_force",
+        "g_walljump_velocity_xy_factor",
+        "g_walljump_velocity_z_factor",
+        "physics_crouch",
+        "trace_endpos",
+        "g_walljump_smokeparticle_num",
+    ],
+    calls: &[
+        "physics_on_jump_hook",
+        "physics_jump_velocity_mod",
+        "particleeffectnum",
+        "pointparticles",
+        "sound_random_by_str",
+        "player_sound",
+        "physics_player_touch_wall",
+    ],
+    strings: &["smoke_ring"],
+    run: RuleRun::Acts(physics_player_jump),
+};
+
+/// `void(void)`.
+fn physics_player_jump(env: &mut RuleEnv, _: &[[u32; 3]]) -> anyhow::Result<Option<[u32; 3]>> {
+    // Fields.
+    const LASTWJ: usize = 0;
+    const LASTWJPLANE: usize = 1;
+    const OLDVELOCITY: usize = 2;
+    const ORIGIN: usize = 3;
+    const PLAYERSOUND_JUMP: usize = 4;
+    // Globals.
+    const G_SELF: usize = 0;
+    const G_WATERLEVEL: usize = 1;
+    const G_CANTJUMP: usize = 2;
+    const G_MOVETYPE: usize = 3;
+    const G_WALLJUMP: usize = 4;
+    const G_FLAGS: usize = 5;
+    const G_DOUBLEJUMP: usize = 6;
+    const G_ONGROUND_OR_SLICK: usize = 7;
+    const G_SLICK_ALLOWJUMP: usize = 8;
+    const G_POGOSTICK: usize = 9;
+    const G_CPMDOUBLEJUMP: usize = 10;
+    const G_CPMDOUBLEJUMP_TIME: usize = 11;
+    const G_DOUBLEJUMP_NOPOGOSTICK: usize = 12;
+    const G_GROUND_DOT: usize = 13;
+    const G_JUMPVELOCITY: usize = 14;
+    const G_VELOCITY: usize = 15;
+    const G_NODECREASE: usize = 16;
+    const G_NOINCREASE: usize = 17;
+    const G_DOUBLEJUMP_SPEED: usize = 18;
+    const G_WJ_DELAY_OTHER_PLANE: usize = 19;
+    const G_WJ_DELAY: usize = 20;
+    const G_WJ_OTHER_PLANE_COS: usize = 21;
+    const G_WJ_REFLECTION: usize = 22;
+    const G_WJ_FORCE: usize = 23;
+    const G_WJ_XY_FACTOR: usize = 24;
+    const G_WJ_Z_FACTOR: usize = 25;
+    const G_CROUCH: usize = 26;
+    const G_TRACE_ENDPOS: usize = 27;
+    const G_WJ_SMOKE_NUM: usize = 28;
+    // Functions.
+    const F_ON_JUMP_HOOK: usize = 0;
+    const F_JUMP_VELOCITY_MOD: usize = 1;
+    const F_PARTICLEEFFECTNUM: usize = 2;
+    const F_POINTPARTICLES: usize = 3;
+    const F_SOUND_RANDOM_BY_STR: usize = 4;
+    const F_PLAYER_SOUND: usize = 5;
+    const F_TOUCH_WALL: usize = 6;
+    const S_SMOKE_RING: usize = 0;
+    // `VM_WATERLEVEL_SWIMMING`, `VM_MOVETYPE_*`, `FLAG_*`, `CHAN_PLAYER`,
+    // `VOL_BASE`, `ATTN_NORM`: constants the program folds.
+    const WATERLEVEL_SWIMMING: f32 = 2.0;
+    const MOVETYPE_WALK: f32 = 3.0;
+    const MOVETYPE_QCWALK: f32 = 128.0;
+    const FLAG_ONGROUND: i32 = 512;
+    const FLAG_JUMPRELEASED: i32 = 4096;
+    const FLAG_SLICK: i32 = 524288;
+    const FLAG_DOUBLEJUMP: i32 = 2097152;
+    const CHAN_PLAYER: f32 = 7.0;
+    const VOL_BASE: f32 = 0.7;
+    const ATTN_NORM: f32 = 0.5;
+    let truth = |x: f32| Vm::truth(x.to_bits());
+    let done = |env: &RuleEnv| Ok(Some([env.vm.globals[0]; 3]));
+    let me = |env: &RuleEnv| env.global(G_SELF);
+    let flags = |env: &RuleEnv| env.global_float(G_FLAGS);
+    let has = |env: &RuleEnv, bits: i32| truth(bitand(env.global_float(G_FLAGS), bits));
+    let velocity = |env: &RuleEnv| env.global_vec(G_VELOCITY);
+    let set_z = |env: &mut RuleEnv, z: f32| {
+        let mut v = env.global_vec(G_VELOCITY);
+        v[2] = z;
+        env.set_global_vec(G_VELOCITY, v);
+    };
+    // The jump's smoke at `at` towards `dir`, and its sound.
+    let smoke_and_sound = |env: &mut RuleEnv, at: [f32; 3], dir: [f32; 3], count: f32| -> anyhow::Result<()> {
+        let effect = env.call(F_PARTICLEEFFECTNUM, &[env.string(S_SMOKE_RING)])?;
+        env.call(F_POINTPARTICLES, &[[effect[0], 0, 0], vec3(at), vec3(dir), arg(count)])?;
+        let sounds = env.field(me(env), PLAYERSOUND_JUMP)?;
+        let sound = env.call(F_SOUND_RANDOM_BY_STR, &[[sounds, 0, 0]])?;
+        env.call(F_PLAYER_SOUND, &[ent(me(env)), arg(CHAN_PLAYER), [sound[0], 0, 0], arg(VOL_BASE), arg(ATTN_NORM)])?;
+        Ok(())
+    };
+
+    if env.global_float(G_WATERLEVEL) >= WATERLEVEL_SWIMMING || env.global_true(G_CANTJUMP) {
+        return done(env);
+    }
+    let movetype = env.global_float(G_MOVETYPE);
+    if movetype != MOVETYPE_WALK && movetype != MOVETYPE_QCWALK {
+        return done(env);
+    }
+    if env.global_true(G_WALLJUMP) && !has(env, FLAG_ONGROUND) {
+        let lastwj = env.field_float(me(env), LASTWJ)?;
+        let other = env.global_float(G_WJ_DELAY_OTHER_PLANE);
+        let latest = if truth(other) { env.global_float(G_WJ_DELAY) - other } else { 0.0 };
+        if lastwj <= latest {
+            let plane = env.call(F_TOUCH_WALL, &[])?.map(f32::from_bits);
+            // `!= '0 0 0'`: either zero is zero, `NaN` differs.
+            if plane.iter().any(|&c| c != 0.0)
+                && (env.field_float(me(env), LASTWJ)? <= 0.0 || dot(env.field_vec(me(env), LASTWJPLANE)?, plane) <= env.global_float(G_WJ_OTHER_PLANE_COS))
+            {
+                env.set_field_float(me(env), LASTWJ, env.global_float(G_WJ_DELAY))?;
+                env.set_field_vec(me(env), LASTWJPLANE, plane)?;
+                let v = velocity(env);
+                let mut v = sub(v, scale(scale(plane, dot(v, plane)), env.global_float(G_WJ_REFLECTION)));
+                let (force, xy) = (env.global_float(G_WJ_FORCE), env.global_float(G_WJ_XY_FACTOR));
+                v[0] = (v[0] + plane[0] * force) / xy;
+                v[1] = (v[1] + plane[1] * force) / xy;
+                v[2] = env.global_float(G_JUMPVELOCITY) * env.global_float(G_WJ_Z_FACTOR);
+                if env.global_true(G_CROUCH) {
+                    v[2] *= -1.0;
+                }
+                env.set_global_vec(G_VELOCITY, v);
+                let (at, count) = (env.global_vec(G_TRACE_ENDPOS), env.global_float(G_WJ_SMOKE_NUM));
+                smoke_and_sound(env, at, plane, count)?;
+            }
+        }
+    }
+    if env.global_true(G_DOUBLEJUMP)
+        && !has(env, FLAG_DOUBLEJUMP)
+        && has(env, FLAG_JUMPRELEASED)
+        && !has(env, FLAG_ONGROUND)
+        && velocity(env)[2] < env.global_float(G_JUMPVELOCITY) * 0.5
+    {
+        env.set_global_float(G_FLAGS, bitor(flags(env), FLAG_DOUBLEJUMP));
+        set_z(env, env.global_float(G_DOUBLEJUMP_SPEED));
+        let mut old = env.field_vec(me(env), OLDVELOCITY)?;
+        old[2] = velocity(env)[2];
+        env.set_field_vec(me(env), OLDVELOCITY, old)?;
+        let at = env.field_vec(me(env), ORIGIN)?;
+        smoke_and_sound(env, at, [0.0, 0.0, 1.0], 10.0)?;
+    }
+    if !has(env, env.global_float(G_ONGROUND_OR_SLICK) as i32)
+        || (has(env, FLAG_SLICK) && !env.global_true(G_SLICK_ALLOWJUMP))
+        || (!env.global_true(G_POGOSTICK) && !has(env, FLAG_JUMPRELEASED))
+    {
+        return done(env);
+    }
+    let jumpvelocity = |env: &RuleEnv| env.global_float(G_JUMPVELOCITY);
+    let mod_ = |env: &mut RuleEnv| -> anyhow::Result<f32> { Ok(f32::from_bits(env.call(F_JUMP_VELOCITY_MOD, &[])?[0])) };
+    if env.global_true(G_CPMDOUBLEJUMP)
+        && env.global_float(G_CPMDOUBLEJUMP_TIME) > 0.0
+        && (!env.global_true(G_DOUBLEJUMP_NOPOGOSTICK) || has(env, FLAG_JUMPRELEASED))
+    {
+        let f = jumpvelocity(env) * 1.3704;
+        let z = velocity(env)[2];
+        set_z(env, if env.global_float(G_GROUND_DOT) > 0.0 { max(&[f, z]) } else { max(&[f, z + f]) });
+    } else if env.global_true(G_NODECREASE) {
+        let f = jumpvelocity(env) * mod_(env)?;
+        let z = velocity(env)[2];
+        if env.global_true(G_NOINCREASE) {
+            set_z(env, f);
+        } else {
+            set_z(env, max(&[f, if env.global_float(G_GROUND_DOT) <= 0.0 { z + f } else { z }]));
+        }
+    } else {
+        let f = jumpvelocity(env) * mod_(env)?;
+        set_z(env, velocity(env)[2] + f);
+    }
+    env.set_global_float(G_CPMDOUBLEJUMP_TIME, 0.4);
+    let mask = -1.0 - env.global_float(G_ONGROUND_OR_SLICK);
+    env.set_global_float(G_FLAGS, bitand(flags(env), mask as i32));
+    env.set_global_float(G_FLAGS, bitand(flags(env), !FLAG_JUMPRELEASED));
+    env.call(F_ON_JUMP_HOOK, &[])?;
+    done(env)
+}
+
+/// `physics_check_water_jump` (`client-server/physics.qc`), swimming:
+/// a wall 24 units ahead at the waist (a 2-unit box, not hitting
+/// players) and none at the eyes (the top of the box) makes `self` jump
+/// out of the water at `sv_waterjumpvelocity`, pushed against the wall
+/// (`movedir`) for up to 2 s (`physics_teleport_time`), its jump button
+/// to be let go first.
+pub(super) const PHYSICS_CHECK_WATER_JUMP: Rule = Rule {
+    function: "physics_check_water_jump",
+    cvar: "sv_rust_physics_jump",
+    code: 0x8d258929f249376a,
+    parms: &[],
+    returns: 0,
+    fields: &["angles", "origin", "mins", "maxs", "movedir"],
+    globals: &["self", "v_forward", "trace_fraction", "trace_plane_normal", "physics_flags", "physics_velocity", "sv_waterjumpvelocity", "physics_teleport_time"],
+    calls: &["makevectors", "vm_tracebox", "vm_traceline", "physics_check_water_jump_hook"],
+    strings: &[],
+    run: RuleRun::Acts(physics_check_water_jump),
+};
+
+/// `void(void)`.
+fn physics_check_water_jump(env: &mut RuleEnv, _: &[[u32; 3]]) -> anyhow::Result<Option<[u32; 3]>> {
+    const ANGLES: usize = 0;
+    const ORIGIN: usize = 1;
+    const MINS: usize = 2;
+    const MAXS: usize = 3;
+    const MOVEDIR: usize = 4;
+    const G_SELF: usize = 0;
+    const G_V_FORWARD: usize = 1;
+    const G_TRACE_FRACTION: usize = 2;
+    const G_TRACE_PLANE_NORMAL: usize = 3;
+    const G_FLAGS: usize = 4;
+    const G_VELOCITY: usize = 5;
+    const G_WATERJUMPVELOCITY: usize = 6;
+    const G_TELEPORT_TIME: usize = 7;
+    const F_MAKEVECTORS: usize = 0;
+    const F_TRACEBOX: usize = 1;
+    const F_TRACELINE: usize = 2;
+    const F_HOOK: usize = 3;
+    // `TRUE` (no monsters), `FLAG_WATERJUMP`, `FLAG_JUMPRELEASED`.
+    const NOMONSTERS: f32 = 1.0;
+    const FLAG_WATERJUMP: i32 = 2048;
+    const FLAG_JUMPRELEASED: i32 = 4096;
+    let done = |env: &RuleEnv| Ok(Some([env.vm.globals[0]; 3]));
+    let me = env.global(G_SELF);
+    let angles = env.field_vec(me, ANGLES)?;
+    env.call(F_MAKEVECTORS, &[vec3(angles)])?;
+    let mut start = env.field_vec(me, ORIGIN)?;
+    start[2] += (env.field_vec(me, MINS)?[2] + env.field_vec(me, MAXS)?[2]) * 0.5;
+    let mut forward = env.global_vec(G_V_FORWARD);
+    forward[2] = 0.0;
+    // The QuakeC normalizes it and drops the result.
+    env.set_global_vec(G_V_FORWARD, forward);
+    let end = add(start, scale(forward, 24.0));
+    env.call(F_TRACEBOX, &[vec3(start), vec3([-1.0; 3]), vec3([1.0; 3]), vec3(end), arg(NOMONSTERS), ent(me)])?;
+    if env.global_float(G_TRACE_FRACTION) < 1.0 {
+        start[2] = env.field_vec(me, ORIGIN)?[2] + env.field_vec(me, MAXS)?[2];
+        let end = add(start, scale(env.global_vec(G_V_FORWARD), 24.0));
+        env.set_field_vec(me, MOVEDIR, scale(env.global_vec(G_TRACE_PLANE_NORMAL), -50.0))?;
+        env.call(F_TRACELINE, &[vec3(start), vec3(end), arg(NOMONSTERS), ent(me)])?;
+        if env.global_float(G_TRACE_FRACTION) == 1.0 {
+            env.set_global_float(G_FLAGS, bitor(env.global_float(G_FLAGS), FLAG_WATERJUMP));
+            let mut v = env.global_vec(G_VELOCITY);
+            v[2] = env.global_float(G_WATERJUMPVELOCITY);
+            env.set_global_vec(G_VELOCITY, v);
+            env.set_global_float(G_FLAGS, bitand(env.global_float(G_FLAGS), !FLAG_JUMPRELEASED));
+            env.set_global_float(G_TELEPORT_TIME, 2.0);
+            env.call(F_HOOK, &[])?;
+        }
+    }
+    done(env)
+}
+
+/// `physics_check_ladder_surface` (`client-server/physics.qc`): whether
+/// `self`, alive, still touches the ladder surface it last hit (a trace
+/// of the world only, by `physics_ladder_normal` into it), keeping that
+/// surface's normal; otherwise the normal is cleared.
+pub(super) const PHYSICS_CHECK_LADDER_SURFACE: Rule = Rule {
+    function: "physics_check_ladder_surface",
+    cvar: "sv_rust_physics_jump",
+    code: 0xe1b79ad5b427156c,
+    parms: &[],
+    returns: 1,
+    fields: &["origin", "mins", "maxs"],
+    globals: &["self", "physics_deadflag", "physics_ladder_normal", "trace_fraction", "trace_dphitq3surfaceflags", "Q3SURFACEFLAG_LADDER", "trace_plane_normal"],
+    calls: &["vm_tracebox"],
+    strings: &[],
+    run: RuleRun::Acts(physics_check_ladder_surface),
+};
+
+/// `float(void)`.
+fn physics_check_ladder_surface(env: &mut RuleEnv, _: &[[u32; 3]]) -> anyhow::Result<Option<[u32; 3]>> {
+    const ORIGIN: usize = 0;
+    const MINS: usize = 1;
+    const MAXS: usize = 2;
+    const G_SELF: usize = 0;
+    const G_DEADFLAG: usize = 1;
+    const G_LADDER_NORMAL: usize = 2;
+    const G_TRACE_FRACTION: usize = 3;
+    const G_TRACE_Q3SURFACEFLAGS: usize = 4;
+    const G_SURF_LADDER: usize = 5;
+    const G_TRACE_PLANE_NORMAL: usize = 6;
+    const F_TRACEBOX: usize = 0;
+    const MOVE_WORLDONLY: f32 = 3.0;
+    if !env.global_true(G_DEADFLAG) {
+        let me = env.global(G_SELF);
+        let (o, mins, maxs) = (env.field_vec(me, ORIGIN)?, env.field_vec(me, MINS)?, env.field_vec(me, MAXS)?);
+        let end = sub(env.field_vec(me, ORIGIN)?, env.global_vec(G_LADDER_NORMAL));
+        env.call(F_TRACEBOX, &[vec3(o), vec3(mins), vec3(maxs), vec3(end), arg(MOVE_WORLDONLY), ent(me)])?;
+        if env.global_float(G_TRACE_FRACTION) < 1.0 && Vm::truth(bitand(env.global_float(G_TRACE_Q3SURFACEFLAGS), env.global_float(G_SURF_LADDER) as i32).to_bits()) {
+            env.set_global_vec(G_LADDER_NORMAL, env.global_vec(G_TRACE_PLANE_NORMAL));
+            return Ok(float(1.0));
+        }
+    }
+    env.set_global_vec(G_LADDER_NORMAL, [0.0; 3]);
+    Ok(float(0.0))
 }
