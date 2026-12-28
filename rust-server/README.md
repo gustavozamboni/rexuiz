@@ -198,6 +198,13 @@ rule gives no result for.
     (`bot_aim_shotlead`, inlined), the fire tolerance by distance and
     skill, the trajectory of a shot with gravity, and the traces that
     keep a bot from shooting through what it should not attack.
+    And `bot_aim_shouldattack`: whom a bot should attack (not itself,
+    its team, the harmless, the dead, the chatting, the faint).
+  - `sv_rust_player_alpha`: `player_alpha` (`server/player.qc`), how
+    visible a player is to another: observers and spectators, the dead,
+    the player a spectator follows, a teammate fading near, the
+    plugins' modifiers (`plugin_chain_player_alpha_mod`) and the floor
+    of 0.01 for oneself and flag carriers.
   - `sv_rust_score_strings`: `score_player_string` (`server/score.qc`),
     a player's scores as a status string (the fields' labels for the
     world), which `score_winning_condition_helper` makes every frame for
@@ -259,7 +266,10 @@ weapon stay for ammunition and as akimbo, a full hand taking akimbo, an
 item respawning among its team, a dropped one, a weapon that stays,
 and items in a no-drop brush; bots without skill aiming at far
 targets, firing by chance; a shot of no speed, one out of reach, and
-one blocked ahead. Only the lemmings' explosion (`kill` in a
+one blocked ahead; how visible an observer, a spectator, the dead, a
+teammate near and an invisible player are, and through the eyes of the
+one followed; a bot facing a teammate too faint to attack. Each call's
+return value is compared too. Only the lemmings' explosion (`kill` in a
 body), the frag sound (for human attackers) and an akimbo ghost refused
 a weapon are left out.
 

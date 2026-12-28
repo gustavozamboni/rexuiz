@@ -2121,6 +2121,8 @@ mod real {
         let (give, touch) = (quakec.vm.progs.function("item_give_to").unwrap(), quakec.vm.progs.function("item_touch").unwrap());
         let aim = quakec.vm.progs.function("bot_aim_dir").unwrap();
         let bot_aim = quakec.vm.progs.function("bot_aim").unwrap();
+        let alpha = quakec.vm.progs.function("player_alpha").unwrap();
+        let should_attack = quakec.vm.progs.function("bot_aim_shouldattack").unwrap();
         let offsets: std::collections::HashMap<Vec<u8>, u32> = quakec.vm.progs.fields.iter().map(|d| (quakec.vm.progs.string(d.name).to_vec(), d.ofs)).collect();
         let field = |name: &str| offsets[name.as_bytes()];
         let global = |name: &str| quakec.vm.progs.global(name).unwrap().ofs as usize;
@@ -2142,6 +2144,10 @@ mod real {
             F(f32),
             At(f32),
             Raw(u32),
+            /// The program's string constant of this text.
+            Str(&'static str),
+            /// The same field's value on this other entity.
+            Copy(u32),
         }
         /// The call: `damage(targ, inflictor, attacker, damage, deathtype,
         /// targ's origin, a force)`, or `damage_radius(inflictor, attacker,
@@ -2161,6 +2167,10 @@ mod real {
             /// `bot_aim(shotspeed, shotspeedupward, maxshottime,
             /// applygravity)` with `self` the bot.
             Aim(u32, [f32; 4]),
+            /// `player_alpha(plr, viewer)`.
+            Alpha(u32, u32),
+            /// `bot_aim_shouldattack(e)` with `self` the bot.
+            ShouldAttack(u32, u32),
         }
         // Items: the first that heals (`max_health`), the first weapon,
         // and others for those taken away by a case.
@@ -2240,10 +2250,42 @@ mod real {
             // shoot through: damageable, but dead.
             ("aim blocked ahead", vec![(0, "takedamage", V::F(2.0)), (0, "deadflag", V::F(1.0))], Call::Aim(2, [2000.0, 0.0, 1.0, 0.0])),
             ("aim with the world back", vec![(0, "takedamage", V::F(0.0)), (0, "deadflag", V::F(0.0))], Call::Aim(4, [1000.0, 200.0, 2.0, 1.0])),
+            // How visible a player is: an observer to itself and others, a
+            // spectator, the dead, through the eyes of the one followed, a
+            // teammate near, invisible near and far.
+            ("alpha of an observer to itself", vec![(2, "classname", V::Str("observer"))], Call::Alpha(2, 2)),
+            ("alpha of an observer", vec![], Call::Alpha(2, 3)),
+            ("alpha of a spectator", vec![(2, "classname", V::Str("spectator"))], Call::Alpha(2, 3)),
+            ("alpha of the dead", vec![(2, "classname", V::Copy(5)), (3, "deadflag", V::F(1.0))], Call::Alpha(3, 2)),
+            // Seen through 5's eyes, a teammate near 3.
+            (
+                "alpha to one following",
+                vec![(3, "deadflag", V::F(0.0)), (2, "clientcamera", V::Raw(4)), (2, "enemy", V::Raw(5)), (3, "clipgroup", V::F(7.0)), (5, "clipgroup", V::F(7.0)), (3, "origin_x", V::F(0.0)), (3, "origin_y", V::F(0.0)), (3, "origin_z", V::F(0.0)), (5, "origin_x", V::F(100.0)), (5, "origin_y", V::F(0.0)), (5, "origin_z", V::F(0.0))],
+                Call::Alpha(3, 2),
+            ),
+            (
+                "alpha of a teammate near",
+                vec![(5, "clipgroup", V::F(0.0)), (2, "clientcamera", V::Raw(2)), (2, "clipgroup", V::F(5.0)), (3, "clipgroup", V::F(5.0)), (3, "origin_x", V::F(0.0)), (3, "origin_y", V::F(0.0)), (3, "origin_z", V::F(0.0)), (2, "origin_x", V::F(120.0)), (2, "origin_y", V::F(-40.0)), (2, "origin_z", V::F(0.0))],
+                Call::Alpha(3, 2),
+            ),
+            ("alpha invisible near", vec![(3, "invisibility_finished", V::At(10.0)), (0, "g_powerup_invisibility_full_distance", V::F(500.0))], Call::Alpha(3, 2)),
+            ("alpha invisible far", vec![(0, "g_powerup_invisibility_full_distance", V::F(50.0))], Call::Alpha(3, 2)),
+            ("alpha invisible to itself", vec![(2, "clipgroup", V::F(0.0)), (3, "clipgroup", V::F(0.0))], Call::Alpha(3, 3)),
+            ("alpha as before", vec![(3, "invisibility_finished", V::F(0.0)), (0, "g_powerup_invisibility_full_distance", V::F(0.0))], Call::Alpha(4, 2)),
+            // A teammate 40 units away, faded to (40 + 10) / 330: too
+            // faint to attack.
+            (
+                "attack a faint one",
+                vec![(2, "clipgroup", V::F(5.0)), (3, "clipgroup", V::F(5.0)), (3, "origin_x", V::F(0.0)), (3, "origin_y", V::F(0.0)), (3, "origin_z", V::F(0.0)), (2, "origin_x", V::F(40.0)), (2, "origin_y", V::F(0.0)), (2, "origin_z", V::F(0.0))],
+                Call::ShouldAttack(2, 3),
+            ),
+            ("attack one seen", vec![(2, "clipgroup", V::F(0.0)), (3, "clipgroup", V::F(0.0))], Call::ShouldAttack(2, 3)),
         ];
         let float = |x: f32| [x.to_bits(), 0, 0];
         for (what, set, call) in cases {
-            for server in [&mut quakec, &mut rust] {
+            // What each side's call returned, compared as the games are.
+            let mut returned = [0u32; 2];
+            for (side, server) in [&mut quakec, &mut rust].into_iter().enumerate() {
                 let now = server.vm.float(time);
                 for (e, name, v) in &set {
                     if *name == "damage_radius_running" {
@@ -2262,6 +2304,14 @@ mod real {
                         V::F(x) => server.vm.set_field_float(*e, ofs, x),
                         V::At(x) => server.vm.set_field_float(*e, ofs, now + x),
                         V::Raw(x) => server.vm.set_field_int(*e, ofs, x as i32),
+                        V::Copy(from) => {
+                            let x = server.vm.field_int(from, ofs);
+                            server.vm.set_field_int(*e, ofs, x)
+                        }
+                        V::Str(t) => {
+                            let text = server.vm.progs.constant_string(t.as_bytes()).unwrap_or_else(|| panic!("no string {t:?}"));
+                            server.vm.set_field_int(*e, ofs, text as i32)
+                        }
                     }
                 }
                 let (function, args) = match call {
@@ -2279,20 +2329,23 @@ mod real {
                     Call::Touch(..) => (touch, vec![]),
                     Call::AimDir(_, v, deviation) => (aim, vec![v.map(f32::to_bits), float(deviation)]),
                     Call::Aim(_, parms) => (bot_aim, parms.iter().map(|&x| float(x)).collect()),
+                    Call::Alpha(plr, viewer) => (alpha, vec![[plr, 0, 0], [viewer, 0, 0]]),
+                    Call::ShouldAttack(_, e) => (should_attack, vec![[e, 0, 0]]),
                 };
                 let (previous, previous_other) = (server.vm.globals[self_], server.vm.globals[other]);
                 match call {
-                    Call::WeaponFrame(e) | Call::AimDir(e, ..) | Call::Aim(e, _) => server.vm.globals[self_] = e,
+                    Call::WeaponFrame(e) | Call::AimDir(e, ..) | Call::Aim(e, _) | Call::ShouldAttack(e, _) => server.vm.globals[self_] = e,
                     Call::Touch(item, player) => {
                         server.vm.globals[self_] = item;
                         server.vm.globals[other] = player;
                     }
                     _ => {}
                 }
-                server.vm.call(function, &args, &mut server.engine).unwrap();
+                returned[side] = server.vm.call(function, &args, &mut server.engine).unwrap()[0];
                 server.vm.globals[self_] = previous;
                 server.vm.globals[other] = previous_other;
             }
+            assert_eq!(returned[0], returned[1], "{what}: QuakeC returned {:?}, Rust {:?}", f32::from_bits(returned[0]), f32::from_bits(returned[1]));
             assert_same_games(&quakec, &rust, &globals, what);
             frames(&mut quakec, &mut rust, 60, what);
         }

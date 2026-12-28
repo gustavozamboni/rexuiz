@@ -4,7 +4,7 @@
 use super::float;
 use crate::vm::{Rule, RuleEnv, RuleRun, Vm};
 use rexuiz_assets::math;
-use rexuiz_game::quakec::{add, bound, dot, max, scale, sub, vlen};
+use rexuiz_game::quakec::{add, bitand, bound, dot, max, scale, sub, vlen};
 
 /// `1 / 360` as FTEQCC folds `x / 360` into `x * (1 / 360)`.
 const INV_360: f32 = 1.0 / 360.0;
@@ -397,6 +397,67 @@ fn bot_aim(env: &mut RuleEnv, a: &[[u32; 3]]) -> anyhow::Result<Option<[u32; 3]>
         return Ok(float(0.0));
     }
     Ok(float(fire))
+}
+
+/// `bot_aim_shouldattack` (`server/bot/aim.qc`): whether a bot should
+/// attack entity `e`: not itself, nor a teammate (nor one without a team
+/// in team games), nor a bot when `bot_ignore_bots` (outside them); and
+/// only what takes damage, lives, is not chatting, is visible enough to
+/// it (`player_alpha` 0.2 at least) and is not `FLAG_NOTARGET`. Switched
+/// by `sv_rust_bot_aim`.
+pub(super) const BOT_AIM_SHOULDATTACK: Rule = Rule {
+    function: "bot_aim_shouldattack",
+    cvar: "sv_rust_bot_aim",
+    parms: &[1],
+    returns: 1,
+    fields: &["team", "takedamage", "deadflag", "buttonchat", "flags"],
+    globals: &["self", "team_teams", "bot_ignore_bots"],
+    calls: &["clienttype", "player_alpha"],
+    strings: &[],
+    run: RuleRun::Acts(bot_aim_shouldattack),
+};
+
+/// `float(entity e)`.
+fn bot_aim_shouldattack(env: &mut RuleEnv, a: &[[u32; 3]]) -> anyhow::Result<Option<[u32; 3]>> {
+    const TEAM: usize = 0;
+    const TAKEDAMAGE: usize = 1;
+    const DEADFLAG: usize = 2;
+    const BUTTONCHAT: usize = 3;
+    const FLAGS: usize = 4;
+    const G_SELF: usize = 0;
+    const G_TEAM_TEAMS: usize = 1;
+    const G_IGNORE_BOTS: usize = 2;
+    const F_CLIENTTYPE: usize = 0;
+    const F_PLAYER_ALPHA: usize = 1;
+    /// `VM_CLIENTTYPE_BOT`.
+    const CLIENTTYPE_BOT: f32 = 2.0;
+    /// `FLAG_NOTARGET`.
+    const NOTARGET: i32 = 128;
+    let e = a[0][0];
+    let no = Ok(float(0.0));
+    if env.field_float(e, TEAM)? == env.field_float(env.global(G_SELF), TEAM)? {
+        if e == env.global(G_SELF) {
+            return no;
+        }
+        if env.global_true(G_TEAM_TEAMS) && env.field_float(e, TEAM)? != 0.0 {
+            return no;
+        }
+    }
+    if env.global_true(G_TEAM_TEAMS) {
+        if env.field_float(e, TEAM)? == 0.0 {
+            return no;
+        }
+    } else if env.global_true(G_IGNORE_BOTS) && f32::from_bits(env.call(F_CLIENTTYPE, &[[e, 0, 0]])?[0]) == CLIENTTYPE_BOT {
+        return no;
+    }
+    if !env.field_true(e, TAKEDAMAGE)? || env.field_true(e, DEADFLAG)? || env.field_true(e, BUTTONCHAT)? {
+        return no;
+    }
+    let alpha = f32::from_bits(env.call(F_PLAYER_ALPHA, &[[e, 0, 0], [env.global(G_SELF), 0, 0]])?[0]);
+    if alpha < 0.2 || bitand(env.field_float(e, FLAGS)?, NOTARGET) != 0.0 {
+        return no;
+    }
+    Ok(float(1.0))
 }
 
 #[cfg(test)]
