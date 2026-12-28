@@ -1119,3 +1119,400 @@ fn physics_player(env: &mut RuleEnv, _: &[[u32; 3]]) -> anyhow::Result<Option<[u
     }
     Ok(Some([env.vm.globals[0]; 3]))
 }
+
+/// `SV_PlayerPhysics` (`server/physics.qc`'s `physics_player_pre`), the
+/// engine's call for each player's move: the teleport timer, the
+/// movetype from the match state and the cheats, a bot's thinking and
+/// its side or top view keys, then the player loaded into the
+/// `physics_*` globals, `physics_player` run (the abilities and the
+/// pogostick setting changed around it) and the globals stored back,
+/// with a climbing sound.
+pub(super) const PHYSICS_PLAYER_PRE: Rule = Rule {
+    function: "SV_PlayerPhysics",
+    cvar: "sv_rust_physics_player_pre",
+    code: 0x159d8ddedbe88b64,
+    parms: &[],
+    returns: 0,
+    fields: &[
+        "teleport_time",
+        "player_physic",
+        "SendFlags",
+        "classname",
+        "movetype",
+        "flags",
+        "movement",
+        "v_angle",
+        "velocity",
+        "frametime_accumulator",
+        "deadflag",
+        "crouch",
+        "button2",
+        "button5",
+        "ladder_time",
+        "ladder_entity",
+        "gravity",
+        "PlayerPhysplug",
+        "speed",
+        "watertype",
+        "origin",
+        "maxs",
+        "waterlevel",
+        "skimming_time",
+        "physics_nofriction_time",
+        "cpmdoublejump",
+        "client_flags",
+        "ladder_normal",
+        "lastground",
+        "playersound_jump",
+    ],
+    globals: &[
+        "self",
+        "time",
+        "map_starttime",
+        "map_restart_active",
+        "map_finished",
+        "g_sideview",
+        "g_topview",
+        "g_topview_angles",
+        "sv_maxspeed",
+        "v_forward",
+        "v_right",
+        "physics_current_player",
+        "physics_flags",
+        "physics_velocity",
+        "physics_frametime_accumulator",
+        "physics_cantjump",
+        "physics_deadflag",
+        "physics_crouch",
+        "physics_button_jump",
+        "physics_button_crouch",
+        "physics_v_angle",
+        "physics_is_player",
+        "physics_ladder",
+        "physics_ladder_iswater",
+        "physics_gravity_factor",
+        "physics_teleport_time",
+        "physics_plug",
+        "physics_ladder_speed",
+        "physics_ladder_watertype",
+        "physics_ladder_top",
+        "physics_movement",
+        "physics_movetype",
+        "physics_waterlevel",
+        "physics_watertype",
+        "physics_skimming",
+        "physics_nofriction",
+        "physics_cpmdoublejump_time",
+        "sv_pogostick",
+        "physics_ladder_normal",
+        "physics_lastflags",
+        "FLAG_ONGROUND_OR_SLICK",
+    ],
+    calls: &[
+        "cheat_assign",
+        "clienttype",
+        "bot_think",
+        "makevectors",
+        "plugin_physics_player_allowed_to_move",
+        "physics_abilities_start",
+        "physics_player",
+        "physics_abilities_end",
+        "sound_random_by_str",
+        "player_sound",
+    ],
+    strings: &["NOCLIP", "FLY"],
+    run: RuleRun::Acts(physics_player_pre),
+};
+
+/// `void(void)`. `self` is read again after each call, as the program
+/// does.
+fn physics_player_pre(env: &mut RuleEnv, _: &[[u32; 3]]) -> anyhow::Result<Option<[u32; 3]>> {
+    const TELEPORT_TIME: usize = 0;
+    const PLAYER_PHYSIC: usize = 1;
+    const SEND_FLAGS: usize = 2;
+    const CLASSNAME: usize = 3;
+    const MOVETYPE: usize = 4;
+    const FLAGS: usize = 5;
+    const MOVEMENT: usize = 6;
+    const V_ANGLE: usize = 7;
+    const VELOCITY: usize = 8;
+    const FRAMETIME_ACCUMULATOR: usize = 9;
+    const DEADFLAG: usize = 10;
+    const CROUCH: usize = 11;
+    const BUTTON_JUMP: usize = 12;
+    const BUTTON_CROUCH: usize = 13;
+    const LADDER_TIME: usize = 14;
+    const LADDER_ENTITY: usize = 15;
+    const GRAVITY: usize = 16;
+    const PLAYER_PHYSPLUG: usize = 17;
+    const SPEED: usize = 18;
+    const WATERTYPE: usize = 19;
+    const ORIGIN: usize = 20;
+    const MAXS: usize = 21;
+    const WATERLEVEL: usize = 22;
+    const SKIMMING_TIME: usize = 23;
+    const NOFRICTION_TIME: usize = 24;
+    const CPMDOUBLEJUMP: usize = 25;
+    const CLIENT_FLAGS: usize = 26;
+    const LADDER_NORMAL: usize = 27;
+    const LASTGROUND: usize = 28;
+    const PLAYERSOUND_JUMP: usize = 29;
+
+    const G_SELF: usize = 0;
+    const G_TIME: usize = 1;
+    const G_MAP_STARTTIME: usize = 2;
+    const G_MAP_RESTART_ACTIVE: usize = 3;
+    const G_MAP_FINISHED: usize = 4;
+    const G_SIDEVIEW: usize = 5;
+    const G_TOPVIEW: usize = 6;
+    const G_TOPVIEW_ANGLES: usize = 7;
+    const G_MAXSPEED: usize = 8;
+    const G_V_FORWARD: usize = 9;
+    const G_V_RIGHT: usize = 10;
+    const G_CURRENT_PLAYER: usize = 11;
+    const G_FLAGS: usize = 12;
+    const G_VELOCITY: usize = 13;
+    const G_ACCUMULATOR: usize = 14;
+    const G_CANTJUMP: usize = 15;
+    const G_DEADFLAG: usize = 16;
+    const G_CROUCH: usize = 17;
+    const G_BUTTON_JUMP: usize = 18;
+    const G_BUTTON_CROUCH: usize = 19;
+    const G_V_ANGLE: usize = 20;
+    const G_IS_PLAYER: usize = 21;
+    const G_LADDER: usize = 22;
+    const G_LADDER_ISWATER: usize = 23;
+    const G_GRAVITY_FACTOR: usize = 24;
+    const G_TELEPORT_TIME: usize = 25;
+    const G_PLUG: usize = 26;
+    const G_LADDER_SPEED: usize = 27;
+    const G_LADDER_WATERTYPE: usize = 28;
+    const G_LADDER_TOP: usize = 29;
+    const G_MOVEMENT: usize = 30;
+    const G_MOVETYPE: usize = 31;
+    const G_WATERLEVEL: usize = 32;
+    const G_WATERTYPE: usize = 33;
+    const G_SKIMMING: usize = 34;
+    const G_NOFRICTION: usize = 35;
+    const G_CPMDOUBLEJUMP: usize = 36;
+    const G_POGOSTICK: usize = 37;
+    const G_LADDER_NORMAL: usize = 38;
+    const G_LASTFLAGS: usize = 39;
+    const G_ONGROUND_OR_SLICK: usize = 40;
+
+    const F_CHEAT_ASSIGN: usize = 0;
+    const F_CLIENTTYPE: usize = 1;
+    const F_BOT_THINK: usize = 2;
+    const F_MAKEVECTORS: usize = 3;
+    const F_ALLOWED_TO_MOVE: usize = 4;
+    const F_ABILITIES_START: usize = 5;
+    const F_PLAYER: usize = 6;
+    const F_ABILITIES_END: usize = 7;
+    const F_SOUND_RANDOM: usize = 8;
+    const F_PLAYER_SOUND: usize = 9;
+
+    const S_NOCLIP: usize = 0;
+    const S_FLY: usize = 1;
+
+    // The program's constants.
+    const MOVETYPE_NONE: f32 = 0.0;
+    const MOVETYPE_FLY: f32 = 5.0;
+    const MOVETYPE_NOCLIP: f32 = 8.0;
+    const MOVETYPE_FOLLOW: f32 = 12.0;
+    const MOVETYPE_QCWALK: f32 = 128.0;
+    const FLAG_FLY: f32 = 1.0;
+    const FLAG_SWIM: f32 = 2.0;
+    /// `~FLAG_FLY`, `~FLAG_SWIM`, `~FLAG_ONGROUND`.
+    const NOT_FLY: i32 = -2;
+    const NOT_SWIM: i32 = -3;
+    const NOT_ONGROUND: i32 = -513;
+    const FLAG_CLIMB: i32 = 1_048_576;
+    const CLIENT_FLAG_NOPOGOSTICK: i32 = 64;
+    const CLIENTTYPE_BOT: f32 = 2.0;
+
+    let me = |env: &RuleEnv| env.global(G_SELF);
+    let time = |env: &RuleEnv| env.global_float(G_TIME);
+    let flags_and = |env: &mut RuleEnv, mask: i32| -> anyhow::Result<()> {
+        let e = env.global(G_SELF);
+        let f = bitand(env.field_float(e, FLAGS)?, mask);
+        env.set_field_float(e, FLAGS, f)
+    };
+    let cheat = |env: &mut RuleEnv, flag: f32, text: usize| -> anyhow::Result<()> {
+        let e = env.global(G_SELF);
+        let field = [env.field_ofs(FLAGS), 0, 0];
+        let text = env.string(text);
+        env.call(F_CHEAT_ASSIGN, &[ent(e), field, arg(flag), text])?;
+        Ok(())
+    };
+
+    // The teleport timer runs out.
+    let e = me(env);
+    let teleport = env.field_float(e, TELEPORT_TIME)?;
+    if truth(teleport) && time(env) > teleport {
+        env.set_field_float(e, TELEPORT_TIME, 0.0)?;
+    }
+    let mut pogostick_save = 0u32;
+    let physic = env.field(e, PLAYER_PHYSIC)?;
+    if Vm::truth(physic) {
+        let f = bitor(env.field_float(physic, SEND_FLAGS)?, 4);
+        env.set_field_float(physic, SEND_FLAGS, f)?;
+    }
+
+    if env.field_is(e, CLASSNAME, b"player")? {
+        // Allowed to move once the match runs (or restarts), not after
+        // it, and when no plugin holds it.
+        let mut allowed = false;
+        let started = time(env) >= env.global_float(G_MAP_STARTTIME) || env.global_true(G_MAP_RESTART_ACTIVE);
+        if started && !env.global_true(G_MAP_FINISHED) && Vm::truth(env.call(F_ALLOWED_TO_MOVE, &[])?[0]) {
+            allowed = true;
+        }
+        let movetype = env.field_float(me(env), MOVETYPE)?;
+        if movetype == MOVETYPE_NOCLIP {
+            flags_and(env, NOT_FLY)?;
+            cheat(env, FLAG_SWIM, S_NOCLIP)?;
+            env.set_field_float(me(env), MOVETYPE, MOVETYPE_QCWALK)?;
+        } else if movetype == MOVETYPE_FLY {
+            flags_and(env, NOT_SWIM)?;
+            cheat(env, FLAG_FLY, S_FLY)?;
+            env.set_field_float(me(env), MOVETYPE, MOVETYPE_QCWALK)?;
+        } else if movetype == MOVETYPE_FOLLOW {
+        } else if allowed {
+            env.set_field_float(me(env), MOVETYPE, MOVETYPE_QCWALK)?;
+        } else {
+            env.set_global_vec(G_VELOCITY, [0.0; 3]);
+            env.set_field_float(me(env), MOVETYPE, MOVETYPE_NONE)?;
+        }
+    } else if env.field_is(e, CLASSNAME, b"observer")? {
+        env.set_field_float(e, MOVETYPE, MOVETYPE_QCWALK)?;
+        let f = bitor(env.field_float(e, FLAGS)?, FLAG_SWIM as i32);
+        env.set_field_float(e, FLAGS, f)?;
+        flags_and(env, NOT_ONGROUND)?;
+    }
+
+    if f32::from_bits(env.call(F_CLIENTTYPE, &[ent(me(env))])?[0]) == CLIENTTYPE_BOT {
+        env.call(F_BOT_THINK, &[])?;
+        if env.global_true(G_SIDEVIEW) {
+            // The bot's keys turned for the side view: forward and back
+            // along the view's side, up and down as forward and back.
+            let e = me(env);
+            if env.field_vec(e, MOVEMENT)? != [0.0; 3] {
+                let mut m = env.field_vec(e, MOVEMENT)?;
+                m[1] = 0.0;
+                env.set_field_vec(e, MOVEMENT, m)?;
+                let angle = env.field_vec(e, V_ANGLE)?;
+                env.call(F_MAKEVECTORS, &[vec3(angle)])?;
+                let e = me(env);
+                let f: f32 = if env.global_vec(G_V_FORWARD)[0] > 0.0 { 1.0 } else { -1.0 };
+                let mut m = env.field_vec(e, MOVEMENT)?;
+                let speed = env.global_float(G_MAXSPEED);
+                if m[0] > 0.0 {
+                    m[1] = f * speed;
+                } else if m[0] < 0.0 {
+                    m[1] = (0.0 - f) * speed;
+                }
+                m[0] = 0.0;
+                if m[2] > 0.0 {
+                    m[0] = speed;
+                } else if m[2] < 0.0 {
+                    m[0] = 0.0 - speed;
+                }
+                m[2] = 0.0;
+                env.set_field_vec(e, MOVEMENT, m)?;
+            }
+        } else if env.global_true(G_TOPVIEW) {
+            // Turned to the top view's angle; the view is the last
+            // player's `physics_v_angle`, as the program reads it.
+            let e = me(env);
+            if env.field_vec(e, MOVEMENT)? != [0.0; 3] {
+                let yaw = env.global_vec(G_TOPVIEW_ANGLES)[1];
+                let angle = add(sub([0.0; 3], env.global_vec(G_V_ANGLE)), [yaw * 0.0, yaw * 1.0, yaw * 0.0]);
+                env.call(F_MAKEVECTORS, &[vec3(angle)])?;
+                let e = me(env);
+                let m = env.field_vec(e, MOVEMENT)?;
+                let turned = sub(scale(env.global_vec(G_V_RIGHT), m[1]), scale(env.global_vec(G_V_FORWARD), m[0]));
+                let moved = add(turned, [m[2] * 0.0, m[2] * 0.0, m[2] * 1.0]);
+                env.set_field_vec(e, MOVEMENT, moved)?;
+            }
+        }
+    }
+
+    // The player into the globals.
+    let e = me(env);
+    env.set_global(G_CURRENT_PLAYER, e);
+    env.set_global(G_FLAGS, env.field(e, FLAGS)?);
+    env.set_global_vec(G_VELOCITY, env.field_vec(e, VELOCITY)?);
+    env.set_global(G_ACCUMULATOR, env.field(e, FRAMETIME_ACCUMULATOR)?);
+    env.set_global(G_CANTJUMP, env.field(e, DEADFLAG)?);
+    env.set_global(G_DEADFLAG, env.field(e, DEADFLAG)?);
+    env.set_global(G_CROUCH, env.field(e, CROUCH)?);
+    env.set_global(G_BUTTON_JUMP, env.field(e, BUTTON_JUMP)?);
+    env.set_global(G_BUTTON_CROUCH, env.field(e, BUTTON_CROUCH)?);
+    env.set_global_vec(G_V_ANGLE, env.field_vec(e, V_ANGLE)?);
+    let is_player = env.field_is(e, CLASSNAME, b"player")?;
+    env.set_global_float(G_IS_PLAYER, if is_player { 1.0 } else { 0.0 });
+    let on_ladder = time(env) < env.field_float(e, LADDER_TIME)?;
+    env.set_global_float(G_LADDER, if on_ladder { 1.0 } else { 0.0 });
+    let ladder = env.field(e, LADDER_ENTITY)?;
+    let water = env.field_is(ladder, CLASSNAME, b"func_water")?;
+    env.set_global_float(G_LADDER_ISWATER, if water { 1.0 } else { 0.0 });
+    let gravity = env.field(e, GRAVITY)?;
+    env.set_global(G_GRAVITY_FACTOR, if Vm::truth(gravity) { gravity } else { 1.0f32.to_bits() });
+    env.set_global_float(G_TELEPORT_TIME, env.field_float(e, TELEPORT_TIME)? - time(env));
+    env.set_global(G_PLUG, env.field(e, PLAYER_PHYSPLUG)?);
+    if env.global_true(G_LADDER_ISWATER) {
+        let ladder = env.field(e, LADDER_ENTITY)?;
+        env.set_global(G_LADDER_SPEED, env.field(ladder, SPEED)?);
+        env.set_global(G_LADDER_WATERTYPE, env.field(ladder, WATERTYPE)?);
+        let top = env.field_vec(ladder, ORIGIN)?[2] + env.field_vec(ladder, MAXS)?[2];
+        env.set_global_float(G_LADDER_TOP, top);
+    }
+    env.set_global_vec(G_MOVEMENT, env.field_vec(e, MOVEMENT)?);
+    env.set_global(G_MOVETYPE, env.field(e, MOVETYPE)?);
+    env.set_global(G_WATERLEVEL, env.field(e, WATERLEVEL)?);
+    env.set_global(G_WATERTYPE, env.field(e, WATERTYPE)?);
+    env.set_global(G_SKIMMING, env.field(e, SKIMMING_TIME)?);
+    env.set_global(G_NOFRICTION, env.field(e, NOFRICTION_TIME)?);
+    env.set_global(G_CPMDOUBLEJUMP, env.field(e, CPMDOUBLEJUMP)?);
+    if truth(bitand(env.field_float(e, CLIENT_FLAGS)?, CLIENT_FLAG_NOPOGOSTICK)) {
+        pogostick_save = env.global(G_POGOSTICK);
+        env.set_global_float(G_POGOSTICK, 0.0);
+    }
+
+    // The move.
+    env.call(F_ABILITIES_START, &[])?;
+    let e = me(env);
+    env.set_global_vec(G_LADDER_NORMAL, env.field_vec(e, LADDER_NORMAL)?);
+    env.call(F_PLAYER, &[])?;
+    let e = me(env);
+    env.set_field_vec(e, LADDER_NORMAL, env.global_vec(G_LADDER_NORMAL))?;
+    env.call(F_ABILITIES_END, &[])?;
+    if Vm::truth(pogostick_save) {
+        env.set_global(G_POGOSTICK, pogostick_save);
+    }
+
+    // The globals back into the player.
+    let e = me(env);
+    env.set_field(e, FRAMETIME_ACCUMULATOR, env.global(G_ACCUMULATOR))?;
+    if truth(bitand(env.global_float(G_FLAGS), env.global_float(G_ONGROUND_OR_SLICK) as i32)) {
+        env.set_field(e, LASTGROUND, env.global(G_TIME))?;
+    }
+    env.set_field_float(e, TELEPORT_TIME, time(env) + env.global_float(G_TELEPORT_TIME))?;
+    env.set_field(e, NOFRICTION_TIME, env.global(G_NOFRICTION))?;
+    env.set_field(e, CROUCH, env.global(G_CROUCH))?;
+    if truth(bitand(env.global_float(G_FLAGS), FLAG_CLIMB)) && !truth(bitand(env.global_float(G_LASTFLAGS), FLAG_CLIMB)) {
+        // Starting to climb: a jump sound.
+        let sounds = env.field(e, PLAYERSOUND_JUMP)?;
+        let sound = env.call(F_SOUND_RANDOM, &[[sounds, 0, 0]])?;
+        let e = me(env);
+        env.call(F_PLAYER_SOUND, &[ent(e), arg(CHAN_PLAYER), [sound[0], 0, 0], arg(VOL_BASE), arg(ATTN_NORM)])?;
+    }
+    let e = me(env);
+    env.set_field(e, FLAGS, env.global(G_FLAGS))?;
+    env.set_field_vec(e, VELOCITY, env.global_vec(G_VELOCITY))?;
+    env.set_field(e, WATERLEVEL, env.global(G_WATERLEVEL))?;
+    env.set_field(e, WATERTYPE, env.global(G_WATERTYPE))?;
+    env.set_field(e, CPMDOUBLEJUMP, env.global(G_CPMDOUBLEJUMP))?;
+    env.set_field(e, SKIMMING_TIME, env.global(G_SKIMMING))?;
+    env.set_global(G_CURRENT_PLAYER, 0);
+    Ok(Some([env.vm.globals[0]; 3]))
+}

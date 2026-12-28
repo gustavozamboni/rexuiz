@@ -2626,6 +2626,63 @@ mod real {
             // In steps of 8 ms (`physics_player`), 2 of them and 4 ms left.
             ("fixed steps", vec![(0, "g_physics_fixed", V::F(1.0)), (0, "frametime", V::F(0.02)), (0, "physics_frametime_accumulator", V::F(0.0))], Call::OnSelf("physics_player", 2)),
             ("fixed steps off", vec![(0, "g_physics_fixed", V::F(0.0)), (0, "g_adjust_view_offset", V::F(0.0))], Call::OnSelf("physics_player", 2)),
+            // The engine's call for a player's move (`SV_PlayerPhysics`):
+            // the cheats, the match state, the views turning a bot's keys,
+            // the no-pogostick flag, a water ladder and an observer.
+            ("noclip cheat", vec![(2, "movetype", V::F(8.0))], Call::OnSelf("SV_PlayerPhysics", 2)),
+            ("fly cheat", vec![(2, "movetype", V::F(5.0))], Call::OnSelf("SV_PlayerPhysics", 2)),
+            ("following", vec![(2, "movetype", V::F(12.0))], Call::OnSelf("SV_PlayerPhysics", 2)),
+            ("before the match", vec![(2, "movetype", V::F(128.0)), (0, "map_starttime", V::F(1e9)), (0, "map_restart_active", V::F(0.0))], Call::OnSelf("SV_PlayerPhysics", 2)),
+            ("restarting", vec![(0, "map_starttime", V::F(1e9)), (0, "map_restart_active", V::F(1.0))], Call::OnSelf("SV_PlayerPhysics", 2)),
+            ("after the match", vec![(0, "map_starttime", V::F(0.0)), (0, "map_restart_active", V::F(0.0)), (0, "map_finished", V::F(1.0))], Call::OnSelf("SV_PlayerPhysics", 2)),
+            ("side view, teleport timer out", vec![(0, "map_finished", V::F(0.0)), (0, "g_sideview", V::F(1.0)), (2, "teleport_time", V::At(-0.5))], Call::OnSelf("SV_PlayerPhysics", 2)),
+            (
+                "top view",
+                vec![(0, "g_sideview", V::F(0.0)), (0, "g_topview", V::F(1.0)), (0, "g_topview_angles_y", V::F(30.0)), (0, "physics_v_angle_x", V::F(10.0)), (0, "physics_v_angle_y", V::F(40.0))],
+                Call::OnSelf("SV_PlayerPhysics", 2),
+            ),
+            ("no pogostick", vec![(0, "g_topview", V::F(0.0)), (2, "client_flags", V::F(64.0)), (0, "sv_pogostick", V::F(1.0))], Call::OnSelf("SV_PlayerPhysics", 2)),
+            (
+                "water ladder",
+                vec![(2, "client_flags", V::F(0.0)), (2, "ladder_time", V::At(1.0)), (2, "ladder_entity", V::Raw(3)), (3, "classname", V::Str("func_water")), (3, "speed", V::F(150.0)), (3, "watertype", V::F(-3.0)), (2, "gravity", V::F(0.5))],
+                Call::OnSelf("SV_PlayerPhysics", 2),
+            ),
+            ("noclip cheat while flying", vec![(2, "classname", V::Str("player")), (2, "ladder_time", V::F(0.0)), (2, "flags", V::F(1.0)), (2, "movetype", V::F(8.0))], Call::OnSelf("SV_PlayerPhysics", 2)),
+            ("side view going up", vec![(2, "movetype", V::F(128.0)), (0, "g_sideview", V::F(1.0)), (2, "bot_nextthink", V::At(10.0)), (2, "movement_x", V::F(0.0)), (2, "movement_z", V::F(200.0))], Call::OnSelf("SV_PlayerPhysics", 2)),
+            ("side view going down", vec![(2, "movement_x", V::F(0.0)), (2, "movement_z", V::F(-200.0))], Call::OnSelf("SV_PlayerPhysics", 2)),
+            ("top view going up", vec![(0, "g_sideview", V::F(0.0)), (0, "g_topview", V::F(1.0)), (2, "movement_z", V::F(200.0))], Call::OnSelf("SV_PlayerPhysics", 2)),
+            (
+                "jumping held without the pogostick",
+                vec![(0, "g_topview", V::F(0.0)), (2, "movement_z", V::F(0.0)), (2, "flags", V::F(512.0)), (2, "button2", V::F(1.0)), (2, "client_flags", V::F(64.0)), (0, "sv_pogostick", V::F(1.0))],
+                Call::OnSelf("SV_PlayerPhysics", 2),
+            ),
+            ("a ladder left", vec![(2, "client_flags", V::F(0.0)), (2, "button2", V::F(0.0)), (2, "bot_nextthink", V::F(0.0)), (2, "ladder_normal_x", V::F(1.0))], Call::OnSelf("SV_PlayerPhysics", 2)),
+            // Climbing the ledge of the water jump cases (`g_climb`).
+            (
+                "climbing a ledge",
+                vec![
+                    (3, "classname", V::Str("player")),
+                    (3, "origin_x", V::F(-407.5)),
+                    (3, "origin_y", V::F(10.2)),
+                    (3, "origin_z", V::F(57.0)),
+                    (3, "angles_x", V::F(0.0)),
+                    (3, "angles_y", V::F(135.0)),
+                    (3, "flags", V::F(0.0)),
+                    (3, "crouch", V::F(0.0)),
+                    (3, "velocity_x", V::F(-200.0)),
+                    (3, "velocity_y", V::F(200.0)),
+                    (3, "velocity_z", V::F(0.0)),
+                    (3, "bot_nextthink", V::At(10.0)),
+                    (3, "movement_x", V::F(0.0)),
+                    (3, "movement_y", V::F(0.0)),
+                    (3, "movement_z", V::F(0.0)),
+                    (0, "g_climb", V::F(1.0)),
+                ],
+                Call::OnSelf("SV_PlayerPhysics", 3),
+            ),
+            // An empty client slot: not a bot, no thinking.
+            ("an empty slot", vec![(0, "g_climb", V::F(0.0)), (3, "bot_nextthink", V::F(0.0))], Call::OnSelf("SV_PlayerPhysics", 6)),
+            ("observer", vec![(2, "classname", V::Str("observer"))], Call::OnSelf("SV_PlayerPhysics", 2)),
         ];
         let float = |x: f32| [x.to_bits(), 0, 0];
         for (what, set, call) in cases {

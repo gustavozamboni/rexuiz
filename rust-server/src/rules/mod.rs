@@ -95,6 +95,7 @@ pub static RULES: &[Rule] = &[
     frame::PHYSICS_CHECK_GROUND_HOOK,
     frame::PHYSICS_PLAYER_FRAME,
     frame::PHYSICS_PLAYER,
+    frame::PHYSICS_PLAYER_PRE,
 ];
 
 /// A float argument's slots.

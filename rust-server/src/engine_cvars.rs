@@ -447,7 +447,8 @@ pub const ENGINE_CVARS: &[(&str, &str, bool, bool)] = &[
     // `physics_triggers`, `physics_frame_begin_hook`,
     // `physics_frame_end_hook`, `physics_max_speed_mod` and
     // `physics_check_ground_hook`, `sv_rust_physics_player` for
-    // `physics_player_frame` and `physics_player`.
+    // `physics_player_frame` and `physics_player`,
+    // `sv_rust_physics_player_pre` for `SV_PlayerPhysics`.
     ("sv_rust_rules", "1", false, false),
     ("sv_rust_rot_regen", "1", false, false),
     ("sv_rust_teams", "1", false, false),
@@ -481,6 +482,7 @@ pub const ENGINE_CVARS: &[(&str, &str, bool, bool)] = &[
     ("sv_rust_physics_jump", "1", false, false),
     ("sv_rust_physics_frame", "1", false, false),
     ("sv_rust_physics_player", "1", false, false),
+    ("sv_rust_physics_player_pre", "1", false, false),
     // Not the engine's: `rexuiz-rs` clients may download the map's packs
     // over the game connection (`Engine::start_download`); 0 turns it off.
     ("sv_rust_packdownloads", "1", false, false),

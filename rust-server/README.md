@@ -303,6 +303,17 @@ checked for its own function only.
     in steps of 8 ms when `g_physics_fixed` is on. Default `1`; `0`
     leaves both to the QuakeC, the rules they call keeping their own
     cvars.
+  - `sv_rust_physics_player_pre`: `SV_PlayerPhysics`
+    (`server/physics.qc`'s `physics_player_pre`), the engine's call for
+    each player's move: the teleport timer running out, the movetype
+    from the match state (no move before the start or after the end, a
+    plugin may hold the player) and the noclip and fly cheats, a bot's
+    thinking and its keys turned for the side or top view, then the
+    player loaded into the `physics_*` globals, `physics_player` run
+    (the player's abilities and the no-pogostick flag applied around it)
+    and the globals stored back, with a jump sound when a climb starts.
+    Default `1`; `0` leaves it to the QuakeC, the rules it calls keeping
+    their own cvars.
   - `sv_rust_score_strings`: `score_player_string` (`server/score.qc`),
     a player's scores as a status string (the fields' labels for the
     world), which `score_winning_condition_helper` makes every frame for
