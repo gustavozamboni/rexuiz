@@ -452,6 +452,30 @@ pub static RULES: &[Rule] = &[
         strings: &[],
         run: RuleRun::Acts(rm_buffs_reaper_frag),
     },
+    // `rm_buffs_medic_damage` (`server/rm/buffs.qc`): a Medic's hits on team mates and on himself heal, and hurt foes less. `sv_rust_buffs_medic`.
+    Rule {
+        function: "rm_buffs_medic_damage",
+        cvar: "sv_rust_buffs_medic",
+        parms: &[1, 1, 1, 1, 1, 3, 3],
+        returns: 1,
+        fields: &["iscreature", "effective_buffs", "team", "hg_shield"],
+        globals: &["team_teams", "g_buffs_medic_healfactor", "g_buffs_medic_selfhealfactor", "g_buffs_medic_forcefactor_self", "g_buffs_medic_forcefactor_team", "g_buffs_medic_maxhealth", "g_buffs_medic_pauserot", "g_buffs_medic_damagefactor"],
+        calls: &["rm_buffs_ignite_damage", "rm_heal", "rm_buffs_vampire_damage", "rm_buffs_arc_damage"],
+        strings: &[],
+        run: RuleRun::Acts(rm_buffs_medic_damage),
+    },
+    // `player_corpse_damage` (`server/player.qc`): corpses take some damage, and gib past `g_player_corpse_health_limit`. `sv_rust_corpse_damage`.
+    Rule {
+        function: "player_corpse_damage",
+        cvar: "sv_rust_corpse_damage",
+        parms: &[1, 1, 1, 1, 3, 3],
+        returns: 1,
+        fields: &["body", "owner", "health", "classname", "weaponentity", "exteriorweaponentity", "nextthink", "think", "takedamage", "event_damage", "solid"],
+        globals: &["self", "time", "g_player_corpse_health_limit"],
+        calls: &["violence_gib_splash_at", "vm_sound", "violence_gib_splash", "remove", "stdproc_remove", "player_body_remove", "physics_set_view_offsets"],
+        strings: &["misc/bodyimpact2.wav", "misc/bodyimpact1.wav"],
+        run: RuleRun::Acts(player_corpse_damage),
+    },
 ];
 
 /// `void(entity inflictor, entity attacker, float _damage, float
@@ -1233,6 +1257,158 @@ fn rm_buffs_reaper_frag(env: &mut RuleEnv, a: &[[u32; 3]]) -> anyhow::Result<Opt
     }
     let buffs = reaped(env.field_float(targ, BUFFS)?, env.global_float(G_G_BUFFS_REAPER_BUFF_BANMASK));
     env.call(F_RM_BUFFS_GIVE, &[ent(attacker), arg(buffs), arg(0.0)])?;
+    done(env)
+}
+
+/// `float(entity targ, entity attacker, entity inflictor, float damage,
+/// float deathtype, vector hitloc, vector force)`: the damage left, or -1
+/// when the hit healed.
+fn rm_buffs_medic_damage(env: &mut RuleEnv, a: &[[u32; 3]]) -> anyhow::Result<Option<[u32; 3]>> {
+    use rexuiz_game::buffs::*;
+    use rexuiz_game::damage::*;
+    // Fields.
+    const ISCREATURE: usize = 0;
+    const EFFECTIVE_BUFFS: usize = 1;
+    const TEAM: usize = 2;
+    const HG_SHIELD: usize = 3;
+    // Globals.
+    const G_TEAM_TEAMS: usize = 0;
+    const G_G_BUFFS_MEDIC_HEALFACTOR: usize = 1;
+    const G_G_BUFFS_MEDIC_SELFHEALFACTOR: usize = 2;
+    const G_G_BUFFS_MEDIC_FORCEFACTOR_SELF: usize = 3;
+    const G_G_BUFFS_MEDIC_FORCEFACTOR_TEAM: usize = 4;
+    const G_G_BUFFS_MEDIC_MAXHEALTH: usize = 5;
+    const G_G_BUFFS_MEDIC_PAUSEROT: usize = 6;
+    const G_G_BUFFS_MEDIC_DAMAGEFACTOR: usize = 7;
+    // Functions.
+    const F_RM_BUFFS_IGNITE_DAMAGE: usize = 0;
+    const F_RM_HEAL: usize = 1;
+    const F_RM_BUFFS_VAMPIRE_DAMAGE: usize = 2;
+    const F_RM_BUFFS_ARC_DAMAGE: usize = 3;
+    let f = |v: [u32; 3]| f32::from_bits(v[0]);
+    let (targ, attacker, inflictor) = (a[0][0], a[1][0], a[2][0]);
+    let (mut damage, deathtype) = (f(a[3]), f(a[4]));
+    let (hitloc, mut force) = (a[5].map(f32::from_bits), a[6].map(f32::from_bits));
+    // `DEATH_RM_ISPROJECTED`: carried on by Arc, Ignite, Endurance.
+    let projected = deathtype == DEATH_RM_ARC || deathtype == DEATH_RM_IGNITE || deathtype == DEATH_RM_ENDURANCE;
+    if !env.field_true(targ, ISCREATURE)? || deathtype == DEATH_RM_ENDURANCE || (deathtype >= DEATH_SPECIAL_START && !projected) {
+        return Ok(Some(arg(damage)));
+    }
+    if !present(env.field_float(attacker, EFFECTIVE_BUFFS)?, MEDIC) {
+        return Ok(Some(arg(damage)));
+    }
+    if (env.global_true(G_TEAM_TEAMS) && env.field_float(attacker, TEAM)? == env.field_float(targ, TEAM)?) || attacker == targ {
+        // Arc and Ignite scale off the first heal: kept as it is.
+        let mut heal = damage;
+        if !projected {
+            heal = damage * env.global_float(G_G_BUFFS_MEDIC_HEALFACTOR);
+            if attacker == targ {
+                heal *= env.global_float(G_G_BUFFS_MEDIC_SELFHEALFACTOR);
+            }
+        }
+        let push = env.global_float(if attacker == targ { G_G_BUFFS_MEDIC_FORCEFACTOR_SELF } else { G_G_BUFFS_MEDIC_FORCEFACTOR_TEAM });
+        force = scale(force, push);
+        heal = f(env.call(F_RM_BUFFS_IGNITE_DAMAGE, &[ent(targ), ent(attacker), ent(inflictor), arg(heal), arg(deathtype)])?);
+        let (maxhealth, pauserot) = (env.global_float(G_G_BUFFS_MEDIC_MAXHEALTH), env.global_float(G_G_BUFFS_MEDIC_PAUSEROT));
+        let args = [ent(targ), ent(inflictor), ent(attacker), arg(heal), arg(0.0), arg(maxhealth), arg(0.0), arg(deathtype), arg(pauserot), arg(0.0), vec3(hitloc), vec3(force)];
+        heal = f(env.call(F_RM_HEAL, &args)?);
+        if attacker != targ {
+            let own = heal * env.global_float(G_G_BUFFS_MEDIC_SELFHEALFACTOR);
+            env.call(F_RM_BUFFS_VAMPIRE_DAMAGE, &[ent(attacker), ent(attacker), arg(own), arg(deathtype)])?;
+        }
+        if !projected {
+            env.call(F_RM_BUFFS_ARC_DAMAGE, &[ent(targ), ent(attacker), arg(heal), arg(deathtype)])?;
+        }
+        return Ok(Some(arg(-1.0)));
+    } else if !env.field_true(attacker, HG_SHIELD)? && !projected {
+        damage *= env.global_float(G_G_BUFFS_MEDIC_DAMAGEFACTOR);
+    }
+    Ok(Some(arg(damage)))
+}
+
+/// `void(entity inflictor, entity attacker, float _damage, float
+/// deathtype, vector hitloc, vector force)`, on `self`.
+fn player_corpse_damage(env: &mut RuleEnv, a: &[[u32; 3]]) -> anyhow::Result<Option<[u32; 3]>> {
+    use rexuiz_game::damage::*;
+    use rexuiz_game::quakec::{bound, max};
+    // Fields.
+    const BODY: usize = 0;
+    const OWNER: usize = 1;
+    const HEALTH: usize = 2;
+    const CLASSNAME: usize = 3;
+    const WEAPONENTITY: usize = 4;
+    const EXTERIORWEAPONENTITY: usize = 5;
+    const NEXTTHINK: usize = 6;
+    const THINK: usize = 7;
+    const TAKEDAMAGE: usize = 8;
+    const EVENT_DAMAGE: usize = 9;
+    const SOLID: usize = 10;
+    // Globals.
+    const G_SELF: usize = 0;
+    const G_TIME: usize = 1;
+    const G_G_PLAYER_CORPSE_HEALTH_LIMIT: usize = 2;
+    // Functions.
+    const F_VIOLENCE_GIB_SPLASH_AT: usize = 0;
+    const F_VM_SOUND: usize = 1;
+    const F_VIOLENCE_GIB_SPLASH: usize = 2;
+    const F_REMOVE: usize = 3;
+    const F_STDPROC_REMOVE: usize = 4;
+    const F_PLAYER_BODY_REMOVE: usize = 5;
+    const F_PHYSICS_SET_VIEW_OFFSETS: usize = 6;
+    // Strings.
+    const S_0: usize = 0;
+    const S_1: usize = 1;
+    let f = |v: [u32; 3]| f32::from_bits(v[0]);
+    let done = |env: &RuleEnv| -> anyhow::Result<Option<[u32; 3]>> { Ok(Some([env.vm.globals[0]; 3])) };
+    let me = |env: &RuleEnv| env.global(G_SELF);
+    let (_inflictor, attacker) = (a[0][0], a[1][0]);
+    let mut damage = f(a[2]);
+    let (hitloc, force) = (a[4].map(f32::from_bits), a[5].map(f32::from_bits));
+    env.call(F_VIOLENCE_GIB_SPLASH_AT, &[vec3(hitloc), vec3(force), arg(2.0), arg(bound(0.0, damage, 200.0) / 16.0), ent(me(env)), ent(attacker)])?;
+    // Damage resistance: most of a bullet's ignored.
+    damage = max(&[damage - 5.0, 1.0]);
+    let body = env.field(me(env), BODY)?;
+    let owner = env.field(body, OWNER)?;
+    let sample = if damage > 30.0 { Some(S_0) } else if damage > 10.0 { Some(S_1) } else { None };
+    if let Some(k) = sample {
+        let s = env.string(k);
+        env.call(F_VM_SOUND, &[ent(me(env)), arg(CHAN_PROJECTILE), s, arg(VOL_BASE), arg(ATTN_NORM)])?;
+    }
+    for (above, back) in [(50.0, -0.1), (100.0, -0.2)] {
+        if damage > above {
+            env.call(F_VIOLENCE_GIB_SPLASH_AT, &[vec3(hitloc), vec3(scale(force, back)), arg(3.0), arg(1.0), ent(me(env)), ent(attacker)])?;
+        }
+    }
+    let health = env.field_float(owner, HEALTH)? - damage;
+    env.set_field_float(owner, HEALTH, health)?;
+    if env.field_float(owner, HEALTH)? <= env.global_float(G_G_PLAYER_CORPSE_HEALTH_LIMIT) {
+        env.call(F_VIOLENCE_GIB_SPLASH, &[ent(me(env)), arg(1.0), arg(1.0), ent(attacker)])?;
+        if env.field_is(me(env), CLASSNAME, b"body_detached")? {
+            // A detached body.
+            if env.field(me(env), BODY)? != 0 {
+                for k in [WEAPONENTITY, EXTERIORWEAPONENTITY] {
+                    let body = env.field(me(env), BODY)?;
+                    if env.field(body, k)? != 0 {
+                        let weapon = env.field(body, k)?;
+                        env.call(F_REMOVE, &[ent(weapon)])?;
+                    }
+                }
+                let body = env.field(me(env), BODY)?;
+                env.call(F_REMOVE, &[ent(body)])?;
+            }
+            let now = env.global_float(G_TIME);
+            env.set_field_float(me(env), NEXTTHINK, now)?;
+            let remove = env.function(F_STDPROC_REMOVE);
+            env.set_field(me(env), THINK, remove)?;
+        } else {
+            // A player's: the view just above the floor.
+            env.call(F_PLAYER_BODY_REMOVE, &[])?;
+            env.call(F_PHYSICS_SET_VIEW_OFFSETS, &[ent(owner), vec3([0.0, 0.0, 4.0]), vec3([0.0, 0.0, 4.0])])?;
+        }
+        env.set_field_float(me(env), TAKEDAMAGE, 0.0)?;
+        env.set_field(me(env), EVENT_DAMAGE, 0)?;
+        env.set_field_float(me(env), SOLID, 0.0)?;
+    }
     done(env)
 }
 

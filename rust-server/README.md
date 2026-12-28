@@ -142,6 +142,15 @@ rule gives no result for.
     Endurance spreads damage over time, Conduit pools it to give back,
     and a Reaper's kill takes the victim's buffs. Their arithmetic is in
     `rexuiz_game::buffs`.
+  - `sv_rust_buffs_medic`: `rm_buffs_medic_damage`, which acts: a
+    Medic's hits on team mates and on himself heal, and hurt foes less.
+  - `sv_rust_corpse_damage`: `player_corpse_damage` (`server/player.qc`),
+    which acts: corpses take some damage, and gib past
+    `g_player_corpse_health_limit`.
+
+  The damage indicators (`rm_damage_indicator`,
+  `rm_damage_received_indicator`) stay QuakeC: they only send messages
+  to human players, which the lockstep games of bots cannot check.
 - `rust_rules` lists the rules with their mode and their counts since
   the map started: calls, results Rust gave, differences, calls without
   a Rust result.
@@ -170,7 +179,8 @@ about is called in both games by
 `rust_damage_keeps_games_identical_in_rare_cases`, the view kicking
 all along: `kill`, a team change, an independent player, a stealthy one
 uncloaked, a cloaked one protected, a plasma lock, an Adept's
-Powershield, the buffs' effects and a Reaper's kill, damage shown at
+Powershield, the buffs' effects, a Medic's heal, a Reaper's kill, a
+corpse shot until it gibs, damage shown at
 its inflictor (and a wrong one), a fall
 credited to the last pusher, a team change put off until death, blasts
 reaching far (a player's own, from eyes above his box), without impact

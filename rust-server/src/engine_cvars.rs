@@ -425,7 +425,9 @@ pub const ENGINE_CVARS: &[(&str, &str, bool, bool)] = &[
     // `damage`, `sv_rust_player_damage` for `player_damage`,
     // `sv_rust_damage_radius` for `damage_radius`, `sv_rust_buffs_ignite`,
     // `_arc`, `_vampire`, `_endurance`, `_conduit` and `_reaper` for the
-    // buffs' `rm_buffs_*_damage` and `rm_buffs_reaper_frag`.
+    // buffs' `rm_buffs_*_damage` and `rm_buffs_reaper_frag`,
+    // `sv_rust_buffs_medic` for `rm_buffs_medic_damage`,
+    // `sv_rust_corpse_damage` for `player_corpse_damage`.
     ("sv_rust_rules", "1", false, false),
     ("sv_rust_rot_regen", "1", false, false),
     ("sv_rust_teams", "1", false, false),
@@ -440,6 +442,8 @@ pub const ENGINE_CVARS: &[(&str, &str, bool, bool)] = &[
     ("sv_rust_buffs_endurance", "1", false, false),
     ("sv_rust_buffs_conduit", "1", false, false),
     ("sv_rust_buffs_reaper", "1", false, false),
+    ("sv_rust_buffs_medic", "1", false, false),
+    ("sv_rust_corpse_damage", "1", false, false),
     // Not the engine's: `rexuiz-rs` clients may download the map's packs
     // over the game connection (`Engine::start_download`); 0 turns it off.
     ("sv_rust_packdownloads", "1", false, false),

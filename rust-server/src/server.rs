@@ -2032,7 +2032,8 @@ mod real {
     /// himself (`kill`), and moving to another team, a player hurting an
     /// independent one, a hit uncloaking a stealthy player, a cloaked one
     /// protected, a plasma lock, the Powershield of an Adept, the buffs'
-    /// effects on damage and a Reaper's kill, damage shown
+    /// effects on damage, a Medic's heal, a Reaper's kill, a corpse shot
+    /// until it gibs, damage shown
     /// at its inflictor (and a wrong inflictor), a fall credited to the
     /// last pusher, a team change put off until death; blasts reaching far
     /// (a player's own, from eyes above his box), without impact effect
@@ -2084,12 +2085,18 @@ mod real {
             // Ignite, Arc, Vampire and Reaper on the attacker, Endurance
             // and Conduit on the target; then a Reaper's kill.
             ("buffs", vec![(1, "effective_buffs", V::F(4193.0)), (4, "effective_buffs", V::F(10240.0))], Call::Damage([4, 1, 1], 30.0, 3.0)),
+            // A Medic heals a team mate's hit (here himself), hurts foes
+            // less; a corpse shot until it gibs.
+            ("medic", vec![(2, "effective_buffs", V::F(16.0 + 1.0)), (2, "health", V::F(50.0))], Call::Damage([2, 2, 2], 30.0, 3.0)),
+            ("medic on a foe", vec![(2, "effective_buffs", V::F(16.0))], Call::Damage([3, 2, 2], 30.0, 3.0)),
             ("reaped", vec![(1, "effective_buffs", V::F(4096.0)), (4, "buffs", V::F(17.0)), (4, "health", V::F(5.0))], Call::Damage([4, 1, 1], 50.0, 3.0)),
             ("pushed into a fall", vec![(3, "pusher", V::Raw(4)), (3, "pushltime", V::At(5.0)), (3, "health", V::F(5.0))], Call::Damage([3, 0, 0], 50.0, fall)),
             ("own far blast", vec![(1, "view_ofs_z", V::F(60.0))], Call::Radius([5, 1], [80.0, 20.0, 3000.0], 0, [300.0, 0.0, 3.0], 0)),
             ("blast without effect", vec![], Call::Radius([2, 3], [60.0, 10.0, 3000.0], 0, [-200.0, 0.0, 3.0 + 2048.0], 4)),
             ("blast within a blast", vec![(0, "damage_radius_running", V::F(1.0))], Call::Radius([2, 3], [60.0, 10.0, 3000.0], 0, [200.0, 0.0, 3.0], 0)),
             ("kill", vec![(0, "damage_radius_running", V::F(0.0))], Call::Damage([1, 1, 1], 0.0, kill)),
+            ("corpse", vec![], Call::Damage([1, 2, 2], 40.0, 3.0)),
+            ("corpse gibbed", vec![], Call::Damage([1, 2, 2], 300.0, 3.0)),
             ("team change", vec![], Call::Damage([2, 0, 0], 0.0, teamchange)),
             ("independent", vec![(3, "clipgroup", V::F(1337.0))], Call::Damage([3, 4, 4], 20.0, 1.0)),
             ("hurting the independent", vec![(4, "clipgroup", V::F(0.0))], Call::Damage([4, 3, 3], 20.0, 1.0)),
