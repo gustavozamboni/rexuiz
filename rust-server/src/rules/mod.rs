@@ -106,6 +106,7 @@ pub static RULES: &[Rule] = &[
     anim::ANIM_UPDATE,
     player::PLAYER_EFFECTS,
     player::PLAYER_RESPAWN_COUNTDOWN,
+    weapons::AKIMBO_WEAPON_FRAME,
 ];
 
 /// A float argument's slots.

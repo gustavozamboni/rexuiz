@@ -4,7 +4,7 @@
 //! call by call. And the weapon's frame (`weapon_frame`, `weapon_action`
 //! in `server/weapon.qc`), which acts: checked by the lockstep games.
 
-use super::float;
+use super::{arg, ent, float};
 use crate::vm::{Rule, RuleCtx, RuleEnv, RuleRun, Vm};
 use rexuiz_game::quakec::{array_index, bitand, bitor};
 
@@ -489,3 +489,187 @@ fn weapon_frame(env: &mut RuleEnv, _: &[[u32; 3]]) -> anyhow::Result<Option<[u32
     }
     done(env)
 }
+
+/// `akimbo_weapon_frame` (`server/akimbo.qc`), each frame of a living
+/// player: its akimbo ghosts 2 and 3, each holding the player's weapon
+/// if the player has a second (third) one of it. A ghost follows the
+/// player's switch when it can (else holds nothing), takes the player's
+/// state (ammunition, fire buttons, health, view, place...), is set up
+/// with the weapon the first time (model, raise), and runs its weapon's
+/// frame with the player's weapons; the ammunition it spent goes back to
+/// the player. A ghost without the weapon is hidden. Switched by
+/// `sv_rust_akimbo_weapon_frame`.
+pub(super) const AKIMBO_WEAPON_FRAME: Rule = Rule {
+    function: "akimbo_weapon_frame",
+    cvar: "sv_rust_akimbo_weapon_frame",
+    code: 0x750dfd9cde5da902,
+    parms: &[],
+    returns: 0,
+    fields: &[
+        "switchweapon",
+        "weaponentity",
+        "weapon",
+        "ltime",
+        "ammo_shells",
+        "ammo_cells",
+        "ammo_nails",
+        "ammo_rockets",
+        "button0",
+        "button3",
+        "deadflag",
+        "colormap",
+        "effects",
+        "alpha",
+        "health",
+        "v_angle",
+        "angles",
+        "origin",
+        "cnt",
+        "items",
+        "weapons",
+        "weapons_extra",
+        "modelindex",
+        "owner",
+        "cvar_cl_gunalpha",
+        "state",
+        "think",
+    ],
+    globals: &["self", "g_balance_weaponswitchdelay"],
+    calls: &[
+        "akimbo_ghost_get_if_exists",
+        "akimbo_weapon_have",
+        "akimbo_ghost_get",
+        "weapon_frame",
+        "weapon_model_spawn",
+        "weapon_setup",
+        "weapon_thinkf",
+        "weapon_ready",
+        "akimbo_ghost_hide",
+    ],
+    strings: &[],
+    run: RuleRun::Acts(akimbo_weapon_frame),
+};
+
+/// `void(void)`. `self` is left on the last ghost run between the two
+/// ghosts, as the program leaves it, so the second ghost's set-up clears
+/// the first ghost's weapon's `cnt` (`prevself`); `self` is the player
+/// again at the end. The fields go across bit for bit.
+fn akimbo_weapon_frame(env: &mut RuleEnv, _: &[[u32; 3]]) -> anyhow::Result<Option<[u32; 3]>> {
+    const SWITCHWEAPON: usize = 0;
+    const WEAPONENTITY: usize = 1;
+    const WEAPON: usize = 2;
+    const LTIME: usize = 3;
+    const AMMO_SHELLS: usize = 4;
+    const AMMO_ROCKETS: usize = 7;
+    const BUTTON0: usize = 8;
+    const BUTTON3: usize = 9;
+    const DEADFLAG: usize = 10;
+    const COLORMAP: usize = 11;
+    const EFFECTS: usize = 12;
+    const ALPHA: usize = 13;
+    const HEALTH: usize = 14;
+    const V_ANGLE: usize = 15;
+    const ANGLES: usize = 16;
+    const ORIGIN: usize = 17;
+    const CNT: usize = 18;
+    const ITEMS: usize = 19;
+    const WEAPONS: usize = 20;
+    const WEAPONS_EXTRA: usize = 21;
+    const MODELINDEX: usize = 22;
+    const OWNER: usize = 23;
+    const CVAR_CL_GUNALPHA: usize = 24;
+    const STATE: usize = 25;
+    const THINK: usize = 26;
+    const G_SELF: usize = 0;
+    const G_SWITCHDELAY: usize = 1;
+    const F_GHOST_IF_EXISTS: usize = 0;
+    const F_WEAPON_HAVE: usize = 1;
+    const F_GHOST_GET: usize = 2;
+    const F_WEAPON_FRAME: usize = 3;
+    const F_MODEL_SPAWN: usize = 4;
+    const F_WEAPON_SETUP: usize = 5;
+    const F_THINKF: usize = 6;
+    const F_WEAPON_READY: usize = 7;
+    const F_GHOST_HIDE: usize = 8;
+    /// The ghosts run, by number (`2` and `3`; `0` holds the weapons).
+    const GHOSTS: [f32; 2] = [2.0, 3.0];
+    /// `WEAPON_STATE_RAISE`.
+    const STATE_RAISE: f32 = 1.0;
+    /// `WEAPON_FRAME_IDLE`.
+    const FRAME_IDLE: f32 = 2.0;
+    /// The fields a ghost takes from its player (floats, then vectors);
+    /// the ammunition (from `AMMO_SHELLS` to `AMMO_ROCKETS`) also goes
+    /// back.
+    const TAKEN: [usize; 14] = [LTIME, AMMO_SHELLS, AMMO_SHELLS + 1, AMMO_SHELLS + 2, AMMO_ROCKETS, BUTTON0, BUTTON3, DEADFLAG, COLORMAP, EFFECTS, ALPHA, HEALTH, CNT, ITEMS];
+
+    let pl = env.global(G_SELF);
+    let have = |env: &mut RuleEnv, weapon: u32, i: f32| -> anyhow::Result<bool> {
+        Ok(Vm::truth(env.call(F_WEAPON_HAVE, &[ent(pl), [weapon, 0, 0], arg(i)])?[0]))
+    };
+    for i in GHOSTS {
+        let mut ghost = env.call(F_GHOST_IF_EXISTS, &[ent(pl), arg(i)])?[0];
+        let weapon = if Vm::truth(ghost) {
+            let switch = env.field(ghost, SWITCHWEAPON)?;
+            if f32::from_bits(switch) != env.field_float(pl, SWITCHWEAPON)? {
+                if have(env, switch, i)? {
+                    env.set_field(ghost, SWITCHWEAPON, env.field(pl, SWITCHWEAPON)?)?;
+                } else {
+                    env.set_field_float(ghost, SWITCHWEAPON, 0.0)?;
+                }
+            }
+            if Vm::truth(env.field(ghost, WEAPONENTITY)?) { env.field(ghost, WEAPON)? } else { env.field(pl, WEAPON)? }
+        } else {
+            env.field(pl, WEAPON)?
+        };
+        let prevself = env.global(G_SELF);
+        if !(Vm::truth(weapon) && have(env, weapon, i)?) {
+            if Vm::truth(ghost) && Vm::truth(env.field(ghost, WEAPONENTITY)?) {
+                env.call(F_GHOST_HIDE, &[ent(ghost)])?;
+            }
+            continue;
+        }
+        if !Vm::truth(ghost) {
+            ghost = env.call(F_GHOST_GET, &[ent(pl), arg(i)])?[0];
+        }
+        env.set_global(G_SELF, ghost);
+        let me = |env: &RuleEnv| env.global(G_SELF);
+        for k in TAKEN {
+            env.set_field(me(env), k, env.field(pl, k)?)?;
+        }
+        for k in [V_ANGLE, ANGLES, ORIGIN] {
+            env.set_field_vec(me(env), k, env.field_vec(pl, k)?)?;
+        }
+        if !Vm::truth(env.field(me(env), WEAPONENTITY)?) {
+            env.set_field(me(env), WEAPON, weapon)?;
+            env.set_field(me(env), SWITCHWEAPON, weapon)?;
+            env.set_field(me(env), MODELINDEX, env.field(pl, MODELINDEX)?)?;
+            env.set_field(me(env), OWNER, pl)?;
+            env.set_field(me(env), CVAR_CL_GUNALPHA, env.field(pl, CVAR_CL_GUNALPHA)?)?;
+            env.call(F_MODEL_SPAWN, &[])?;
+            env.set_field_float(env.field(me(env), WEAPONENTITY)?, STATE, STATE_RAISE)?;
+            env.call(F_WEAPON_SETUP, &[[env.field(me(env), WEAPON)?, 0, 0]])?;
+            // The weapon entity's own think, run at once.
+            let weaponentity = env.field(me(env), WEAPONENTITY)?;
+            env.set_global(G_SELF, weaponentity);
+            let think = env.field(weaponentity, THINK)?;
+            env.call_function(think as usize, &[])?;
+            env.set_global(G_SELF, ghost);
+            let ready = env.function(F_WEAPON_READY);
+            env.call(F_THINKF, &[arg(FRAME_IDLE), [env.global(G_SWITCHDELAY), 0, 0], [ready, 0, 0]])?;
+            env.set_field_float(env.field(prevself, WEAPONENTITY)?, CNT, 0.0)?;
+        }
+        // Its weapon's frame with the player's weapons.
+        let (weapons, extra) = (env.field(me(env), WEAPONS)?, env.field(me(env), WEAPONS_EXTRA)?);
+        env.set_field(me(env), WEAPONS, env.field(pl, WEAPONS)?)?;
+        env.set_field(me(env), WEAPONS_EXTRA, env.field(pl, WEAPONS_EXTRA)?)?;
+        env.call(F_WEAPON_FRAME, &[])?;
+        env.set_field(me(env), WEAPONS, weapons)?;
+        env.set_field(me(env), WEAPONS_EXTRA, extra)?;
+        for k in AMMO_SHELLS..=AMMO_ROCKETS {
+            env.set_field(pl, k, env.field(me(env), k)?)?;
+        }
+    }
+    env.set_global(G_SELF, pl);
+    Ok(Some([env.vm.globals[0]; 3]))
+}
+

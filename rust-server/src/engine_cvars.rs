@@ -456,7 +456,8 @@ pub const ENGINE_CVARS: &[(&str, &str, bool, bool)] = &[
     // `player_body_animation_set`, `sv_rust_anim_set` for `anim_set`,
     // `sv_rust_anim_update` for `anim_update`, `sv_rust_player_effects`
     // for `player_effects`, `sv_rust_respawn_countdown` for
-    // `player_respawn_countdown`.
+    // `player_respawn_countdown`, `sv_rust_akimbo_weapon_frame` for
+    // `akimbo_weapon_frame`.
     ("sv_rust_rules", "1", false, false),
     ("sv_rust_rot_regen", "1", false, false),
     ("sv_rust_teams", "1", false, false),
@@ -500,6 +501,7 @@ pub const ENGINE_CVARS: &[(&str, &str, bool, bool)] = &[
     ("sv_rust_anim_update", "1", false, false),
     ("sv_rust_player_effects", "1", false, false),
     ("sv_rust_respawn_countdown", "1", false, false),
+    ("sv_rust_akimbo_weapon_frame", "1", false, false),
     // Not the engine's: `rexuiz-rs` clients may download the map's packs
     // over the game connection (`Engine::start_download`); 0 turns it off.
     ("sv_rust_packdownloads", "1", false, false),

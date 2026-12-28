@@ -2132,7 +2132,16 @@ mod real {
             ("g_airstopaccelerate 2.5; g_maxairstrafespeed 100; g_airstrafeaccelerate 70; g_airaccel_qw 0.95; g_airaccel_sideways_friction 0.3", 900, false),
         ];
         let mut calls: std::collections::HashMap<&str, u64> = std::collections::HashMap::new();
+        // `REXUIZ_TEST_ONLY=a,b`: only the games whose settings hold `a`
+        // or `b` (`akimbo`), printing how often the rules named run in
+        // Rust; the check that every rule ran is then left out.
+        let only = std::env::var("REXUIZ_TEST_ONLY").ok();
         for (settings, frames, deaths) in games {
+            if let Some(only) = &only
+                && !only.split(',').any(|w| settings.contains(w))
+            {
+                continue;
+            }
             let (mut quakec, mut rust) = lockstep_pair(settings);
             let globals = compared_globals(&quakec.vm);
             let deadflag = quakec.vm.progs.field("deadflag").unwrap().ofs;
@@ -2147,7 +2156,15 @@ mod real {
             eprintln!("{settings}: {frames} frames identical");
             for r in &rust.vm.rules {
                 *calls.entry(r.rule.function).or_default() += r.calls;
+                if let Some(only) = &only
+                    && only.split(',').any(|w| r.rule.function.contains(w))
+                {
+                    eprintln!("  {}: {} calls, {} in Rust", r.rule.function, r.calls, r.rust);
+                }
             }
+        }
+        if only.is_some() {
+            return;
         }
         // On the program built from the 1vs1 submodule
         // (`build-progs.sh`, given by `REXUIZ_TEST_PROGS`), the code the
@@ -2225,6 +2242,9 @@ mod real {
         const E2: f32 = f32::from_bits(2);
         const BODY: u32 = 1 << 31;
         const WEAPON: u32 = 1 << 30;
+        /// Through `.akimbo_ghost` first (`GHOST | 2`, player 2's first
+        /// akimbo ghost; `GHOST | WEAPON | 2`, its weapon).
+        const GHOST: u32 = 1 << 29;
         /// A field's value: a float, from the time on (`At`), or raw bits
         /// (an entity, a string).
         enum V {
@@ -2822,6 +2842,13 @@ mod real {
             ("body animation, back left", vec![(2, "movement_y", V::F(-320.0))], Call::OnSelf("player_body_animation", 2)),
             ("body animation, moving up only", vec![(2, "movement_x", V::F(-0.0)), (2, "movement_y", V::F(-0.0)), (2, "movement_z", V::F(400.0))], Call::OnSelf("player_body_animation", 2)),
             ("body animation, a body dead", vec![(2, "deadflag", V::F(2.0)), (2, "movement_x", V::F(320.0))], Call::OnSelf("player_body_animation", 2)),
+            // A player's akimbo ghosts (`akimbo_weapon_frame`).
+            ("akimbo, a powerup", vec![(2, "health", V::F(150.0)), (0, "akimbo_supported_weapons", V::F(8388607.0)), (2, "akimbo_finished", V::At(20.0))], Call::OnSelf("akimbo_weapon_frame", 2)),
+            ("akimbo, a ghost behind", vec![(GHOST | 2, "switchweapon", V::F(0.0)), (GHOST | 2, "weapons", V::F(0.0))], Call::OnSelf("akimbo_weapon_frame", 2)),
+            ("akimbo, a ghost holding another", vec![(GHOST | 2, "weapon", V::Plus(2, 1.0))], Call::OnSelf("akimbo_weapon_frame", 2)),
+            ("akimbo, three", vec![(GHOST | 2, "weapons", V::Copy(2))], Call::OnSelf("akimbo_weapon_frame", 2)),
+            ("akimbo, three, the ghost's own weapons", vec![(GHOST | 2, "weapons", V::Copy(2)), (2, "weapons", V::Plus(2, 0.0))], Call::OnSelf("akimbo_weapon_frame", 2)),
+            ("akimbo, over", vec![(2, "health", V::F(150.0)), (2, "akimbo_finished", V::F(0.0)), (GHOST | 2, "weapons", V::F(0.0)), (GHOST | 2, "switchweapon", V::Plus(2, 1.0))], Call::OnSelf("akimbo_weapon_frame", 2)),
             // A dead player's countdown (`player_respawn_countdown`).
             ("countdown, alive", vec![(2, "health", V::F(150.0)), (2, "deadflag", V::F(0.0)), (2, "respawn_countdown", V::F(10.0)), (2, "death_time", V::At(2.7))], Call::OnSelf("player_respawn_countdown", 2)),
             ("countdown, counting", vec![(2, "deadflag", V::F(2.0)), (2, "death_time", V::At(2.2)), (2, "respawn_countdown", V::F(10.0))], Call::OnSelf("player_respawn_countdown", 2)),
@@ -2930,15 +2957,15 @@ mod real {
             for (side, server) in [&mut quakec, &mut rust].into_iter().enumerate() {
                 let now = server.vm.float(time);
                 let resolve = |server: &Server, e: u32| {
-                    let mut entity = e & !(BODY | WEAPON);
-                    for (bit, through) in [(BODY, "body"), (WEAPON, "weaponentity")] {
+                    let mut entity = e & !(BODY | WEAPON | GHOST);
+                    for (bit, through) in [(GHOST, "akimbo_ghost"), (BODY, "body"), (WEAPON, "weaponentity")] {
                         if e & bit != 0 {
                             entity = server.vm.field_int(entity, field(through)) as u32;
                             assert!(
                                 entity != 0,
                                 "{what}: no {through} on {}: {:?}, health {}, deadflag {}",
-                                e & !(BODY | WEAPON),
-                                String::from_utf8_lossy(server.vm.string(server.vm.field_int(e & !(BODY | WEAPON), field("classname")))),
+                                e & !(BODY | WEAPON | GHOST),
+                                String::from_utf8_lossy(server.vm.string(server.vm.field_int(e & !(BODY | WEAPON | GHOST), field("classname")))),
                                 server.vm.field_float(e & !(BODY | WEAPON), field("health")),
                                 server.vm.field_float(e & !(BODY | WEAPON), field("deadflag")),
                             );

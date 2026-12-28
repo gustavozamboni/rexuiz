@@ -128,7 +128,9 @@ listed. `REXUIZ_TEST_ONLY=anim_set,body setup` keeps, of
 `rust_damage_keeps_games_identical_in_rare_cases`, the cases that call
 one of the functions named or whose name holds one of the words: a
 rule's own cases in seconds instead of a minute, to check that a
-change to one line of it is seen. In those cases player 4 counts as a person
+change to one line of it is seen. It keeps, too, the lockstep games of
+`rust_rules_keep_games_identical` whose settings hold one of the
+words (`akimbo`), printing how often the rules named ran in Rust. In those cases player 4 counts as a person
 with no connection, so that what only people get (announcements,
 taunts) runs in both games. A rule that
 inlines another function's code (a macro is part of the function) is
@@ -377,6 +379,11 @@ checked for its own function only.
     (`server/player.qc`), a dead player's whole seconds left before
     respawning, each announced once. Default `1`; `0` leaves it to the
     QuakeC.
+  - `sv_rust_akimbo_weapon_frame`: `akimbo_weapon_frame`
+    (`server/akimbo.qc`), each frame of a living player: its akimbo
+    ghosts take its state and run their weapon's frame when it has a
+    second (third) one of its weapon, else are hidden. Default `1`; `0`
+    leaves it to the QuakeC, the rules it calls keeping their own cvars.
   - `sv_rust_score_strings`: `score_player_string` (`server/score.qc`),
     a player's scores as a status string (the fields' labels for the
     world), which `score_winning_condition_helper` makes every frame for
