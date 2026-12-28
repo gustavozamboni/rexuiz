@@ -1328,6 +1328,11 @@ impl Server {
             .and_then(|w| w.get("rust_client_only"))
             .is_some_and(|v| v.trim().parse::<f32>().is_ok_and(|v| v != 0.0));
         e.world = Some(World { name: name.into(), bsp, collision, submodels, rust_client_only });
+        // `*N` names a submodel of the world loaded now, as the engine's
+        // `Mod_ForName`: the previous map's bounds must not stay cached
+        // under the same names, or every brush entity (trigger, door,
+        // platform) of the new map gets the old map's box.
+        e.model_cache.retain(|name, _| !name.starts_with('*'));
         e.time = 1.0;
         e.start_time = 1.0;
         e.loading = true;
@@ -1719,6 +1724,34 @@ mod real {
         }
         assert_eq!(bots(&server), 2);
         let f = server.engine.fields;
+        // Each trigger has its box from the new map's submodel, not from
+        // the previous map's submodel of the same `*N` name: on
+        // `aggressor`, then after two more changes, as the map rotation
+        // runs them.
+        let triggers_fit_the_map = |server: &Server| {
+            let index = server.vm.progs.field("modelindex").unwrap().ofs;
+            let world = server.engine.world.as_ref().unwrap();
+            let mut triggers = 0;
+            for n in 1..server.engine.num_edicts {
+                let class = server.vm.string(server.vm.field_int(n, f.classname)).to_vec();
+                let name = server.engine.models.get(server.vm.field_float(n, index) as usize).map_or(String::new(), |m| m.name.clone());
+                if let (true, Some(i)) = (class.starts_with(b"trigger_"), name.strip_prefix('*').and_then(|i| i.parse::<usize>().ok())) {
+                    let sub = &world.bsp.models[i];
+                    assert_eq!((server.vm.field_vector(n, f.mins), server.vm.field_vector(n, f.maxs)), (sub.mins, sub.maxs), "{} {} {name}", world.name, String::from_utf8_lossy(&class));
+                    triggers += 1;
+                }
+            }
+            assert!(triggers > 0, "{}", world.name);
+        };
+        triggers_fit_the_map(&server);
+        for map in ["downer", "runningman"] {
+            server.engine.console.add_text(&format!("changelevel {map}"));
+            for _ in 0..120 {
+                server.frame(1.0 / 60.0).unwrap();
+            }
+            assert_eq!(server.engine.world.as_ref().unwrap().name, map);
+            triggers_fit_the_map(&server);
+        }
         for n in 1..=2 {
             let name = String::from_utf8_lossy(server.vm.string(server.vm.field_int(n, f.netname))).into_owned();
             assert!(name.contains("[BOT]"), "{name}");
@@ -1726,7 +1759,7 @@ mod real {
         // A missing map changes nothing; `map` starts over without anyone.
         server.engine.console.add_text("changelevel nowhere");
         server.frame(1.0 / 60.0).unwrap();
-        assert_eq!(server.engine.world.as_ref().unwrap().name, "aggressor");
+        assert_eq!(server.engine.world.as_ref().unwrap().name, "runningman");
         server.engine.console.add_text("map accident");
         server.frame(1.0 / 60.0).unwrap();
         assert_eq!(server.engine.world.as_ref().unwrap().name, "accident");
