@@ -21,8 +21,8 @@
 //! and armour over time, healing), `damage` (hits, splash, players' and
 //! corpses' damage, teams), `buffs` (RocketMinsta's buffs on damage) and
 //! `score` (the scoreboard's order), `weapons` (the weapons' lookups and
-//! frame), `items` (pickups), `bots` (their aim) and `player` (its
-//! visibility).
+//! frame), `items` (pickups), `bots` (their aim), `player` (its
+//! visibility and the end of its frame) and `physics` (its moves).
 
 mod bots;
 mod buffs;
@@ -78,6 +78,9 @@ pub static RULES: &[Rule] = &[
     player::PLAYER_ALPHA,
     player::PLAYER_POST_THINK,
     physics::PHYSICS_UPDATE_STATUS,
+    physics::PHYSICS_ACCELERATE,
+    physics::PHYSICS_AIR_ACCELERATE,
+    physics::PHYSICS_AIRCONTROL,
 ];
 
 /// A float argument's slots.

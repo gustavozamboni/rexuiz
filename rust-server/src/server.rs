@@ -2076,6 +2076,9 @@ mod real {
             ("skill 0; g_sideview 1", 900, false),
             ("g_topview \"90 0 0\"", 900, false),
             ("g_balance_health_rotstable -20; g_balance_health_regenstable -20; g_balance_health_rot 1; g_balance_pause_health_rot_spawn 0", 900, true),
+            // Air control and Warsow's bunny hopping (Warsow's values;
+            // `physics_cvar` prefers the `g_` cvars to the `sv_` ones).
+            ("g_aircontrol 100; g_warsowbunny_turnaccel 9; g_warsowbunny_airforwardaccel 1.00001; g_warsowbunny_topspeed 925; g_warsowbunny_accel 0.1593; g_warsowbunny_backtosideratio 0.8", 900, false),
         ];
         let mut calls: std::collections::HashMap<&str, u64> = std::collections::HashMap::new();
         for (settings, frames, deaths) in games {
@@ -2193,6 +2196,9 @@ mod real {
             /// The program's function of this name, without arguments,
             /// with `self` this entity.
             OnSelf(&'static str, u32),
+            /// The program's function of this name with `self` this
+            /// entity, each argument a vector (a float its first slot).
+            Args(&'static str, u32, &'static [[f32; 3]]),
         }
         // Items: the first that heals (`max_health`), the first weapon,
         // and others for those taken away by a case.
@@ -2369,6 +2375,37 @@ mod real {
                 Call::OnSelf("physics_update_status", 2),
             ),
             ("no double jump", vec![(0, "physics_have_doubjejump", V::F(0.0))], Call::OnSelf("physics_update_status", 2)),
+            // The accelerations of a move (`physics_accelerate`,
+            // `physics_air_accelerate`, `physics_aircontrol`), from a
+            // speed set in `physics_velocity`: on the ground, QuakeWorld's
+            // way and halfway uncapped; in the air with a negative side
+            // friction (kept above the old speed, or not), a positive
+            // one, and Quake 2's air acceleration; slowing down.
+            ("ground acceleration", vec![(0, "physics_velocity_x", V::F(100.0)), (0, "physics_velocity_y", V::F(-50.0)), (0, "physics_velocity_z", V::F(3.0))], Call::Args("physics_accelerate", 2, &[[0.6, 0.8, 0.0], [320.0; 3], [320.0; 3], [15.0; 3], [1.0; 3], [0.0; 3]])),
+            ("half uncapped acceleration", vec![], Call::Args("physics_accelerate", 2, &[[0.6, 0.8, 0.0], [320.0; 3], [100.0; 3], [2.0; 3], [0.5; 3], [0.0; 3]])),
+            ("side friction kept above", vec![(0, "physics_velocity_x", V::F(100.0)), (0, "physics_velocity_y", V::F(400.0)), (0, "physics_velocity_z", V::F(0.0))], Call::Args("physics_accelerate", 2, &[[1.0, 0.0, 0.0], [30.0; 3], [30.0; 3], [1.0; 3], [0.95; 3], [-0.5; 3]])),
+            ("side friction below", vec![(0, "physics_velocity_x", V::F(0.0)), (0, "physics_velocity_y", V::F(10.0)), (0, "physics_velocity_z", V::F(0.0))], Call::Args("physics_accelerate", 2, &[[1.0, 0.0, 0.0], [300.0; 3], [300.0; 3], [10.0; 3], [1.0; 3], [-0.5; 3]])),
+            ("side friction", vec![(0, "sv_gameplayfix_q2airaccelerate", V::F(1.0))], Call::Args("physics_accelerate", 2, &[[0.0, 1.0, 0.0], [30.0; 3], [99.0; 3], [1.0; 3], [0.95; 3], [0.02; 3]])),
+            ("slowing down", vec![(0, "sv_gameplayfix_q2airaccelerate", V::F(0.0))], Call::Args("physics_accelerate", 2, &[[0.6, 0.8, 0.0], [0.0; 3], [0.0; 3], [15.0; 3], [1.0; 3], [0.0; 3]])),
+            ("straight up", vec![(0, "physics_velocity_x", V::F(0.0)), (0, "physics_velocity_y", V::F(0.0))], Call::Args("physics_accelerate", 2, &[[0.0, 0.0, 1.0], [200.0; 3], [200.0; 3], [15.0; 3], [1.0; 3], [0.0; 3]])),
+            // Warsow's bunny hopping: no wish, faster than now, keeping
+            // up, and turning back (a ratio below 1).
+            (
+                "bunny without a wish",
+                vec![(0, "physics_velocity_x", V::F(500.0)), (0, "physics_velocity_y", V::F(20.0)), (0, "sv_warsowbunny_turnaccel", V::F(9.0)), (0, "sv_warsowbunny_airforwardaccel", V::F(1.00001)), (0, "sv_warsowbunny_topspeed", V::F(925.0)), (0, "sv_warsowbunny_accel", V::F(0.1593)), (0, "sv_warsowbunny_backtosideratio", V::F(0.8))],
+                Call::Args("physics_air_accelerate", 2, &[[1.0, 0.0, 0.0], [0.0; 3]]),
+            ),
+            ("bunny faster", vec![], Call::Args("physics_air_accelerate", 2, &[[0.8, 0.6, 0.0], [900.0; 3]])),
+            ("bunny keeping up", vec![], Call::Args("physics_air_accelerate", 2, &[[0.8, 0.6, 0.0], [320.0; 3]])),
+            ("bunny turning back", vec![], Call::Args("physics_air_accelerate", 2, &[[-0.6, 0.8, 0.0], [320.0; 3]])),
+            ("bunny turning back whole", vec![(0, "sv_warsowbunny_backtosideratio", V::F(1.0))], Call::Args("physics_air_accelerate", 2, &[[-0.6, 0.8, 0.0], [320.0; 3]])),
+            // Air control: only straight forward or backward, turning
+            // only towards a direction ahead.
+            ("air control sideways", vec![(0, "sv_aircontrol", V::F(100.0)), (0, "physics_movement_x", V::F(320.0)), (0, "physics_movement_y", V::F(320.0))], Call::Args("physics_aircontrol", 2, &[[0.6, 0.8, 0.0], [320.0; 3]])),
+            ("air control standing", vec![(0, "physics_movement_x", V::F(0.0)), (0, "physics_movement_y", V::F(0.0))], Call::Args("physics_aircontrol", 2, &[[0.6, 0.8, 0.0], [320.0; 3]])),
+            ("air control ahead", vec![(0, "physics_movement_x", V::F(320.0)), (0, "physics_velocity_z", V::F(-80.0))], Call::Args("physics_aircontrol", 2, &[[0.6, 0.8, 0.0], [320.0; 3]])),
+            ("air control behind", vec![], Call::Args("physics_aircontrol", 2, &[[-1.0, 0.0, 0.0], [320.0; 3]])),
+            ("air control off", vec![(0, "sv_aircontrol", V::F(0.0)), (0, "sv_warsowbunny_turnaccel", V::F(0.0))], Call::Args("physics_aircontrol", 2, &[[0.0, 1.0, 0.0], [320.0; 3]])),
         ];
         let float = |x: f32| [x.to_bits(), 0, 0];
         for (what, set, call) in cases {
@@ -2435,10 +2472,11 @@ mod real {
                     Call::Alpha(plr, viewer) => (alpha, vec![[plr, 0, 0], [viewer, 0, 0]]),
                     Call::ShouldAttack(_, e) => (should_attack, vec![[e, 0, 0]]),
                     Call::OnSelf(name, _) => (server.vm.progs.function(name).unwrap_or_else(|| panic!("no function {name}")), vec![]),
+                    Call::Args(name, _, args) => (server.vm.progs.function(name).unwrap_or_else(|| panic!("no function {name}")), args.iter().map(|v| v.map(f32::to_bits)).collect()),
                 };
                 let (previous, previous_other) = (server.vm.globals[self_], server.vm.globals[other]);
                 match call {
-                    Call::WeaponFrame(e) | Call::AimDir(e, ..) | Call::Aim(e, _) | Call::ShouldAttack(e, _) | Call::OnSelf(_, e) => server.vm.globals[self_] = e,
+                    Call::WeaponFrame(e) | Call::AimDir(e, ..) | Call::Aim(e, _) | Call::ShouldAttack(e, _) | Call::OnSelf(_, e) | Call::Args(_, e, _) => server.vm.globals[self_] = e,
                     Call::Touch(item, player) => {
                         server.vm.globals[self_] = item;
                         server.vm.globals[other] = player;

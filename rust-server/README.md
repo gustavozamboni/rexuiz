@@ -261,6 +261,13 @@ checked for its own function only.
     in the map), a slick, a sky surface, the start of skimming, the
     speed into the ground taken off (not over a trigger or a corpse),
     and the CPMA double jump's and the no-friction timers.
+  - `sv_rust_physics_accelerate`: the accelerations of a player's move
+    (`client-server/physics.qc`): `physics_accelerate` (on the ground,
+    in water, in the air: QuakeWorld's capped acceleration shared with
+    an uncapped one by `accelqw`, the speed across the wished direction
+    cut by a side friction), `physics_air_accelerate` (Warsow's bunny
+    hopping, `g_warsowbunny_*`) and `physics_aircontrol` (CPMA's air
+    control, `g_aircontrol`).
   - `sv_rust_score_strings`: `score_player_string` (`server/score.qc`),
     a player's scores as a status string (the fields' labels for the
     world), which `score_winning_condition_helper` makes every frame for

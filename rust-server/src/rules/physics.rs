@@ -3,7 +3,8 @@
 
 use super::{arg, ent, vec3};
 use crate::vm::{Rule, RuleEnv, RuleRun, Vm};
-use rexuiz_game::quakec::{bitand, bitor, dot, scale, sub};
+use rexuiz_assets::math::normalize;
+use rexuiz_game::quakec::{add, bitand, bitor, dot, max, min, scale, sub, vlen};
 
 /// `physics_update_status` (`client-server/physics.qc`), at the start of
 /// each move of `self`: how deep it stands in water, lava or slime (feet,
@@ -240,4 +241,191 @@ fn physics_update_status(env: &mut RuleEnv, _: &[[u32; 3]]) -> anyhow::Result<Op
         env.set_global_float(G_NOFRICTION, if 0.0 > left { 0.0 } else { left });
     }
     done(env)
+}
+
+/// `physics_accelerate(wishdir, wishspeed, wishspeed0, accel, accelqw,
+/// sidefric)` (`client-server/physics.qc`): `physics_velocity` sped up
+/// towards `wishdir` (a unit vector) up to `wishspeed` units per second,
+/// `accel` per second relative to `wishspeed0` (`wishspeed` itself with
+/// `sv_gameplayfix_q2airaccelerate`). `accelqw` from 0 to 1 shares the
+/// speed added between QuakeWorld's capped way (1) and an uncapped one
+/// (0). The speed across `wishdir` shrinks by `sidefric` per second per
+/// unit of `wishspeed`; a negative `sidefric` never lets it shrink below
+/// what keeps the old speed. The vertical speed is kept. Switched by
+/// `sv_rust_physics_accelerate`, with the next two.
+pub(super) const PHYSICS_ACCELERATE: Rule = Rule {
+    function: "physics_accelerate",
+    cvar: "sv_rust_physics_accelerate",
+    code: 0x2faadad3182f5567,
+    parms: &[3, 1, 1, 1, 1, 1],
+    returns: 0,
+    fields: &[],
+    globals: &["physics_velocity", "sv_gameplayfix_q2airaccelerate", "frametime"],
+    calls: &[],
+    strings: &[],
+    run: RuleRun::Acts(physics_accelerate),
+};
+
+/// QuakeC's `float * '0 0 1'`: zeros of the sign of `f`'s products.
+fn up(f: f32) -> [f32; 3] {
+    scale([0.0, 0.0, 1.0], f)
+}
+
+/// `void(vector, float, float, float, float, float)`.
+fn physics_accelerate(env: &mut RuleEnv, args: &[[u32; 3]]) -> anyhow::Result<Option<[u32; 3]>> {
+    const G_VELOCITY: usize = 0;
+    const G_Q2AIRACCELERATE: usize = 1;
+    const G_FRAMETIME: usize = 2;
+    let wishdir = args[0].map(f32::from_bits);
+    let [wishspeed, mut wishspeed0, accel, accelqw, sidefric] = [1, 2, 3, 4, 5].map(|k| f32::from_bits(args[k][0]));
+    let frametime = env.global_float(G_FRAMETIME);
+    if env.global_true(G_Q2AIRACCELERATE) {
+        wishspeed0 = wishspeed;
+    }
+    let velocity = env.global_vec(G_VELOCITY);
+    let savespeed = dot(velocity, velocity);
+    let mut vel_straight = dot(velocity, wishdir);
+    let vel_z = velocity[2];
+    let mut vel_perpend = sub(sub(velocity, scale(wishdir, vel_straight)), up(vel_z));
+    let addspeed = wishspeed - vel_straight;
+    if addspeed > 0.0 {
+        vel_straight += min(&[addspeed, accel * frametime * wishspeed0]) * accelqw;
+    }
+    if wishspeed > 0.0 {
+        vel_straight += min(&[wishspeed, accel * frametime * wishspeed0]) * (1.0 - accelqw);
+    }
+    let across = dot(vel_perpend, vel_perpend);
+    // `&&` on floats: `NaN` is true, either zero false.
+    if sidefric < 0.0 && across != 0.0 {
+        let f = 1.0 + frametime * wishspeed * sidefric;
+        let fmin = (savespeed - vel_straight * vel_straight) / dot(vel_perpend, vel_perpend);
+        vel_perpend = if fmin <= 0.0 { scale(vel_perpend, f) } else { scale(vel_perpend, min(&[1.0, max(&[fmin, f])])) };
+    } else {
+        vel_perpend = scale(vel_perpend, 1.0 - frametime * wishspeed * sidefric);
+    }
+    env.set_global_vec(G_VELOCITY, add(add(scale(wishdir, vel_straight), up(vel_z)), vel_perpend));
+    Ok(Some([env.vm.globals[0]; 3]))
+}
+
+/// `physics_air_accelerate(wishdir, wishspeed)`
+/// (`client-server/physics.qc`): Warsow's bunny hopping in the air
+/// (`sv_warsowbunny_*`). Faster than now asked: up to
+/// `sv_warsowbunny_airforwardaccel` times `sv_maxspeed` more per
+/// second; otherwise at least `sv_maxspeed`, more by
+/// `sv_warsowbunny_accel` the further from `sv_warsowbunny_topspeed`.
+/// The horizontal speed turns towards that by at most
+/// `sv_warsowbunny_turnaccel` times `sv_maxspeed` per second, backwards
+/// turns cut by `sv_warsowbunny_backtosideratio` (below 1). Nothing
+/// when `wishspeed` is 0.
+pub(super) const PHYSICS_AIR_ACCELERATE: Rule = Rule {
+    function: "physics_air_accelerate",
+    cvar: "sv_rust_physics_accelerate",
+    code: 0xc3676fbea5d7d7f0,
+    parms: &[3, 1],
+    returns: 0,
+    fields: &[],
+    globals: &[
+        "physics_velocity",
+        "frametime",
+        "sv_maxspeed",
+        "sv_warsowbunny_airforwardaccel",
+        "sv_warsowbunny_topspeed",
+        "sv_warsowbunny_accel",
+        "sv_warsowbunny_turnaccel",
+        "sv_warsowbunny_backtosideratio",
+    ],
+    calls: &[],
+    strings: &[],
+    run: RuleRun::Acts(physics_air_accelerate),
+};
+
+/// `void(vector, float)`.
+fn physics_air_accelerate(env: &mut RuleEnv, args: &[[u32; 3]]) -> anyhow::Result<Option<[u32; 3]>> {
+    const G_VELOCITY: usize = 0;
+    const G_FRAMETIME: usize = 1;
+    const G_MAXSPEED: usize = 2;
+    const G_AIRFORWARDACCEL: usize = 3;
+    const G_TOPSPEED: usize = 4;
+    const G_ACCEL: usize = 5;
+    const G_TURNACCEL: usize = 6;
+    const G_BACKTOSIDERATIO: usize = 7;
+    let done = |env: &RuleEnv| Ok(Some([env.vm.globals[0]; 3]));
+    let wishdir = args[0].map(f32::from_bits);
+    let mut wishspeed = f32::from_bits(args[1][0]);
+    if wishspeed == 0.0 {
+        return done(env);
+    }
+    let [frametime, maxspeed] = [G_FRAMETIME, G_MAXSPEED].map(|k| env.global_float(k));
+    let mut curvel = env.global_vec(G_VELOCITY);
+    curvel[2] = 0.0;
+    let curspeed = vlen(curvel);
+    if wishspeed > curspeed * 1.01 {
+        wishspeed = min(&[wishspeed, curspeed + env.global_float(G_AIRFORWARDACCEL) * maxspeed * frametime]);
+    } else {
+        let topspeed = env.global_float(G_TOPSPEED);
+        let f = max(&[0.0, (topspeed - curspeed) / (topspeed - maxspeed)]);
+        wishspeed = max(&[curspeed, maxspeed]) + env.global_float(G_ACCEL) * f * maxspeed * frametime;
+    }
+    let wishvel = scale(wishdir, wishspeed);
+    let mut acceldir = sub(wishvel, curvel);
+    let addspeed = vlen(acceldir);
+    acceldir = normalize(acceldir);
+    let accelspeed = min(&[addspeed, env.global_float(G_TURNACCEL) * maxspeed * frametime]);
+    let ratio = env.global_float(G_BACKTOSIDERATIO);
+    if ratio < 1.0 {
+        let curdir = normalize(curvel);
+        let d = dot(acceldir, curdir);
+        if d < 0.0 {
+            acceldir = sub(acceldir, scale(curdir, (1.0 - ratio) * d));
+        }
+    }
+    let v = add(env.global_vec(G_VELOCITY), scale(acceldir, accelspeed));
+    env.set_global_vec(G_VELOCITY, v);
+    done(env)
+}
+
+/// `physics_aircontrol(wishdir, wishspeed)` (`client-server/physics.qc`):
+/// CPMA's air control, only when moving straight forward or backward. The
+/// horizontal speed turns towards `wishdir` by 32 times `sv_aircontrol`
+/// times the square of the cosine between them per second, only when
+/// that cosine is positive; the horizontal and vertical speeds are kept.
+/// `wishspeed` is unused.
+pub(super) const PHYSICS_AIRCONTROL: Rule = Rule {
+    function: "physics_aircontrol",
+    cvar: "sv_rust_physics_accelerate",
+    code: 0x3556bd75a6375ce7,
+    parms: &[3, 1],
+    returns: 0,
+    fields: &[],
+    globals: &["physics_velocity", "physics_movement", "sv_aircontrol", "frametime"],
+    calls: &[],
+    strings: &[],
+    run: RuleRun::Acts(physics_aircontrol),
+};
+
+/// `void(vector, float)`.
+fn physics_aircontrol(env: &mut RuleEnv, args: &[[u32; 3]]) -> anyhow::Result<Option<[u32; 3]>> {
+    const G_VELOCITY: usize = 0;
+    const G_MOVEMENT: usize = 1;
+    const G_AIRCONTROL: usize = 2;
+    const G_FRAMETIME: usize = 3;
+    let wishdir = args[0].map(f32::from_bits);
+    let movement = env.global_vec(G_MOVEMENT);
+    if movement[0] == 0.0 || movement[1] != 0.0 {
+        return Ok(Some([env.vm.globals[0]; 3]));
+    }
+    let mut velocity = env.global_vec(G_VELOCITY);
+    let zspeed = velocity[2];
+    velocity[2] = 0.0;
+    let xyspeed = vlen(velocity);
+    velocity = normalize(velocity);
+    let d = dot(velocity, wishdir);
+    let k = 32.0 * (env.global_float(G_AIRCONTROL) * d * d * env.global_float(G_FRAMETIME));
+    if d > 0.0 {
+        velocity = normalize(add(scale(velocity, xyspeed), scale(wishdir, k)));
+    }
+    velocity = scale(velocity, xyspeed);
+    velocity[2] = zspeed;
+    env.set_global_vec(G_VELOCITY, velocity);
+    Ok(Some([env.vm.globals[0]; 3]))
 }
