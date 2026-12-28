@@ -476,6 +476,21 @@ pub static RULES: &[Rule] = &[
         strings: &["misc/bodyimpact2.wav", "misc/bodyimpact1.wav"],
         run: RuleRun::Acts(player_corpse_damage),
     },
+    // `rm_heal` (`server/rm.qc`): healing, the other way of damage (the
+    // Medic, the Vampire, items): health and armour up to their limits,
+    // rot paused, the Conduit fed, effects and sounds, a push.
+    // `sv_rust_heal`.
+    Rule {
+        function: "rm_heal",
+        cvar: "sv_rust_heal",
+        parms: &[1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 3, 3],
+        returns: 1,
+        fields: &["classname", "health", "armorvalue", "pauserothealth_finished", "pauserotarmor_finished", "heal_next_particle", "damageforcescale", "velocity"],
+        globals: &["time", "g_balance_health_limit", "g_balance_armor_limit", "g_balance_pause_health_rot", "g_balance_pause_armor_rot"],
+        calls: &["rm_buffs_conduit_damage", "clienttype", "rm_damage_indicator", "rm_damage_received_indicator", "rm_effect_heal", "vm_sound"],
+        strings: &["misc/mediumhealth.wav", "misc/armor10.wav"],
+        run: RuleRun::Acts(rm_heal),
+    },
 ];
 
 /// `void(entity inflictor, entity attacker, float _damage, float
@@ -1410,6 +1425,98 @@ fn player_corpse_damage(env: &mut RuleEnv, a: &[[u32; 3]]) -> anyhow::Result<Opt
         env.set_field_float(me(env), SOLID, 0.0)?;
     }
     done(env)
+}
+
+/// `float(entity targ, entity inflictor, entity healer, float heal, float
+/// aheal, float hlimit, float alimit, float healtype, float pauserot,
+/// float pausearot, vector hitloc, vector force)`: the health and armour
+/// given.
+fn rm_heal(env: &mut RuleEnv, a: &[[u32; 3]]) -> anyhow::Result<Option<[u32; 3]>> {
+    use rexuiz_game::damage::*;
+    use rexuiz_game::quakec::{max, min};
+    // Fields.
+    const CLASSNAME: usize = 0;
+    const HEALTH: usize = 1;
+    const ARMORVALUE: usize = 2;
+    const PAUSEROTHEALTH_FINISHED: usize = 3;
+    const PAUSEROTARMOR_FINISHED: usize = 4;
+    const HEAL_NEXT_PARTICLE: usize = 5;
+    const DAMAGEFORCESCALE: usize = 6;
+    const VELOCITY: usize = 7;
+    // Globals.
+    const G_TIME: usize = 0;
+    const G_G_BALANCE_HEALTH_LIMIT: usize = 1;
+    const G_G_BALANCE_ARMOR_LIMIT: usize = 2;
+    const G_G_BALANCE_PAUSE_HEALTH_ROT: usize = 3;
+    const G_G_BALANCE_PAUSE_ARMOR_ROT: usize = 4;
+    // Functions.
+    const F_RM_BUFFS_CONDUIT_DAMAGE: usize = 0;
+    const F_CLIENTTYPE: usize = 1;
+    const F_RM_DAMAGE_INDICATOR: usize = 2;
+    const F_RM_DAMAGE_RECEIVED_INDICATOR: usize = 3;
+    const F_RM_EFFECT_HEAL: usize = 4;
+    const F_VM_SOUND: usize = 5;
+    // Strings.
+    const S_MEDIUMHEALTH: usize = 0;
+    const S_ARMOR10: usize = 1;
+    let f = |v: [u32; 3]| f32::from_bits(v[0]);
+    let (targ, healer) = (a[0][0], a[2][0]);
+    let (mut heal, mut aheal, mut hlimit, mut alimit, healtype, mut pauserot, mut pausearot) = (f(a[3]), f(a[4]), f(a[5]), f(a[6]), f(a[7]), f(a[8]), f(a[9]));
+    let (hitloc, force) = (a[10].map(f32::from_bits), a[11].map(f32::from_bits));
+    if env.field_is(targ, CLASSNAME, b"player")? {
+        // A limit of 0: the game's.
+        let health_limit = env.global_float(G_G_BALANCE_HEALTH_LIMIT);
+        hlimit = if hlimit != 0.0 { min(&[health_limit, hlimit]) } else { health_limit };
+        let armor_limit = env.global_float(G_G_BALANCE_ARMOR_LIMIT);
+        alimit = if alimit != 0.0 { min(&[armor_limit, alimit]) } else { armor_limit };
+    }
+    let silent = healtype == DEATH_RM_ITEM;
+    if pauserot < 0.0 {
+        pauserot = env.global_float(G_G_BALANCE_PAUSE_HEALTH_ROT);
+    }
+    if pausearot < 0.0 {
+        pausearot = env.global_float(G_G_BALANCE_PAUSE_ARMOR_ROT);
+    }
+    heal = max(&[0.0, min(&[heal, hlimit - env.field_float(targ, HEALTH)?])]);
+    aheal = max(&[0.0, min(&[aheal, alimit - env.field_float(targ, ARMORVALUE)?])]);
+    let now = env.global_float(G_TIME);
+    let health = env.field_float(targ, HEALTH)? + heal;
+    env.set_field_float(targ, HEALTH, health)?;
+    let paused = max(&[env.field_float(targ, PAUSEROTHEALTH_FINISHED)?, now + pauserot]);
+    env.set_field_float(targ, PAUSEROTHEALTH_FINISHED, paused)?;
+    let armor = env.field_float(targ, ARMORVALUE)? + aheal;
+    env.set_field_float(targ, ARMORVALUE, armor)?;
+    let paused = max(&[env.field_float(targ, PAUSEROTARMOR_FINISHED)?, now + pausearot]);
+    env.set_field_float(targ, PAUSEROTARMOR_FINISHED, paused)?;
+    if env.field_is(targ, CLASSNAME, b"player")? {
+        env.call(F_RM_BUFFS_CONDUIT_DAMAGE, &[ent(targ), ent(healer), arg(heal), arg(aheal), arg(healtype), arg(1.0)])?;
+    }
+    if heal != 0.0 || aheal != 0.0 {
+        if healer != 0 && f(env.call(F_CLIENTTYPE, &[ent(healer)])?) == VM_CLIENTTYPE_REAL && targ != healer {
+            env.call(F_RM_DAMAGE_INDICATOR, &[ent(healer), vec3(hitloc), arg(heal), arg(aheal), arg(RM_DAMAGE_HEAL)])?;
+        }
+        if f(env.call(F_CLIENTTYPE, &[ent(targ)])?) == VM_CLIENTTYPE_REAL {
+            env.call(F_RM_DAMAGE_RECEIVED_INDICATOR, &[ent(targ), arg(-0.1 - heal), arg(-0.1 - aheal)])?;
+        }
+        if !silent {
+            if now > env.field_float(targ, HEAL_NEXT_PARTICLE)? {
+                env.call(F_RM_EFFECT_HEAL, &[ent(targ)])?;
+                env.set_field_float(targ, HEAL_NEXT_PARTICLE, now + 0.2)?;
+            }
+            for (amount, k) in [(heal, S_MEDIUMHEALTH), (aheal, S_ARMOR10)] {
+                if amount != 0.0 {
+                    let sample = env.string(k);
+                    env.call(F_VM_SOUND, &[ent(targ), arg(CHAN_AUTO), sample, arg(VOL_BASE), arg(ATTN_NORM)])?;
+                }
+            }
+        }
+    }
+    // The push.
+    if env.field_true(targ, DAMAGEFORCESCALE)? && vlen(force) != 0.0 {
+        let velocity = add(env.field_vec(targ, VELOCITY)?, scale(force, env.field_float(targ, DAMAGEFORCESCALE)?));
+        env.set_field_vec(targ, VELOCITY, velocity)?;
+    }
+    Ok(Some(arg(heal + aheal)))
 }
 
 /// A float argument's slots.

@@ -33,6 +33,8 @@ pub const DEATH_FIRE: f32 = 10017.0;
 pub const DEATH_RM_ENDURANCE: f32 = 10020.0;
 pub const DEATH_RM_CONDUIT: f32 = 10018.0;
 pub const DEATH_RM_VAMPIRE: f32 = 10019.0;
+/// `DEATH_RM_ITEM`: healing from an item, silent.
+pub const DEATH_RM_ITEM: f32 = 10024.0;
 /// `NADGET_TRANSLOC`, `NADGET_LINKER`: the Translocator's and the Linking
 /// Shell's numbers, the 5th and 7th from 100.
 pub const NADGET_TRANSLOC: f32 = 104.0;
@@ -57,9 +59,11 @@ pub const RM_BUFFS_ADEPT: i32 = 1 << 9;
 pub const WEAPON_LASER: f32 = 1.0;
 /// The kinds of damage indicators (`RM_DAMAGE_*`, `client-server/rm.qh`).
 pub const RM_DAMAGE_DEFAULT: f32 = 0.0;
+pub const RM_DAMAGE_HEAL: f32 = 1.0;
 pub const RM_DAMAGE_CRITICAL: f32 = 3.0;
 pub const RM_DAMAGE_FRIENDLY_FIRE: f32 = 4.0;
 /// Sound channels, volume and attenuation (`client-server/sound.qh`).
+pub const CHAN_AUTO: f32 = 0.0;
 pub const CHAN_PROJECTILE: f32 = 4.0;
 pub const CHAN_PAIN: f32 = 6.0;
 pub const VOL_BASE: f32 = 0.7;

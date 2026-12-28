@@ -147,6 +147,9 @@ rule gives no result for.
   - `sv_rust_corpse_damage`: `player_corpse_damage` (`server/player.qc`),
     which acts: corpses take some damage, and gib past
     `g_player_corpse_health_limit`.
+  - `sv_rust_heal`: `rm_heal` (`server/rm.qc`), healing, which acts:
+    health and armour up to their limits, rot paused, the Conduit fed,
+    effects and sounds, a push.
 
   The damage indicators (`rm_damage_indicator`,
   `rm_damage_received_indicator`) stay QuakeC: they only send messages
