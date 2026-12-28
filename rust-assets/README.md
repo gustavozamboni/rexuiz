@@ -2,8 +2,8 @@
 
 `rexuiz-assets` reads the game data without depending on a renderer:
 
-- virtual file system: the PK3s of a directory are mounted in alphabetical
-  order, a later PK3 overriding an earlier one, and loose files in the
+- virtual file system: Quake's PAKs, then the PK3s of a directory are
+  mounted in alphabetical order, a later archive overriding an earlier one, and loose files in the
   directory come before the archives. A directory mounted afterwards
   (`~/.rexuiz/data`) overrides the previous one. Names are compared without
   regard to case, as in DarkPlacesRM;

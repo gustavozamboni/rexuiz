@@ -10,7 +10,10 @@ DarkPlacesRM and a Rust library for those two.
 
 From the root, `cargo test --workspace --locked` checks the Rust rules on
 Linux, macOS or Windows. `cargo build --workspace --release --locked`
-produces the [system's native library](../rust-engine/README.md).
+produces the system's native library in `target/release/`:
+`librexuiz_game.so` on Linux, `librexuiz_game.dylib` on macOS,
+`rexuiz_game.dll` on Windows. Use one of the DarkPlacesRM process's
+architecture.
 On Linux, `make -C rust-game check` also checks the C interface.
 
 To compare decisions in game, rebuild the DarkPlacesRM server and

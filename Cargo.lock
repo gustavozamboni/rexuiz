@@ -2653,13 +2653,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "rexuiz-engine"
-version = "0.1.0"
-dependencies = [
- "miniz_oxide 0.8.9",
-]
-
-[[package]]
 name = "rexuiz-game"
 version = "0.1.0"
 

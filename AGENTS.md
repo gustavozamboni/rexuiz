@@ -7,8 +7,8 @@
 - `origin` points to `gustavozamboni/rexuiz` and `upstream` to
   `kasymovga/rexuiz`. Preserve local work and the submodules' revisions.
   Ask for approval before a merge, a rebase or a push.
-- `rust-game/` holds the game rules and `rust-engine/` the first engine
-  functions. `1vs1/` and `DarkPlacesRM/` remain the behaviour references
+- `rust-game/` holds the game rules, `rust-assets/` the engine's formats
+  and functions shared by `rust-viewer/` and `rust-server/`. `1vs1/` and `DarkPlacesRM/` remain the behaviour references
   during the port.
 
 ## Comment and preserve customisation

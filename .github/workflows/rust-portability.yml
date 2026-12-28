@@ -5,7 +5,6 @@ on:
     paths:
       - Cargo.toml
       - Cargo.lock
-      - rust-engine/**
       - rust-game/**
       - rust-assets/**
       - rust-viewer/**
@@ -14,7 +13,6 @@ on:
     paths:
       - Cargo.toml
       - Cargo.lock
-      - rust-engine/**
       - rust-game/**
       - rust-assets/**
       - rust-viewer/**

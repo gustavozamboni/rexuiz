@@ -1,7 +1,8 @@
 //! Virtual file system that mounts game directories the way DarkPlacesRM does.
 //!
-//! Inside one game directory, `*.pk3` files are mounted in alphabetical order
-//! and a later archive overrides an earlier one. Loose files in the directory
+//! Inside one game directory, Quake's `*.pak` files ([`crate::pak`]), then
+//! the `*.pk3` files, are mounted in alphabetical order and a later archive
+//! overrides an earlier one. Loose files in the directory
 //! override every archive of that directory. A directory mounted later (for
 //! example `~/.rexuiz/data` after the install's `data`) overrides earlier ones.
 //! Like DarkPlacesRM, names inside archives are matched without case, and
@@ -18,11 +19,27 @@ use std::sync::Mutex;
 
 use anyhow::{Context, Result};
 
-type Archive = zip::ZipArchive<BufReader<File>>;
+type Zip = zip::ZipArchive<BufReader<File>>;
+
+/// An archive's contents: a PK3 (ZIP) or a PAK, its entries by index.
+enum Archive {
+    Zip(Zip),
+    Pak(File, Vec<crate::pak::PakEntry>),
+}
+
+impl Archive {
+    /// The entries in the archive.
+    fn len(&self) -> usize {
+        match self {
+            Archive::Zip(zip) => zip.len(),
+            Archive::Pak(_, entries) => entries.len(),
+        }
+    }
+}
 
 enum Source {
     Dir(PathBuf),
-    Pk3 {
+    Pack {
         path: PathBuf,
         archive: Mutex<Archive>,
         /// Lower-case name to the entry index and original name.
@@ -114,19 +131,23 @@ impl Vfs {
         self.overlay.insert(name.trim_start_matches('/').to_ascii_lowercase(), data);
     }
 
-    /// Mount one game directory: its PK3 files, then the directory itself.
-    /// Returns the number of archives mounted. Unreadable archives are skipped
-    /// with a message on stderr, as the engine keeps loading other packs.
+    /// Mount one game directory: its PAK files, its PK3 files, then the
+    /// directory itself. Returns the number of archives mounted. Unreadable
+    /// archives are skipped with a message on stderr, as the engine keeps
+    /// loading other packs.
     pub fn mount_game_dir(&mut self, dir: &Path) -> Result<usize> {
-        let mut pk3s: Vec<PathBuf> = std::fs::read_dir(dir)
+        let mut files: Vec<PathBuf> = std::fs::read_dir(dir)
             .with_context(|| format!("cannot read {}", dir.display()))?
             .filter_map(|e| e.ok().map(|e| e.path()))
-            .filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("pk3")) && p.is_file())
+            .filter(|p| p.is_file())
             .collect();
-        pk3s.sort();
+        files.sort();
+        let is = |p: &Path, ext: &str| p.extension().is_some_and(|e| e.eq_ignore_ascii_case(ext));
+        let paks = files.iter().filter(|p| is(p, "pak")).map(|p| (p, true));
+        let pk3s = files.iter().filter(|p| is(p, "pk3")).map(|p| (p, false));
         let mut mounted = 0;
-        for path in pk3s {
-            match Self::open_pk3(&path) {
+        for (path, pak) in paks.chain(pk3s) {
+            match if pak { Self::open_pak(path) } else { Self::open_pk3(path) } {
                 Ok(source) => {
                     self.forget_images();
         self.sources.push(source);
@@ -172,7 +193,7 @@ impl Vfs {
             pk3s.sort_by_key(|p| (named(p), p.clone()));
             for path in pk3s {
                 let Ok(source) = Self::open_pk3(&path) else { continue };
-                if matches!(&source, Source::Pk3 { index, .. } if index.contains_key(&bsp)) {
+                if matches!(&source, Source::Pack { index, .. } if index.contains_key(&bsp)) {
                     self.forget_images();
         self.sources.push(source);
                     return Some(path);
@@ -208,7 +229,7 @@ impl Vfs {
 
     /// Whether the archive at `path` is mounted.
     pub fn has_pk3(&self, path: &Path) -> bool {
-        self.sources.iter().any(|s| matches!(s, Source::Pk3 { path: p, .. } if p == path))
+        self.sources.iter().any(|s| matches!(s, Source::Pack { path: p, .. } if p == path))
     }
 
     /// Mount a single archive with the highest priority so far.
@@ -228,7 +249,16 @@ impl Vfs {
             .filter(|(_, name)| !name.ends_with('/'))
             .map(|(i, name)| (name.to_ascii_lowercase(), (i, name)))
             .collect();
-        Ok(Source::Pk3 { path: path.to_path_buf(), archive: Mutex::new(archive), index })
+        Ok(Source::Pack { path: path.to_path_buf(), archive: Mutex::new(Archive::Zip(archive)), index })
+    }
+
+    /// A PAK archive. Names are matched without case, as the engine
+    /// does; of two entries with one name, the last is read.
+    fn open_pak(path: &Path) -> Result<Source> {
+        let mut file = File::open(path)?;
+        let entries = crate::pak::read_directory(&mut file)?;
+        let index = entries.iter().enumerate().map(|(i, e)| (e.name.to_ascii_lowercase(), (i, e.name.clone()))).collect();
+        Ok(Source::Pack { path: path.to_path_buf(), archive: Mutex::new(Archive::Pak(file, entries)), index })
     }
 
     /// The mounted archives, in mounting order: path, files indexed (by
@@ -237,7 +267,7 @@ impl Vfs {
         self.sources
             .iter()
             .filter_map(|s| match s {
-                Source::Pk3 { path, archive, index } => Some((path.as_path(), index.len(), archive.lock().map_or(0, |a| a.len()))),
+                Source::Pack { path, archive, index } => Some((path.as_path(), index.len(), archive.lock().map_or(0, |a| a.len()))),
                 Source::Dir(_) => None,
             })
             .collect()
@@ -277,10 +307,21 @@ impl Vfs {
                         return Some(data);
                     }
                 }
-                Source::Pk3 { archive, index, path } => {
+                Source::Pack { archive, index, path } => {
                     let Some(&(i, _)) = index.get(&lower) else { continue };
                     let mut archive = archive.lock().ok()?;
-                    let mut entry = match archive.by_index(i) {
+                    let zip = match &mut *archive {
+                        Archive::Zip(zip) => zip,
+                        Archive::Pak(file, entries) => match crate::pak::read_entry(file, &entries[i], limit) {
+                            Ok(data) => return Some(data),
+                            Err(e) => {
+                                eprintln!("cannot read {name} in {}: {e}", path.display());
+                                crate::image::note_error(|| format!("reading {name}: {e}"));
+                                continue;
+                            }
+                        },
+                    };
+                    let mut entry = match zip.by_index(i) {
                         Ok(entry) => entry,
                         Err(e) => {
                             eprintln!("cannot read {name} in {}: {e}", path.display());
@@ -325,7 +366,7 @@ impl Vfs {
         self.overlay.contains_key(&lower)
             || self.sources.iter().any(|s| match s {
             Source::Dir(dir) => find_loose(dir, name).is_some(),
-            Source::Pk3 { index, .. } => index.contains_key(&lower),
+            Source::Pack { index, .. } => index.contains_key(&lower),
         })
     }
 
@@ -348,7 +389,7 @@ impl Vfs {
                         }
                     }
                 }
-                Source::Pk3 { index, .. } => {
+                Source::Pack { index, .. } => {
                     for (lower, (_, name)) in index {
                         if lower.starts_with(&dir) && lower.ends_with(&suffix) && !lower[dir.len()..].contains('/') {
                             names.entry(lower.clone()).or_insert_with(|| name.clone());
@@ -381,7 +422,7 @@ impl Vfs {
         };
         for source in &self.sources {
             match source {
-                Source::Pk3 { index, .. } => index.values().for_each(|(_, name)| consider(name)),
+                Source::Pack { index, .. } => index.values().for_each(|(_, name)| consider(name)),
                 Source::Dir(root) => {
                     let mut stack = vec![(String::new(), 0)];
                     while let Some((dir, level)) = stack.pop() {
@@ -404,7 +445,7 @@ impl Vfs {
     /// (case ignored), such as `rexuiz-base-maps.pk3`; `None` when none is.
     pub fn pack_path(&self, file_name: &str) -> Option<PathBuf> {
         self.sources.iter().rev().find_map(|source| match source {
-            Source::Pk3 { path, .. } if path.file_name().is_some_and(|f| f.to_string_lossy().eq_ignore_ascii_case(file_name)) => Some(path.clone()),
+            Source::Pack { path, .. } if path.file_name().is_some_and(|f| f.to_string_lossy().eq_ignore_ascii_case(file_name)) => Some(path.clone()),
             _ => None,
         })
     }
@@ -417,7 +458,7 @@ impl Vfs {
         for source in self.sources.iter().rev() {
             match source {
                 Source::Dir(dir) if find_loose(dir, name).is_some() => return None,
-                Source::Pk3 { index, path, .. } if index.contains_key(&lower) => return path.file_name().map(|f| f.to_string_lossy().into_owned()),
+                Source::Pack { index, path, .. } if index.contains_key(&lower) => return path.file_name().map(|f| f.to_string_lossy().into_owned()),
                 _ => {}
             }
         }
@@ -432,14 +473,14 @@ impl Vfs {
         let lower = name.to_ascii_lowercase();
         self.sources.iter().rev().find_map(|source| match source {
             Source::Dir(dir) => find_loose(dir, name),
-            Source::Pk3 { index, path, .. } if index.contains_key(&lower) => Some(path.clone()),
+            Source::Pack { index, path, .. } if index.contains_key(&lower) => Some(path.clone()),
             _ => None,
         })
     }
 
     /// Number of mounted archives, for diagnostics.
     pub fn archive_count(&self) -> usize {
-        self.sources.iter().filter(|s| matches!(s, Source::Pk3 { .. })).count()
+        self.sources.iter().filter(|s| matches!(s, Source::Pack { .. })).count()
     }
 }
 
@@ -529,6 +570,24 @@ mod tests {
         assert_eq!(vfs.read_head("maps/two.bsp", 10).as_deref(), Some(&b"b"[..]));
         assert!(vfs.read_head("maps/missing.bsp", 4).is_none());
         assert_eq!(vfs.list("maps/", ".bsp"), ["maps/One.bsp", "maps/Three.bsp", "maps/two.bsp"]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn pak_files_are_mounted_under_the_pk3s() {
+        let dir = std::env::temp_dir().join(format!("rexuiz-vfs-pak-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // `z.pak` sorts after `a.pk3`, yet a PAK is mounted before every PK3.
+        std::fs::write(dir.join("Z.PAK"), crate::pak::build(&[("progs/Player.mdl", b"pak"), ("sound/x.wav", b"pak!")])).unwrap();
+        write_pk3(&dir.join("a.pk3"), &[("progs/player.mdl", b"pk3")]);
+        let mut vfs = Vfs::new();
+        assert_eq!(vfs.mount_game_dir(&dir).unwrap(), 2);
+        assert_eq!(vfs.read("progs/player.mdl").as_deref(), Some(&b"pk3"[..]));
+        assert_eq!(vfs.read("SOUND/X.WAV").as_deref(), Some(&b"pak!"[..]));
+        assert_eq!(vfs.read_head("sound/x.wav", 2).as_deref(), Some(&b"pa"[..]));
+        assert_eq!(vfs.which_pack("sound/x.wav").as_deref(), Some("Z.PAK"));
+        assert_eq!(vfs.list("progs/", ".mdl"), ["progs/Player.mdl"]);
+        assert_eq!(vfs.archives().iter().map(|a| (a.1, a.2)).collect::<Vec<_>>(), [(2, 2), (1, 1)]);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

@@ -24,6 +24,7 @@ pub mod mdl;
 pub mod netchan;
 pub mod obj;
 pub mod os;
+pub mod pak;
 pub mod playermodel;
 pub mod protocol;
 pub mod shader;
