@@ -437,6 +437,11 @@ pub struct Vm {
     /// Arguments of the built-in being called.
     pub argc: usize,
     temp: Vec<u8>,
+    /// How many Rust rules that act are running. One counts as an open
+    /// run: a QuakeC function it calls with no QuakeC below it keeps
+    /// its temporary strings (its `strcat` result, say) until the
+    /// outermost run ends, as when the QuakeC called it.
+    acting: u32,
     known: Vec<Option<Vec<u8>>>,
     free_known: Vec<usize>,
     stack: Vec<Frame>,
@@ -509,6 +514,7 @@ impl Vm {
             max_edicts,
             argc: 0,
             temp: Vec::new(),
+            acting: 0,
             known: Vec::new(),
             free_known: Vec::new(),
             stack: Vec::new(),
@@ -641,8 +647,13 @@ impl Vm {
             RuleRun::Acts(act) => {
                 self.rules[i].calls += 1;
                 let offsets = self.rules[i].offsets.clone();
+                // `execute` drops the temporary strings made during an
+                // outermost rule at its end.
+                self.acting += 1;
                 let mut env = RuleEnv { vm: self, builtins, offsets, fields: rule.fields.len(), globals: rule.globals.len(), calls: rule.calls.len() };
-                let Some(result) = act(&mut env, &args[..rule.parms.len()])? else {
+                let result = act(&mut env, &args[..rule.parms.len()]);
+                self.acting -= 1;
+                let Some(result) = result? else {
                     self.rules[i].invalid += 1;
                     return Ok(false);
                 };
@@ -709,9 +720,17 @@ impl Vm {
             self.globals[at..at + 3].copy_from_slice(a);
         }
         self.argc = args.len();
-        if !self.run_rule(function, builtins)? {
-            self.execute(function, builtins)?;
+        // An outermost call drops the temporary strings made during it,
+        // its rule's as `execute` does for its QuakeC.
+        let outermost = (self.stack.is_empty() && self.acting == 0).then_some(self.temp.len());
+        let result = match self.run_rule(function, builtins) {
+            Ok(false) => self.execute(function, builtins),
+            done => done.map(drop),
+        };
+        if let Some(len) = outermost {
+            self.temp.truncate(len);
         }
+        result?;
         Ok(self.globals[OFS_RETURN..OFS_RETURN + 3].try_into().expect("3 slots"))
     }
 
@@ -1004,13 +1023,13 @@ impl Vm {
                 }
             }
             (self.function, self.statement) = saved;
-            if depth == 0 {
+            if depth == 0 && self.acting == 0 {
                 self.temp.truncate(temp);
             }
             return Err(e.context(format!("QuakeC error in {trace}")));
         }
         (self.function, self.statement) = saved;
-        if depth == 0 {
+        if depth == 0 && self.acting == 0 {
             self.temp.truncate(temp);
         }
         Ok(())
@@ -1400,6 +1419,55 @@ mod tests {
         assert_eq!(b.seen, [b"hi".to_vec()]);
         // The temporary string ended with the run.
         assert!(vm.temp.is_empty());
+    }
+
+    /// The fingerprint of the test program's `acting`.
+    const ACTING_CODE: u64 = 0x9e78_edd7_30ae_4354;
+    static ACTING: &[Rule] = &[Rule {
+        function: "acting",
+        cvar: "",
+        code: ACTING_CODE,
+        parms: &[],
+        returns: 1,
+        fields: &[],
+        globals: &[],
+        calls: &["giver"],
+        strings: &[],
+        run: RuleRun::Acts(acting),
+    }];
+
+    /// `acting`'s rule: `giver()` twice, 1 if both still read `"hi"`.
+    fn acting(env: &mut RuleEnv, _: &[[u32; 3]]) -> Result<Option<[u32; 3]>> {
+        let first = env.call(0, &[])?[0];
+        let second = env.call(0, &[])?[0];
+        let kept = first != second && env.vm.string(first as i32) == b"hi" && env.vm.string(second as i32) == b"hi";
+        Ok(Some([fl(if kept { 1.0 } else { 0.0 }), 0, 0]))
+    }
+
+    /// A rule's calls to QuakeC with none below keep their temporary
+    /// strings (a function's `strcat` result) until the outermost call
+    /// ends, which drops them, as when the QuakeC runs it all.
+    #[test]
+    fn rules_keep_their_calls_temporary_strings_to_their_end() {
+        // acting (1) does nothing in QuakeC; giver (2) returns #2: "hi".
+        let code = vec![
+            st(op::DONE, 0, 0, 0),
+            st(op::DONE, 0, 0, 0),       // 1: acting
+            st(op::CALL0, 31, 0, 0),     // 2: giver
+            st(op::RETURN, 1, 0, 0),     // 3
+        ];
+        let name = b"\0nextthink\0frame\0think\0origin\0self\0time\0".len() as i32;
+        let mut g = vec![0; 32];
+        g[31] = 3;
+        let (mut acting, mut giver) = (func(1, 40, 0, &[]), func(2, 44, 0, &[]));
+        (acting.name, giver.name) = (name, name + 7);
+        let progs = program(code, vec![func(0, 0, 0, &[]), acting, giver, func(-2, 0, 0, &[])], g, b"acting\0giver\0");
+        let mut vm = Vm::new(progs, &[], &[], 4);
+        assert_eq!(vm.progs.fingerprint(1).map(|h| format!("{h:#x}")), Some(format!("{ACTING_CODE:#x}")));
+        assert!(vm.install_rules(ACTING).is_empty());
+        assert_eq!(vm.call(1, &[], &mut Test::default()).unwrap()[0], fl(1.0));
+        assert_eq!(vm.rules[0].rust, 1);
+        assert_eq!(vm.temp_strings_len(), 0);
     }
 
     /// Temporary strings: past the old 1 MiB in one run, as the engine's
