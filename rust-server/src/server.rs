@@ -2231,6 +2231,9 @@ mod real {
             Copy(u32),
             /// An entity, named as a case's own (`BODY | WEAPON | 3`).
             Ent(u32),
+            /// Another global's value, for a global (a plugin chain's
+            /// next function).
+            Global(&'static str),
             /// The program's function of this name.
             Fn(&'static str),
             /// The same float field on this other entity, plus this.
@@ -2802,6 +2805,29 @@ mod real {
             ("body animation, back left", vec![(2, "movement_y", V::F(-320.0))], Call::OnSelf("player_body_animation", 2)),
             ("body animation, moving up only", vec![(2, "movement_x", V::F(-0.0)), (2, "movement_y", V::F(-0.0)), (2, "movement_z", V::F(400.0))], Call::OnSelf("player_body_animation", 2)),
             ("body animation, a body dead", vec![(2, "deadflag", V::F(2.0)), (2, "movement_x", V::F(320.0))], Call::OnSelf("player_body_animation", 2)),
+            // A player's effects on its body (`player_effects`).
+            ("effects, teleported", vec![(2, "health", V::F(150.0)), (2, "effects", V::F(2097152.0 + 8.0)), (0, "g_fullbrightplayers", V::F(0.0)), (0, "g_spawnfrags", V::F(0.0))], Call::OnSelf("player_effects", 2)),
+            ("effects, full bright", vec![(2, "effects", V::F(8.0)), (0, "g_fullbrightplayers", V::F(1.0))], Call::OnSelf("player_effects", 2)),
+            ("effects, shielded", vec![(0, "g_fullbrightplayers", V::F(0.0)), (2, "spawnshieldtime", V::At(2.0)), (0, "map_starttime", V::F(0.0))], Call::OnSelf("player_effects", 2)),
+            ("effects, shielded, frags at spawn", vec![(2, "spawnshieldtime", V::At(2.0)), (0, "g_spawnfrags", V::F(1.0)), (0, "map_starttime", V::F(0.0))], Call::OnSelf("player_effects", 2)),
+            ("effects, shielded before the start", vec![(2, "spawnshieldtime", V::At(2.0)), (0, "g_spawnfrags", V::F(0.0)), (0, "map_starttime", V::F(1.0e9))], Call::OnSelf("player_effects", 2)),
+            ("effects, shield over", vec![(2, "spawnshieldtime", V::At(-1.0)), (0, "map_starttime", V::F(0.0))], Call::OnSelf("player_effects", 2)),
+            ("effects, a restarting body", vec![(BODY | 2, "effects", V::F(1048576.0 + 16.0)), (2, "effects", V::F(2097152.0))], Call::OnSelf("player_effects", 2)),
+            ("effects, leaning down", vec![(2, "v_angle_x", V::F(45.0)), (0, "g_player_body_pitch_maxangle", V::F(30.0))], Call::OnSelf("player_effects", 2)),
+            ("effects, leaning far up", vec![(2, "v_angle_x", V::F(-89.0)), (0, "g_player_body_pitch_maxangle", V::F(80.0))], Call::OnSelf("player_effects", 2)),
+            ("effects, leaning, rounded", vec![(2, "v_angle_x", V::F(13.0)), (0, "g_player_body_pitch_maxangle", V::F(75.0))], Call::OnSelf("player_effects", 2)),
+            ("effects, no lean", vec![(2, "v_angle_x", V::F(30.0)), (0, "g_player_body_pitch_maxangle", V::F(0.0))], Call::OnSelf("player_effects", 2)),
+            ("effects, a flame put out", vec![(2, "effects", V::F(1024.0))], Call::OnSelf("player_effects", 2)),
+            ("effects, strength", vec![
+                // The strength's hook, which a map without the item does not
+                // install, put first.
+                (0, "powerup_strength_player_effects_next", V::Global("plugin_chain_player_effects")),
+                (0, "plugin_chain_player_effects", V::Fn("powerup_strength_player_effects")),
+                (2, "items", V::Plus(2, 4194304.0)), (2, "strength_finished", V::At(5.0))], Call::OnSelf("player_effects", 2)),
+            ("effects, a rocket trail", vec![(2, "modelflags", V::F(1.0))], Call::OnSelf("player_effects", 2)),
+            ("effects, a torso", vec![(2, "health", V::F(150.0)), (BODY | 2, "weaponentity", V::Ent(WEAPON | 3)), (BODY | 2, "exteriorweaponentity", V::Ent(WEAPON | 4)), (WEAPON | 3, "effects", V::F(1048576.0)), (WEAPON | 4, "effects", V::F(4.0)), (2, "v_angle_x", V::F(-20.0)), (0, "g_player_body_pitch_maxangle", V::F(45.0)), (0, "g_fullbrightplayers", V::F(1.0))], Call::OnSelf("player_effects", 2)),
+            ("effects, a torso alone", vec![(BODY | 2, "exteriorweaponentity", V::Raw(0)), (2, "v_angle_x", V::F(60.0))], Call::OnSelf("player_effects", 2)),
+            ("effects, no torso again", vec![(BODY | 2, "weaponentity", V::Raw(0)), (0, "g_fullbrightplayers", V::F(0.0)), (2, "modelflags", V::F(0.0))], Call::OnSelf("player_effects", 2)),
             // A player's model, skin and colours (`player_body_model_setup`).
             ("body setup, red forced", vec![(0, "team_teams", V::F(2.0)), (2, "team", V::F(5.0)), (0, "g_player_forcecolor_red", V::F(3.0))], Call::OnSelf("player_body_model_setup", 2)),
             ("body setup, red's own", vec![(0, "team_teams", V::F(2.0)), (2, "team", V::F(5.0)), (0, "g_player_forcecolor_red", V::F(-1.0))], Call::OnSelf("player_body_model_setup", 2)),
@@ -2904,6 +2930,7 @@ mod real {
                             V::F(x) => server.vm.set_float(at, x),
                             V::Fn(f) => server.vm.globals[at] = server.vm.progs.function(f).unwrap_or_else(|| panic!("no function {f}")) as u32,
                             V::Field(f) => server.vm.globals[at] = server.vm.progs.field(f).unwrap_or_else(|| panic!("no field {f}")).ofs,
+                            V::Global(g) => server.vm.globals[at] = server.vm.globals[server.vm.progs.global(g).unwrap_or_else(|| panic!("no global {g}")).ofs as usize],
                             _ => unreachable!(),
                         }
                         continue;
@@ -2929,7 +2956,7 @@ mod real {
                             let other = resolve(server, other);
                             server.vm.set_field_int(*e, ofs, other as i32)
                         }
-                        V::Field(_) => panic!("{what}: a field variable is set on a global, not on {name}"),
+                        V::Field(_) | V::Global(_) => panic!("{what}: a field variable or a global's value is set on a global, not on {name}"),
                         V::Str(t) => {
                             // A string the compiler kept as the end of a
                             // longer one is found there.

@@ -104,6 +104,7 @@ pub static RULES: &[Rule] = &[
     player::PLAYER_BODY_ANIMATION_SET,
     anim::ANIM_SET,
     anim::ANIM_UPDATE,
+    player::PLAYER_EFFECTS,
 ];
 
 /// A float argument's slots.

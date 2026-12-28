@@ -3,7 +3,7 @@
 
 use super::{arg, ent, float, vec3};
 use crate::vm::{Rule, RuleEnv, RuleRun, Vm};
-use rexuiz_game::quakec::{bitand, bitor, max, scale, sub, vlen};
+use rexuiz_game::quakec::{bitand, bitor, bound, max, scale, sub, vlen};
 use std::cmp::Ordering;
 
 /// `1 / 330` as FTEQCC folds `x / 330` into `x * (1 / 330)`.
@@ -1196,6 +1196,112 @@ fn player_body_animation_set(env: &mut RuleEnv, a: &[[u32; 3]]) -> anyhow::Resul
     } else {
         set(env, env.field(e, BODY)?)?;
     }
+    Ok(Some([env.vm.globals[0]; 3]))
+}
+
+/// `player_effects` (`server/player.qc`), each frame of a living player:
+/// its body's `.body` keeps the teleport bit, then burning and the
+/// plugins add effects, full bright with `g_fullbrightplayers` and the
+/// spawn shield's glow (once the match started, without
+/// `g_spawnfrags`). The body and its weapons show them (keeping their
+/// own restart-animation bit), the body or its torso leaning with the
+/// view's pitch up to `g_player_body_pitch_maxangle`, the body's `.body`
+/// takes the model flags (the rocket trail), and the player itself keeps
+/// only the teleport bit. Nothing without a body. Switched by
+/// `sv_rust_player_effects`.
+pub(super) const PLAYER_EFFECTS: Rule = Rule {
+    function: "player_effects",
+    cvar: "sv_rust_player_effects",
+    code: 0x7127a59debb0bfc8,
+    parms: &[],
+    returns: 0,
+    fields: &["body", "effects", "weaponentity", "angles", "v_angle", "exteriorweaponentity", "modelflags", "spawnshieldtime"],
+    globals: &["self", "g_fullbrightplayers", "g_spawnfrags", "g_player_body_pitch_maxangle", "time", "map_starttime"],
+    calls: &["fire_apply_effect", "plugin_chain_player_effects"],
+    strings: &[],
+    run: RuleRun::Acts(player_effects),
+};
+
+/// `void(void)`. `self` is read again after each call; the body (`b`)
+/// is the one read first. A write into the world (a body without its
+/// `.body`) goes through as the program's does (with no warning here).
+fn player_effects(env: &mut RuleEnv, _: &[[u32; 3]]) -> anyhow::Result<Option<[u32; 3]>> {
+    const BODY: usize = 0;
+    const EFFECTS: usize = 1;
+    const WEAPONENTITY: usize = 2;
+    const ANGLES: usize = 3;
+    const V_ANGLE: usize = 4;
+    const EXTERIORWEAPONENTITY: usize = 5;
+    const MODELFLAGS: usize = 6;
+    const SPAWNSHIELDTIME: usize = 7;
+    const G_SELF: usize = 0;
+    const G_FULLBRIGHTPLAYERS: usize = 1;
+    const G_SPAWNFRAGS: usize = 2;
+    const G_PITCH_MAXANGLE: usize = 3;
+    const G_TIME: usize = 4;
+    const G_MAP_STARTTIME: usize = 5;
+    const F_FIRE_APPLY_EFFECT: usize = 0;
+    const F_PLUGIN_EFFECTS: usize = 1;
+
+    const EF_TELEPORT_BIT: i32 = 1 << 21;
+    const EF_RESTARTANIM_BIT: i32 = 1 << 20;
+    const EF_FULLBRIGHT: i32 = 512;
+    /// `VM_EF_ADDITIVE | VM_EF_FULLBRIGHT`.
+    const EF_SPAWNSHIELD: i32 = 32 | 512;
+    /// `1 / 90` as FTEQCC folds `x / 90` into `x * (1 / 90)`.
+    const INV_90: f32 = 1.0 / 90.0;
+
+    let me = |env: &RuleEnv| env.global(G_SELF);
+    let e = me(env);
+    let b = env.field(e, BODY)?;
+    let teleport = bitand(env.field_float(e, EFFECTS)?, EF_TELEPORT_BIT);
+    if !Vm::truth(b) {
+        return Ok(Some([env.vm.globals[0]; 3]));
+    }
+    env.set_field_float(env.field(b, BODY)?, EFFECTS, teleport)?;
+    env.call(F_FIRE_APPLY_EFFECT, &[ent(me(env))])?;
+    env.call(F_PLUGIN_EFFECTS, &[])?;
+    if env.global_true(G_FULLBRIGHTPLAYERS) {
+        let e = me(env);
+        env.set_field_float(e, EFFECTS, bitor(env.field_float(e, EFFECTS)?, EF_FULLBRIGHT))?;
+    }
+    if !env.global_true(G_SPAWNFRAGS) {
+        let time = env.global_float(G_TIME);
+        let e = me(env);
+        if time >= env.global_float(G_MAP_STARTTIME) && time < env.field_float(e, SPAWNSHIELDTIME)? {
+            env.set_field_float(e, EFFECTS, bitor(env.field_float(e, EFFECTS)?, EF_SPAWNSHIELD))?;
+        }
+    }
+    // Each part shows the player's effects and keeps its own restart bit.
+    let show = |env: &mut RuleEnv, part: u32| -> anyhow::Result<()> {
+        let effects = env.field_float(env.global(G_SELF), EFFECTS)?;
+        let own = bitand(env.field_float(part, EFFECTS)?, EF_RESTARTANIM_BIT);
+        env.set_field_float(part, EFFECTS, bitor(effects, own as i32))
+    };
+    // The lean: `bound(-max, (-max / 90) * pitch, max)`, `-max` as the
+    // program computes it (`0 - max`, so `+0` for `0`).
+    let lean = |env: &RuleEnv| -> anyhow::Result<u32> {
+        let max = env.global_float(G_PITCH_MAXANGLE);
+        let pitch = env.field_float(env.global(G_SELF), V_ANGLE)?;
+        Ok(bound(0.0 - max, (0.0 - max) * INV_90 * pitch, max).to_bits())
+    };
+    show(env, b)?;
+    let torso = env.field(b, WEAPONENTITY)?;
+    if Vm::truth(torso) {
+        let lean = lean(env)?;
+        env.set_field(torso, ANGLES, lean)?;
+        show(env, env.field(b, WEAPONENTITY)?)?;
+        let exterior = env.field(b, EXTERIORWEAPONENTITY)?;
+        if Vm::truth(exterior) {
+            show(env, exterior)?;
+        }
+    } else {
+        let lean = lean(env)?;
+        env.set_field(b, ANGLES, lean)?;
+    }
+    let e = me(env);
+    env.set_field(env.field(b, BODY)?, MODELFLAGS, env.field(e, MODELFLAGS)?)?;
+    env.set_field_float(e, EFFECTS, teleport)?;
     Ok(Some([env.vm.globals[0]; 3]))
 }
 

@@ -364,6 +364,13 @@ checked for its own function only.
   - `sv_rust_anim_update`: `anim_update` (`server/anim.qc`), an
     entity's animation run on to the time, a looping one starting
     again. Default `1`; `0` leaves it to the QuakeC.
+  - `sv_rust_player_effects`: `player_effects` (`server/player.qc`),
+    each frame of a living player: burning, the plugins' effects, full
+    bright (`g_fullbrightplayers`) and the spawn shield's glow shown on
+    the body and its weapons, the body leaning with the view's pitch
+    (`g_player_body_pitch_maxangle`), the teleport bit kept. Default
+    `1`; `0` leaves it to the QuakeC, the rules it calls keeping their
+    own cvars.
   - `sv_rust_score_strings`: `score_player_string` (`server/score.qc`),
     a player's scores as a status string (the fields' labels for the
     world), which `score_winning_condition_helper` makes every frame for
