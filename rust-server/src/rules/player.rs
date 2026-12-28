@@ -20,6 +20,7 @@ const INV_330: f32 = 1.0 / 330.0;
 pub(super) const PLAYER_ALPHA: Rule = Rule {
     function: "player_alpha",
     cvar: "sv_rust_player_alpha",
+    code: 0x3e1bf317dd81402d,
     parms: &[1, 1],
     returns: 1,
     fields: &["classname", "deadflag", "clientcamera", "enemy", "clipgroup", "origin"],
@@ -83,6 +84,7 @@ fn player_alpha(env: &mut RuleEnv, a: &[[u32; 3]]) -> anyhow::Result<Option<[u32
 pub(super) const PLAYER_POST_THINK: Rule = Rule {
     function: "PlayerPostThink",
     cvar: "sv_rust_post_think",
+    code: 0xd86506a7fde9d254,
     parms: &[],
     returns: 0,
     fields: &[

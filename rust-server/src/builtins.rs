@@ -392,12 +392,13 @@ pub const RUST_BUILTINS: u32 = 1 << 16;
 
 /// Make the program call the Rust server for the functions of
 /// [`REPLACED`] (when it has them), after each load of `progs.dat`.
-pub fn replace_functions(vm: &mut Vm) {
+/// Returns the Rust rules left to the QuakeC code, as console lines.
+pub fn replace_functions(vm: &mut Vm) -> Vec<String> {
     for (name, number) in REPLACED {
         vm.replace_with_builtin(name, number);
     }
     // And the game's rules done in Rust ([`crate::rules`]).
-    vm.install_rules(crate::rules::RULES);
+    vm.install_rules(crate::rules::RULES).into_iter().map(|(function, why)| format!("Rust rule {function} left to QuakeC: {why}\n")).collect()
 }
 
 impl Engine {

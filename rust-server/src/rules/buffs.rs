@@ -10,6 +10,7 @@ use rexuiz_game::damage::{Tenacity, tenacity_damage};
 pub(super) const RM_BUFFS_TENACITY_DAMAGE: Rule = Rule {
     function: "rm_buffs_tenacity_damage",
     cvar: "sv_rust_tenacity",
+    code: 0x3c8a3c1608184729,
     parms: &[1, 1, 1, 1],
     returns: 1,
     fields: &["effective_buffs"],
@@ -31,6 +32,7 @@ fn rm_buffs_tenacity_damage(ctx: &RuleCtx, a: &[[u32; 3]]) -> Option<[u32; 3]> {
 pub(super) const RM_BUFFS_IGNITE_DAMAGE: Rule = Rule {
     function: "rm_buffs_ignite_damage",
     cvar: "sv_rust_buffs_ignite",
+    code: 0x2688cca777d0912f,
     parms: &[1, 1, 1, 1, 1],
     returns: 1,
     fields: &["classname", "effective_buffs"],
@@ -84,6 +86,7 @@ fn rm_buffs_ignite_damage(env: &mut RuleEnv, a: &[[u32; 3]]) -> anyhow::Result<O
 pub(super) const RM_BUFFS_ARC_DAMAGE: Rule = Rule {
     function: "rm_buffs_arc_damage",
     cvar: "sv_rust_buffs_arc",
+    code: 0x64ecaec1be088489,
     parms: &[1, 1, 1, 1],
     returns: 1,
     fields: &["effective_buffs", "buffs_arc_hit"],
@@ -130,6 +133,7 @@ fn rm_buffs_arc_damage(env: &mut RuleEnv, a: &[[u32; 3]]) -> anyhow::Result<Opti
 pub(super) const RM_BUFFS_VAMPIRE_DAMAGE: Rule = Rule {
     function: "rm_buffs_vampire_damage",
     cvar: "sv_rust_buffs_vampire",
+    code: 0xd6a0492d88bcb91e,
     parms: &[1, 1, 1, 1],
     returns: 1,
     fields: &["effective_buffs", "buff_vamp_ticks", "buff_vamp_healthpool"],
@@ -186,6 +190,7 @@ fn rm_buffs_vampire_damage(env: &mut RuleEnv, a: &[[u32; 3]]) -> anyhow::Result<
 pub(super) const RM_BUFFS_ENDURANCE_DAMAGE: Rule = Rule {
     function: "rm_buffs_endurance_damage",
     cvar: "sv_rust_buffs_endurance",
+    code: 0x7a8a47ba536251b3,
     parms: &[1, 1, 1, 1],
     returns: 1,
     fields: &["effective_buffs"],
@@ -226,6 +231,7 @@ fn rm_buffs_endurance_damage(env: &mut RuleEnv, a: &[[u32; 3]]) -> anyhow::Resul
 pub(super) const RM_BUFFS_CONDUIT_DAMAGE: Rule = Rule {
     function: "rm_buffs_conduit_damage",
     cvar: "sv_rust_buffs_conduit",
+    code: 0x07333a5bde0af3da,
     parms: &[1, 1, 1, 1, 1, 1],
     returns: 1,
     fields: &["effective_buffs", "buff_conduit_hpool", "buff_conduit_apool", "buff_conduit_dpool"],
@@ -277,6 +283,7 @@ fn rm_buffs_conduit_damage(env: &mut RuleEnv, a: &[[u32; 3]]) -> anyhow::Result<
 pub(super) const RM_BUFFS_REAPER_FRAG: Rule = Rule {
     function: "rm_buffs_reaper_frag",
     cvar: "sv_rust_buffs_reaper",
+    code: 0x8ccaddf1852bd6d9,
     parms: &[1, 1],
     returns: 1,
     fields: &["effective_buffs", "buffs"],
@@ -310,6 +317,7 @@ fn rm_buffs_reaper_frag(env: &mut RuleEnv, a: &[[u32; 3]]) -> anyhow::Result<Opt
 pub(super) const RM_BUFFS_MEDIC_DAMAGE: Rule = Rule {
     function: "rm_buffs_medic_damage",
     cvar: "sv_rust_buffs_medic",
+    code: 0xe0c943ef04ae83a3,
     parms: &[1, 1, 1, 1, 1, 3, 3],
     returns: 1,
     fields: &["iscreature", "effective_buffs", "team", "hg_shield"],

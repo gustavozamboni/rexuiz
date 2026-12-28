@@ -11,6 +11,7 @@ use rexuiz_game::health::{Drift, drift_seconds, rot_regen};
 pub(super) const PLAYER_CALC_ROT_REGEN: Rule = Rule {
     function: "player_calc_rot_regen",
     cvar: "sv_rust_rot_regen",
+    code: 0x75953f4f5acd9a02,
     parms: &[1; 10],
     returns: 1,
     fields: &[],
@@ -37,6 +38,7 @@ fn player_calc_rot_regen(_: &RuleCtx, a: &[[u32; 3]]) -> Option<[u32; 3]> {
 pub(super) const PLAYER_REGEN: Rule = Rule {
     function: "player_regen",
     cvar: "sv_rust_player_regen",
+    code: 0x5276c41d2b602549,
     parms: &[],
     returns: 1,
     fields: &["health", "armorvalue", "pauseregen_finished", "pauserothealth_finished", "pauserotarmor_finished", "origin", "event_damage"],
@@ -135,6 +137,7 @@ fn player_regen(env: &mut RuleEnv, _: &[[u32; 3]]) -> anyhow::Result<Option<[u32
 pub(super) const RM_HEAL: Rule = Rule {
     function: "rm_heal",
     cvar: "sv_rust_heal",
+    code: 0x5cf84423d1b053f9,
     parms: &[1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 3, 3],
     returns: 1,
     fields: &["classname", "health", "armorvalue", "pauserothealth_finished", "pauserotarmor_finished", "heal_next_particle", "damageforcescale", "velocity"],

@@ -95,6 +95,21 @@ function would (the first 8 in `OFS_PARM0`…, the next in FTEQCC's
 missing or has other parameters keeps its QuakeC, and so does a call the
 rule gives no result for.
 
+Each rule also carries the fingerprint (`Progs::fingerprint`) of the
+compiled QuakeC it was ported from. A newer game release whose function
+does something else keeps its QuakeC for that function alone, and the
+server prints `Rust rule <function> left to QuakeC: its QuakeC code is
+not the one ported` when it loads the program. The fingerprint reads the
+code, not where a build put things: locals by their place, variables by
+their name, constants by their value, strings by their text, fields and
+functions by their names. Two builds of the same QuakeC give the same
+fingerprints (all 3,918 functions of the release and of its source
+rebuilt with gmqcc). A constant turned into a constant expression the
+compiler folds now counts as a change: the function stays QuakeC, which
+is safe. A rule ported again gets the new fingerprint. A rule that
+inlines another function's code (a macro is part of the function) is
+checked for its own function only.
+
 - `sv_rust_rules` (1): 0 runs the QuakeC of every rule, 1 the Rust
   rules, 2 both: the QuakeC result is used, and a Rust result that
   differs is counted and logged (the first 5 per rule and map, with the

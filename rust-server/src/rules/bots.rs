@@ -39,6 +39,7 @@ fn turn(a: f32) -> f32 {
 pub(super) const BOT_AIM_DIR: Rule = Rule {
     function: "bot_aim_dir",
     cvar: "sv_rust_bot_aim",
+    code: 0xc09a22ad1ebf90f7,
     parms: &[3, 1],
     returns: 1,
     fields: &[
@@ -271,6 +272,7 @@ fn bot_aim_dir(env: &mut RuleEnv, a: &[[u32; 3]]) -> anyhow::Result<Option<[u32;
 pub(super) const BOT_AIM: Rule = Rule {
     function: "bot_aim",
     cvar: "sv_rust_bot_aim",
+    code: 0xd4386ea108a4a989,
     parms: &[1, 1, 1, 1],
     returns: 1,
     fields: &["v_angle", "origin", "view_ofs", "bot_aimtargorigin", "bot_aimtargvelocity", "bot_aimlatency", "bot_aimtarg", "takedamage", "enemy"],
@@ -408,6 +410,7 @@ fn bot_aim(env: &mut RuleEnv, a: &[[u32; 3]]) -> anyhow::Result<Option<[u32; 3]>
 pub(super) const BOT_AIM_SHOULDATTACK: Rule = Rule {
     function: "bot_aim_shouldattack",
     cvar: "sv_rust_bot_aim",
+    code: 0x45d5abf6d60d7024,
     parms: &[1],
     returns: 1,
     fields: &["team", "takedamage", "deadflag", "buttonchat", "flags"],
@@ -468,6 +471,7 @@ fn bot_aim_shouldattack(env: &mut RuleEnv, a: &[[u32; 3]]) -> anyhow::Result<Opt
 pub(super) const HAVOCBOT_AIM: Rule = Rule {
     function: "havocbot_aim",
     cvar: "sv_rust_bot_aim",
+    code: 0x643bef3f247680ac,
     parms: &[],
     returns: 0,
     fields: &["nextaim", "velocity", "waterlevel", "enemy", "ping", "origin", "goalcurrent"],
@@ -531,6 +535,7 @@ fn havocbot_aim(env: &mut RuleEnv, _: &[[u32; 3]]) -> anyhow::Result<Option<[u32
 pub(super) const HAVOCBOT_CHOOSEENEMY: Rule = Rule {
     function: "havocbot_chooseenemy",
     cvar: "sv_rust_bot_aim",
+    code: 0x8d79bc24eae2dac7,
     parms: &[],
     returns: 0,
     fields: &[

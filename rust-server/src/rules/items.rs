@@ -43,6 +43,7 @@ fn and(a: f32, b: f32) -> bool {
 pub(super) const ITEM_POWERUP_GIVE_TO: Rule = Rule {
     function: "item_powerup_give_to",
     cvar: "sv_rust_items",
+    code: 0x79932315e9bb6c61,
     parms: &[1, 1, 1],
     returns: 1,
     fields: &[],
@@ -82,6 +83,7 @@ fn item_powerup_give_to(env: &mut RuleEnv, a: &[[u32; 3]]) -> anyhow::Result<Opt
 pub(super) const ITEM_GIVE_TO: Rule = Rule {
     function: "item_give_to",
     cvar: "sv_rust_items",
+    code: 0xead11e8ea2f3a26f,
     parms: &[1, 1],
     returns: 1,
     fields: &[
@@ -569,6 +571,7 @@ fn give_rest(env: &mut RuleEnv, item: u32, player: u32, pickedup: &mut bool, swi
 pub(super) const ITEM_TOUCH: Rule = Rule {
     function: "item_touch",
     cvar: "sv_rust_items",
+    code: 0x33a4b854a0bc0440,
     parms: &[],
     returns: 1,
     fields: &["targetname", "solid", "touch", "classname", "deadflag", "owner", "origin", "spawnshieldtime", "flags", "team", "existsonlyfor", "cnt"],

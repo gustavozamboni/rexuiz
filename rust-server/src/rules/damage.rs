@@ -11,6 +11,7 @@ use rexuiz_game::damage::different_teams;
 pub(super) const TEAM_IS_DIFFERENT_TEAMS: Rule = Rule {
     function: "team_is_different_teams",
     cvar: "sv_rust_teams",
+    code: 0xe27f1ec50243b78b,
     parms: &[1, 1],
     returns: 1,
     fields: &["team"],
@@ -36,6 +37,7 @@ fn team_is_different_teams(ctx: &RuleCtx, a: &[[u32; 3]]) -> Option<[u32; 3]> {
 pub(super) const DAMAGE: Rule = Rule {
     function: "damage",
     cvar: "sv_rust_damage",
+    code: 0x87c9504cb6069038,
     parms: &[1, 1, 1, 1, 1, 3, 3],
     returns: 1,
     fields: &[
@@ -389,6 +391,7 @@ fn damage(env: &mut RuleEnv, a: &[[u32; 3]]) -> anyhow::Result<Option<[u32; 3]>>
 pub(super) const PLAYER_DAMAGE: Rule = Rule {
     function: "player_damage",
     cvar: "sv_rust_player_damage",
+    code: 0xb33c00898663b7c7,
     parms: &[1, 1, 1, 1, 3, 3],
     returns: 1,
     fields: &[
@@ -961,6 +964,7 @@ fn player_damage(env: &mut RuleEnv, a: &[[u32; 3]]) -> anyhow::Result<Option<[u3
 pub(super) const DAMAGE_RADIUS: Rule = Rule {
     function: "damage_radius",
     cvar: "sv_rust_damage_radius",
+    code: 0x1364d575aae5f980,
     parms: &[1, 1, 1, 1, 1, 1, 1, 1, 1, 1],
     returns: 1,
     fields: &[
@@ -1156,6 +1160,7 @@ fn damage_radius(env: &mut RuleEnv, a: &[[u32; 3]]) -> anyhow::Result<Option<[u3
 pub(super) const PLAYER_CORPSE_DAMAGE: Rule = Rule {
     function: "player_corpse_damage",
     cvar: "sv_rust_corpse_damage",
+    code: 0x2e9dd85047b4fa28,
     parms: &[1, 1, 1, 1, 3, 3],
     returns: 1,
     fields: &["body", "owner", "health", "classname", "weaponentity", "exteriorweaponentity", "nextthink", "think", "takedamage", "event_damage", "solid"],

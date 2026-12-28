@@ -886,7 +886,7 @@ impl Server {
         let data = files.read("progs.dat").context("no progs.dat in the game data")?;
         let progs = Progs::parse(&data).context("cannot read progs.dat")?;
         let mut vm = Vm::new(progs, offsets::ENGINE_FIELDS, offsets::ENGINE_GLOBALS, EDICTS_START);
-        crate::builtins::replace_functions(&mut vm);
+        let left = crate::builtins::replace_functions(&mut vm);
         let fields = Fields::find(&vm.progs);
         let globals = Globals::find(&vm.progs);
         let mut cvars = Cvars::engine();
@@ -943,6 +943,9 @@ impl Server {
             last_check_time: 0.0,
             check_pvs: Vec::new(),
         };
+        for line in left {
+            engine.print(line);
+        }
         engine.console.add_text("exec quake.rc");
         let mut server = Self { vm, engine, handshakes: Default::default(), fresh_vm: true, shut_down: false };
         server.run_console();
@@ -1223,7 +1226,9 @@ impl Server {
         let data = self.engine.files.read("progs.dat").context("no progs.dat in the game data")?;
         let progs = Progs::parse(&data).context("cannot read progs.dat")?;
         self.vm = Vm::new(progs, offsets::ENGINE_FIELDS, offsets::ENGINE_GLOBALS, EDICTS_START);
-        crate::builtins::replace_functions(&mut self.vm);
+        for line in crate::builtins::replace_functions(&mut self.vm) {
+            self.engine.print(line);
+        }
         let e = &mut self.engine;
         e.program += 1;
         e.engine_strings.clear();
@@ -2088,6 +2093,13 @@ mod real {
             eprintln!("{settings}: {frames} frames identical");
             for r in &rust.vm.rules {
                 *calls.entry(r.rule.function).or_default() += r.calls;
+            }
+        }
+        // Every rule installed: none left out by its fingerprint, unless
+        // the test runs on another program.
+        if std::env::var_os("REXUIZ_TEST_PROGS").is_none() {
+            for rule in crate::rules::RULES {
+                assert!(calls.contains_key(rule.function), "{} was left to QuakeC", rule.function);
             }
         }
         for (function, n) in &calls {

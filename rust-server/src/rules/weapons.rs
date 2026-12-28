@@ -24,6 +24,7 @@ const CHAIN_MAX: usize = 1024;
 pub(super) const WEAPON_INFO: Rule = Rule {
     function: "weapon_info",
     cvar: "sv_rust_weapon_info",
+    code: 0xa89ab33616321e20,
     parms: &[1],
     returns: 1,
     fields: &[],
@@ -57,6 +58,7 @@ fn weapon_info(ctx: &RuleCtx, id: f32, table: usize, dummy: usize) -> Option<u32
 pub(super) const AKIMBO_OWNER: Rule = Rule {
     function: "akimbo_owner",
     cvar: "sv_rust_akimbo",
+    code: 0x12ca367a020eabe3,
     parms: &[1],
     returns: 1,
     fields: &["owner", "akimbo_ghost"],
@@ -97,6 +99,7 @@ fn akimbo_owner(ctx: &RuleCtx, e: u32, owner: usize, ghost: usize) -> Option<u32
 pub(super) const AKIMBO_GHOST_GET_IF_EXISTS: Rule = Rule {
     function: "akimbo_ghost_get_if_exists",
     cvar: "sv_rust_akimbo",
+    code: 0x154e2ca146f8dbbb,
     parms: &[1, 1],
     returns: 1,
     fields: &["owner", "akimbo_ghost"],
@@ -148,6 +151,7 @@ fn akimbo_ghost_get_if_exists(ctx: &RuleCtx, mut e: u32, deep: f32, owner: usize
 pub(super) const AKIMBO_WEAPON_HAVE: Rule = Rule {
     function: "akimbo_weapon_have",
     cvar: "sv_rust_akimbo",
+    code: 0x1b441c163b2864de,
     parms: &[1, 1, 1],
     returns: 1,
     fields: &["owner", "akimbo_ghost", "weapons", "weapons_extra", "akimbo_finished"],
@@ -192,6 +196,7 @@ fn akimbo_weapon_have(ctx: &RuleCtx, a: &[[u32; 3]]) -> Option<[u32; 3]> {
 pub(super) const WEAPON_MELEE_POSSIBLE: Rule = Rule {
     function: "weapon_melee_possible",
     cvar: "sv_rust_melee_possible",
+    code: 0xd54394617167edbb,
     parms: &[1],
     returns: 1,
     fields: &["owner", "akimbo_ghost", "crouch", "abilities"],
@@ -222,6 +227,7 @@ fn weapon_melee_possible(ctx: &RuleCtx, a: &[[u32; 3]]) -> Option<[u32; 3]> {
 pub(super) const WEAPON_ACTION: Rule = Rule {
     function: "weapon_action",
     cvar: "sv_rust_weapon_frame",
+    code: 0x9b1bba3c98cfce1e,
     parms: &[1, 1],
     returns: 1,
     fields: &["weapon", "weapon_func"],
@@ -257,6 +263,7 @@ fn weapon_action(env: &mut RuleEnv, a: &[[u32; 3]]) -> anyhow::Result<Option<[u3
 pub(super) const WEAPON_FRAME: Rule = Rule {
     function: "weapon_frame",
     cvar: "sv_rust_weapon_frame",
+    code: 0x12d08c42ab24e209,
     parms: &[],
     returns: 1,
     fields: &[

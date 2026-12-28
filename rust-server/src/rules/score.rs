@@ -13,6 +13,7 @@ use rexuiz_game::score::{FIELDS, TEAM_FIELDS, compare_players, status_part};
 pub(super) const SCORE_COMPARE_PLAYERS: Rule = Rule {
     function: "score_compare_players",
     cvar: "sv_rust_score_compare",
+    code: 0x651c294861d0c4e3,
     parms: &[1, 1],
     returns: 1,
     fields: &["scores"],
@@ -28,6 +29,7 @@ pub(super) const SCORE_COMPARE_PLAYERS: Rule = Rule {
 pub(super) const SCORE_COMPARE_TEAMS: Rule = Rule {
     function: "score_compare_teams",
     cvar: "sv_rust_score_compare",
+    code: 0x6b7e83f425615d6a,
     parms: &[1, 1],
     returns: 1,
     fields: &["scores"],
@@ -74,6 +76,7 @@ fn compare(ctx: &RuleCtx, a: &[[u32; 3]], n: usize) -> Option<[u32; 3]> {
 pub(super) const SCORE_PLAYER_STRING: Rule = Rule {
     function: "score_player_string",
     cvar: "sv_rust_score_strings",
+    code: 0x987dcd5785dcbad4,
     parms: &[1, 1],
     returns: 1,
     fields: &["scorekeeper", "scores"],

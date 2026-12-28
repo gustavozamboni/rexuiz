@@ -75,6 +75,11 @@ pub struct Rule {
     pub function: &'static str,
     /// The cvar that gives this rule back to QuakeC when 0.
     pub cvar: &'static str,
+    /// The [`progs::Progs::fingerprint`] of the QuakeC code it was ported
+    /// from: a program whose function's code differs (a newer game
+    /// release) keeps its QuakeC code, and the server says so when it
+    /// loads it. Changed when the rule is ported again.
+    pub code: u64,
     /// The size of each parameter in slots: 1, or 3 for a vector. A
     /// program whose function differs keeps its QuakeC code. Past the 8th
     /// (`MAX_PARMS`), the caller passes them in the globals `EXTPARM#0`,
@@ -543,6 +548,10 @@ impl Vm {
                 && rule.parms.iter().map(|&n| u32::from(n)).sum::<u32>() <= f.locals;
             if !same {
                 left.push((rule.function, "other parameters"));
+                continue;
+            }
+            if self.progs.fingerprint(function) != Some(rule.code) {
+                left.push((rule.function, "its QuakeC code is not the one ported"));
                 continue;
             }
             let fields = rule.fields.iter().map(|n| self.progs.field(n).map(|d| d.ofs));
@@ -1250,11 +1259,34 @@ mod tests {
         let (x, ninth) = (f32::from_bits(a[0][0]), f32::from_bits(a[8][0]));
         (x <= 100.0).then(|| [(x * 10.0 + ninth).to_bits(), 0, 0])
     }
+    /// A function's fingerprint stays when another build moves its
+    /// locals, constants and strings, and changes with a constant's value
+    /// or a string's text.
+    #[test]
+    fn fingerprints_follow_the_code_not_the_slots() {
+        // `local1 = local0 * constant; parm0 = string`.
+        let make = |locals: u32, constant: u16, string: u16, before: &[u8], value: f32, text: &[u8]| {
+            let mut g = vec![0; 64];
+            g[constant as usize] = fl(value);
+            g[string as usize] = (b"\0nextthink\0frame\0think\0origin\0self\0time\0".len() + before.len()) as u32;
+            let strings = [before, text, b"\0"].concat();
+            let code = vec![st(0, 0, 0, 0), st(1, locals as u16, constant, locals as u16 + 1), st(33, string, 4, 0), st(0, 0, 0, 0)];
+            program(code, vec![func(0, 0, 0, &[]), func(1, locals, 2, &[1])], g, &strings).fingerprint(1).unwrap()
+        };
+        let first = make(40, 50, 51, b"", 2.0, b"hi");
+        assert_eq!(first, make(44, 60, 62, b"other\0", 2.0, b"hi"));
+        assert_ne!(first, make(40, 50, 51, b"", 3.0, b"hi"));
+        assert_ne!(first, make(40, 50, 51, b"", 2.0, b"ho"));
+    }
+
+    /// The fingerprint of the test program's `rule_test`.
+    const RULE_TEST_CODE: u64 = 0x45eb_25d4_f297_985a;
     static RULES: &[Rule] = &[
-        Rule { function: "rule_test", cvar: "", parms: &[1; 9], returns: 1, fields: &[], globals: &[], calls: &[], strings: &[], run: RuleRun::Reads(rule_test) },
-        Rule { function: "missing", cvar: "", parms: &[1], returns: 1, fields: &[], globals: &[], calls: &[], strings: &[], run: RuleRun::Reads(rule_test) },
-        Rule { function: "rule_test", cvar: "", parms: &[3], returns: 1, fields: &[], globals: &[], calls: &[], strings: &[], run: RuleRun::Reads(rule_test) },
-        Rule { function: "rule_test", cvar: "", parms: &[1; 9], returns: 1, fields: &["no_such_field"], globals: &[], calls: &[], strings: &[], run: RuleRun::Reads(rule_test) },
+        Rule { function: "rule_test", cvar: "", code: RULE_TEST_CODE, parms: &[1; 9], returns: 1, fields: &[], globals: &[], calls: &[], strings: &[], run: RuleRun::Reads(rule_test) },
+        Rule { function: "missing", cvar: "", code: 0, parms: &[1], returns: 1, fields: &[], globals: &[], calls: &[], strings: &[], run: RuleRun::Reads(rule_test) },
+        Rule { function: "rule_test", cvar: "", code: RULE_TEST_CODE, parms: &[3], returns: 1, fields: &[], globals: &[], calls: &[], strings: &[], run: RuleRun::Reads(rule_test) },
+        Rule { function: "rule_test", cvar: "", code: RULE_TEST_CODE ^ 1, parms: &[1; 9], returns: 1, fields: &[], globals: &[], calls: &[], strings: &[], run: RuleRun::Reads(rule_test) },
+        Rule { function: "rule_test", cvar: "", code: RULE_TEST_CODE, parms: &[1; 9], returns: 1, fields: &["no_such_field"], globals: &[], calls: &[], strings: &[], run: RuleRun::Reads(rule_test) },
     ];
 
     #[test]
@@ -1284,9 +1316,15 @@ mod tests {
         let mut progs = program(code, vec![func(0, 0, 0, &[]), func(1, 0, 0, &[]), callee], g, b"rule_test\0EXTPARM#0\0");
         progs.globals.push(Def { kind: Type::Vector, saved: false, ofs: 36, name: name + 10 });
         let mut vm = Vm::new(progs, &[], &[], 4);
+        assert_eq!(vm.progs.fingerprint(2).map(|h| format!("{h:#x}")), Some(format!("{RULE_TEST_CODE:#x}")));
         assert_eq!(
             vm.install_rules(RULES),
-            [("missing", "not in the program"), ("rule_test", "other parameters"), ("rule_test", "a field, global, function or string it uses is missing")]
+            [
+                ("missing", "not in the program"),
+                ("rule_test", "other parameters"),
+                ("rule_test", "its QuakeC code is not the one ported"),
+                ("rule_test", "a field, global, function or string it uses is missing")
+            ]
         );
         let run = |vm: &mut Vm, mode| {
             vm.rules[0].mode = mode;

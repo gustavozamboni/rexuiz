@@ -100,6 +100,36 @@ pub struct Def {
     pub name: i32,
 }
 
+/// How [`Progs::fingerprint`] reads an operand.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Operand {
+    /// A jump's distance (`IF`, `IFNOT`, `GOTO`).
+    Jump,
+    String,
+    Field,
+    Function,
+    /// A named global's number: its bits.
+    Number,
+    Other,
+}
+
+/// What operand `slot` (0 to 2: a, b, c) of opcode `op` holds, for the
+/// opcodes of `pr_comp.h` that take a string, a field or a function.
+fn operand_kind(op: u16, slot: usize) -> Operand {
+    match (op, slot) {
+        // `IF`, `IFNOT`: b; `GOTO`: a.
+        (49 | 50, 1) | (61, 0) => Operand::Jump,
+        // `EQ_S`, `NE_S`; `STORE_S`, `STOREP_S`, `NOT_S`: a.
+        (12 | 17, 0 | 1) | (33 | 39 | 46, 0) => Operand::String,
+        // `LOAD_*` and `ADDRESS`: b; `STORE_FLD`, `STOREP_FLD`: a.
+        (24..=30, 1) | (35 | 41, 0) => Operand::Field,
+        // `EQ_FNC`, `NE_FNC`; `STORE_FNC`, `STOREP_FNC`, `NOT_FNC` and
+        // the calls: a; `STATE`: b.
+        (14 | 19, 0 | 1) | (36 | 42 | 48 | 51..=59, 0) | (60, 1) => Operand::Function,
+        _ => Operand::Other,
+    }
+}
+
 /// A loaded `progs.dat`.
 #[derive(Debug, Clone)]
 pub struct Progs {
@@ -307,6 +337,108 @@ impl Progs {
         let Some(rest) = usize::try_from(ofs).ok().and_then(|o| self.strings.get(o..)) else { return b"" };
         let end = rest.iter().position(|&b| b == 0).unwrap_or(rest.len());
         &rest[..end]
+    }
+
+    /// A fingerprint of function `function`'s compiled code: what it
+    /// does, whatever slots this build gave its globals, temporaries,
+    /// constants, fields and functions. Two builds of the same QuakeC give
+    /// the same fingerprint; a change of the function's code (or of a
+    /// constant it uses) gives another, the
+    /// [`crate::vm::Rule`] ported from it then left out. `None` for a
+    /// built-in or a function out of the table.
+    ///
+    /// Each operand counts as: a slot of the function's own parameters
+    /// and locals, by its place among them; a named global starting at 0
+    /// (a variable), by its name; otherwise its value, read as its type
+    /// says, or for an unnamed one as the opcode takes it (a string by its
+    /// text, a field and a function by their
+    /// names, a value inside the string table by the string there,
+    /// anything else by its bits: a temporary, whose value is 0, among
+    /// them). A constant thus counts by its value, so that renaming
+    /// it changes nothing. Jumps count by their distance. The statements
+    /// run to the next function's first.
+    pub fn fingerprint(&self, function: usize) -> Option<u64> {
+        let f = self.functions.get(function)?;
+        let first = usize::try_from(f.first_statement).ok().filter(|&s| s > 0 && s < self.statements.len())?;
+        let end = self.functions.iter().filter_map(|g| usize::try_from(g.first_statement).ok()).filter(|&s| s > first).min().unwrap_or(self.statements.len());
+        let mut names: std::collections::HashMap<u32, (&[u8], Type)> = std::collections::HashMap::new();
+        for d in &self.globals {
+            let name = self.string(d.name);
+            if !name.is_empty() {
+                names.entry(d.ofs).or_insert((name, d.kind));
+            }
+        }
+        let mut hash = 0xcbf2_9ce4_8422_2325u64;
+        let mut eat = |bytes: &[u8]| {
+            for &b in bytes {
+                hash = (hash ^ b as u64).wrapping_mul(0x100_0000_01b3);
+            }
+            // A separator, so that two tokens never read as one.
+            hash = (hash ^ 0xff).wrapping_mul(0x100_0000_01b3);
+        };
+        eat(&f.num_parms.to_le_bytes());
+        eat(&f.parm_size);
+        let (locals, count) = (f.parm_start, f.locals);
+        for (k, st) in self.statements[first..end].iter().enumerate() {
+            eat(&st.op.to_le_bytes());
+            for (slot, ofs) in [st.a, st.b, st.c].into_iter().enumerate() {
+                let ofs = ofs as u32;
+                match operand_kind(st.op, slot) {
+                    Operand::Jump => {
+                        eat(b"J");
+                        eat(&(st.jump as i64 - (first + k) as i64).to_le_bytes());
+                        continue;
+                    }
+                    _ if ofs >= locals && ofs < locals + count => {
+                        eat(b"L");
+                        eat(&(ofs - locals).to_le_bytes());
+                        continue;
+                    }
+                    _ => {}
+                }
+                let value = self.initial_globals.get(ofs as usize).copied().unwrap_or(0);
+                // A named global's type says what its value is.
+                let kind = match names.get(&ofs) {
+                    Some(&(name, _)) if value == 0 => {
+                        eat(b"N");
+                        eat(name);
+                        continue;
+                    }
+                    Some((_, Type::String)) => Operand::String,
+                    Some((_, Type::Field)) => Operand::Field,
+                    Some((_, Type::Function)) => Operand::Function,
+                    Some(_) => Operand::Number,
+                    None => operand_kind(st.op, slot),
+                };
+                match kind {
+                    Operand::String if value != 0 => {
+                        eat(b"S");
+                        eat(self.string(value as i32));
+                    }
+                    // A value inside the string table, where the opcode
+                    // does not tell (`RETURN`, `STORE_F`…): the string
+                    // there (the compiler keeps a string as the end of a
+                    // longer one). No float in use has such small bits.
+                    Operand::Other if value != 0 && (value as usize) < self.strings.len() => {
+                        eat(b"S");
+                        eat(self.string(value as i32));
+                    }
+                    Operand::Field => {
+                        eat(b"F");
+                        eat(self.fields.iter().find(|d| d.ofs == value).map_or(&b""[..], |d| self.string(d.name)));
+                    }
+                    Operand::Function if value != 0 => {
+                        eat(b"P");
+                        eat(self.functions.get(value as usize).map_or(&b""[..], |g| self.string(g.name)));
+                    }
+                    _ => {
+                        eat(b"V");
+                        eat(&value.to_le_bytes());
+                    }
+                }
+            }
+        }
+        Some(hash)
     }
 
     /// The function named `name`.
