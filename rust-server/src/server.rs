@@ -2079,6 +2079,10 @@ mod real {
             // Air control and Warsow's bunny hopping (Warsow's values;
             // `physics_cvar` prefers the `g_` cvars to the `sv_` ones).
             ("g_aircontrol 100; g_warsowbunny_turnaccel 9; g_warsowbunny_airforwardaccel 1.00001; g_warsowbunny_topspeed 925; g_warsowbunny_accel 0.1593; g_warsowbunny_backtosideratio 0.8", 900, false),
+            // The move's options: climbing walls, overbounce, the speed
+            // rounded, steps onto slopes, skimming (Defrag's, with
+            // climbing).
+            ("g_climb 1; g_overbounce 1; g_velocity_rounding 1; g_steponslope 1; g_skimming_time 0.25", 1800, false),
         ];
         let mut calls: std::collections::HashMap<&str, u64> = std::collections::HashMap::new();
         for (settings, frames, deaths) in games {
@@ -2406,6 +2410,19 @@ mod real {
             ("air control ahead", vec![(0, "physics_movement_x", V::F(320.0)), (0, "physics_velocity_z", V::F(-80.0))], Call::Args("physics_aircontrol", 2, &[[0.6, 0.8, 0.0], [320.0; 3]])),
             ("air control behind", vec![], Call::Args("physics_aircontrol", 2, &[[-1.0, 0.0, 0.0], [320.0; 3]])),
             ("air control off", vec![(0, "sv_aircontrol", V::F(0.0)), (0, "sv_warsowbunny_turnaccel", V::F(0.0))], Call::Args("physics_aircontrol", 2, &[[0.0, 1.0, 0.0], [320.0; 3]])),
+            // The end of a move (`physics_move`): falling fast to about
+            // 0.12 above another player's head (in 1/4000 s), an
+            // overbounce off it (with its sound), or none when jumping.
+            (
+                "overbounce",
+                vec![(2, "origin_x", V::Plus(1, 0.0)), (2, "origin_y", V::Plus(1, 0.0)), (2, "origin_z", V::Plus(1, 69.25)), (0, "g_overbounce", V::F(1.0)), (0, "physics_flags", V::F(0.0)), (0, "physics_button_jump", V::F(0.0)), (0, "physics_skimming", V::F(0.0)), (0, "physics_velocity_x", V::F(100.0)), (0, "physics_velocity_y", V::F(-30.0)), (0, "physics_velocity_z", V::F(-400.0)), (0, "frametime", V::F(0.00025))],
+                Call::OnSelf("physics_move", 2),
+            ),
+            (
+                "no overbounce when jumping",
+                vec![(2, "origin_x", V::Plus(1, 0.0)), (2, "origin_y", V::Plus(1, 0.0)), (2, "origin_z", V::Plus(1, 69.25)), (0, "physics_flags", V::F(0.0)), (0, "physics_button_jump", V::F(1.0)), (0, "physics_velocity_z", V::F(-400.0)), (0, "frametime", V::F(0.00025))],
+                Call::OnSelf("physics_move", 2),
+            ),
         ];
         let float = |x: f32| [x.to_bits(), 0, 0];
         for (what, set, call) in cases {

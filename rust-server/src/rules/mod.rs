@@ -81,6 +81,7 @@ pub static RULES: &[Rule] = &[
     physics::PHYSICS_ACCELERATE,
     physics::PHYSICS_AIR_ACCELERATE,
     physics::PHYSICS_AIRCONTROL,
+    physics::PHYSICS_MOVE,
 ];
 
 /// A float argument's slots.

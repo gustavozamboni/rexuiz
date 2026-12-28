@@ -429,3 +429,335 @@ fn physics_aircontrol(env: &mut RuleEnv, args: &[[u32; 3]]) -> anyhow::Result<Op
     env.set_global_vec(G_VELOCITY, velocity);
     Ok(Some([env.vm.globals[0]; 3]))
 }
+
+/// `physics_move` (`client-server/physics.qc`): `self` moved by
+/// `physics_velocity` over the frame, sliding along what it hits, in at
+/// most 8 traces (half the gravity taken before, half after). On the
+/// way: whatever it hits is touched (`physics_impact`), an entity that
+/// stops being solid there is passed through (the same trace again);
+/// a floor (normal above 0.7) becomes its ground; a ladder's normal is
+/// kept; landing fast starts skimming. On a ground, a sloped plane
+/// within 1/32 of a vertical one is taken for a stair's riser. A wall
+/// (a normal within 0.01 of horizontal) is stepped up `sv_stepheight`
+/// when the move goes on above it and finds a floor there
+/// (`g_steponslope`: any; in the air slowed by `g_stepairslowdown`), or
+/// climbed (`g_climb`, facing it, below `g_climb_speed`, not crouching)
+/// when a crouched box fits on top within `g_climb_height`. Blocked
+/// twice, the speed follows the crease of the two planes, or bounces a
+/// little off the same plane. Then `g_velocity_rounding` rounds the
+/// speed, and `g_overbounce` reflects a fast fall 1/4 unit above a
+/// floor (playing `sv_overbounce_sound`). Switched by
+/// `sv_rust_physics_move`.
+pub(super) const PHYSICS_MOVE: Rule = Rule {
+    function: "physics_move",
+    cvar: "sv_rust_physics_move",
+    code: 0xa444174c678660c3,
+    parms: &[],
+    returns: 0,
+    fields: &["origin", "mins", "maxs", "groundentity", "solid", "angles", "crouch_mins", "crouch_maxs"],
+    globals: &[
+        "self",
+        "physics_velocity",
+        "physics_gravity_factor",
+        "sv_gravity",
+        "frametime",
+        "physics_skimming_velocity",
+        "trace_endpos",
+        "trace_fraction",
+        "trace_plane_normal",
+        "trace_ent",
+        "physics_flags",
+        "g_skimming_time",
+        "physics_lastflags",
+        "sv_jumpvelocity",
+        "physics_skimming",
+        "trace_startsolid",
+        "sv_stepheight",
+        "g_steponslope",
+        "g_stepairslowdown",
+        "g_climb",
+        "g_climb_speed",
+        "physics_crouch",
+        "v_forward",
+        "g_climb_height",
+        "sv_friction",
+        "trace_dphitq3surfaceflags",
+        "Q3SURFACEFLAG_LADDER",
+        "physics_ladder_normal",
+        "g_velocity_rounding",
+        "g_overbounce",
+        "FLAG_ONGROUND_OR_SLICK",
+        "physics_button_jump",
+        "sv_overbounce_sound",
+    ],
+    calls: &["vm_tracebox", "physics_impact", "wasfreed", "physics_check_ground_hook", "makevectors", "math_cross", "setorigin", "player_sound"],
+    strings: &[],
+    run: RuleRun::Acts(physics_move),
+};
+
+/// `void(void)`.
+fn physics_move(env: &mut RuleEnv, _: &[[u32; 3]]) -> anyhow::Result<Option<[u32; 3]>> {
+    // Fields.
+    const ORIGIN: usize = 0;
+    const MINS: usize = 1;
+    const MAXS: usize = 2;
+    const GROUNDENTITY: usize = 3;
+    const SOLID: usize = 4;
+    const ANGLES: usize = 5;
+    const CROUCH_MINS: usize = 6;
+    const CROUCH_MAXS: usize = 7;
+    // Globals.
+    const G_SELF: usize = 0;
+    const G_VELOCITY: usize = 1;
+    const G_GRAVITY_FACTOR: usize = 2;
+    const G_GRAVITY: usize = 3;
+    const G_FRAMETIME: usize = 4;
+    const G_SKIMMING_VELOCITY: usize = 5;
+    const G_TRACE_ENDPOS: usize = 6;
+    const G_TRACE_FRACTION: usize = 7;
+    const G_TRACE_PLANE_NORMAL: usize = 8;
+    const G_TRACE_ENT: usize = 9;
+    const G_FLAGS: usize = 10;
+    const G_SKIMMING_TIME: usize = 11;
+    const G_LASTFLAGS: usize = 12;
+    const G_JUMPVELOCITY: usize = 13;
+    const G_SKIMMING: usize = 14;
+    const G_TRACE_STARTSOLID: usize = 15;
+    const G_STEPHEIGHT: usize = 16;
+    const G_STEPONSLOPE: usize = 17;
+    const G_STEPAIRSLOWDOWN: usize = 18;
+    const G_CLIMB: usize = 19;
+    const G_CLIMB_SPEED: usize = 20;
+    const G_CROUCH: usize = 21;
+    const G_V_FORWARD: usize = 22;
+    const G_CLIMB_HEIGHT: usize = 23;
+    const G_FRICTION: usize = 24;
+    const G_TRACE_Q3SURFACEFLAGS: usize = 25;
+    const G_SURF_LADDER: usize = 26;
+    const G_LADDER_NORMAL: usize = 27;
+    const G_VELOCITY_ROUNDING: usize = 28;
+    const G_OVERBOUNCE: usize = 29;
+    const G_ONGROUND_OR_SLICK: usize = 30;
+    const G_BUTTON_JUMP: usize = 31;
+    const G_OVERBOUNCE_SOUND: usize = 32;
+    // Functions.
+    const F_TRACEBOX: usize = 0;
+    const F_IMPACT: usize = 1;
+    const F_WASFREED: usize = 2;
+    const F_GROUND_HOOK: usize = 3;
+    const F_MAKEVECTORS: usize = 4;
+    const F_CROSS: usize = 5;
+    const F_SETORIGIN: usize = 6;
+    const F_PLAYER_SOUND: usize = 7;
+    // `FLAG_ONGROUND`, `FLAG_CLIMB`, `VM_SOLID_*`, `TRACE_MOVE_NORMAL`,
+    // `CHAN_PLAYER`, `VOL_BASE`, `ATTN_NORM`: constants the program folds.
+    const FLAG_ONGROUND: i32 = 512;
+    const FLAG_CLIMB: i32 = 1048576;
+    const SOLID_TRIGGER: f32 = 1.0;
+    const SOLID_CORPSE: f32 = 5.0;
+    const MOVE_NORMAL: f32 = 0.0;
+    const CHAN_PLAYER: f32 = 7.0;
+    const VOL_BASE: f32 = 0.7;
+    const ATTN_NORM: f32 = 0.5;
+    let truth = |x: f32| Vm::truth(x.to_bits());
+    let me = |env: &RuleEnv| env.global(G_SELF);
+    let field = |env: &RuleEnv, k: usize| env.field_vec(me(env), k);
+    let velocity = |env: &RuleEnv| env.global_vec(G_VELOCITY);
+    let flags = |env: &RuleEnv| env.global_float(G_FLAGS);
+    let on_ground = |env: &RuleEnv| truth(bitand(env.global_float(G_FLAGS), FLAG_ONGROUND));
+    let trace = |env: &mut RuleEnv, start: [f32; 3], mins: [f32; 3], maxs: [f32; 3], end: [f32; 3]| -> anyhow::Result<()> {
+        env.call(F_TRACEBOX, &[vec3(start), vec3(mins), vec3(maxs), vec3(end), arg(MOVE_NORMAL), ent(me(env))])?;
+        Ok(())
+    };
+    let traced = |env: &RuleEnv| (env.global_vec(G_TRACE_ENDPOS), env.global_float(G_TRACE_FRACTION), env.global_vec(G_TRACE_PLANE_NORMAL));
+
+    let mut blocked_prev = 0.0f32;
+    let mut prev_plane_normal = [0.0f32; 3];
+    let frametime = env.global_float(G_FRAMETIME);
+    let halfgrav = env.global_float(G_GRAVITY_FACTOR) * env.global_float(G_GRAVITY) * frametime * 0.5;
+    let mut v = velocity(env);
+    v[2] -= halfgrav;
+    env.set_global_vec(G_VELOCITY, v);
+    env.set_global_vec(G_SKIMMING_VELOCITY, v);
+    let (mut bump, mut t) = (0.0f32, frametime);
+    // `!= '0 0 0'`: either zero is zero, `NaN` differs.
+    while bump < 8.0 && velocity(env).iter().any(|&c| c != 0.0) {
+        let neworigin = add(field(env, ORIGIN)?, scale(velocity(env), t));
+        let (o, mins, maxs) = (field(env, ORIGIN)?, field(env, MINS)?, field(env, MAXS)?);
+        trace(env, o, mins, maxs, neworigin)?;
+        let (mut trace1_endpos, mut trace1_fraction, mut trace1_plane_normal) = traced(env);
+        if trace1_fraction < 1.0 {
+            env.call(F_IMPACT, &[])?;
+            let hit = env.global(G_TRACE_ENT);
+            if Vm::truth(hit) {
+                // Not solid any more after the impact: the same move again.
+                let freed = Vm::truth(env.call(F_WASFREED, &[ent(hit)])?[0]);
+                let solid = |env: &RuleEnv| env.field_float(env.global(G_TRACE_ENT), SOLID);
+                if freed || solid(env)? <= SOLID_TRIGGER || solid(env)? == SOLID_CORPSE {
+                    bump += 1.0;
+                    continue;
+                }
+                if trace1_plane_normal[2] > 0.7 {
+                    env.set_field(me(env), GROUNDENTITY, env.global(G_TRACE_ENT))?;
+                    // Exact flags on the next frame; this one for the engine.
+                    env.set_global_float(G_FLAGS, bitor(flags(env), FLAG_ONGROUND));
+                    env.call(F_GROUND_HOOK, &[])?;
+                }
+            } else if truth(bitand(env.global_float(G_TRACE_Q3SURFACEFLAGS), env.global_float(G_SURF_LADDER) as i32)) {
+                env.set_global_vec(G_LADDER_NORMAL, env.global_vec(G_TRACE_PLANE_NORMAL));
+            }
+            if env.global_true(G_SKIMMING_TIME)
+                && !truth(bitand(env.global_float(G_LASTFLAGS), FLAG_ONGROUND))
+                && trace1_plane_normal[2] > 0.7
+                && velocity(env)[2] < -0.125 * env.global_float(G_JUMPVELOCITY)
+            {
+                if !env.global_true(G_SKIMMING) {
+                    let v = velocity(env);
+                    env.set_global_vec(G_SKIMMING_VELOCITY, sub(v, scale(trace1_plane_normal, dot(trace1_plane_normal, v))));
+                }
+                let left = env.global_float(G_SKIMMING_TIME) + t * (1.0 - env.global_float(G_TRACE_FRACTION));
+                env.set_global_float(G_SKIMMING, left);
+            }
+            // A slope within 1/32 of a stair's riser, on the ground: the
+            // riser.
+            if trace1_plane_normal[2] > 0.0 && trace1_plane_normal[2] < 1.0 && on_ground(env) && field(env, MINS)?[2] + 0.03125 < field(env, MAXS)?[2] {
+                let (o, mins, maxs) = (field(env, ORIGIN)?, field(env, MINS)?, field(env, MAXS)?);
+                trace(env, o, add(mins, [0.0, 0.0, 0.03125]), maxs, neworigin)?;
+                let (endpos, fraction, normal) = traced(env);
+                if normal[2] == 0.0 && vlen(sub(trace1_endpos, endpos)) < 0.03125 {
+                    (trace1_endpos, trace1_fraction, trace1_plane_normal) = (endpos, fraction, normal);
+                }
+            }
+            // A wall or a step: the move goes on higher first.
+            if trace1_plane_normal[2] < 0.01 && trace1_plane_normal[2] > -0.01 {
+                t -= t * trace1_fraction;
+                trace1_fraction = 0.0;
+                let mut currentorigin2 = trace1_endpos;
+                currentorigin2[2] += env.global_float(G_STEPHEIGHT);
+                let mut neworigin2 = add(trace1_endpos, scale(velocity(env), t));
+                neworigin2[2] = currentorigin2[2];
+                let (mins, maxs) = (field(env, MINS)?, field(env, MAXS)?);
+                trace(env, currentorigin2, mins, maxs, neworigin2)?;
+                let (_, trace2_fraction, trace2_plane_normal) = traced(env);
+                if !env.global_true(G_TRACE_STARTSOLID) {
+                    if trace2_fraction > 0.0 {
+                        // Then down from there.
+                        let endpos = env.global_vec(G_TRACE_ENDPOS);
+                        neworigin2 = endpos;
+                        neworigin2[2] = trace1_endpos[2];
+                        let (mins, maxs) = (field(env, MINS)?, field(env, MAXS)?);
+                        trace(env, endpos, mins, maxs, neworigin2)?;
+                        let normal = env.global_vec(G_TRACE_PLANE_NORMAL);
+                        // A zero normal: sometimes the engine's.
+                        if env.global_true(G_STEPONSLOPE) || normal[2] > 0.7 || normal == [0.0; 3] || on_ground(env) {
+                            trace1_fraction = trace2_fraction;
+                            trace1_plane_normal = trace2_plane_normal;
+                            trace1_endpos = env.global_vec(G_TRACE_ENDPOS);
+                            if !on_ground(env) {
+                                let slow = 1.0 - env.global_float(G_TRACE_FRACTION) * env.global_float(G_STEPAIRSLOWDOWN);
+                                env.set_global_vec(G_VELOCITY, scale(velocity(env), slow));
+                            }
+                        }
+                    } else if env.global_true(G_CLIMB) && !on_ground(env) && velocity(env)[2] < env.global_float(G_CLIMB_SPEED) && !env.global_true(G_CROUCH) {
+                        let angles = field(env, ANGLES)?;
+                        env.call(F_MAKEVECTORS, &[vec3(angles)])?;
+                        if dot(trace1_plane_normal, env.global_vec(G_V_FORWARD)) < -0.5 && dot(trace1_plane_normal, velocity(env)) < 0.0 {
+                            currentorigin2 = trace1_endpos;
+                            currentorigin2[2] += env.global_float(G_CLIMB_HEIGHT);
+                            let (mins, maxs) = (field(env, MINS)?, field(env, MAXS)?);
+                            trace(env, trace1_endpos, mins, maxs, currentorigin2)?;
+                            if env.global_vec(G_TRACE_ENDPOS)[2] - trace1_endpos[2] > env.global_float(G_STEPHEIGHT) {
+                                neworigin2 = sub(currentorigin2, scale(scale(trace1_plane_normal, field(env, MAXS)?[0]), 0.5));
+                                let (cmins, cmaxs) = (field(env, CROUCH_MINS)?, field(env, CROUCH_MAXS)?);
+                                trace(env, currentorigin2, cmins, cmaxs, neworigin2)?;
+                                if env.global_float(G_TRACE_FRACTION) == 1.0 {
+                                    currentorigin2 = env.global_vec(G_TRACE_ENDPOS);
+                                    neworigin2[2] = trace1_endpos[2];
+                                    let (mins, maxs) = (field(env, MINS)?, field(env, MAXS)?);
+                                    trace(env, currentorigin2, mins, maxs, neworigin2)?;
+                                    if env.global_vec(G_TRACE_PLANE_NORMAL)[2] > 0.7 {
+                                        let mut v = velocity(env);
+                                        v[2] = max(&[v[2], env.global_float(G_CLIMB_SPEED)]);
+                                        env.set_global_vec(G_VELOCITY, v);
+                                        let slow = |env: &RuleEnv| 1.0 - frametime * env.global_float(G_FRICTION);
+                                        v[0] *= slow(env);
+                                        v[1] *= slow(env);
+                                        env.set_global_vec(G_VELOCITY, v);
+                                        env.set_global_float(G_FLAGS, bitor(flags(env), FLAG_CLIMB));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        // Moved at all?
+        if trace1_endpos == field(env, ORIGIN)? {
+            if truth(blocked_prev) {
+                if dot(prev_plane_normal, trace1_plane_normal) < 0.0 {
+                    // Along the crease.
+                    let crease = env.call(F_CROSS, &[vec3(prev_plane_normal), vec3(trace1_plane_normal)])?.map(f32::from_bits);
+                    trace1_plane_normal = normalize(crease);
+                    let v = velocity(env);
+                    env.set_global_vec(G_VELOCITY, scale(trace1_plane_normal, dot(v, trace1_plane_normal)));
+                    trace1_plane_normal = [0.0; 3];
+                } else if prev_plane_normal == trace1_plane_normal {
+                    // The same plane: a little bounce off it.
+                    let f = dot(velocity(env), trace1_plane_normal);
+                    if f < 0.001 && f > -0.001 {
+                        let v = velocity(env);
+                        env.set_global_vec(G_VELOCITY, add(v, scale(trace1_plane_normal, 0.0001 * vlen(v))));
+                        trace1_plane_normal = [0.0; 3];
+                    }
+                }
+            }
+            blocked_prev += 1.0;
+            prev_plane_normal = trace1_plane_normal;
+        } else {
+            env.call(F_SETORIGIN, &[ent(me(env)), vec3(trace1_endpos)])?;
+            blocked_prev = 0.0;
+        }
+        // All the way?
+        if trace1_fraction == 1.0 {
+            break;
+        }
+        t -= t * trace1_fraction;
+        let v = velocity(env);
+        env.set_global_vec(G_VELOCITY, sub(v, scale(trace1_plane_normal, dot(v, trace1_plane_normal))));
+        bump += 1.0;
+    }
+    if env.global_float(G_SKIMMING) > 0.0 {
+        env.set_global_vec(G_VELOCITY, env.global_vec(G_SKIMMING_VELOCITY));
+        let left = env.global_float(G_SKIMMING) - frametime;
+        env.set_global_float(G_SKIMMING, if left < 0.0 { 0.0 } else { left });
+    }
+    let mut v = velocity(env);
+    v[2] -= halfgrav;
+    if env.global_true(G_VELOCITY_ROUNDING) {
+        v = v.map(|c| (c + 0.5).floor());
+    }
+    env.set_global_vec(G_VELOCITY, v);
+    let done = |env: &RuleEnv| Ok(Some([env.vm.globals[0]; 3]));
+    if !env.global_true(G_OVERBOUNCE) || truth(bitand(flags(env), env.global_float(G_ONGROUND_OR_SLICK) as i32)) || env.global_true(G_BUTTON_JUMP) {
+        return done(env);
+    }
+    // `0 - sv_jumpvelocity` as compiled.
+    if velocity(env)[2] < 0.0 - env.global_float(G_JUMPVELOCITY) {
+        let (o, mins, maxs) = (field(env, ORIGIN)?, field(env, MINS)?, field(env, MAXS)?);
+        let end = sub(field(env, ORIGIN)?, [0.0, 0.0, 0.25]);
+        trace(env, o, mins, maxs, end)?;
+        let (_, fraction, normal) = traced(env);
+        if fraction < 1.0 && fraction > 0.0 && dot(velocity(env), normal) < 0.0 && normal[2] > 0.7 {
+            let v = velocity(env);
+            let f = dot(v, normal);
+            let reflected = sub(v, scale(scale(normal, f), 1.001));
+            env.set_global_vec(G_VELOCITY, scale(normalize(reflected), vlen(v)));
+            let sound = env.global(G_OVERBOUNCE_SOUND);
+            if !env.vm.string(sound as i32).is_empty() {
+                env.call(F_PLAYER_SOUND, &[ent(me(env)), arg(CHAN_PLAYER), [sound, 0, 0], arg(VOL_BASE), arg(ATTN_NORM)])?;
+            }
+        }
+    }
+    done(env)
+}

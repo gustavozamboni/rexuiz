@@ -268,6 +268,14 @@ checked for its own function only.
     cut by a side friction), `physics_air_accelerate` (Warsow's bunny
     hopping, `g_warsowbunny_*`) and `physics_aircontrol` (CPMA's air
     control, `g_aircontrol`).
+  - `sv_rust_physics_move`: `physics_move` (`client-server/physics.qc`),
+    a player's move over a frame in at most 8 traces, sliding along
+    what it hits: the touches, a floor taken as the ground, a ladder's
+    normal, skimming, a stair's riser told from a slope, steps up
+    (`sv_stepheight`, `g_steponslope`, `g_stepairslowdown`), climbing
+    (`g_climb`), the crease of two planes, `g_velocity_rounding` and
+    `g_overbounce`. The lockstep tests never meet a ladder (`aggressor`
+    has none).
   - `sv_rust_score_strings`: `score_player_string` (`server/score.qc`),
     a player's scores as a status string (the fields' labels for the
     world), which `score_winning_condition_helper` makes every frame for
