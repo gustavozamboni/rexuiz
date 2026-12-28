@@ -194,6 +194,10 @@ rule gives no result for.
     numbers drawn from the server in the QuakeC's order, and its
     arithmetic as FTEQCC compiled it (`x / 360` as `x * (1 / 360)`).
     About 2 % of a busy frame in QuakeC.
+    With it, `bot_aim`: the shot led by its flight time
+    (`bot_aim_shotlead`, inlined), the fire tolerance by distance and
+    skill, the trajectory of a shot with gravity, and the traces that
+    keep a bot from shooting through what it should not attack.
   - `sv_rust_score_strings`: `score_player_string` (`server/score.qc`),
     a player's scores as a status string (the fields' labels for the
     world), which `score_winning_condition_helper` makes every frame for
@@ -254,7 +258,8 @@ and one already held, an item's targets, the switch to a better weapon,
 weapon stay for ammunition and as akimbo, a full hand taking akimbo, an
 item respawning among its team, a dropped one, a weapon that stays,
 and items in a no-drop brush; bots without skill aiming at far
-targets, firing by chance. Only the lemmings' explosion (`kill` in a
+targets, firing by chance; a shot of no speed, one out of reach, and
+one blocked ahead. Only the lemmings' explosion (`kill` in a
 body), the frag sound (for human attackers) and an akimbo ghost refused
 a weapon are left out.
 

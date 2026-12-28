@@ -2,7 +2,7 @@
 //! check it.
 
 use super::float;
-use crate::vm::{Rule, RuleEnv, RuleRun};
+use crate::vm::{Rule, RuleEnv, RuleRun, Vm};
 use rexuiz_assets::math;
 use rexuiz_game::quakec::{add, bound, dot, max, scale, sub, vlen};
 
@@ -258,6 +258,145 @@ fn bot_aim_dir(env: &mut RuleEnv, a: &[[u32; 3]]) -> anyhow::Result<Option<[u32;
         env.set_field_vec(me, MOUSEAIM, mouse)?;
     }
     Ok(float(if now < env.field_float(me, FIRETIMER)? { 1.0 } else { 0.0 }))
+}
+
+/// `bot_aim` (`server/bot/aim.qc`): a bot aims its weapon at its target
+/// (`bot_aimtarg`, seen at `bot_aimtargorigin` moving at
+/// `bot_aimtargvelocity`), leading it by the shot's flight time, and
+/// says whether to fire: within a tolerance that narrows with the
+/// distance and the skill, and not when a teammate or another target it
+/// should not attack is in the way. A shot with gravity aims along the
+/// trajectory `bot_aim_findtrajectorywithleading` finds. Switched by
+/// `sv_rust_bot_aim`, with [`BOT_AIM_DIR`].
+pub(super) const BOT_AIM: Rule = Rule {
+    function: "bot_aim",
+    cvar: "sv_rust_bot_aim",
+    parms: &[1, 1, 1, 1],
+    returns: 1,
+    fields: &["v_angle", "origin", "view_ofs", "bot_aimtargorigin", "bot_aimtargvelocity", "bot_aimlatency", "bot_aimtarg", "takedamage", "enemy"],
+    globals: &[
+        "self",
+        "g_weaponspeedfactor",
+        "v_forward",
+        "v_right",
+        "v_up",
+        "shotorg",
+        "shotdir",
+        "skill",
+        "bot_ai_aimskill_firetolerance_distdegrees",
+        "bot_ai_aimskill_firetolerance_maxdegrees",
+        "bot_ai_aimskill_firetolerance_mindegrees",
+        "findtrajectory_velocity",
+        "trace_ent",
+        "trace_fraction",
+    ],
+    calls: &["bot_aim_findtrajectorywithleading", "bot_aim_dir", "vm_traceline", "bot_aim_shouldattack"],
+    strings: &[],
+    run: RuleRun::Acts(bot_aim),
+};
+
+/// `float(float shotspeed, float shotspeedupward, float maxshottime,
+/// float applygravity)`, with `bot_aim_shotlead` inlined.
+fn bot_aim(env: &mut RuleEnv, a: &[[u32; 3]]) -> anyhow::Result<Option<[u32; 3]>> {
+    // Fields.
+    const V_ANGLE: usize = 0;
+    const ORIGIN: usize = 1;
+    const VIEW_OFS: usize = 2;
+    const TARGORIGIN: usize = 3;
+    const TARGVELOCITY: usize = 4;
+    const LATENCY: usize = 5;
+    const AIMTARG: usize = 6;
+    const TAKEDAMAGE: usize = 7;
+    const ENEMY: usize = 8;
+    // Globals.
+    const G_SELF: usize = 0;
+    const G_SPEEDFACTOR: usize = 1;
+    const G_V_FORWARD: usize = 2;
+    const G_V_RIGHT: usize = 3;
+    const G_V_UP: usize = 4;
+    const G_SHOTORG: usize = 5;
+    const G_SHOTDIR: usize = 6;
+    const G_SKILL: usize = 7;
+    const G_DISTDEGREES: usize = 8;
+    const G_MAXDEGREES: usize = 9;
+    const G_MINDEGREES: usize = 10;
+    const G_TRAJECTORY: usize = 11;
+    const G_TRACE_ENT: usize = 12;
+    const G_TRACE_FRACTION: usize = 13;
+    // Functions.
+    const F_TRAJECTORY: usize = 0;
+    const F_AIM_DIR: usize = 1;
+    const F_TRACELINE: usize = 2;
+    const F_SHOULDATTACK: usize = 3;
+    let vec = |v: [f32; 3]| v.map(f32::to_bits);
+    let fl = |x: f32| [x.to_bits(), 0, 0];
+    let [shotspeed, shotspeedupward, maxshottime] = [0, 1, 2].map(|i| f32::from_bits(a[i][0]));
+    let applygravity = a[3][0];
+    let factor = env.global_float(G_SPEEDFACTOR);
+    let mut shotspeed = shotspeed * factor;
+    let shotspeedupward = shotspeedupward * factor;
+    if !Vm::truth(shotspeed.to_bits()) {
+        shotspeed = 1000000.0;
+    }
+    let maxshottime = if Vm::truth(maxshottime.to_bits()) { maxshottime } else { 1.0 };
+    // `makevectors(self.v_angle)`, then the shot's origin and direction.
+    let me = env.global(G_SELF);
+    let [forward, right, up] = math::angle_vectors(env.field_vec(me, V_ANGLE)?);
+    env.set_global_vec(G_V_FORWARD, forward);
+    env.set_global_vec(G_V_RIGHT, right);
+    env.set_global_vec(G_V_UP, up);
+    let me = env.global(G_SELF);
+    let shotorg = add(env.field_vec(me, ORIGIN)?, env.field_vec(me, VIEW_OFS)?);
+    env.set_global_vec(G_SHOTORG, shotorg);
+    env.set_global_vec(G_SHOTDIR, forward);
+    // `bot_aim_shotlead`: where the target will be when the shot gets there.
+    let me = env.global(G_SELF);
+    let (targorigin, targvelocity) = (env.field_vec(me, TARGORIGIN)?, env.field_vec(me, TARGVELOCITY)?);
+    let delay = env.field_float(me, LATENCY)? + div(vlen(sub(targorigin, shotorg)), shotspeed);
+    let lead = add(targorigin, scale(targvelocity, delay));
+    // The tolerance, in degrees: narrower far away and with skill.
+    let skilled = bound(0.0, env.global_float(G_SKILL), 10000.0).sqrt() * 0.3;
+    let ratio = div(skilled * (vlen(sub(lead, shotorg)) - 100.0), env.global_float(G_DISTDEGREES));
+    let ratio = bound(0.0, ratio, 1.0);
+    let (most, least) = (env.global_float(G_MAXDEGREES), env.global_float(G_MINDEGREES));
+    let tolerance = (most - least) * (1.0 - ratio) + least;
+    let fire;
+    let me = env.global(G_SELF);
+    if Vm::truth(applygravity) && Vm::truth(env.field(me, AIMTARG)?) {
+        let target = env.field(me, AIMTARG)?;
+        let zero = vec([0.0; 3]);
+        let found = env.call(F_TRAJECTORY, &[vec(shotorg), zero, zero, [target, 0, 0], fl(shotspeed), fl(shotspeedupward), fl(maxshottime), fl(0.0), [env.global(G_SELF), 0, 0]])?;
+        if !Vm::truth(found[0]) {
+            return Ok(float(0.0));
+        }
+        let velocity = sub(env.global_vec(G_TRAJECTORY), scale([0.0, 0.0, 1.0], shotspeedupward));
+        fire = f32::from_bits(env.call(F_AIM_DIR, &[vec(velocity), fl(tolerance)])?[0]);
+    } else {
+        fire = f32::from_bits(env.call(F_AIM_DIR, &[vec(sub(lead, shotorg)), fl(tolerance)])?[0]);
+        // Not through what it should not attack.
+        // `bot_aim_dir` set the shot's origin and direction again.
+        let shotorg = env.global_vec(G_SHOTORG);
+        let ahead = add(shotorg, scale(env.global_vec(G_SHOTDIR), 10000.0));
+        env.call(F_TRACELINE, &[vec(shotorg), vec(ahead), fl(0.0), [env.global(G_SELF), 0, 0]])?;
+        let hit = env.global(G_TRACE_ENT);
+        if env.field_true(hit, TAKEDAMAGE)? && env.global_float(G_TRACE_FRACTION) < 1.0 && !Vm::truth(env.call(F_SHOULDATTACK, &[[env.global(G_TRACE_ENT), 0, 0]])?[0]) {
+            return Ok(float(0.0));
+        }
+        let me = env.global(G_SELF);
+        let target = env.field_vec(me, TARGORIGIN)?;
+        let shotorg = env.global_vec(G_SHOTORG);
+        env.call(F_TRACELINE, &[vec(shotorg), vec(target), fl(0.0), [env.global(G_SELF), 0, 0]])?;
+        if env.global_float(G_TRACE_FRACTION) < 1.0
+            && env.global(G_TRACE_ENT) != env.field(env.global(G_SELF), ENEMY)?
+            && !Vm::truth(env.call(F_SHOULDATTACK, &[[env.global(G_TRACE_ENT), 0, 0]])?[0])
+        {
+            return Ok(float(0.0));
+        }
+    }
+    if tolerance > maxshottime * shotspeed {
+        return Ok(float(0.0));
+    }
+    Ok(float(fire))
 }
 
 #[cfg(test)]

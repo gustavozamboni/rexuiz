@@ -68,6 +68,7 @@ pub static RULES: &[Rule] = &[
     items::ITEM_GIVE_TO,
     items::ITEM_TOUCH,
     bots::BOT_AIM_DIR,
+    bots::BOT_AIM,
 ];
 
 /// A float argument's slots.
