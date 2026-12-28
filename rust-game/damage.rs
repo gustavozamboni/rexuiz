@@ -31,6 +31,12 @@ pub const DEATH_MIRRORDAMAGE: f32 = 10014.0;
 pub const DEATH_ROT: f32 = 10013.0;
 pub const DEATH_FIRE: f32 = 10017.0;
 pub const DEATH_RM_ENDURANCE: f32 = 10020.0;
+pub const DEATH_RM_CONDUIT: f32 = 10018.0;
+pub const DEATH_RM_VAMPIRE: f32 = 10019.0;
+/// `NADGET_TRANSLOC`, `NADGET_LINKER`: the Translocator's and the Linking
+/// Shell's numbers, the 5th and 7th from 100.
+pub const NADGET_TRANSLOC: f32 = 104.0;
+pub const NADGET_LINKER: f32 = 106.0;
 /// `DEATH_FALL`, `DEATH_DROWN`, `DEATH_RM_MEODP`: more death types
 /// `player_damage` (`server/player.qc`) treats apart.
 pub const DEATH_FALL: f32 = 10000.0;

@@ -135,6 +135,13 @@ rule gives no result for.
     zones) hurt by how near it is and by how much of it the blast sees,
     pushed away, then the entity hit directly in full. Its 10th argument
     comes through `EXTPARM#1`.
+  - `sv_rust_buffs_ignite`, `_arc`, `_vampire`, `_endurance`, `_conduit`
+    and `_reaper`: RocketMinsta's buffs on damage (`server/rm/buffs.qc`,
+    `rm_buffs_*_damage` and `rm_buffs_reaper_frag`), which act: Ignite
+    sets fire, Arc arcs to neighbours, Vampire heals the attacker,
+    Endurance spreads damage over time, Conduit pools it to give back,
+    and a Reaper's kill takes the victim's buffs. Their arithmetic is in
+    `rexuiz_game::buffs`.
 - `rust_rules` lists the rules with their mode and their counts since
   the map started: calls, results Rust gave, differences, calls without
   a Rust result.
@@ -163,7 +170,8 @@ about is called in both games by
 `rust_damage_keeps_games_identical_in_rare_cases`, the view kicking
 all along: `kill`, a team change, an independent player, a stealthy one
 uncloaked, a cloaked one protected, a plasma lock, an Adept's
-Powershield, damage shown at its inflictor (and a wrong one), a fall
+Powershield, the buffs' effects and a Reaper's kill, damage shown at
+its inflictor (and a wrong one), a fall
 credited to the last pusher, a team change put off until death, blasts
 reaching far (a player's own, from eyes above his box), without impact
 effect and with a direct hit, and one within another. Only the

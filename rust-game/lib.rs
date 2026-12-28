@@ -3,6 +3,7 @@
 //! The engine and the game modes supply configuration and state for each call.
 //! This library returns decisions without changing cvars, entities, or the map.
 
+pub mod buffs;
 mod clock;
 pub mod damage;
 pub mod health;

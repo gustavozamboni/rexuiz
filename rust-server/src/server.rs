@@ -2031,7 +2031,8 @@ mod real {
     /// [`lockstep_pair`], which must stay the same: a player killing
     /// himself (`kill`), and moving to another team, a player hurting an
     /// independent one, a hit uncloaking a stealthy player, a cloaked one
-    /// protected, a plasma lock, the Powershield of an Adept, damage shown
+    /// protected, a plasma lock, the Powershield of an Adept, the buffs'
+    /// effects on damage and a Reaper's kill, damage shown
     /// at its inflictor (and a wrong inflictor), a fall credited to the
     /// last pusher, a team change put off until death; blasts reaching far
     /// (a player's own, from eyes above his box), without impact effect
@@ -2040,7 +2041,7 @@ mod real {
     #[test]
     #[ignore = "needs Rexuiz's data in ~/Rexuiz/data"]
     fn rust_damage_keeps_games_identical_in_rare_cases() {
-        let (mut quakec, mut rust) = lockstep_pair("rm 1; g_player_damage_punchangle 0.2");
+        let (mut quakec, mut rust) = lockstep_pair("rm 1; g_buffs 1; g_player_damage_punchangle 0.2");
         let globals = compared_globals(&quakec.vm);
         let (damage, radius) = (quakec.vm.progs.function("damage").unwrap(), quakec.vm.progs.function("damage_radius").unwrap());
         let offsets: std::collections::HashMap<Vec<u8>, u32> = quakec.vm.progs.fields.iter().map(|d| (quakec.vm.progs.string(d.name).to_vec(), d.ofs)).collect();
@@ -2080,6 +2081,10 @@ mod real {
             ("plasma lock", vec![(3, "hg_plasmalock", V::At(5.0))], Call::Damage([3, 1, 1], 20.0, 1.0)),
             ("cloaked", vec![(2, "hg_stealth", V::F(1.0)), (2, "hg_stealthalpha", V::F(0.1)), (2, "hg_stealth_protectionexpiretime", V::At(5.0))], Call::Damage([2, 4, 4], 20.0, 1.0)),
             ("adept", vec![(4, "effective_buffs", V::F(512.0)), (4, "hg_shield", V::F(1.0))], Call::Damage([1, 4, 4], 10.0, 105.0 + 256.0)),
+            // Ignite, Arc, Vampire and Reaper on the attacker, Endurance
+            // and Conduit on the target; then a Reaper's kill.
+            ("buffs", vec![(1, "effective_buffs", V::F(4193.0)), (4, "effective_buffs", V::F(10240.0))], Call::Damage([4, 1, 1], 30.0, 3.0)),
+            ("reaped", vec![(1, "effective_buffs", V::F(4096.0)), (4, "buffs", V::F(17.0)), (4, "health", V::F(5.0))], Call::Damage([4, 1, 1], 50.0, 3.0)),
             ("pushed into a fall", vec![(3, "pusher", V::Raw(4)), (3, "pushltime", V::At(5.0)), (3, "health", V::F(5.0))], Call::Damage([3, 0, 0], 50.0, fall)),
             ("own far blast", vec![(1, "view_ofs_z", V::F(60.0))], Call::Radius([5, 1], [80.0, 20.0, 3000.0], 0, [300.0, 0.0, 3.0], 0)),
             ("blast without effect", vec![], Call::Radius([2, 3], [60.0, 10.0, 3000.0], 0, [-200.0, 0.0, 3.0 + 2048.0], 4)),
