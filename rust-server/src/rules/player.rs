@@ -1305,6 +1305,63 @@ fn player_effects(env: &mut RuleEnv, _: &[[u32; 3]]) -> anyhow::Result<Option<[u
     Ok(Some([env.vm.globals[0]; 3]))
 }
 
+/// `player_respawn_countdown` (`server/player.qc`), each frame of a dead
+/// player: the whole seconds left before respawning (`death_time`), each
+/// one announced once (`announcer/robotic/N.wav`) when it is still the
+/// same half a second later, so that two counts do not overlap. Nothing
+/// for a living player or once the time is up. Switched by
+/// `sv_rust_respawn_countdown`.
+pub(super) const PLAYER_RESPAWN_COUNTDOWN: Rule = Rule {
+    function: "player_respawn_countdown",
+    cvar: "sv_rust_respawn_countdown",
+    code: 0x791ff89ade83008e,
+    parms: &[],
+    returns: 0,
+    fields: &["deadflag", "death_time", "respawn_countdown"],
+    globals: &["self", "DEAD_NO", "time"],
+    calls: &["vm_ftos", "vm_strcat", "announce"],
+    strings: &["announcer/robotic/", ".wav", ""],
+    run: RuleRun::Acts(player_respawn_countdown),
+};
+
+/// `void(void)`. `ceil` is exact on a float, as the builtin's.
+fn player_respawn_countdown(env: &mut RuleEnv, _: &[[u32; 3]]) -> anyhow::Result<Option<[u32; 3]>> {
+    const DEADFLAG: usize = 0;
+    const DEATH_TIME: usize = 1;
+    const RESPAWN_COUNTDOWN: usize = 2;
+    const G_SELF: usize = 0;
+    const G_DEAD_NO: usize = 1;
+    const G_TIME: usize = 2;
+    const F_FTOS: usize = 0;
+    const F_STRCAT: usize = 1;
+    const F_ANNOUNCE: usize = 2;
+    const S_ANNOUNCER: usize = 0;
+    const S_WAV: usize = 1;
+    const S_EMPTY: usize = 2;
+    /// How long a count must stay the same to be announced (seconds).
+    const SAME_FOR: f32 = 0.5;
+
+    let e = env.global(G_SELF);
+    if env.field_float(e, DEADFLAG)? == env.global_float(G_DEAD_NO) {
+        return Ok(Some([env.vm.globals[0]; 3]));
+    }
+    let time = env.global_float(G_TIME);
+    let number = (env.field_float(e, DEATH_TIME)? - time).ceil();
+    if number <= 0.0 {
+        return Ok(Some([env.vm.globals[0]; 3]));
+    }
+    if number <= env.field_float(e, RESPAWN_COUNTDOWN)? {
+        env.set_field_float(e, RESPAWN_COUNTDOWN, number - 1.0)?;
+        if (env.field_float(e, DEATH_TIME)? - (time + SAME_FOR)).ceil() == number {
+            let text = env.call(F_FTOS, &[arg(number)])?;
+            let sound = env.call(F_STRCAT, &[env.string(S_ANNOUNCER), text, env.string(S_WAV)])?;
+            let empty = env.string(S_EMPTY);
+            env.call(F_ANNOUNCE, &[ent(env.global(G_SELF)), sound, empty])?;
+        }
+    }
+    Ok(Some([env.vm.globals[0]; 3]))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

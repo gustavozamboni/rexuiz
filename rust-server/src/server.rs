@@ -2210,6 +2210,13 @@ mod real {
             }
         };
         frames(&mut quakec, &mut rust, 180, "before");
+        // Once the bots joined, player 4 counts as a person with no
+        // connection (`clienttype` 1): what only people get
+        // (announcements, taunts) is then done in both games; its
+        // messages go nowhere.
+        for server in [&mut quakec, &mut rust] {
+            server.engine.clients[3].bot = false;
+        }
         /// A case's entity through its `.body` (`BODY | 2`, player 2's
         /// body), then `.weaponentity` (`BODY | WEAPON | 2`, that body's
         /// weapon; `WEAPON | 2`, the player's own), read when the case
@@ -2752,6 +2759,16 @@ mod real {
             ),
             ("a team kill's voice, later", vec![(2, "teamkill_soundtime", V::At(1.0)), (2, "teamkill_soundsource", V::Raw(3))], Call::OnSelf("player_think", 2)),
             ("taunting", vec![(2, "taunt_soundtime", V::At(-0.1)), (0, "sv_taunt", V::F(1.0)), (0, "sv_autotaunt", V::F(1.0))], Call::OnSelf("player_think", 2)),
+            (
+                "taunting, a person hearing it",
+                vec![(2, "taunt_soundtime", V::At(-0.1)), (0, "sv_taunt", V::F(1.0)), (0, "sv_autotaunt", V::F(1.0)), (4, "client_flags", V::F(32.0)), (4, "cvar_cl_voice_directional", V::F(1.0))],
+                Call::OnSelf("player_think", 2),
+            ),
+            (
+                "taunting, a person hearing it far",
+                vec![(2, "taunt_soundtime", V::At(-0.1)), (4, "client_flags", V::F(32.0)), (4, "cvar_cl_voice_directional", V::F(0.0))],
+                Call::OnSelf("player_think", 2),
+            ),
             ("taunting off", vec![(2, "taunt_soundtime", V::At(-0.1)), (0, "sv_autotaunt", V::F(0.0))], Call::OnSelf("player_think", 2)),
             ("taunting later", vec![(2, "taunt_soundtime", V::At(1.0)), (0, "sv_autotaunt", V::F(1.0))], Call::OnSelf("player_think", 2)),
             ("no time passing", vec![(0, "frametime", V::F(0.0)), (2, "deadflag", V::F(0.0))], Call::OnSelf("player_think", 2)),
@@ -2805,6 +2822,18 @@ mod real {
             ("body animation, back left", vec![(2, "movement_y", V::F(-320.0))], Call::OnSelf("player_body_animation", 2)),
             ("body animation, moving up only", vec![(2, "movement_x", V::F(-0.0)), (2, "movement_y", V::F(-0.0)), (2, "movement_z", V::F(400.0))], Call::OnSelf("player_body_animation", 2)),
             ("body animation, a body dead", vec![(2, "deadflag", V::F(2.0)), (2, "movement_x", V::F(320.0))], Call::OnSelf("player_body_animation", 2)),
+            // A dead player's countdown (`player_respawn_countdown`).
+            ("countdown, alive", vec![(2, "health", V::F(150.0)), (2, "deadflag", V::F(0.0)), (2, "respawn_countdown", V::F(10.0)), (2, "death_time", V::At(2.7))], Call::OnSelf("player_respawn_countdown", 2)),
+            ("countdown, counting", vec![(2, "deadflag", V::F(2.0)), (2, "death_time", V::At(2.2)), (2, "respawn_countdown", V::F(10.0))], Call::OnSelf("player_respawn_countdown", 2)),
+            ("countdown, announced", vec![(2, "deadflag", V::F(2.0)), (2, "death_time", V::At(2.7)), (2, "respawn_countdown", V::F(10.0))], Call::OnSelf("player_respawn_countdown", 2)),
+            ("countdown, on the second", vec![(2, "deadflag", V::F(2.0)), (2, "death_time", V::At(3.0)), (2, "respawn_countdown", V::F(3.0))], Call::OnSelf("player_respawn_countdown", 2)),
+            ("countdown, already counted", vec![(2, "deadflag", V::F(2.0)), (2, "death_time", V::At(2.7)), (2, "respawn_countdown", V::F(2.0))], Call::OnSelf("player_respawn_countdown", 2)),
+            ("countdown, the last second", vec![(2, "deadflag", V::F(2.0)), (2, "death_time", V::At(-0.3)), (2, "respawn_countdown", V::F(10.0))], Call::OnSelf("player_respawn_countdown", 2)),
+            // Player 4 is a person: it hears the count, then respawns.
+            ("countdown, a person's", vec![(4, "deadflag", V::F(2.0)), (4, "death_time", V::At(2.7)), (4, "respawn_countdown", V::F(10.0)), (4, "announcetime", V::F(0.0))], Call::OnSelf("player_respawn_countdown", 4)),
+            ("countdown, a person's later", vec![(4, "deadflag", V::F(2.0)), (4, "death_time", V::At(2.2)), (4, "respawn_countdown", V::F(10.0)), (4, "announcetime", V::F(0.0))], Call::OnSelf("player_respawn_countdown", 4)),
+            ("countdown, a person respawning", vec![(4, "deadflag", V::F(4.0)), (4, "death_time", V::At(-1.0))], Call::OnSelf("player_think", 4)),
+            ("countdown, time up", vec![(2, "deadflag", V::F(2.0)), (2, "death_time", V::At(-1.0)), (2, "respawn_countdown", V::F(10.0))], Call::OnSelf("player_respawn_countdown", 2)),
             // A player's effects on its body (`player_effects`).
             ("effects, teleported", vec![(2, "health", V::F(150.0)), (2, "effects", V::F(2097152.0 + 8.0)), (0, "g_fullbrightplayers", V::F(0.0)), (0, "g_spawnfrags", V::F(0.0))], Call::OnSelf("player_effects", 2)),
             ("effects, full bright", vec![(2, "effects", V::F(8.0)), (0, "g_fullbrightplayers", V::F(1.0))], Call::OnSelf("player_effects", 2)),
