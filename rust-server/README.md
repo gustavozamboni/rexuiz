@@ -400,6 +400,11 @@ checked for its own function only.
     the weapon marked in use and its next attack time pushed; without
     the ammunition, a switch to the best weapon. Default `1`; `0` leaves
     it to the QuakeC.
+  - `sv_rust_weapon_shotdir`: `weapon_setup_shotdir`
+    (`server/weapon.qc`), before every shot: where it starts (kept out
+    of walls) and goes, the recoil (`g_recoil_extra`'s spread and kick,
+    else a plain kick), the weapon's sound, the accuracy stats. Default
+    `1`; `0` leaves it to the QuakeC.
   - `sv_rust_score_strings`: `score_player_string` (`server/score.qc`),
     a player's scores as a status string (the fields' labels for the
     world), which `score_winning_condition_helper` makes every frame for

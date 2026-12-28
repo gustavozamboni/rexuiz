@@ -705,6 +705,233 @@ fn weapon_prepareattack(env: &mut RuleEnv, a: &[[u32; 3]]) -> anyhow::Result<Opt
     Ok(Some([1.0f32.to_bits(), 0, 0]))
 }
 
+/// `weapon_setup_shotdir` (`server/weapon.qc`), before every shot:
+/// where the shot of `ent` (or of the player whose akimbo ghost it is)
+/// starts (`weapon_shotorg`, kept out of walls; `weapon_shotorg_visual`
+/// for the effects) and goes (`weapon_shotdir`), from `s_forward` and
+/// the weapon's offset; the recoil (`g_recoil_extra`'s spread and view
+/// kick, else a plain kick of `recoil` degrees); the weapon's sound
+/// `snd` once a frame; `maxhits` counted in the accuracy stats.
+/// Switched by `sv_rust_weapon_shotdir`.
+pub(super) const WEAPON_SETUP_SHOTDIR: Rule = Rule {
+    function: "weapon_setup_shotdir",
+    cvar: "sv_rust_weapon_shotdir",
+    code: 0x2f9b75048047eaca,
+    parms: &[1, 3, 1, 1, 1],
+    returns: 0,
+    fields: &["weapon", "weaponentity", "movedir", "shotorg_visual", "origin", "view_ofs", "flags", "crouch", "punchangle", "dphitcontentsmask", "lastshot_time"],
+    globals: &[
+        "v_forward",
+        "v_right",
+        "v_up",
+        "g_shootforward",
+        "weapon_shotorg",
+        "weapon_shotorg_visual",
+        "trace_fraction",
+        "trace_endpos",
+        "g_norecoil",
+        "g_recoil_extra",
+        "g_topview",
+        "g_sideview",
+        "g_recoil_extra_spread",
+        "g_recoil_extra_spread_crouch_factor",
+        "g_recoil_extra_spread_fly_factor",
+        "g_recoil_extra_crouch_factor",
+        "g_recoil_extra_fly_factor",
+        "weapon_shotdir",
+        "warpzone_trace_transform",
+        "time",
+        "MATH_DEG2RAD",
+    ],
+    calls: &[
+        "akimbo_owner",
+        "weapon_score_fires",
+        "vm_traceline",
+        "normalize",
+        "plugin_chain_weapon_setup_shotdir_hanlde",
+        "vm_sound",
+        "warpzone_trace_line",
+        "warpzone_untransform_origin",
+        "randomvec",
+        "vectoangles",
+        "makevectors",
+        "sin",
+        "fabs",
+        "max",
+        "min",
+    ],
+    strings: &[],
+    run: RuleRun::Acts(weapon_setup_shotdir),
+};
+
+/// `void(entity ent, vector s_forward, float recoil, string snd,
+/// float maxhits)`, with `v_forward`, `v_right` and `v_up` the view's
+/// (`makevectors` of the shooter's angles). Each vector is computed as
+/// the program does, part by part and in its order; `-y` is `0 - y` as
+/// compiled (`+0`, not `-0`, for `0`); the math builtins are the
+/// engine's.
+fn weapon_setup_shotdir(env: &mut RuleEnv, a: &[[u32; 3]]) -> anyhow::Result<Option<[u32; 3]>> {
+    const WEAPON: usize = 0;
+    const WEAPONENTITY: usize = 1;
+    const MOVEDIR: usize = 2;
+    const SHOTORG_VISUAL: usize = 3;
+    const ORIGIN: usize = 4;
+    const VIEW_OFS: usize = 5;
+    const FLAGS: usize = 6;
+    const CROUCH: usize = 7;
+    const PUNCHANGLE: usize = 8;
+    const HITCONTENTS: usize = 9;
+    const LASTSHOT_TIME: usize = 10;
+    const G_V_FORWARD: usize = 0;
+    const G_V_RIGHT: usize = 1;
+    const G_V_UP: usize = 2;
+    const G_SHOOTFORWARD: usize = 3;
+    const G_SHOTORG: usize = 4;
+    const G_SHOTORG_VISUAL: usize = 5;
+    const G_TRACE_FRACTION: usize = 6;
+    const G_TRACE_ENDPOS: usize = 7;
+    const G_NORECOIL: usize = 8;
+    const G_RECOIL_EXTRA: usize = 9;
+    const G_TOPVIEW: usize = 10;
+    const G_SIDEVIEW: usize = 11;
+    const G_SPREAD: usize = 12;
+    const G_SPREAD_CROUCH: usize = 13;
+    const G_SPREAD_FLY: usize = 14;
+    const G_KICK_CROUCH: usize = 15;
+    const G_KICK_FLY: usize = 16;
+    const G_SHOTDIR: usize = 17;
+    const G_WARPZONE_TRANSFORM: usize = 18;
+    const G_TIME: usize = 19;
+    const G_DEG2RAD: usize = 20;
+    const F_AKIMBO_OWNER: usize = 0;
+    const F_SCORE_FIRES: usize = 1;
+    const F_TRACELINE: usize = 2;
+    const F_NORMALIZE: usize = 3;
+    const F_PLUGIN: usize = 4;
+    const F_SOUND: usize = 5;
+    const F_WARPZONE_TRACE: usize = 6;
+    const F_WARPZONE_UNTRANSFORM: usize = 7;
+    const F_RANDOMVEC: usize = 8;
+    const F_VECTOANGLES: usize = 9;
+    const F_MAKEVECTORS: usize = 10;
+    const F_SIN: usize = 11;
+    const F_FABS: usize = 12;
+    const F_MAX: usize = 13;
+    const F_MIN: usize = 14;
+    /// `FLAG_ONGROUND`.
+    const ONGROUND: i32 = 512;
+    /// `TRACE_MOVE_NORMAL`, `TRACE_MOVE_NOMONSTERS`.
+    const MOVE_NORMAL: f32 = 0.0;
+    const MOVE_NOMONSTERS: f32 = 1.0;
+    /// `VM_DPCONTENTS_SOLID | VM_DPCONTENTS_BODY | VM_DPCONTENTS_CORPSE`.
+    const SHOT_CONTENTS: f32 = 97.0;
+    /// `WORLD_MAX_SHOT_DISTANCE`.
+    const MAX_SHOT_DISTANCE: f32 = 32768.0;
+    /// `CHAN_WEAPON`, `VOL_BASE`, `ATTN_NORM`.
+    const CHAN_WEAPON: f32 = 1.0;
+    const VOL_BASE: f32 = 0.7;
+    const ATTN_NORM: f32 = 0.5;
+
+    let add = |x: [f32; 3], y: [f32; 3]| [x[0] + y[0], x[1] + y[1], x[2] + y[2]];
+    let sub = |x: [f32; 3], y: [f32; 3]| [x[0] - y[0], x[1] - y[1], x[2] - y[2]];
+    let mul = |x: [f32; 3], f: f32| [x[0] * f, x[1] * f, x[2] * f];
+    let vec_of = |v: [u32; 3]| v.map(f32::from_bits);
+    let float_of = |v: [u32; 3]| f32::from_bits(v[0]);
+
+    let ent_orig = a[0][0];
+    let mut s_forward = vec_of(a[1]);
+    let recoil = f32::from_bits(a[2][0]);
+    let snd = a[3][0];
+    let maxhits = f32::from_bits(a[4][0]);
+    let me = env.call(F_AKIMBO_OWNER, &[ent(ent_orig)])?[0];
+    if maxhits > 0.0 {
+        env.call(F_SCORE_FIRES, &[ent(me), [env.field(me, WEAPON)?, 0, 0], a[4]])?;
+    }
+    let we = env.field(ent_orig, WEAPONENTITY)?;
+    let vecs = if env.field_float(we, MOVEDIR)? > 0.0 {
+        let v = env.field_vec(we, MOVEDIR)?;
+        [v[0], 0.0 - v[1], v[2]]
+    } else {
+        [0.0; 3]
+    };
+    let visual = env.field_vec(env.field(ent_orig, WEAPONENTITY)?, SHOTORG_VISUAL)?;
+    let visual = [visual[0], 0.0 - visual[1], visual[2]];
+    let (forward, right, up) = (env.global_vec(G_V_FORWARD), env.global_vec(G_V_RIGHT), env.global_vec(G_V_UP));
+    let dv = add(mul(right, vecs[1]), mul(up, vecs[2]));
+    let o = add(env.field_vec(me, ORIGIN)?, env.field_vec(me, VIEW_OFS)?);
+    let shotorg = add(o, mul(forward, env.global_float(G_SHOOTFORWARD)));
+    env.set_global_vec(G_SHOTORG, shotorg);
+    let shown = add(add(shotorg, add(mul(right, visual[1]), mul(up, visual[2]))), mul(forward, 48.0));
+    env.set_global_vec(G_SHOTORG_VISUAL, shown);
+    let shotorg = add(shotorg, dv);
+    env.set_global_vec(G_SHOTORG, shotorg);
+    // Kept out of the walls between the eye and the gun.
+    env.call(F_TRACELINE, &[vec3(o), vec3(shotorg), arg(MOVE_NORMAL), ent(me)])?;
+    if env.global_float(G_TRACE_FRACTION) < 1.0 {
+        let end = env.global_vec(G_TRACE_ENDPOS);
+        let back = vec_of(env.call(F_NORMALIZE, &[vec3(sub(o, end))])?);
+        env.set_global_vec(G_SHOTORG, add(end, back));
+    }
+    if !env.global_true(G_NORECOIL) {
+        let onground = |env: &RuleEnv| -> anyhow::Result<bool> { Ok(Vm::truth(bitand(env.field_float(me, FLAGS)?, ONGROUND).to_bits())) };
+        if env.global_true(G_RECOIL_EXTRA) && !env.global_true(G_TOPVIEW) && !env.global_true(G_SIDEVIEW) {
+            let spread = mul(vec_of(env.call(F_RANDOMVEC, &[])?), env.global_float(G_SPREAD));
+            let factor = if onground(env)? {
+                if env.field_true(me, CROUCH)? { env.global_float(G_SPREAD_CROUCH) } else { 1.0 }
+            } else {
+                env.global_float(G_SPREAD_FLY)
+            };
+            let spread = mul(mul(spread, factor), env.field_float(me, PUNCHANGLE)?);
+            let angles = vec_of(env.call(F_VECTOANGLES, &[vec3(add(s_forward, spread))])?);
+            let angles = [0.0 - angles[0], angles[1], angles[2]];
+            let px = env.field_float(me, PUNCHANGLE)?;
+            env.call(F_MAKEVECTORS, &[vec3(add(angles, [px * 1.0, px * 0.0, px * 0.0]))])?;
+            s_forward = env.global_vec(G_V_FORWARD);
+            let sine = env.call(F_SIN, &[arg(env.field_float(me, PUNCHANGLE)? * env.global_float(G_DEG2RAD))])?;
+            let abs = float_of(env.call(F_FABS, &[sine])?);
+            let f = env.call(F_MAX, &[arg(0.0), arg(1.0 - abs)])?;
+            let px = env.field_float(me, PUNCHANGLE)?;
+            let kick = recoil * float_of(f) * env.global_float(G_RECOIL_EXTRA);
+            let factor = if onground(env)? {
+                if env.field_true(me, CROUCH)? { env.global_float(G_KICK_CROUCH) } else { 1.0 }
+            } else {
+                env.global_float(G_KICK_FLY)
+            };
+            env.set_field_float(me, PUNCHANGLE, px - kick * factor)?;
+        } else {
+            // `recoil * -1` as the program multiplies, not a negation
+            // (which differs for a NaN).
+            #[allow(clippy::neg_multiply)]
+            let kick = recoil * -1.0;
+            let kicked = env.call(F_MIN, &[arg(env.field_float(me, PUNCHANGLE)?), arg(kick)])?;
+            env.set_field(me, PUNCHANGLE, kicked[0])?;
+        }
+    }
+    if Vm::truth(env.call(F_PLUGIN, &[ent(me), vec3(s_forward), [snd, 0, 0]])?[0]) {
+    } else if vecs == [0.0; 3] {
+        env.set_global_vec(G_SHOTDIR, s_forward);
+    } else {
+        // Toward what the eye sees, through warpzones.
+        let saved = env.field(me, HITCONTENTS)?;
+        env.set_field_float(me, HITCONTENTS, SHOT_CONTENTS)?;
+        let far = add(o, mul(s_forward, MAX_SHOT_DISTANCE));
+        env.call(F_WARPZONE_TRACE, &[vec3(o), vec3(far), arg(MOVE_NOMONSTERS), ent(me)])?;
+        env.set_field(me, HITCONTENTS, saved)?;
+        let transform = env.global(G_WARPZONE_TRANSFORM);
+        let end = env.call(F_WARPZONE_UNTRANSFORM, &[ent(transform), vec3(env.global_vec(G_TRACE_ENDPOS))])?;
+        let dir = env.call(F_NORMALIZE, &[vec3(sub(vec_of(end), env.global_vec(G_SHOTORG)))])?;
+        env.set_global_vec(G_SHOTDIR, vec_of(dir));
+    }
+    let time = env.global_float(G_TIME);
+    if env.field_float(me, LASTSHOT_TIME)? < time {
+        if !env.vm.string(snd as i32).is_empty() {
+            env.call(F_SOUND, &[ent(me), arg(CHAN_WEAPON), [snd, 0, 0], arg(VOL_BASE), arg(ATTN_NORM)])?;
+        }
+        env.set_field_float(me, LASTSHOT_TIME, time)?;
+    }
+    Ok(Some([env.vm.globals[0]; 3]))
+}
+
 /// `akimbo_weapon_frame` (`server/akimbo.qc`), each frame of a living
 /// player: its akimbo ghosts 2 and 3, each holding the player's weapon
 /// if the player has a second (third) one of it. A ghost follows the
