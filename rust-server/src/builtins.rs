@@ -823,16 +823,13 @@ impl Engine {
                 vm.set_return_float(if made { 1.0 } else { 0.0 });
             }
             // min, max: over all arguments
+            // min, max: as the engine's C macros, ties to the second of two.
             94 | 95 => {
-                let mut r = vm.parm_float(0);
-                for i in 1..vm.argc {
-                    let v = vm.parm_float(i);
-                    r = if number == 94 { r.min(v) } else { r.max(v) };
-                }
-                vm.set_return_float(r);
+                let values: Vec<f32> = (0..vm.argc.clamp(2, 8)).map(|i| vm.parm_float(i)).collect();
+                vm.set_return_float(if number == 94 { rexuiz_game::quakec::min(&values) } else { rexuiz_game::quakec::max(&values) });
             }
             // bound, pow
-            96 => vm.set_return_float(vm.parm_float(1).max(vm.parm_float(0)).min(vm.parm_float(2))),
+            96 => vm.set_return_float(rexuiz_game::quakec::bound(vm.parm_float(0), vm.parm_float(1), vm.parm_float(2))),
             97 => vm.set_return_float(vm.parm_float(0).powf(vm.parm_float(1))),
             // findfloat (findentity)
             98 => {

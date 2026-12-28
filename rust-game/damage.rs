@@ -50,32 +50,7 @@ pub const DAMAGE_AIM: f32 = 2.0;
 /// is not a player (`client-server/rm.qh`).
 pub const RM_DAMAGE_NOTPLAYER: f32 = 2.0;
 
-/// QuakeC's `&` on floats: both truncated to integers.
-pub fn bitand(a: f32, b: i32) -> f32 {
-    ((a as i32) & b) as f32
-}
-
-/// QuakeC's `|` on floats: both truncated to integers.
-pub fn bitor(a: f32, b: i32) -> f32 {
-    ((a as i32) | b) as f32
-}
-
-/// QuakeC's `vector * float`, `float * vector` (one in the other order:
-/// the products are the same).
-pub fn scale(v: [f32; 3], f: f32) -> [f32; 3] {
-    v.map(|c| c * f)
-}
-
-/// QuakeC's `vector + vector`.
-pub fn add(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
-    [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
-}
-
-/// QuakeC's `vlen`, as the engine computes it: in double precision.
-pub fn vlen(v: [f32; 3]) -> f32 {
-    let v = v.map(f64::from);
-    (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt() as f32
-}
+pub use crate::quakec::{add, bitand, bitor, scale, vlen};
 
 /// `damage`'s head of a player, the box a hit must cross to be a head
 /// shot: the middle 60 % of the player's box, from 30 % of the height
@@ -101,8 +76,7 @@ pub struct TeamHit {
 /// [`TeamHit`] of `damage` from an attacker with `dmg_team` team damage
 /// so far.
 pub fn team_hit(dmg_team: f32, threshold: f32, damage: f32, mirror: f32) -> TeamHit {
-    // `max` (the builtin) keeps the first unless a later one is above.
-    let before = dmg_team.max(threshold);
+    let before = crate::quakec::max(&[dmg_team, threshold]);
     let after = dmg_team + damage;
     TeamHit { dmg_team: after, mirrored: if after > before { mirror * (after - before) } else { 0.0 } }
 }

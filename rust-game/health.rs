@@ -6,6 +6,8 @@
 //! order, so that a result is bit for bit the QuakeC one: the server
 //! compares them in `sv_rust_rules 2`.
 
+use crate::quakec::{bound, max, min};
+
 /// One way a value drifts each frame: towards `stable`, by `factor` of
 /// the gap per second plus `linear` units per second, during `seconds`
 /// (0 while paused). `player_calc_rot_regen`'s parameter groups.
@@ -15,12 +17,6 @@ pub struct Drift {
     pub factor: f32,
     pub linear: f32,
     pub seconds: f32,
-}
-
-/// QuakeC's `bound(lo, value, hi)`: `max(lo, min(value, hi))`, `lo` when
-/// the bounds cross.
-fn bound(lo: f32, value: f32, hi: f32) -> f32 {
-    lo.max(value.min(hi))
 }
 
 /// `player_calc_rot_regen`: above `rot.stable` the value rots down to
@@ -39,9 +35,9 @@ pub fn rot_regen(current: f32, regen: Drift, rot: Drift, limit: f32) -> f32 {
             } else if current < rot.stable + 0.25 {
                 rot.stable
             } else {
-                rot.stable.max(current + (rot.stable - current) * rot.factor * rot.seconds)
+                max(&[rot.stable, current + (rot.stable - current) * rot.factor * rot.seconds])
             };
-            current = rot.stable.max(current - rot.linear * rot.seconds);
+            current = max(&[rot.stable, current - rot.linear * rot.seconds]);
         }
     } else if current < regen.stable && regen.seconds > 0.0 {
         // `player_calc_regen`.
@@ -50,9 +46,9 @@ pub fn rot_regen(current: f32, regen: Drift, rot: Drift, limit: f32) -> f32 {
         } else if current > regen.stable - 0.25 {
             regen.stable
         } else {
-            regen.stable.min(current + (regen.stable - current) * regen.factor * regen.seconds)
+            min(&[regen.stable, current + (regen.stable - current) * regen.factor * regen.seconds])
         };
-        current = regen.stable.min(current + regen.linear * regen.seconds);
+        current = min(&[regen.stable, current + regen.linear * regen.seconds]);
     }
     if current > limit {
         current = limit;
@@ -111,8 +107,10 @@ mod tests {
     fn armour_takes_its_share_while_it_lasts() {
         assert_eq!(armor_split(100.0, 0.7, 200.0), (70.0, 30.0));
         assert_eq!(armor_split(100.0, 0.7, 20.0), (20.0, 80.0));
-        // Negative armour blocks nothing; negative damage hurts nothing.
-        assert_eq!(armor_split(100.0, 0.7, -5.0), (0.0, 100.0));
+        // Negative armour: the engine's `bound` gives its upper bound when
+        // the bounds cross, so the armour "saves" -5 (and loses 5 more).
+        assert_eq!(armor_split(100.0, 0.7, -5.0), (-5.0, 100.0));
+        // Negative damage hurts nothing.
         assert_eq!(armor_split(-10.0, 0.7, 50.0), (0.0, 0.0));
     }
 }

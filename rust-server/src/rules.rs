@@ -392,7 +392,7 @@ fn damage(env: &mut RuleEnv, a: &[[u32; 3]]) -> anyhow::Result<Option<[u32; 3]>>
                         if !(deathtype >= DEATH_SPECIAL_START) {
                             if is_true(env.call(IS_FLYING, &[ent(targ)])?) {
                                 // `max(1, damage_yoda)`.
-                                let yoda = 1.0f32.max(env.global_float(YODA));
+                                let yoda = rexuiz_game::quakec::max(&[1.0, env.global_float(YODA)]);
                                 env.set_global_float(YODA, yoda);
                             }
                             if bitand(env.field_float(targ, ITEMS)?, IT_INVISIBILITY) != 0.0 {

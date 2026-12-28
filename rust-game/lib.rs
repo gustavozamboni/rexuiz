@@ -6,6 +6,7 @@
 mod clock;
 pub mod damage;
 pub mod health;
+pub mod quakec;
 mod match_flow;
 mod overtime;
 mod warmup;
