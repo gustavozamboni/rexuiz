@@ -375,6 +375,23 @@ pub struct Profile {
     running: Vec<(std::time::Instant, f64)>,
 }
 
+impl Profile {
+    /// A call of `function` that `began`, `inner` seconds of it in what
+    /// it called, done now: counted, and its time added to its caller's
+    /// inner time. `count` is the program's number of functions.
+    fn record(&mut self, function: usize, began: std::time::Instant, inner: f64, count: usize) {
+        let total = began.elapsed().as_secs_f64();
+        if self.functions.len() <= function {
+            self.functions.resize(count.max(function + 1), (0, 0.0, 0.0));
+        }
+        let e = &mut self.functions[function];
+        *e = (e.0 + 1, e.1 + (total - inner).max(0.0), e.2 + total);
+        if let Some(caller) = self.running.last_mut() {
+            caller.1 += total;
+        }
+    }
+}
+
 /// A [`Profile::report`]: functions as `(name, calls, own ms, total
 /// ms)`, built-ins as `(number, calls, ms)`.
 pub type Report = (Vec<(String, u64, f64, f64)>, Vec<(u32, u64, f64)>);
@@ -437,7 +454,8 @@ pub struct Vm {
     /// By function index: 0, or 1 + the index of its rule in `rules`.
     rule_of: Vec<u16>,
     /// The slots of the globals `EXTPARM#0`, `EXTPARM#1`…: the arguments
-    /// past the 8th.
+    /// past the 8th. Found once: a lookup by name goes through all the
+    /// program's globals.
     ext_parms: Vec<usize>,
     /// Differences found in [`RuleMode::Compare`], for the console, oldest
     /// first; the server prints and empties it.
@@ -476,6 +494,7 @@ impl Vm {
             }
         }
         let offset = |d: Option<&progs::Def>| d.map(|d| d.ofs);
+        let ext_parms = (0..).map_while(|k| progs.global(&format!("EXTPARM#{k}")).map(|d| d.ofs as usize)).collect();
         let state = (|| Some([offset(progs.global("self"))?, offset(progs.global("time"))?, offset(progs.field("nextthink"))?, offset(progs.field("frame"))?, offset(progs.field("think"))?]))();
         Self {
             fields: vec![0; (entity_fields * max_edicts) as usize],
@@ -497,7 +516,7 @@ impl Vm {
             profile: None,
             rules: Vec::new(),
             rule_of: Vec::new(),
-            ext_parms: Vec::new(),
+            ext_parms,
             rule_log: Vec::new(),
         }
     }
@@ -508,7 +527,6 @@ impl Vm {
     pub fn install_rules(&mut self, rules: &'static [Rule]) -> Vec<(&'static str, &'static str)> {
         self.rules.clear();
         self.rule_of = vec![0; self.progs.functions.len()];
-        self.ext_parms = (0..).map_while(|k| self.progs.global(&format!("EXTPARM#{k}")).map(|d| d.ofs as usize)).collect();
         let mut left = Vec::new();
         for rule in rules {
             let Some(function) = self.progs.function(rule.function) else {
@@ -571,6 +589,33 @@ impl Vm {
     /// [`RuleMode::QuakeC`]: `true` when the call is done, its result in
     /// `OFS_RETURN`; `false` when the QuakeC code is to run.
     fn run_rule(&mut self, function: usize, builtins: &mut dyn Builtins) -> Result<bool> {
+        let slot = self.rule_of.get(function).copied().unwrap_or(0);
+        if slot == 0 || self.profile.is_none() {
+            return self.run_rule_unprofiled(function, builtins);
+        }
+        // Timed under the function's name, as its QuakeC code would be,
+        // rather than in its caller's own time.
+        if let Some(p) = self.profile.as_mut() {
+            p.running.push((std::time::Instant::now(), 0.0));
+        }
+        let done = self.run_rule_unprofiled(function, builtins);
+        let in_rust = self.rules[slot as usize - 1].mode == RuleMode::Rust && matches!(done, Ok(true));
+        if let Some(p) = self.profile.as_mut()
+            && let Some((began, inner)) = p.running.pop()
+        {
+            if in_rust {
+                p.record(function, began, inner, self.progs.functions.len());
+            } else if let Some(caller) = p.running.last_mut() {
+                // The QuakeC code ran and timed itself; the rest is the
+                // caller's.
+                caller.1 += inner;
+            }
+        }
+        done
+    }
+
+    /// [`Vm::run_rule`] without its timing.
+    fn run_rule_unprofiled(&mut self, function: usize, builtins: &mut dyn Builtins) -> Result<bool> {
         let slot = self.rule_of.get(function).copied().unwrap_or(0);
         if slot == 0 {
             return Ok(false);
@@ -645,9 +690,6 @@ impl Vm {
     pub fn call(&mut self, function: usize, args: &[[u32; 3]], builtins: &mut dyn Builtins) -> Result<[u32; 3]> {
         if function == 0 || function >= self.progs.functions.len() {
             bail!("NULL function");
-        }
-        if args.len() > progs::MAX_PARMS {
-            self.ext_parms = (0..).map_while(|k| self.progs.global(&format!("EXTPARM#{k}")).map(|d| d.ofs as usize)).collect();
         }
         for (k, a) in args.iter().enumerate() {
             let at = if k < progs::MAX_PARMS {
@@ -913,15 +955,7 @@ impl Vm {
         if let Some(p) = self.profile.as_mut()
             && let Some((began, inner)) = p.running.pop()
         {
-            let total = began.elapsed().as_secs_f64();
-            if p.functions.len() <= self.function {
-                p.functions.resize(self.progs.functions.len().max(self.function + 1), (0, 0.0, 0.0));
-            }
-            let e = &mut p.functions[self.function];
-            *e = (e.0 + 1, e.1 + (total - inner).max(0.0), e.2 + total);
-            if let Some(caller) = p.running.last_mut() {
-                caller.1 += total;
-            }
+            p.record(self.function, began, inner, self.progs.functions.len());
         }
         let Some(at) = self.locals.len().checked_sub(count) else { bail!("locals stack underflow") };
         self.globals[start..start + count].copy_from_slice(&self.locals[at..]);
