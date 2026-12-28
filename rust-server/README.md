@@ -125,8 +125,8 @@ every rule installed:
 
 Without it they run on the installed release, its rules left to QuakeC
 listed. `REXUIZ_TEST_ONLY=anim_set,body setup` keeps, of
-`rust_damage_keeps_games_identical_in_rare_cases`, the cases that call
-one of the functions named or whose name holds one of the words: a
+`rust_damage_keeps_games_identical_in_rare_cases`, the cases whose
+name, or the name of the function they call, holds one of the words: a
 rule's own cases in seconds instead of a minute, to check that a
 change to one line of it is seen. It keeps, too, the lockstep games of
 `rust_rules_keep_games_identical` whose settings hold one of the
@@ -389,6 +389,17 @@ checked for its own function only.
     animation or morphs, the step's function after its time scaled by
     the rate factor, the body's attack animation. Default `1`; `0`
     leaves it to the QuakeC.
+  - `sv_rust_weapon_ammo`: `weapon_ammo_check` and
+    `weapon_ammo_check_secondary` (`server/weapon.qc`), whether a player
+    has a weapon's ammunition (none, low, enough; for one attack). They
+    only read the game, so `sv_rust_rules 2` compares them call by call.
+    Default `1`; `0` leaves them to the QuakeC.
+  - `sv_rust_weapon_prepareattack`: `weapon_prepareattack`
+    (`server/weapon.qc`), before every attack: whether the player may
+    attack now (time, weapon state, switching, pause, ammunition), then
+    the weapon marked in use and its next attack time pushed; without
+    the ammunition, a switch to the best weapon. Default `1`; `0` leaves
+    it to the QuakeC.
   - `sv_rust_score_strings`: `score_player_string` (`server/score.qc`),
     a player's scores as a status string (the fields' labels for the
     world), which `score_winning_condition_helper` makes every frame for

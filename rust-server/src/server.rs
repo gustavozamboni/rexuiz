@@ -2230,9 +2230,14 @@ mod real {
         // Once the bots joined, player 4 counts as a person with no
         // connection (`clienttype` 1): what only people get
         // (announcements, taunts) is then done in both games; its
-        // messages go nowhere.
+        // messages go nowhere. Never idle: `sv_maxidle` and
+        // `sv_maxidle_forcespec` off, or it is made a spectator.
         for server in [&mut quakec, &mut rust] {
             server.engine.clients[3].bot = false;
+            for name in ["sv_maxidle", "sv_maxidle_forcespec"] {
+                let at = server.vm.progs.global(name).unwrap().ofs as usize;
+                server.vm.globals[at] = 0;
+            }
         }
         /// A case's entity through its `.body` (`BODY | 2`, player 2's
         /// body), then `.weaponentity` (`BODY | WEAPON | 2`, that body's
@@ -2845,6 +2850,57 @@ mod real {
             ("body animation, back left", vec![(2, "movement_y", V::F(-320.0))], Call::OnSelf("player_body_animation", 2)),
             ("body animation, moving up only", vec![(2, "movement_x", V::F(-0.0)), (2, "movement_y", V::F(-0.0)), (2, "movement_z", V::F(400.0))], Call::OnSelf("player_body_animation", 2)),
             ("body animation, a body dead", vec![(2, "deadflag", V::F(2.0)), (2, "movement_x", V::F(320.0))], Call::OnSelf("player_body_animation", 2)),
+            // Ammunition checks (`weapon_ammo_check_secondary`).
+            ("ammo for the laser", vec![(2, "health", V::F(150.0)), (2, "ammo_shells", V::F(1.0)), (2, "ammo_nails", V::F(0.0)), (2, "ammo_rockets", V::F(3.0)), (2, "ammo_cells", V::F(2.0))], Call::Args("weapon_ammo_check_secondary", 2, &[[1.0; 3], [0.0; 3]])),
+            ("ammo for the laser, secondary", vec![], Call::Args("weapon_ammo_check_secondary", 2, &[[1.0; 3], [1.0; 3]])),
+            ("ammo for the shotgun", vec![], Call::Args("weapon_ammo_check_secondary", 2, &[[2.0; 3], [0.0; 3]])),
+            ("ammo for the shotgun, secondary", vec![], Call::Args("weapon_ammo_check_secondary", 2, &[[2.0; 3], [1.0; 3]])),
+            ("ammo for the machine gun", vec![], Call::Args("weapon_ammo_check_secondary", 2, &[[3.0; 3], [0.0; 3]])),
+            ("ammo for the machine gun, secondary", vec![], Call::Args("weapon_ammo_check_secondary", 2, &[[3.0; 3], [1.0; 3]])),
+            ("ammo for the grenades", vec![], Call::Args("weapon_ammo_check_secondary", 2, &[[4.0; 3], [0.0; 3]])),
+            ("ammo for the grenades, secondary", vec![], Call::Args("weapon_ammo_check_secondary", 2, &[[4.0; 3], [1.0; 3]])),
+            ("ammo for the electro", vec![], Call::Args("weapon_ammo_check_secondary", 2, &[[5.0; 3], [0.0; 3]])),
+            ("ammo for the electro, secondary", vec![], Call::Args("weapon_ammo_check_secondary", 2, &[[5.0; 3], [1.0; 3]])),
+            ("ammo for the rifle", vec![], Call::Args("weapon_ammo_check_secondary", 2, &[[9.0; 3], [0.0; 3]])),
+            ("ammo for the rifle, secondary", vec![], Call::Args("weapon_ammo_check_secondary", 2, &[[9.0; 3], [1.0; 3]])),
+            ("ammo for the an extra weapon", vec![], Call::Args("weapon_ammo_check_secondary", 2, &[[25.0; 3], [0.0; 3]])),
+            ("ammo for the an extra weapon, secondary", vec![], Call::Args("weapon_ammo_check_secondary", 2, &[[25.0; 3], [1.0; 3]])),
+            ("ammo for the none", vec![], Call::Args("weapon_ammo_check_secondary", 2, &[[0.0; 3], [0.0; 3]])),
+            ("ammo for the none, secondary", vec![], Call::Args("weapon_ammo_check_secondary", 2, &[[0.0; 3], [1.0; 3]])),
+            ("ammo for the past the last", vec![], Call::Args("weapon_ammo_check_secondary", 2, &[[45.0; 3], [0.0; 3]])),
+            ("ammo for the past the last, secondary", vec![], Call::Args("weapon_ammo_check_secondary", 2, &[[45.0; 3], [1.0; 3]])),
+            ("ammo for the shotgun, none left", vec![(2, "ammo_shells", V::F(0.0)), (2, "ammo_nails", V::F(0.0)), (2, "ammo_rockets", V::F(0.0)), (2, "ammo_cells", V::F(0.0))], Call::Args("weapon_ammo_check_secondary", 2, &[[2.0; 3], [1.0; 3]])),
+            ("ammo for the machine gun, none left", vec![(2, "ammo_shells", V::F(0.0)), (2, "ammo_nails", V::F(0.0)), (2, "ammo_rockets", V::F(0.0)), (2, "ammo_cells", V::F(0.0))], Call::Args("weapon_ammo_check_secondary", 2, &[[3.0; 3], [1.0; 3]])),
+            ("ammo for the grenades, none left", vec![(2, "ammo_shells", V::F(0.0)), (2, "ammo_nails", V::F(0.0)), (2, "ammo_rockets", V::F(0.0)), (2, "ammo_cells", V::F(0.0))], Call::Args("weapon_ammo_check_secondary", 2, &[[4.0; 3], [1.0; 3]])),
+            ("ammo for the electro, none left", vec![(2, "ammo_shells", V::F(0.0)), (2, "ammo_nails", V::F(0.0)), (2, "ammo_rockets", V::F(0.0)), (2, "ammo_cells", V::F(0.0))], Call::Args("weapon_ammo_check_secondary", 2, &[[5.0; 3], [1.0; 3]])),
+            ("ammo for the shotgun, plenty", vec![(2, "ammo_shells", V::F(100.0)), (2, "ammo_nails", V::F(100.0)), (2, "ammo_rockets", V::F(100.0)), (2, "ammo_cells", V::F(100.0))], Call::Args("weapon_ammo_check_secondary", 2, &[[2.0; 3], [1.0; 3]])),
+            ("ammo for the machine gun, plenty", vec![(2, "ammo_shells", V::F(100.0)), (2, "ammo_nails", V::F(100.0)), (2, "ammo_rockets", V::F(100.0)), (2, "ammo_cells", V::F(100.0))], Call::Args("weapon_ammo_check_secondary", 2, &[[3.0; 3], [1.0; 3]])),
+            ("ammo for the grenades, plenty", vec![(2, "ammo_shells", V::F(100.0)), (2, "ammo_nails", V::F(100.0)), (2, "ammo_rockets", V::F(100.0)), (2, "ammo_cells", V::F(100.0))], Call::Args("weapon_ammo_check_secondary", 2, &[[4.0; 3], [1.0; 3]])),
+            ("ammo for the electro, plenty", vec![(2, "ammo_shells", V::F(100.0)), (2, "ammo_nails", V::F(100.0)), (2, "ammo_rockets", V::F(100.0)), (2, "ammo_cells", V::F(100.0))], Call::Args("weapon_ammo_check_secondary", 2, &[[5.0; 3], [1.0; 3]])),
+            ("ammo, the weapon frame low", vec![(0, "g_weapon_ammo_shells_low", V::F(2.0)), (2, "health", V::F(150.0)), (2, "deadflag", V::F(0.0)), (2, "weapons", V::F(3.0)), (2, "weapon", V::F(2.0)), (2, "switchweapon", V::F(2.0)), (WEAPON | 2, "state", V::F(4.0)), (2, "ammo_shells", V::F(2.0)), (2, "ammo_nails", V::F(2.0)), (2, "ammo_rockets", V::F(2.0)), (2, "ammo_cells", V::F(2.0)), (2, "button0", V::F(1.0))], Call::WeaponFrame(2)),
+            ("ammo, the weapon frame empty", vec![(2, "health", V::F(150.0)), (2, "deadflag", V::F(0.0)), (2, "weapons", V::F(257.0)), (2, "weapon", V::F(9.0)), (2, "switchweapon", V::F(9.0)), (WEAPON | 2, "state", V::F(4.0)), (2, "ammo_shells", V::F(0.0)), (2, "ammo_nails", V::F(0.0)), (2, "ammo_rockets", V::F(0.0)), (2, "ammo_cells", V::F(0.0)), (2, "button0", V::F(1.0))], Call::WeaponFrame(2)),
+            ("ammo, the weapon frame full", vec![(2, "health", V::F(150.0)), (2, "deadflag", V::F(0.0)), (2, "weapons", V::F(3.0)), (2, "weapon", V::F(2.0)), (2, "switchweapon", V::F(2.0)), (WEAPON | 2, "state", V::F(4.0)), (2, "ammo_shells", V::F(50.0)), (2, "ammo_nails", V::F(50.0)), (2, "ammo_rockets", V::F(50.0)), (2, "ammo_cells", V::F(50.0)), (2, "button0", V::F(0.0))], Call::WeaponFrame(2)),
+            // Before an attack (`weapon_prepareattack`).
+            ("prepare attack, ready", vec![(2, "health", V::F(150.0)), (2, "deadflag", V::F(0.0)), (2, "weapons", V::F(3.0)), (2, "weapon", V::F(2.0)), (2, "switchweapon", V::F(2.0)), (WEAPON | 2, "state", V::F(4.0)), (0, "timeout_status", V::F(0.0)), (2, "ammo_shells", V::F(50.0)), (2, "items", V::F(0.0)), (0, "g_weaponratefactor", V::F(1.0)), (2, "attack_finished_for[1]", V::At(-1.0))], Call::Args("weapon_prepareattack", 2, &[[0.0; 3], [1.0; 3]])),
+            ("prepare attack, too early", vec![(2, "health", V::F(150.0)), (2, "deadflag", V::F(0.0)), (2, "weapons", V::F(3.0)), (2, "weapon", V::F(2.0)), (2, "switchweapon", V::F(2.0)), (WEAPON | 2, "state", V::F(4.0)), (0, "timeout_status", V::F(0.0)), (2, "ammo_shells", V::F(50.0)), (2, "items", V::F(0.0)), (0, "g_weaponratefactor", V::F(1.0)), (2, "attack_finished_for[1]", V::At(0.5))], Call::Args("weapon_prepareattack", 2, &[[0.0; 3], [1.0; 3]])),
+            ("prepare attack, secondary, too early", vec![(2, "health", V::F(150.0)), (2, "deadflag", V::F(0.0)), (2, "weapons", V::F(3.0)), (2, "weapon", V::F(2.0)), (2, "switchweapon", V::F(2.0)), (WEAPON | 2, "state", V::F(4.0)), (0, "timeout_status", V::F(0.0)), (2, "ammo_shells", V::F(50.0)), (2, "items", V::F(0.0)), (0, "g_weaponratefactor", V::F(1.0)), (2, "attack_finished_for[1]", V::At(0.5))], Call::Args("weapon_prepareattack", 2, &[[1.0; 3], [0.5; 3]])),
+            ("prepare attack, not timed", vec![(2, "health", V::F(150.0)), (2, "deadflag", V::F(0.0)), (2, "weapons", V::F(3.0)), (2, "weapon", V::F(2.0)), (2, "switchweapon", V::F(2.0)), (WEAPON | 2, "state", V::F(4.0)), (0, "timeout_status", V::F(0.0)), (2, "ammo_shells", V::F(50.0)), (2, "items", V::F(0.0)), (0, "g_weaponratefactor", V::F(1.0)), (2, "attack_finished_for[1]", V::At(0.5))], Call::Args("weapon_prepareattack", 2, &[[0.0; 3], [-1.0; 3]])),
+            ("prepare attack, weapon busy", vec![(2, "health", V::F(150.0)), (2, "deadflag", V::F(0.0)), (2, "weapons", V::F(3.0)), (2, "weapon", V::F(2.0)), (2, "switchweapon", V::F(2.0)), (WEAPON | 2, "state", V::F(4.0)), (0, "timeout_status", V::F(0.0)), (2, "ammo_shells", V::F(50.0)), (2, "items", V::F(0.0)), (0, "g_weaponratefactor", V::F(1.0)), (2, "attack_finished_for[1]", V::At(-1.0)), (WEAPON | 2, "state", V::F(3.0))], Call::Args("weapon_prepareattack", 2, &[[0.0; 3], [0.5; 3]])),
+            ("prepare attack, weapon busy, not timed", vec![(2, "health", V::F(150.0)), (2, "deadflag", V::F(0.0)), (2, "weapons", V::F(3.0)), (2, "weapon", V::F(2.0)), (2, "switchweapon", V::F(2.0)), (WEAPON | 2, "state", V::F(4.0)), (0, "timeout_status", V::F(0.0)), (2, "ammo_shells", V::F(50.0)), (2, "items", V::F(0.0)), (0, "g_weaponratefactor", V::F(1.0)), (WEAPON | 2, "state", V::F(3.0))], Call::Args("weapon_prepareattack", 2, &[[0.0; 3], [-1.0; 3]])),
+            ("prepare attack, switching", vec![(2, "health", V::F(150.0)), (2, "deadflag", V::F(0.0)), (2, "weapons", V::F(3.0)), (2, "weapon", V::F(2.0)), (2, "switchweapon", V::F(2.0)), (WEAPON | 2, "state", V::F(4.0)), (0, "timeout_status", V::F(0.0)), (2, "ammo_shells", V::F(50.0)), (2, "items", V::F(0.0)), (0, "g_weaponratefactor", V::F(1.0)), (2, "switchweapon", V::F(1.0))], Call::Args("weapon_prepareattack", 2, &[[0.0; 3], [-1.0; 3]])),
+            ("prepare attack, paused", vec![(2, "health", V::F(150.0)), (2, "deadflag", V::F(0.0)), (2, "weapons", V::F(3.0)), (2, "weapon", V::F(2.0)), (2, "switchweapon", V::F(2.0)), (WEAPON | 2, "state", V::F(4.0)), (0, "timeout_status", V::F(0.0)), (2, "ammo_shells", V::F(50.0)), (2, "items", V::F(0.0)), (0, "g_weaponratefactor", V::F(1.0)), (0, "timeout_status", V::F(2.0))], Call::Args("weapon_prepareattack", 2, &[[0.0; 3], [-1.0; 3]])),
+            ("prepare attack, dead", vec![(2, "health", V::F(150.0)), (2, "deadflag", V::F(0.0)), (2, "weapons", V::F(3.0)), (2, "weapon", V::F(2.0)), (2, "switchweapon", V::F(2.0)), (WEAPON | 2, "state", V::F(4.0)), (0, "timeout_status", V::F(0.0)), (2, "ammo_shells", V::F(50.0)), (2, "items", V::F(0.0)), (0, "g_weaponratefactor", V::F(1.0)), (2, "deadflag", V::F(1.0))], Call::Args("weapon_prepareattack", 2, &[[0.0; 3], [-1.0; 3]])),
+            ("prepare attack, out of shells", vec![(2, "health", V::F(150.0)), (2, "deadflag", V::F(0.0)), (2, "weapons", V::F(3.0)), (2, "weapon", V::F(2.0)), (2, "switchweapon", V::F(2.0)), (WEAPON | 2, "state", V::F(4.0)), (0, "timeout_status", V::F(0.0)), (2, "ammo_shells", V::F(50.0)), (2, "items", V::F(0.0)), (0, "g_weaponratefactor", V::F(1.0)), (2, "ammo_shells", V::F(0.0))], Call::Args("weapon_prepareattack", 2, &[[0.0; 3], [-1.0; 3]])),
+            ("prepare attack, secondary, out of shells", vec![(2, "health", V::F(150.0)), (2, "deadflag", V::F(0.0)), (2, "weapons", V::F(3.0)), (2, "weapon", V::F(2.0)), (2, "switchweapon", V::F(2.0)), (WEAPON | 2, "state", V::F(4.0)), (0, "timeout_status", V::F(0.0)), (2, "ammo_shells", V::F(50.0)), (2, "items", V::F(0.0)), (0, "g_weaponratefactor", V::F(1.0)), (2, "ammo_shells", V::F(0.0))], Call::Args("weapon_prepareattack", 2, &[[1.0; 3], [-1.0; 3]])),
+            ("prepare attack, unlimited", vec![(2, "health", V::F(150.0)), (2, "deadflag", V::F(0.0)), (2, "weapons", V::F(3.0)), (2, "weapon", V::F(2.0)), (2, "switchweapon", V::F(2.0)), (WEAPON | 2, "state", V::F(4.0)), (0, "timeout_status", V::F(0.0)), (2, "ammo_shells", V::F(50.0)), (2, "items", V::F(0.0)), (0, "g_weaponratefactor", V::F(1.0)), (2, "ammo_shells", V::F(0.0)), (2, "items", V::F(1.0))], Call::Args("weapon_prepareattack", 2, &[[0.0; 3], [-1.0; 3]])),
+            ("prepare attack, rockets, secondary, none left", vec![(2, "health", V::F(150.0)), (2, "deadflag", V::F(0.0)), (2, "weapons", V::F(3.0)), (2, "weapon", V::F(2.0)), (2, "switchweapon", V::F(2.0)), (WEAPON | 2, "state", V::F(4.0)), (0, "timeout_status", V::F(0.0)), (2, "ammo_shells", V::F(50.0)), (2, "items", V::F(0.0)), (0, "g_weaponratefactor", V::F(1.0)), (2, "weapons", V::F(257.0)), (2, "weapon", V::F(9.0)), (2, "switchweapon", V::F(9.0)), (2, "ammo_rockets", V::F(0.0))], Call::Args("weapon_prepareattack", 2, &[[1.0; 3], [-1.0; 3]])),
+            ("prepare attack, out, only the shotgun", vec![(2, "health", V::F(150.0)), (2, "deadflag", V::F(0.0)), (2, "weapons", V::F(3.0)), (2, "weapon", V::F(2.0)), (2, "switchweapon", V::F(2.0)), (WEAPON | 2, "state", V::F(4.0)), (0, "timeout_status", V::F(0.0)), (2, "ammo_shells", V::F(50.0)), (2, "items", V::F(0.0)), (0, "g_weaponratefactor", V::F(1.0)), (2, "weapons", V::F(2.0)), (2, "ammo_shells", V::F(0.0))], Call::Args("weapon_prepareattack", 2, &[[0.0; 3], [-1.0; 3]])),
+            ("prepare attack, out, only the shotgun and rockets", vec![(2, "health", V::F(150.0)), (2, "deadflag", V::F(0.0)), (2, "weapons", V::F(3.0)), (2, "weapon", V::F(2.0)), (2, "switchweapon", V::F(2.0)), (WEAPON | 2, "state", V::F(4.0)), (0, "timeout_status", V::F(0.0)), (2, "ammo_shells", V::F(50.0)), (2, "items", V::F(0.0)), (0, "g_weaponratefactor", V::F(1.0)), (2, "weapons", V::F(258.0)), (2, "ammo_rockets", V::F(10.0)), (2, "ammo_shells", V::F(0.0))], Call::Args("weapon_prepareattack", 2, &[[0.0; 3], [-1.0; 3]])),
+            ("prepare attack, late, timer reset", vec![(2, "health", V::F(150.0)), (2, "deadflag", V::F(0.0)), (2, "weapons", V::F(3.0)), (2, "weapon", V::F(2.0)), (2, "switchweapon", V::F(2.0)), (WEAPON | 2, "state", V::F(4.0)), (0, "timeout_status", V::F(0.0)), (2, "ammo_shells", V::F(50.0)), (2, "items", V::F(0.0)), (0, "g_weaponratefactor", V::F(1.0)), (2, "attack_finished_for[1]", V::At(-1.0)), (2, "ltime", V::At(5.0))], Call::Args("weapon_prepareattack", 2, &[[0.0; 3], [0.4; 3]])),
+            ("prepare attack, rate factor", vec![(2, "health", V::F(150.0)), (2, "deadflag", V::F(0.0)), (2, "weapons", V::F(3.0)), (2, "weapon", V::F(2.0)), (2, "switchweapon", V::F(2.0)), (WEAPON | 2, "state", V::F(4.0)), (0, "timeout_status", V::F(0.0)), (2, "ammo_shells", V::F(50.0)), (2, "items", V::F(0.0)), (0, "g_weaponratefactor", V::F(1.0)), (2, "attack_finished_for[1]", V::At(-1.0)), (2, "ltime", V::At(-5.0)), (0, "g_weaponratefactor", V::F(2.0))], Call::Args("weapon_prepareattack", 2, &[[0.0; 3], [0.4; 3]])),
+            ("prepare attack, akimbo ghost out", vec![(2, "health", V::F(150.0)), (2, "deadflag", V::F(0.0)), (2, "weapons", V::F(3.0)), (2, "weapon", V::F(2.0)), (2, "switchweapon", V::F(2.0)), (WEAPON | 2, "state", V::F(4.0)), (0, "timeout_status", V::F(0.0)), (2, "ammo_shells", V::F(50.0)), (2, "items", V::F(0.0)), (0, "g_weaponratefactor", V::F(1.0)), (0, "akimbo_supported_weapons", V::F(8388607.0)), (2, "akimbo_finished", V::At(20.0))], Call::OnSelf("akimbo_weapon_frame", 2)),
+            ("prepare attack, akimbo, out of shells", vec![(2, "health", V::F(150.0)), (2, "deadflag", V::F(0.0)), (2, "weapons", V::F(3.0)), (2, "weapon", V::F(2.0)), (2, "switchweapon", V::F(2.0)), (WEAPON | 2, "state", V::F(4.0)), (0, "timeout_status", V::F(0.0)), (2, "ammo_shells", V::F(50.0)), (2, "items", V::F(0.0)), (0, "g_weaponratefactor", V::F(1.0)), (2, "ammo_shells", V::F(0.0))], Call::Args("weapon_prepareattack", 2, &[[0.0; 3], [-1.0; 3]])),
+            ("prepare attack, akimbo over", vec![(2, "health", V::F(150.0)), (2, "deadflag", V::F(0.0)), (2, "weapons", V::F(3.0)), (2, "weapon", V::F(2.0)), (2, "switchweapon", V::F(2.0)), (WEAPON | 2, "state", V::F(4.0)), (0, "timeout_status", V::F(0.0)), (2, "ammo_shells", V::F(50.0)), (2, "items", V::F(0.0)), (0, "g_weaponratefactor", V::F(1.0)), (2, "akimbo_finished", V::F(0.0))], Call::OnSelf("akimbo_weapon_frame", 2)),
             // A weapon's next step (`weapon_thinkf`).
             ("next step, fire", vec![(2, "health", V::F(150.0))], Call::Thinkf(2, 0.0, 0.3, "weapon_ready")),
             ("next step, secondary fire", vec![], Call::Thinkf(2, 1.0, 0.3, "weapon_ready")),
@@ -2964,7 +3020,7 @@ mod real {
         ];
         let float = |x: f32| [x.to_bits(), 0, 0];
         // `REXUIZ_TEST_ONLY=a,b`: only the cases whose name holds `a` or
-        // `b`, or that call function `a` or `b`, to check one rule in
+        // `b`, or that call a function whose name holds one, to check one rule in
         // seconds (sabotage passes); both games still get the same calls.
         let only = std::env::var("REXUIZ_TEST_ONLY").ok();
         let wanted = |what: &str, call: &Call| {
@@ -2974,7 +3030,7 @@ mod real {
                 Call::Thinkf(..) => Some("weapon_thinkf"),
                 _ => None,
             };
-            only.split(',').any(|w| what.contains(w) || function == Some(w))
+            only.split(',').any(|w| what.contains(w) || function.is_some_and(|f| f.contains(w)))
         };
         for (what, set, call) in cases {
             if !wanted(what, &call) {

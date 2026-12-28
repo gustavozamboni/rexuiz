@@ -490,6 +490,221 @@ fn weapon_frame(env: &mut RuleEnv, _: &[[u32; 3]]) -> anyhow::Result<Option<[u32
     done(env)
 }
 
+/// The ammunition a weapon costs from, by `ITEM_*` bit in its
+/// `items`: `ITEM_SHELLS`, `ITEM_CELLS`, `ITEM_ROCKETS`, `ITEM_NAILS`,
+/// the first found taken (with the player's field each counts in,
+/// as places in [`AMMO_FIELDS`]).
+const AMMO_KINDS: [(i32, usize); 4] = [(256, 1), (2048, 2), (1024, 3), (512, 4)];
+/// The fields of the ammunition checks: `items`, then the player's
+/// ammunition, then the weapon's costs.
+const AMMO_FIELDS: &[&str] = &["items", "ammo_shells", "ammo_cells", "ammo_rockets", "ammo_nails"];
+
+/// Of weapon entity `wi` (its `items` at field 0): the player's
+/// ammunition field its cost comes from, if any.
+fn ammo_kind(ctx: &RuleCtx, wi: u32) -> Option<Option<usize>> {
+    let items = ctx.field_float(wi, 0)?;
+    Some(AMMO_KINDS.iter().find(|&&(bit, _)| Vm::truth(bitand(items, bit).to_bits())).map(|&(_, k)| k))
+}
+
+/// `weapon_ammo_check` (`server/weapon.qc`): whether `self` has the
+/// ammunition for weapon entity `wi`'s primary cost (`ammo_rockets`):
+/// `0` too little, `1` low (at most `g_weapon_ammo_<kind>_low`), `2`
+/// enough or free. Reads only. Switched by `sv_rust_weapon_ammo`, as
+/// the next.
+pub(super) const WEAPON_AMMO_CHECK: Rule = Rule {
+    function: "weapon_ammo_check",
+    cvar: "sv_rust_weapon_ammo",
+    code: 0x9e05afebf7b21834,
+    parms: &[1],
+    returns: 1,
+    fields: AMMO_FIELDS,
+    globals: &["self", "g_weapon_ammo_shells_low", "g_weapon_ammo_cells_low", "g_weapon_ammo_rockets_low", "g_weapon_ammo_bullets_low"],
+    calls: &[],
+    strings: &[],
+    run: RuleRun::Reads(weapon_ammo_check),
+};
+
+/// `float(entity wi)`. The low marks are globals 1 to 4, in the order
+/// of the ammunition fields 1 to 4. The weapon's cost is its
+/// `ammo_rockets` (field 3).
+fn weapon_ammo_check(ctx: &RuleCtx, a: &[[u32; 3]]) -> Option<[u32; 3]> {
+    let (wi, me) = (a[0][0], ctx.global(0));
+    let cost = ctx.field_float(wi, 3)?;
+    if Vm::truth(cost.to_bits())
+        && let Some(k) = ammo_kind(ctx, wi)?
+    {
+        let have = ctx.field_float(me, k)?;
+        if cost > have {
+            return float(0.0);
+        }
+        if have <= ctx.global_float(k) {
+            return float(1.0);
+        }
+    }
+    float(2.0)
+}
+
+/// `weapon_ammo_check_secondary` (`server/weapon.qc`): whether `self`
+/// has the ammunition for one attack of weapon `w`, primary (its
+/// `ammo_shells` cost) or `secondary` (its `ammo_nails`). Reads only.
+pub(super) const WEAPON_AMMO_CHECK_SECONDARY: Rule = Rule {
+    function: "weapon_ammo_check_secondary",
+    cvar: "sv_rust_weapon_ammo",
+    code: 0xa176453d1d9547da,
+    parms: &[1, 1],
+    returns: 1,
+    fields: AMMO_FIELDS,
+    globals: &["self", "_weapon_info", "weapon_info_dummy"],
+    calls: &[],
+    strings: &[],
+    run: RuleRun::Reads(weapon_ammo_check_secondary),
+};
+
+/// `float(float w, float secondary)`: `1` or `0` (a comparison's
+/// result), `1` for a weapon that costs nothing. `None` before the
+/// weapons' dummy is spawned, as [`weapon_info`].
+fn weapon_ammo_check_secondary(ctx: &RuleCtx, a: &[[u32; 3]]) -> Option<[u32; 3]> {
+    let me = ctx.global(0);
+    let e = weapon_info(ctx, f32::from_bits(a[0][0]), 1, 2)?;
+    // The cost: `ammo_nails` for the secondary attack, else
+    // `ammo_shells`.
+    let cost = ctx.field_float(e, if Vm::truth(a[1][0]) { 4 } else { 1 })?;
+    if Vm::truth(cost.to_bits())
+        && let Some(k) = ammo_kind(ctx, e)?
+    {
+        return float(if cost <= ctx.field_float(me, k)? { 1.0 } else { 0.0 });
+    }
+    float(1.0)
+}
+
+/// `weapon_prepareattack` (`server/weapon.qc`), before every attack:
+/// whether `self` may attack now, `secondary` or not, and if so marks
+/// its weapon in use and pushes the weapon's next attack time
+/// `attacktime` later (scaled by the rate factor; a negative
+/// `attacktime` checks neither the time nor the weapon's state). Without
+/// the ammunition, it switches to the best weapon instead. Switched by
+/// `sv_rust_weapon_prepareattack`.
+pub(super) const WEAPON_PREPAREATTACK: Rule = Rule {
+    function: "weapon_prepareattack",
+    cvar: "sv_rust_weapon_prepareattack",
+    code: 0xf08a2d0399253731,
+    parms: &[1, 1],
+    returns: 1,
+    fields: &["weapon", "weaponentity", "state", "switchweapon", "items", "ltime", "cvar_cl_weaponpriority"],
+    globals: &["self", "time", "timeout_status"],
+    calls: &[
+        "plugin_chain_WeaponPrepareAttack",
+        "attack_finished_for##GETFP",
+        "player_can_fire",
+        "weapon_ammo_check_secondary",
+        "akimbo_active",
+        "weapon_best",
+        "weaypon_cycle_get",
+        "weapon_switch_force",
+        "weapon_rate_factor",
+    ],
+    strings: &[],
+    run: RuleRun::Acts(weapon_prepareattack),
+};
+
+/// `float(float secondary, float attacktime)`: `1` or `0`. The next
+/// attack time is the field `attack_finished_for[weapon - 1]`, reached
+/// through the array's getter as the program does (an error past the
+/// fields, as there).
+fn weapon_prepareattack(env: &mut RuleEnv, a: &[[u32; 3]]) -> anyhow::Result<Option<[u32; 3]>> {
+    const WEAPON: usize = 0;
+    const WEAPONENTITY: usize = 1;
+    const STATE: usize = 2;
+    const SWITCHWEAPON: usize = 3;
+    const ITEMS: usize = 4;
+    const LTIME: usize = 5;
+    const PRIORITY: usize = 6;
+    const G_SELF: usize = 0;
+    const G_TIME: usize = 1;
+    const G_TIMEOUT: usize = 2;
+    const F_PLUGIN: usize = 0;
+    const F_FINISHED: usize = 1;
+    const F_CAN_FIRE: usize = 2;
+    const F_AMMO: usize = 3;
+    const F_AKIMBO_ACTIVE: usize = 4;
+    const F_BEST: usize = 5;
+    const F_CYCLE: usize = 6;
+    const F_SWITCH_FORCE: usize = 7;
+    const F_RATE_FACTOR: usize = 8;
+    /// `WEAPON_STATE_READY`, `WEAPON_STATE_INUSE`.
+    const STATE_READY: f32 = 4.0;
+    const STATE_INUSE: f32 = 3.0;
+    /// `timeout_status` while the game is paused.
+    const PAUSED: f32 = 2.0;
+    /// `ITEM_UNLIMITED_WEAPON_AMMO`.
+    const UNLIMITED_AMMO: i32 = 1;
+    const NO: Option<[u32; 3]> = Some([0, 0, 0]);
+
+    let (secondary, attacktime) = (a[0], f32::from_bits(a[1][0]));
+    if !Vm::truth(env.call(F_PLUGIN, &[secondary, a[1]])?[0]) {
+        return Ok(NO);
+    }
+    let me = env.global(G_SELF);
+    let time = env.global_float(G_TIME);
+    // `attack_finished_for[self.weapon - WEAPON_FIRST]`'s offset.
+    let finished = |env: &mut RuleEnv| -> anyhow::Result<u32> {
+        let index = env.field_float(me, WEAPON)? - WEAPON_FIRST;
+        Ok(env.call(F_FINISHED, &[arg(index)])?[0])
+    };
+    let read = |env: &RuleEnv, ofs: u32| -> anyhow::Result<f32> {
+        let v = env.field_by_ofs(me, ofs)?.ok_or_else(|| anyhow::anyhow!("weapon_prepareattack: field {ofs} past the entity's"))?;
+        Ok(f32::from_bits(v))
+    };
+    if attacktime >= 0.0 {
+        let ofs = finished(env)?;
+        if read(env, ofs)? > time {
+            return Ok(NO);
+        }
+        if env.field_float(env.field(me, WEAPONENTITY)?, STATE)? != STATE_READY {
+            return Ok(NO);
+        }
+    }
+    if env.field_float(me, SWITCHWEAPON)? != env.field_float(me, WEAPON)? {
+        return Ok(NO);
+    }
+    if env.global_float(G_TIMEOUT) == PAUSED {
+        return Ok(NO);
+    }
+    if !Vm::truth(env.call(F_CAN_FIRE, &[ent(me), arg(1.0)])?[0]) {
+        return Ok(NO);
+    }
+    if !Vm::truth(bitand(env.field_float(me, ITEMS)?, UNLIMITED_AMMO).to_bits()) && !Vm::truth(env.call(F_AMMO, &[[env.field(me, WEAPON)?, 0, 0], secondary])?[0]) {
+        // Out of ammunition: to the best weapon, else the next by the
+        // player's priority (unless holding two or more).
+        if f32::from_bits(env.call(F_AKIMBO_ACTIVE, &[ent(me)])?[0]) < 2.0 {
+            let mut f = env.call(F_BEST, &[ent(me)])?[0];
+            if f32::from_bits(f) == env.field_float(me, WEAPON)? {
+                let priority = env.field(me, PRIORITY)?;
+                f = env.call(F_CYCLE, &[ent(me), [priority, 0, 0], arg(-1.0), arg(-1.0), arg(0.0)])?[0];
+            }
+            if f32::from_bits(f) > 0.0 {
+                env.call(F_SWITCH_FORCE, &[ent(me), [f, 0, 0]])?;
+            }
+        }
+        return Ok(NO);
+    }
+    env.set_field_float(env.field(me, WEAPONENTITY)?, STATE, STATE_INUSE)?;
+    if attacktime >= 0.0 {
+        // Not fired continuously: the timer starts now.
+        let ofs = finished(env)?;
+        if read(env, ofs)? <= env.field_float(me, LTIME)? {
+            let ofs = finished(env)?;
+            env.set_field_by_ofs(me, ofs, time.to_bits())?;
+        }
+        let at = finished(env)?;
+        let ofs = finished(env)?;
+        let before = read(env, ofs)?;
+        let rate = f32::from_bits(env.call(F_RATE_FACTOR, &[])?[0]);
+        env.set_field_by_ofs(me, at, (before + attacktime * rate).to_bits())?;
+    }
+    Ok(Some([1.0f32.to_bits(), 0, 0]))
+}
+
 /// `akimbo_weapon_frame` (`server/akimbo.qc`), each frame of a living
 /// player: its akimbo ghosts 2 and 3, each holding the player's weapon
 /// if the player has a second (third) one of it. A ghost follows the

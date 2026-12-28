@@ -108,6 +108,9 @@ pub static RULES: &[Rule] = &[
     player::PLAYER_RESPAWN_COUNTDOWN,
     weapons::AKIMBO_WEAPON_FRAME,
     weapons::WEAPON_THINKF,
+    weapons::WEAPON_AMMO_CHECK,
+    weapons::WEAPON_AMMO_CHECK_SECONDARY,
+    weapons::WEAPON_PREPAREATTACK,
 ];
 
 /// A float argument's slots.
