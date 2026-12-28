@@ -22,11 +22,13 @@
 //! corpses' damage, teams), `buffs` (RocketMinsta's buffs on damage) and
 //! `score` (the scoreboard's order), `weapons` (the weapons' lookups and
 //! frame), `items` (pickups), `bots` (their aim), `player` (its
-//! visibility and the end of its frame) and `physics` (its moves).
+//! visibility and the end of its frame), `physics` (its moves) and
+//! `frame` (the hooks around a move, the triggers it meets).
 
 mod bots;
 mod buffs;
 mod damage;
+mod frame;
 mod health;
 mod items;
 mod physics;
@@ -86,6 +88,11 @@ pub static RULES: &[Rule] = &[
     physics::PHYSICS_PLAYER_JUMP,
     physics::PHYSICS_CHECK_WATER_JUMP,
     physics::PHYSICS_CHECK_LADDER_SURFACE,
+    frame::PHYSICS_TRIGGERS,
+    frame::PHYSICS_FRAME_END_HOOK,
+    frame::PHYSICS_FRAME_BEGIN_HOOK,
+    frame::PHYSICS_MAX_SPEED_MOD,
+    frame::PHYSICS_CHECK_GROUND_HOOK,
 ];
 
 /// A float argument's slots.

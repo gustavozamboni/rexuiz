@@ -560,7 +560,7 @@ impl Vm {
                 Some(d) if d.kind == Type::Function => Some(d.ofs | CALL_THROUGH_GLOBAL),
                 _ => self.progs.function(n).map(|f| f as u32),
             });
-            let strings = rule.strings.iter().map(|text| self.progs.constant_string(text.as_bytes()));
+            let strings = rule.strings.iter().map(|text| self.progs.string_constant_value(text.as_bytes()));
             let Some(offsets) = fields.chain(globals).chain(calls).chain(strings).collect::<Option<std::rc::Rc<[u32]>>>() else {
                 left.push((rule.function, "a field, global, function or string it uses is missing"));
                 continue;
@@ -1509,6 +1509,21 @@ mod tests {
         vm.free_string(5);
         assert_eq!(vm.warnings.len(), 1);
     }
+
+    /// A string constant kept as the tail of a longer one (gmqcc's
+    /// `"\n"` at the end of `"…!\n"`) is found where a global points.
+    #[test]
+    fn string_constants_found_as_tails() {
+        // The fixed names take 40 bytes: "bye!\n" starts there.
+        let mut globals = vec![0; 64];
+        globals[50] = 44;
+        let p = program(vec![], vec![], globals, b"bye!\n\0");
+        assert_eq!(p.constant_string(b"\n"), None);
+        assert_eq!(p.string_constant_value(b"\n"), Some(44));
+        assert_eq!(p.string_constant_value(b"bye!\n"), Some(40));
+        assert_eq!(p.string_constant_value(b"zz"), None);
+    }
+
 }
 
 /// Rexuiz's own `progs.dat`, from the game data in `~/Rexuiz/data`.

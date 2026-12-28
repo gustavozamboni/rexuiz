@@ -1,0 +1,432 @@
+//! What a player's physics frame does around the move, on the server
+//! (`server/physics.qc`): its hooks at the start and the end, the speed
+//! mod, the landing, and the triggers the move went through.
+
+use super::{arg, ent, float, vec3};
+use crate::vm::{Rule, RuleEnv, RuleRun, Vm};
+use rexuiz_assets::math::normalize;
+use rexuiz_game::quakec::{add, bitand, max, min, scale, sub, vlen};
+
+/// `CHAN_PLAYER`, `VOL_BASE`, `ATTN_NORM`: constants the program folds.
+const CHAN_PLAYER: f32 = 7.0;
+const VOL_BASE: f32 = 0.7;
+const ATTN_NORM: f32 = 0.5;
+
+/// QuakeC's truth of a float: either zero false, `NaN` true.
+fn truth(x: f32) -> bool {
+    Vm::truth(x.to_bits())
+}
+
+/// `!= '0 0 0'`: either zero is zero, `NaN` differs.
+fn nonzero(v: [f32; 3]) -> bool {
+    v.iter().any(|&c| c != 0.0)
+}
+
+/// `physics_triggers(v1, v2, r, stackprotect)` (`server/physics.qc`):
+/// `self` touches the triggers and corpse-solid entities (projectiles)
+/// its box meets moving from `v1` to `v2`, found within `r` of the end.
+/// When the boxes at both ends do not overlap, the way is halved and
+/// each half done in turn (at most 10 deep). Skipped: itself, its clip
+/// group, its own projectiles, entities that exist for another player.
+/// Each touch sees `self` at `v2` (moved back after, unless the touch
+/// moved it), with the move's speed and view angles, `frametime` 0 (the
+/// frame's in `physics_frametime`) and `trace_fraction` 1, and the
+/// speed and view angles it leaves become the move's. An empty box or
+/// too deep a halving is left to the QuakeC, which prints it. Switched
+/// by `sv_rust_physics_frame`, with the next four.
+pub(super) const PHYSICS_TRIGGERS: Rule = Rule {
+    function: "physics_triggers",
+    cvar: "sv_rust_physics_frame",
+    code: 0x43158a4c5588ac2f,
+    parms: &[3, 3, 1, 1],
+    returns: 0,
+    fields: &["mins", "maxs", "clipgroup", "solid", "owner", "flags", "existsonlyfor", "origin", "touch", "velocity", "v_angle", "physics_chain"],
+    globals: &["self", "other", "frametime", "physics_frametime", "physics_velocity", "physics_v_angle", "trace_fraction"],
+    calls: &["vm_findradius_field", "setorigin", "physics_triggers"],
+    strings: &[],
+    run: RuleRun::Acts(physics_triggers),
+};
+
+/// `void(vector, vector, float, float)`.
+fn physics_triggers(env: &mut RuleEnv, args: &[[u32; 3]]) -> anyhow::Result<Option<[u32; 3]>> {
+    // Fields.
+    const MINS: usize = 0;
+    const MAXS: usize = 1;
+    const CLIPGROUP: usize = 2;
+    const SOLID: usize = 3;
+    const OWNER: usize = 4;
+    const FLAGS: usize = 5;
+    const EXISTSONLYFOR: usize = 6;
+    const ORIGIN: usize = 7;
+    const TOUCH: usize = 8;
+    const VELOCITY: usize = 9;
+    const V_ANGLE: usize = 10;
+    const PHYSICS_CHAIN: usize = 11;
+    // Globals.
+    const G_SELF: usize = 0;
+    const G_OTHER: usize = 1;
+    const G_FRAMETIME: usize = 2;
+    const G_PHYSICS_FRAMETIME: usize = 3;
+    const G_VELOCITY: usize = 4;
+    const G_V_ANGLE: usize = 5;
+    const G_TRACE_FRACTION: usize = 6;
+    // Functions.
+    const F_FINDRADIUS_FIELD: usize = 0;
+    const F_SETORIGIN: usize = 1;
+    const F_TRIGGERS: usize = 2;
+    // `VM_SOLID_TRIGGER`, `VM_SOLID_CORPSE`, `FLAG_PROJECTILE`.
+    const SOLID_TRIGGER: f32 = 1.0;
+    const SOLID_CORPSE: f32 = 5.0;
+    const FLAG_PROJECTILE: i32 = 32768;
+    // `math_boxes_overlap`, inlined.
+    let overlap = |m1: [f32; 3], m2: [f32; 3], m3: [f32; 3], m4: [f32; 3]| (0..3).all(|k| m2[k] >= m3[k] && m1[k] <= m4[k]);
+    let [v1, v2] = [args[0], args[1]].map(|a| a.map(f32::from_bits));
+    let (r, stackprotect) = (f32::from_bits(args[2][0]), f32::from_bits(args[3][0]));
+    let me = env.global(G_SELF);
+    let (mins, maxs) = (env.field_vec(me, MINS)?, env.field_vec(me, MAXS)?);
+    if mins[0] == maxs[0] || mins[1] == maxs[1] || mins[2] == maxs[2] || stackprotect > 10.0 {
+        return Ok(None);
+    }
+    let stackprotect = stackprotect + 1.0;
+    let v2_absmins = add(v2, mins);
+    let v2_absmaxs = add(v2, maxs);
+    if !overlap(add(v1, mins), add(v1, maxs), v2_absmins, v2_absmaxs) {
+        // Halved: the second half is a jump back to the top in the
+        // compiled code, the same as a call.
+        let m = scale(add(v1, v2), 0.5);
+        env.call(F_TRIGGERS, &[vec3(v1), vec3(m), arg(r), arg(stackprotect)])?;
+        env.call(F_TRIGGERS, &[vec3(m), vec3(v2), arg(r), arg(stackprotect)])?;
+        return Ok(Some([env.vm.globals[0]; 3]));
+    }
+    let chain = env.field_ofs(PHYSICS_CHAIN);
+    let mut e = env.call(F_FINDRADIUS_FIELD, &[vec3(scale(add(v2_absmins, v2_absmaxs), 0.5)), arg(r), [chain, 0, 0]])?[0];
+    let (oldself, oldother) = (me, env.global(G_OTHER));
+    while Vm::truth(e) {
+        let skip = e == oldself
+            || (truth(env.field_float(e, CLIPGROUP)?) && env.field_float(oldself, CLIPGROUP)? == env.field_float(e, CLIPGROUP)?)
+            || (env.field_float(e, SOLID)? != SOLID_TRIGGER && env.field_float(e, SOLID)? != SOLID_CORPSE)
+            || (env.field(e, OWNER)? == oldself && truth(bitand(env.field_float(e, FLAGS)?, FLAG_PROJECTILE)))
+            || (Vm::truth(env.field(e, EXISTSONLYFOR)?) && env.field(e, EXISTSONLYFOR)? != oldself);
+        if !skip {
+            let origin = env.field_vec(e, ORIGIN)?;
+            let hit = overlap(add(origin, env.field_vec(e, MINS)?), add(env.field_vec(e, ORIGIN)?, env.field_vec(e, MAXS)?), v2_absmins, v2_absmaxs);
+            if hit && Vm::truth(env.field(e, TOUCH)?) {
+                env.set_global(G_OTHER, oldself);
+                env.set_global(G_SELF, e);
+                let old_origin = env.field_vec(oldself, ORIGIN)?;
+                let oldframetime = env.global(G_FRAMETIME);
+                env.set_global(G_PHYSICS_FRAMETIME, oldframetime);
+                env.set_global_float(G_FRAMETIME, 0.0);
+                env.call(F_SETORIGIN, &[ent(oldself), vec3(v2)])?;
+                env.set_field_vec(oldself, VELOCITY, env.global_vec(G_VELOCITY))?;
+                env.set_field_vec(oldself, V_ANGLE, env.global_vec(G_V_ANGLE))?;
+                env.set_global_float(G_TRACE_FRACTION, 1.0);
+                let touch = env.field(env.global(G_SELF), TOUCH)?;
+                env.call_function(touch as usize, &[])?;
+                if env.field_vec(oldself, ORIGIN)? == v2 {
+                    env.call(F_SETORIGIN, &[ent(oldself), vec3(old_origin)])?;
+                }
+                env.set_global_vec(G_VELOCITY, env.field_vec(oldself, VELOCITY)?);
+                env.set_global_vec(G_V_ANGLE, env.field_vec(oldself, V_ANGLE)?);
+                env.set_global(G_FRAMETIME, oldframetime);
+            }
+        }
+        // The chain as the touches left it.
+        e = env.field(e, PHYSICS_CHAIN)?;
+    }
+    env.set_global(G_SELF, oldself);
+    env.set_global(G_OTHER, oldother);
+    Ok(Some([env.vm.globals[0]; 3]))
+}
+
+/// `physics_frame_end_hook` (`server/physics.qc`): the ladder state
+/// kept for the next frame, then for a solid player or an observer with
+/// a box the triggers met from where the frame began
+/// (`physics_triggers`, half the box's diagonal around).
+pub(super) const PHYSICS_FRAME_END_HOOK: Rule = Rule {
+    function: "physics_frame_end_hook",
+    cvar: "sv_rust_physics_frame",
+    code: 0x54eba54d8476259a,
+    parms: &[],
+    returns: 0,
+    fields: &["last_physics_ladder", "solid", "classname", "mins", "maxs", "origin"],
+    globals: &["self", "physics_ladder", "physics_is_player", "physics_frame_begin_origin"],
+    calls: &["physics_triggers"],
+    strings: &[],
+    run: RuleRun::Acts(physics_frame_end_hook),
+};
+
+/// `void(void)`.
+fn physics_frame_end_hook(env: &mut RuleEnv, _: &[[u32; 3]]) -> anyhow::Result<Option<[u32; 3]>> {
+    const LAST_PHYSICS_LADDER: usize = 0;
+    const SOLID: usize = 1;
+    const CLASSNAME: usize = 2;
+    const MINS: usize = 3;
+    const MAXS: usize = 4;
+    const ORIGIN: usize = 5;
+    const G_SELF: usize = 0;
+    const G_LADDER: usize = 1;
+    const G_IS_PLAYER: usize = 2;
+    const G_BEGIN_ORIGIN: usize = 3;
+    const F_TRIGGERS: usize = 0;
+    const SOLID_NOT: f32 = 0.0;
+    let me = env.global(G_SELF);
+    env.set_field(me, LAST_PHYSICS_LADDER, env.global(G_LADDER))?;
+    let moving = (env.global_true(G_IS_PLAYER) && env.field_float(me, SOLID)? != SOLID_NOT) || env.field_is(me, CLASSNAME, b"observer")?;
+    let (mins, maxs) = (env.field_vec(me, MINS)?, env.field_vec(me, MAXS)?);
+    if moving && mins != maxs {
+        let origin = env.field_vec(me, ORIGIN)?;
+        let r = vlen(sub(maxs, mins)) * 0.5;
+        env.call(F_TRIGGERS, &[vec3(env.global_vec(G_BEGIN_ORIGIN)), vec3(origin), arg(r), arg(0.0)])?;
+    }
+    Ok(Some([env.vm.globals[0]; 3]))
+}
+
+/// `physics_frame_begin_hook` (`server/physics.qc`): the plugins' hook,
+/// where the frame begins, then the view kicks fading:
+/// `punchangle` by `g_punchangle_decrease_speed` degrees a second (in
+/// proportion to the time since the last shot over
+/// `g_punchangle_decrease_delay`), `punchvector` by 30 units a second.
+/// A player not dead faces its view's yaw, upright; in side and top
+/// views its movement is the one the physics turned.
+pub(super) const PHYSICS_FRAME_BEGIN_HOOK: Rule = Rule {
+    function: "physics_frame_begin_hook",
+    cvar: "sv_rust_physics_frame",
+    code: 0x521738dd33372588,
+    parms: &[],
+    returns: 0,
+    fields: &["origin", "punchangle", "lastshot_time", "punchvector", "deadflag", "angles", "movement"],
+    globals: &[
+        "self",
+        "physics_frame_begin_origin",
+        "g_punchangle_decrease_delay",
+        "time",
+        "g_punchangle_decrease_speed",
+        "frametime",
+        "DEAD_RESPAWNING",
+        "physics_v_angle",
+        "g_sideview",
+        "g_topview",
+        "physics_movement",
+    ],
+    calls: &["plugin_physics_frame_begin_hook"],
+    strings: &[],
+    run: RuleRun::Acts(physics_frame_begin_hook),
+};
+
+/// `void(void)`.
+fn physics_frame_begin_hook(env: &mut RuleEnv, _: &[[u32; 3]]) -> anyhow::Result<Option<[u32; 3]>> {
+    const ORIGIN: usize = 0;
+    const PUNCHANGLE: usize = 1;
+    const LASTSHOT_TIME: usize = 2;
+    const PUNCHVECTOR: usize = 3;
+    const DEADFLAG: usize = 4;
+    const ANGLES: usize = 5;
+    const MOVEMENT: usize = 6;
+    const G_SELF: usize = 0;
+    const G_BEGIN_ORIGIN: usize = 1;
+    const G_DECREASE_DELAY: usize = 2;
+    const G_TIME: usize = 3;
+    const G_DECREASE_SPEED: usize = 4;
+    const G_FRAMETIME: usize = 5;
+    const G_DEAD_RESPAWNING: usize = 6;
+    const G_V_ANGLE: usize = 7;
+    const G_SIDEVIEW: usize = 8;
+    const G_TOPVIEW: usize = 9;
+    const G_MOVEMENT: usize = 10;
+    const F_PLUGIN_HOOK: usize = 0;
+    env.call(F_PLUGIN_HOOK, &[])?;
+    let me = env.global(G_SELF);
+    env.set_global_vec(G_BEGIN_ORIGIN, env.field_vec(me, ORIGIN)?);
+    // A kick's length less `by`: shortened, or gone.
+    let fade = |env: &mut RuleEnv, k: usize, by: f32| -> anyhow::Result<()> {
+        let kick = env.field_vec(me, k)?;
+        let f = vlen(kick) - by;
+        env.set_field_vec(me, k, if f > 0.0 { scale(normalize(kick), f) } else { [0.0; 3] })
+    };
+    if nonzero(env.field_vec(me, PUNCHANGLE)?) {
+        let delay = env.global_float(G_DECREASE_DELAY);
+        let f = if truth(delay) { min(&[1.0, (env.global_float(G_TIME) - env.field_float(me, LASTSHOT_TIME)?) / delay]) } else { 1.0 };
+        let by = env.global_float(G_DECREASE_SPEED) * f * env.global_float(G_FRAMETIME);
+        fade(env, PUNCHANGLE, by)?;
+    }
+    if nonzero(env.field_vec(me, PUNCHVECTOR)?) {
+        let by = 30.0 * env.global_float(G_FRAMETIME);
+        fade(env, PUNCHVECTOR, by)?;
+    }
+    // `PLAYER_REALLY_DEAD`.
+    let dead = env.field_float(me, DEADFLAG)? > 0.0 && env.field_float(me, DEADFLAG)? <= env.global_float(G_DEAD_RESPAWNING);
+    if !dead {
+        env.set_field_vec(me, ANGLES, [0.0, env.global_vec(G_V_ANGLE)[1], 0.0])?;
+    }
+    if env.global_true(G_SIDEVIEW) || env.global_true(G_TOPVIEW) {
+        env.set_field_vec(me, MOVEMENT, env.global_vec(G_MOVEMENT))?;
+    }
+    Ok(Some([env.vm.globals[0]; 3]))
+}
+
+/// `physics_max_speed_mod` (`server/physics.qc`): how much faster than
+/// `sv_maxspeed` `self` may go: an observer's `spectatorspeed` times
+/// `sv_spectator_speed_multiplier`, a player's from the plugins. When
+/// the top speed that gives changes, the client's `cl_forwardspeed`,
+/// `cl_backspeed`, `cl_sidespeed` and `cl_upspeed` are set to it.
+pub(super) const PHYSICS_MAX_SPEED_MOD: Rule = Rule {
+    function: "physics_max_speed_mod",
+    cvar: "sv_rust_physics_frame",
+    code: 0x11888998960afdd6,
+    parms: &[],
+    returns: 1,
+    fields: &["classname", "spectatorspeed", "speed", "last_maxspeedmod"],
+    globals: &["self", "sv_spectator_speed_multiplier", "sv_maxspeed", "sv_maxairspeed"],
+    calls: &["plugin_chain_physics_max_speed_mod", "vm_ftos", "vm_strcat", "stuffcmd"],
+    strings: &["cl_forwardspeed ", "cl_backspeed ", "cl_sidespeed ", "cl_upspeed ", "\n"],
+    run: RuleRun::Acts(physics_max_speed_mod),
+};
+
+/// `float(void)`.
+fn physics_max_speed_mod(env: &mut RuleEnv, _: &[[u32; 3]]) -> anyhow::Result<Option<[u32; 3]>> {
+    const CLASSNAME: usize = 0;
+    const SPECTATORSPEED: usize = 1;
+    const SPEED: usize = 2;
+    const LAST_MAXSPEEDMOD: usize = 3;
+    const G_SELF: usize = 0;
+    const G_SPECTATOR_MULTIPLIER: usize = 1;
+    const G_MAXSPEED: usize = 2;
+    const G_MAXAIRSPEED: usize = 3;
+    const F_PLUGIN_CHAIN: usize = 0;
+    const F_FTOS: usize = 1;
+    const F_STRCAT: usize = 2;
+    const F_STUFFCMD: usize = 3;
+    const S_NEWLINE: usize = 4;
+    let me = env.global(G_SELF);
+    let maxspd_mod = if env.field_is(me, CLASSNAME, b"observer")? {
+        env.field_float(me, SPECTATORSPEED)? * env.global_float(G_SPECTATOR_MULTIPLIER)
+    } else {
+        f32::from_bits(env.call(F_PLUGIN_CHAIN, &[])?[0])
+    };
+    let spd = max(&[env.global_float(G_MAXSPEED), env.global_float(G_MAXAIRSPEED)]) * maxspd_mod;
+    if env.field_float(me, SPEED)? != spd {
+        env.set_field_float(me, SPEED, spd)?;
+        let temps = env.call(F_FTOS, &[arg(spd)])?[0];
+        for name in 0..4 {
+            let command = env.call(F_STRCAT, &[env.string(name), [temps, 0, 0], env.string(S_NEWLINE)])?[0];
+            env.call(F_STUFFCMD, &[ent(me), [command, 0, 0]])?;
+        }
+    }
+    env.set_field_float(me, LAST_MAXSPEEDMOD, maxspd_mod)?;
+    Ok(float(maxspd_mod))
+}
+
+/// `physics_check_ground_hook` (`server/physics.qc`), when the move
+/// met a ground: the entity takes the move's flags and water level. A
+/// player that was flying makes a sound: out of the water, or landing
+/// (not on a ladder, after 0.3 s in the air, unless the surface says
+/// no steps, a metal one sounding metal). Whether it flies is kept, and
+/// when on the ground its time. A player jumping again
+/// (`g_jump_nofalldamage`) loses its fall speed, so no fall damage.
+pub(super) const PHYSICS_CHECK_GROUND_HOOK: Rule = Rule {
+    function: "physics_check_ground_hook",
+    cvar: "sv_rust_physics_frame",
+    code: 0x9f0fff5bf3f8857f,
+    parms: &[],
+    returns: 0,
+    fields: &["flags", "waterlevel", "wasFlying", "nextstep", "ladder_time", "lastground", "origin", "mins", "maxs", "oldvelocity"],
+    globals: &[
+        "self",
+        "physics_flags",
+        "physics_waterlevel",
+        "physics_is_player",
+        "time",
+        "FLAG_ONGROUND_OR_SLICK",
+        "trace_dphitq3surfaceflags",
+        "Q3SURFACEFLAG_NOSTEPS",
+        "Q3SURFACEFLAG_METALSTEPS",
+        "physics_cantjump",
+        "physics_button_jump",
+        "sv_pogostick",
+        "g_jump_nofalldamage",
+    ],
+    calls: &["vm_sound", "vm_tracebox", "sound_random", "physics_is_flying"],
+    strings: &["misc/outwater.wav", "misc/metalhitground", "misc/hitground"],
+    run: RuleRun::Acts(physics_check_ground_hook),
+};
+
+/// `void(void)`.
+fn physics_check_ground_hook(env: &mut RuleEnv, _: &[[u32; 3]]) -> anyhow::Result<Option<[u32; 3]>> {
+    // Fields.
+    const FLAGS: usize = 0;
+    const WATERLEVEL: usize = 1;
+    const WASFLYING: usize = 2;
+    const NEXTSTEP: usize = 3;
+    const LADDER_TIME: usize = 4;
+    const LASTGROUND: usize = 5;
+    const ORIGIN: usize = 6;
+    const MINS: usize = 7;
+    const MAXS: usize = 8;
+    const OLDVELOCITY: usize = 9;
+    // Globals.
+    const G_SELF: usize = 0;
+    const G_FLAGS: usize = 1;
+    const G_WATERLEVEL: usize = 2;
+    const G_IS_PLAYER: usize = 3;
+    const G_TIME: usize = 4;
+    const G_ONGROUND_OR_SLICK: usize = 5;
+    const G_TRACE_Q3SURFACEFLAGS: usize = 6;
+    const G_SURF_NOSTEPS: usize = 7;
+    const G_SURF_METALSTEPS: usize = 8;
+    const G_CANTJUMP: usize = 9;
+    const G_BUTTON_JUMP: usize = 10;
+    const G_POGOSTICK: usize = 11;
+    const G_JUMP_NOFALLDAMAGE: usize = 12;
+    // Functions and strings.
+    const F_SOUND: usize = 0;
+    const F_TRACEBOX: usize = 1;
+    const F_SOUND_RANDOM: usize = 2;
+    const F_IS_FLYING: usize = 3;
+    const S_OUTWATER: usize = 0;
+    const S_METALHITGROUND: usize = 1;
+    const S_HITGROUND: usize = 2;
+    const MOVE_NOMONSTERS: f32 = 1.0;
+    const FLAG_JUMPRELEASED: i32 = 4096;
+    let me = env.global(G_SELF);
+    let time = env.global_float(G_TIME);
+    let surface = |env: &RuleEnv, g: usize| truth(bitand(env.global_float(G_TRACE_Q3SURFACEFLAGS), env.global_float(g) as i32));
+    env.set_field(me, FLAGS, env.global(G_FLAGS))?;
+    env.set_field(me, WATERLEVEL, env.global(G_WATERLEVEL))?;
+    if env.global_true(G_IS_PLAYER) && truth(env.field_float(me, WASFLYING)?) {
+        if truth(env.field_float(me, WATERLEVEL)?) {
+            env.set_field_float(me, NEXTSTEP, time + 0.5)?;
+            env.call(F_SOUND, &[ent(me), arg(CHAN_PLAYER), env.string(S_OUTWATER), arg(VOL_BASE), arg(ATTN_NORM)])?;
+        } else if truth(bitand(env.field_float(me, FLAGS)?, env.global_float(G_ONGROUND_OR_SLICK) as i32))
+            && time >= env.field_float(me, LADDER_TIME)?
+            && env.field_float(me, LASTGROUND)? < time - 0.3
+        {
+            env.set_field_float(me, NEXTSTEP, time + 0.2)?;
+            env.set_global_float(G_TRACE_Q3SURFACEFLAGS, 0.0);
+            let (o, mins, maxs) = (env.field_vec(me, ORIGIN)?, env.field_vec(me, MINS)?, env.field_vec(me, MAXS)?);
+            let end = sub(env.field_vec(me, ORIGIN)?, [0.0, 0.0, 1.0]);
+            env.call(F_TRACEBOX, &[vec3(o), vec3(mins), vec3(maxs), vec3(end), arg(MOVE_NOMONSTERS), ent(me)])?;
+            if !surface(env, G_SURF_NOSTEPS) {
+                let name = if surface(env, G_SURF_METALSTEPS) { S_METALHITGROUND } else { S_HITGROUND };
+                let sound = env.call(F_SOUND_RANDOM, &[env.string(name), arg(4.0)])?[0];
+                env.call(F_SOUND, &[ent(me), arg(CHAN_PLAYER), [sound, 0, 0], arg(VOL_BASE), arg(ATTN_NORM)])?;
+            }
+        }
+    }
+    let flying = env.call(F_IS_FLYING, &[ent(me)])?[0];
+    env.set_field(me, WASFLYING, flying)?;
+    if env.global_true(G_IS_PLAYER)
+        && !env.global_true(G_CANTJUMP)
+        && env.global_true(G_BUTTON_JUMP)
+        && (env.global_true(G_POGOSTICK) || truth(bitand(env.global_float(G_FLAGS), FLAG_JUMPRELEASED)))
+        && env.global_true(G_JUMP_NOFALLDAMAGE)
+    {
+        let mut old = env.field_vec(me, OLDVELOCITY)?;
+        old[2] = 0.0;
+        env.set_field_vec(me, OLDVELOCITY, old)?;
+    }
+    if !truth(env.field_float(me, WASFLYING)?) {
+        env.set_field_float(me, LASTGROUND, time)?;
+    }
+    Ok(Some([env.vm.globals[0]; 3]))
+}

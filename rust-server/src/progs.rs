@@ -330,6 +330,21 @@ impl Progs {
         None
     }
 
+    /// The string constant of text `text` as the program's code passes
+    /// it: [`Progs::constant_string`], or else the tail of a longer
+    /// string where the compiler kept it (gmqcc stores `"\n"` at the end
+    /// of `"…!\n"`), as the first global holding it says. `None` when no
+    /// constant has that text.
+    pub fn string_constant_value(&self, text: &[u8]) -> Option<u32> {
+        self.constant_string(text).or_else(|| {
+            let len = self.strings.len();
+            self.initial_globals.iter().copied().find(|&v| {
+                let at = v as usize;
+                v != 0 && at + text.len() < len && &self.strings[at..at + text.len()] == text && self.strings[at + text.len()] == 0
+            })
+        })
+    }
+
     /// The constant string at `ofs`, up to its zero byte; empty when out
     /// of the table. Bytes, not UTF-8: Quake's characters past 127 are
     /// its font's own (`gfx/conchars`).

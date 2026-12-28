@@ -2454,6 +2454,26 @@ mod real {
             ("no jump held", vec![(0, "physics_waterlevel", V::F(0.0)), (0, "physics_movetype", V::F(3.0)), (0, "physics_flags", V::F(512.0)), (0, "sv_pogostick", V::F(0.0))], Call::OnSelf("physics_player_jump", 2)),
             ("ladder surface", vec![(0, "physics_deadflag", V::F(0.0)), (0, "physics_ladder_normal_x", V::F(1.0))], Call::OnSelf("physics_check_ladder_surface", 2)),
             ("ladder surface dead", vec![(0, "physics_deadflag", V::F(1.0)), (0, "physics_ladder_normal_y", V::F(-1.0))], Call::OnSelf("physics_check_ladder_surface", 2)),
+            // Around a move: an observer's top speed
+            // (`physics_max_speed_mod`, sent to its client when it
+            // changes); the triggers met over a long way
+            // (`physics_triggers`, halved again and again), and too deep
+            // a halving (left to the QuakeC, which prints it).
+            ("observer speed", vec![(2, "classname", V::Str("observer")), (2, "spectatorspeed", V::F(1.5))], Call::OnSelf("physics_max_speed_mod", 2)),
+            ("player speed back", vec![(2, "classname", V::Str("player"))], Call::OnSelf("physics_max_speed_mod", 2)),
+            ("triggers on a long way", vec![], Call::Args("physics_triggers", 2, &[[-407.5, 10.2, 0.0], [-300.0, -85.0, 0.0], [40.0; 3], [0.0; 3]])),
+            ("triggers too deep", vec![], Call::Args("physics_triggers", 2, &[[-407.5, 10.2, 0.0], [-300.0, -85.0, 0.0], [40.0; 3], [11.0; 3]])),
+            // Landing out of the water, then jumping again with no fall
+            // damage (`physics_check_ground_hook`); a weapon's kick of
+            // the view position fading (`physics_frame_begin_hook`).
+            ("out of the water", vec![(2, "wasFlying", V::F(1.0)), (0, "physics_is_player", V::F(1.0)), (0, "physics_waterlevel", V::F(2.0))], Call::OnSelf("physics_check_ground_hook", 2)),
+            (
+                "no fall damage",
+                vec![(0, "physics_waterlevel", V::F(0.0)), (0, "physics_cantjump", V::F(0.0)), (0, "physics_button_jump", V::F(1.0)), (0, "sv_pogostick", V::F(1.0)), (0, "g_jump_nofalldamage", V::F(1.0)), (2, "oldvelocity_z", V::F(-500.0))],
+                Call::OnSelf("physics_check_ground_hook", 2),
+            ),
+            ("kick fading", vec![(2, "punchvector_x", V::F(3.0)), (2, "punchvector_y", V::F(-0.2))], Call::OnSelf("physics_frame_begin_hook", 2)),
+            ("kick gone", vec![(2, "punchvector_x", V::F(0.1)), (2, "punchvector_y", V::F(0.0))], Call::OnSelf("physics_frame_begin_hook", 2)),
             // The end of a move (`physics_move`): falling fast to about
             // 0.12 above another player's head (in 1/4000 s), an
             // overbounce off it (with its sound), or none when jumping.

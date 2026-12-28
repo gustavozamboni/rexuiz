@@ -285,6 +285,15 @@ checked for its own function only.
     `physics_check_water_jump` (out of the water onto a ledge) and
     `physics_check_ladder_surface` (still on a ladder). `aggressor` has
     neither water nor ladder: rare cases call the last two directly.
+  - `sv_rust_physics_frame`: around each player move (`server/physics.qc`):
+    `physics_frame_begin_hook` (the plugins' hook, the view kicks
+    fading, the player facing its view), `physics_max_speed_mod` (the
+    top speed's mod, sent to the client when it changes),
+    `physics_check_ground_hook` (landing and out-of-water sounds, no
+    fall damage when jumping again), `physics_frame_end_hook` and
+    `physics_triggers` (the triggers and projectiles the move went
+    through, the way halved when long). An empty box or too deep a
+    halving stays QuakeC, which prints it.
   - `sv_rust_score_strings`: `score_player_string` (`server/score.qc`),
     a player's scores as a status string (the fields' labels for the
     world), which `score_winning_condition_helper` makes every frame for
