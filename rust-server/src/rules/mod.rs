@@ -58,6 +58,8 @@ pub static RULES: &[Rule] = &[
     weapons::AKIMBO_GHOST_GET_IF_EXISTS,
     weapons::AKIMBO_WEAPON_HAVE,
     weapons::WEAPON_MELEE_POSSIBLE,
+    weapons::WEAPON_ACTION,
+    weapons::WEAPON_FRAME,
 ];
 
 /// A float argument's slots.

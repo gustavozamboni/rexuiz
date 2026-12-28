@@ -287,9 +287,6 @@ impl Progs {
         Ok(Self { crc, statements, globals, fields, functions, strings, initial_globals, entity_fields: entity_fields as u32 })
     }
 
-    /// The constant string at `ofs`, up to its zero byte; empty when out
-    /// of the table. Bytes, not UTF-8: Quake's characters past 127 are
-    /// its font's own (`gfx/conchars`).
     /// The offset of a string constant reading `text`, if the program has
     /// one (the first).
     pub fn constant_string(&self, text: &[u8]) -> Option<u32> {
@@ -303,6 +300,9 @@ impl Progs {
         None
     }
 
+    /// The constant string at `ofs`, up to its zero byte; empty when out
+    /// of the table. Bytes, not UTF-8: Quake's characters past 127 are
+    /// its font's own (`gfx/conchars`).
     pub fn string(&self, ofs: i32) -> &[u8] {
         let Some(rest) = usize::try_from(ofs).ok().and_then(|o| self.strings.get(o..)) else { return b"" };
         let end = rest.iter().position(|&b| b == 0).unwrap_or(rest.len());

@@ -1927,11 +1927,26 @@ mod real {
     }
 
     /// The program's state a frame ends with: the compared globals, then
-    /// every field of the entities in use.
+    /// every field of the entities in use. Every empty string reads as
+    /// 0: FTEQCC's `""` constants sit at other offsets than the table's
+    /// first, and the engine compares strings by their text, so the game
+    /// cannot tell them apart (a rule passes the first, [`Rule::strings`]).
+    ///
+    /// [`Rule::strings`]: crate::vm::Rule::strings
     fn game_state(server: &Server, globals: &[(usize, String)]) -> Vec<u32> {
+        use crate::progs::Type;
         let vm = &server.vm;
-        let mut state: Vec<u32> = globals.iter().map(|(at, _)| vm.globals[*at]).collect();
-        state.extend_from_slice(&vm.fields[..(server.engine.num_edicts * vm.entity_fields) as usize]);
+        let is_string_global: std::collections::HashSet<usize> = vm.progs.globals.iter().filter(|d| d.kind == Type::String).map(|d| d.ofs as usize).collect();
+        let mut string_field = vec![false; vm.entity_fields as usize];
+        for d in vm.progs.fields.iter().filter(|d| d.kind == Type::String) {
+            if let Some(f) = string_field.get_mut(d.ofs as usize) {
+                *f = true;
+            }
+        }
+        let text = |v: u32| if vm.string(v as i32).is_empty() { 0 } else { v };
+        let mut state: Vec<u32> = globals.iter().map(|(at, _)| if is_string_global.contains(at) { text(vm.globals[*at]) } else { vm.globals[*at] }).collect();
+        let fields = &vm.fields[..(server.engine.num_edicts * vm.entity_fields) as usize];
+        state.extend(fields.iter().enumerate().map(|(k, &v)| if string_field[k % vm.entity_fields as usize] { text(v) } else { v }));
         state
     }
 
@@ -1998,6 +2013,10 @@ mod real {
             ("_gametype tdm; g_friendlyfire 0.5; g_friendlyfire_force 0.5; g_mirrordamage 0.5; g_mirrorforce 0.5; g_teamdamage_threshold 10", 3600, false),
             // Minstagib sets the plugins' hooks (health and armour mods).
             ("g_minstagib 1", 900, false),
+            // Weapons switched at once, the laser's plugin taking the
+            // frame on secondary fire, spawn shields ended by firing,
+            // akimbo ghosts.
+            ("g_balance_weaponswitchdelay 0; g_laser 1; g_spawnshieldtime 3; g_profile akimbo", 1800, false),
             ("g_balance_health_rotstable -20; g_balance_health_regenstable -20; g_balance_health_rot 1; g_balance_pause_health_rot_spawn 0", 900, true),
         ];
         let mut calls: std::collections::HashMap<&str, u64> = std::collections::HashMap::new();
@@ -2042,15 +2061,16 @@ mod real {
     #[test]
     #[ignore = "needs Rexuiz's data in ~/Rexuiz/data"]
     fn rust_damage_keeps_games_identical_in_rare_cases() {
-        let (mut quakec, mut rust) = lockstep_pair("rm 1; g_buffs 1; g_player_damage_punchangle 0.2");
+        let (mut quakec, mut rust) = lockstep_pair("rm 1; g_buffs 1; g_player_damage_punchangle 0.2; g_laser 1");
         let globals = compared_globals(&quakec.vm);
         let (damage, radius) = (quakec.vm.progs.function("damage").unwrap(), quakec.vm.progs.function("damage_radius").unwrap());
+        let weapon_frame = quakec.vm.progs.function("weapon_frame").unwrap();
         let offsets: std::collections::HashMap<Vec<u8>, u32> = quakec.vm.progs.fields.iter().map(|d| (quakec.vm.progs.string(d.name).to_vec(), d.ofs)).collect();
         let field = |name: &str| offsets[name.as_bytes()];
         let global = |name: &str| quakec.vm.progs.global(name).unwrap().ofs as usize;
         let death = |name: &str| quakec.vm.float(global(name));
         let (kill, teamchange, fall) = (death("DEATH_KILL"), death("DEATH_TEAMCHANGE"), death("DEATH_FALL"));
-        let (time, running) = (global("time"), global("damage_radius_running"));
+        let (time, running, self_) = (global("time"), global("damage_radius_running"), global("self"));
         let inflictor_name = quakec.vm.progs.constant_string(b"dmg_inflictor").unwrap();
         let frames = |quakec: &mut Server, rust: &mut Server, n: usize, what: &str| {
             for frame in 0..n {
@@ -2074,6 +2094,8 @@ mod real {
         enum Call {
             Damage([u32; 3], f32, f32),
             Radius([u32; 2], [f32; 3], u32, [f32; 3], u32),
+            /// `weapon_frame()` with `self` the entity.
+            WeaponFrame(u32),
         }
         // Each case: what it sets up (entity, field, value), then the call.
         let cases: Vec<(&str, Vec<(u32, &str, V)>, Call)> = vec![
@@ -2102,6 +2124,13 @@ mod real {
             ("hurting the independent", vec![(4, "clipgroup", V::F(0.0))], Call::Damage([4, 3, 3], 20.0, 1.0)),
             ("stealth", vec![(2, "hg_stealth", V::F(1.0)), (2, "hg_stealthalpha", V::F(1.0))], Call::Damage([2, 4, 4], 20.0, 1.0)),
             ("team change at death", vec![(4, "killindicator", V::Raw(1)), (1, "team", V::F(5.0)), (4, "health", V::F(5.0))], Call::Damage([4, 2, 2], 50.0, 1.0)),
+            // The laser's plugin (`g_laser 1`) taking the weapon's frame
+            // on secondary fire (`BUTTON_ATCK2`, `button3`); weapons lost,
+            // the best left taken.
+            ("laser on secondary fire", vec![(1, "button3", V::F(1.0))], Call::WeaponFrame(1)),
+            ("weapons lost", vec![(2, "weapons", V::F(1.0)), (2, "weapons_extra", V::F(0.0))], Call::WeaponFrame(2)),
+            ("weapons lost too", vec![(3, "weapons", V::F(1.0)), (3, "weapons_extra", V::F(0.0))], Call::WeaponFrame(3)),
+            ("weapons lost again", vec![(4, "weapons", V::F(1.0)), (4, "weapons_extra", V::F(0.0))], Call::WeaponFrame(4)),
         ];
         let float = |x: f32| [x.to_bits(), 0, 0];
         for (what, set, call) in cases {
@@ -2130,13 +2159,19 @@ mod real {
                         radius,
                         vec![[inflictor, 0, 0], [attacker, 0, 0], float(core), float(edge), float(rad), [ignore, 0, 0], float(force), float(impact), float(deathtype), [direct, 0, 0]],
                     ),
+                    Call::WeaponFrame(_) => (weapon_frame, vec![]),
                 };
+                let previous = server.vm.globals[self_];
+                if let Call::WeaponFrame(e) = call {
+                    server.vm.globals[self_] = e;
+                }
                 server.vm.call(function, &args, &mut server.engine).unwrap();
+                server.vm.globals[self_] = previous;
             }
             assert_same_games(&quakec, &rust, &globals, what);
             frames(&mut quakec, &mut rust, 60, what);
         }
-        for function in ["damage", "player_damage", "damage_radius"] {
+        for function in ["damage", "player_damage", "damage_radius", "weapon_frame"] {
             let rule = rust.vm.rules.iter().find(|r| r.rule.function == function).unwrap();
             assert!(rule.rust >= 3, "{function} ran {} times in Rust", rule.rust);
         }

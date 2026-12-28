@@ -432,7 +432,8 @@ pub const ENGINE_CVARS: &[(&str, &str, bool, bool)] = &[
     // and `score_compare_teams`, `sv_rust_weapon_info` for `weapon_info`,
     // `sv_rust_akimbo` for `akimbo_owner`, `akimbo_ghost_get_if_exists`
     // and `akimbo_weapon_have`, `sv_rust_melee_possible` for
-    // `weapon_melee_possible`.
+    // `weapon_melee_possible`, `sv_rust_weapon_frame` for `weapon_frame`
+    // and `weapon_action`.
     ("sv_rust_rules", "1", false, false),
     ("sv_rust_rot_regen", "1", false, false),
     ("sv_rust_teams", "1", false, false),
@@ -454,6 +455,7 @@ pub const ENGINE_CVARS: &[(&str, &str, bool, bool)] = &[
     ("sv_rust_weapon_info", "1", false, false),
     ("sv_rust_akimbo", "1", false, false),
     ("sv_rust_melee_possible", "1", false, false),
+    ("sv_rust_weapon_frame", "1", false, false),
     // Not the engine's: `rexuiz-rs` clients may download the map's packs
     // over the game connection (`Engine::start_download`); 0 turns it off.
     ("sv_rust_packdownloads", "1", false, false),

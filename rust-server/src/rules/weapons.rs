@@ -1,10 +1,11 @@
 //! Weapons: the small lookups every weapon frame makes many times
 //! (`common/weapon.qc`, `server/akimbo.qc`, `server/weapon/melee.qc`).
-//! They read the game and change nothing, so compare mode checks them
-//! call by call.
+//! Those read the game and change nothing, so compare mode checks them
+//! call by call. And the weapon's frame (`weapon_frame`, `weapon_action`
+//! in `server/weapon.qc`), which acts: checked by the lockstep games.
 
 use super::float;
-use crate::vm::{Rule, RuleCtx, RuleRun, Vm};
+use crate::vm::{Rule, RuleCtx, RuleEnv, RuleRun, Vm};
 use rexuiz_game::quakec::{array_index, bitand};
 
 /// `WEAPON_FIRST`: the first weapon number.
@@ -212,4 +213,242 @@ fn weapon_melee_possible(ctx: &RuleCtx, a: &[[u32; 3]]) -> Option<[u32; 3]> {
     }
     let ability = bitand(ctx.field_float(ao, 3)?, ctx.global_float(4) as i32);
     if ctx.global_true(3) || Vm::truth(ability.to_bits()) { float(1.0) } else { no }
+}
+
+/// `weapon_action` (`server/weapon.qc`): weapon `wpn`'s handler
+/// (`weapon_func` of its info) asked `wrequest` (think, clear, reset…)
+/// for `self`, as if `self` held it. About 30 calls per frame with 16
+/// bots. Switched by `sv_rust_weapon_frame`, as `weapon_frame`.
+pub(super) const WEAPON_ACTION: Rule = Rule {
+    function: "weapon_action",
+    cvar: "sv_rust_weapon_frame",
+    parms: &[1, 1],
+    returns: 1,
+    fields: &["weapon", "weapon_func"],
+    globals: &["self"],
+    calls: &["weapon_info"],
+    strings: &[],
+    run: RuleRun::Acts(weapon_action),
+};
+
+/// `float(float wpn, float wrequest)`.
+fn weapon_action(env: &mut RuleEnv, a: &[[u32; 3]]) -> anyhow::Result<Option<[u32; 3]>> {
+    const WEAPON: usize = 0;
+    const WEAPON_FUNC: usize = 1;
+    const G_SELF: usize = 0;
+    const F_WEAPON_INFO: usize = 0;
+    let (wpn, wrequest) = (a[0], a[1]);
+    let held = env.field(env.global(G_SELF), WEAPON)?;
+    env.set_field(env.global(G_SELF), WEAPON, wpn[0])?;
+    let wi = env.call(F_WEAPON_INFO, &[wpn])?[0];
+    let handler = env.field(wi, WEAPON_FUNC)?;
+    let r = env.call_function(handler as usize, &[wrequest])?;
+    env.set_field(env.global(G_SELF), WEAPON, held)?;
+    Ok(Some(r))
+}
+
+/// `weapon_frame` (`server/weapon.qc`): a player's weapon each frame:
+/// the plugins' handling, the switch to `switchweapon` (at once, or
+/// lowered then raised over `g_balance_weaponswitchdelay`; an akimbo
+/// ghost only to a weapon it has), a weapon lost replaced by the best
+/// left, then up to 5 rounds of the weapon's think and its scheduled
+/// `weapon_think` (several shots in a frame for a fast weapon on a slow
+/// server). Firing ends the spawn shield. `sv_rust_weapon_frame`.
+pub(super) const WEAPON_FRAME: Rule = Rule {
+    function: "weapon_frame",
+    cvar: "sv_rust_weapon_frame",
+    parms: &[],
+    returns: 1,
+    fields: &[
+        "ammoclip",
+        "v_angle",
+        "weaponentity",
+        "health",
+        "switchweapon",
+        "weapon",
+        "items",
+        "weaponname",
+        "state",
+        "weapons",
+        "weapons_extra",
+        "spawnshieldtime",
+        "weapon_nextthink",
+        "weapon_think",
+    ],
+    globals: &["self", "g_balance_weaponswitchdelay", "IT_AMMO", "time", "frametime", "v_forward", "v_right", "v_up", ".anim_draw"],
+    calls: &[
+        "makevectors",
+        "plugin_chain_weapon_frame_handle",
+        "plugin_chain_weapon_frame_switch_mod",
+        "akimbo_active",
+        "akimbo_weapon_have",
+        "weapon_action",
+        "weapon_setup",
+        "weapon_thinkf",
+        "weapon_ready",
+        "player_body_animation_set",
+        "vm_sound",
+        "weapon_clear",
+        "weapon_info",
+        "weapon_best",
+        "weapon_switch_force",
+    ],
+    strings: &["", "weapons/weapon_switch.wav"],
+    run: RuleRun::Acts(weapon_frame),
+};
+
+/// `void(void)`.
+fn weapon_frame(env: &mut RuleEnv, _: &[[u32; 3]]) -> anyhow::Result<Option<[u32; 3]>> {
+    use super::{arg, ent, vec3};
+    use rexuiz_game::damage::{ATTN_NORM, VOL_BASE};
+    // Fields.
+    const AMMOCLIP: usize = 0;
+    const V_ANGLE: usize = 1;
+    const WEAPONENTITY: usize = 2;
+    const HEALTH: usize = 3;
+    const SWITCHWEAPON: usize = 4;
+    const WEAPON: usize = 5;
+    const ITEMS: usize = 6;
+    const WEAPONNAME: usize = 7;
+    const STATE: usize = 8;
+    const WEAPONS: usize = 9;
+    const WEAPONS_EXTRA: usize = 10;
+    const SPAWNSHIELDTIME: usize = 11;
+    const WEAPON_NEXTTHINK: usize = 12;
+    const WEAPON_THINK: usize = 13;
+    // Globals.
+    const G_SELF: usize = 0;
+    const G_SWITCHDELAY: usize = 1;
+    const G_IT_AMMO: usize = 2;
+    const G_TIME: usize = 3;
+    const G_FRAMETIME: usize = 4;
+    const G_V_FORWARD: usize = 5;
+    const G_V_RIGHT: usize = 6;
+    const G_V_UP: usize = 7;
+    const G_ANIM_DRAW: usize = 8;
+    // Functions.
+    const F_MAKEVECTORS: usize = 0;
+    const F_HANDLE: usize = 1;
+    const F_SWITCH_MOD: usize = 2;
+    const F_AKIMBO_ACTIVE: usize = 3;
+    const F_AKIMBO_WEAPON_HAVE: usize = 4;
+    const F_WEAPON_ACTION: usize = 5;
+    const F_WEAPON_SETUP: usize = 6;
+    const F_WEAPON_THINKF: usize = 7;
+    const F_WEAPON_READY: usize = 8;
+    const F_PLAYER_BODY_ANIMATION_SET: usize = 9;
+    const F_VM_SOUND: usize = 10;
+    const F_WEAPON_CLEAR: usize = 11;
+    const F_WEAPON_INFO: usize = 12;
+    const F_WEAPON_BEST: usize = 13;
+    const F_WEAPON_SWITCH_FORCE: usize = 14;
+    // Strings.
+    const S_EMPTY: usize = 0;
+    const S_SWITCH_SOUND: usize = 1;
+    // `WEAPON_STATE_*`, `WEAPON_REQUEST_*`, `WEAPON_FRAME_*`, `CHAN_WEAPON2`.
+    const STATE_CLEAR: f32 = 0.0;
+    const STATE_RAISE: f32 = 1.0;
+    const STATE_DROP: f32 = 2.0;
+    const STATE_INUSE: f32 = 3.0;
+    const STATE_READY: f32 = 4.0;
+    const REQUEST_THINK: f32 = 2.0;
+    const REQUEST_CLEAR: f32 = 9.0;
+    const FRAME_IDLE: f32 = 2.0;
+    const FRAME_DONTCHANGE: f32 = -1.0;
+    const CHAN_WEAPON2: f32 = 5.0;
+    // `self` is read anew at each use, as the QuakeC does.
+    let me = |env: &RuleEnv| env.global(G_SELF);
+    let truth = Vm::truth;
+    // A function without a result leaves global 0 in `OFS_RETURN`.
+    let done = |env: &RuleEnv| Ok(Some([env.vm.globals[0]; 3]));
+
+    env.set_field_float(me(env), AMMOCLIP, 0.0)?;
+    let angle = env.field_vector(me(env), V_ANGLE)?;
+    env.call(F_MAKEVECTORS, &[angle])?;
+    if truth(env.call(F_HANDLE, &[])?[0]) {
+        return done(env);
+    }
+    if !truth(env.field(me(env), WEAPONENTITY)?) || env.field_float(me(env), HEALTH)? < 1.0 {
+        return done(env);
+    }
+    let switch = env.field(me(env), SWITCHWEAPON)?;
+    let switch = env.call(F_SWITCH_MOD, &[[switch, 0, 0]])?[0];
+    if !env.field_true(me(env), WEAPON)? {
+        let items = env.field_float(me(env), ITEMS)?;
+        let mask = -1.0 - env.global_float(G_IT_AMMO);
+        env.set_field_float(me(env), ITEMS, bitand(items, mask as i32))?;
+        let empty = env.string(S_EMPTY)[0];
+        env.set_field(me(env), WEAPONNAME, empty)?;
+    }
+    let saved = [env.global_vec(G_V_FORWARD), env.global_vec(G_V_RIGHT), env.global_vec(G_V_UP)];
+    let restore = |env: &mut RuleEnv| {
+        env.set_global_vec(G_V_FORWARD, saved[0]);
+        env.set_global_vec(G_V_RIGHT, saved[1]);
+        env.set_global_vec(G_V_UP, saved[2]);
+    };
+    // The switch.
+    if env.field_float(me(env), WEAPON)? != f32::from_bits(switch) {
+        let weapon = |env: &RuleEnv| -> anyhow::Result<[u32; 3]> { Ok([env.field(me(env), WEAPON)?, 0, 0]) };
+        let ready = env.function(F_WEAPON_READY);
+        if !env.global_true(G_SWITCHDELAY) {
+            let aw = env.call(F_AKIMBO_ACTIVE, &[ent(me(env))])?[0];
+            if f32::from_bits(aw) > 1.0 && !truth(env.call(F_AKIMBO_WEAPON_HAVE, &[ent(me(env)), [switch, 0, 0], [aw, 0, 0]])?[0]) {
+                return done(env);
+            }
+            env.call(F_WEAPON_ACTION, &[weapon(env)?, arg(REQUEST_CLEAR)])?;
+            env.call(F_WEAPON_SETUP, &[[switch, 0, 0]])?;
+            env.call(F_WEAPON_THINKF, &[arg(FRAME_IDLE), arg(0.0), [ready, 0, 0]])?;
+        } else if env.field_float(env.field(me(env), WEAPONENTITY)?, STATE)? == STATE_CLEAR {
+            let draw = vec3(env.global_vec(G_ANIM_DRAW));
+            env.call(F_PLAYER_BODY_ANIMATION_SET, &[ent(me(env)), draw, arg(0.0), arg(1.0), arg(1.0), arg(1.0)])?;
+            env.set_field_float(env.field(me(env), WEAPONENTITY)?, STATE, STATE_RAISE)?;
+            env.call(F_WEAPON_ACTION, &[weapon(env)?, arg(REQUEST_CLEAR)])?;
+            env.call(F_WEAPON_SETUP, &[[switch, 0, 0]])?;
+            let delay = env.global(G_SWITCHDELAY);
+            env.call(F_WEAPON_THINKF, &[arg(FRAME_IDLE), [delay, 0, 0], [ready, 0, 0]])?;
+        } else if env.field_float(env.field(me(env), WEAPONENTITY)?, STATE)? == STATE_READY {
+            env.call(F_WEAPON_ACTION, &[weapon(env)?, arg(REQUEST_CLEAR)])?;
+            let sample = env.string(S_SWITCH_SOUND);
+            env.call(F_VM_SOUND, &[ent(me(env)), arg(CHAN_WEAPON2), sample, arg(VOL_BASE), arg(ATTN_NORM)])?;
+            env.set_field_float(env.field(me(env), WEAPONENTITY)?, STATE, STATE_DROP)?;
+            let delay = env.global(G_SWITCHDELAY);
+            let clear = env.function(F_WEAPON_CLEAR);
+            env.call(F_WEAPON_THINKF, &[arg(FRAME_DONTCHANGE), [delay, 0, 0], [clear, 0, 0]])?;
+        }
+    }
+    let mut wi = if env.field_true(me(env), WEAPON)? { env.call(F_WEAPON_INFO, &[[env.field(me(env), WEAPON)?, 0, 0]])?[0] } else { 0 };
+    // Up to 5 rounds, while the weapon's next think is due.
+    let mut i = 0.0f32;
+    while i < 5.0 {
+        if truth(wi) {
+            let lost = |k: usize| -> anyhow::Result<bool> {
+                let mine = env.field_float(me(env), k)?;
+                Ok(!truth(bitand(mine, env.field_float(wi, k)? as i32).to_bits()))
+            };
+            if lost(WEAPONS)? && lost(WEAPONS_EXTRA)? && (env.field_true(me(env), WEAPON)? || env.field_true(me(env), WEAPONS)? || env.field_true(me(env), WEAPONS_EXTRA)?) {
+                let best = env.call(F_WEAPON_BEST, &[ent(me(env))])?;
+                env.call(F_WEAPON_SWITCH_FORCE, &[ent(me(env)), best])?;
+                wi = env.call(F_WEAPON_INFO, &[[env.field(me(env), WEAPON)?, 0, 0]])?[0];
+            }
+        }
+        if truth(wi) {
+            restore(env);
+            env.call(F_WEAPON_ACTION, &[[env.field(me(env), WEAPON)?, 0, 0], arg(REQUEST_THINK)])?;
+            if env.field_float(me(env), SPAWNSHIELDTIME)? > env.global_float(G_TIME) && env.field_float(env.field(me(env), WEAPONENTITY)?, STATE)? == STATE_INUSE {
+                let now = env.global(G_TIME);
+                env.set_field(me(env), SPAWNSHIELDTIME, now)?;
+            }
+        }
+        if env.global_float(G_TIME) + env.global_float(G_FRAMETIME) * 0.5 >= env.field_float(me(env), WEAPON_NEXTTHINK)? {
+            if truth(env.field(me(env), WEAPON_THINK)?) {
+                restore(env);
+                let think = env.field(me(env), WEAPON_THINK)?;
+                env.call_function(think as usize, &[])?;
+            }
+        } else {
+            break;
+        }
+        i += 1.0;
+    }
+    done(env)
 }

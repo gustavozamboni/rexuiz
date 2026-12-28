@@ -170,6 +170,15 @@ rule gives no result for.
     These five are the weapons' lookups, over 200,000 calls a minute
     with 16 bots: the frame goes from 2.16 to 2.13 ms. Compared on
     `aggressor` with 16 bots, normal and akimbo: no difference.
+  - `sv_rust_weapon_frame`: `weapon_frame` (`server/weapon.qc`), a
+    player's weapon each frame, which acts: the plugins' hook, the switch
+    (at once, or lowered and raised over `g_balance_weaponswitchdelay`;
+    an akimbo ghost only to a weapon it has), a weapon lost replaced by
+    the best left, then up to 5 rounds of the weapon's think and its
+    scheduled `weapon_think`; firing ends the spawn shield. The same cvar
+    switches `weapon_action`, which asks a weapon's handler (think,
+    clear, reset…) for `self`. Their speed is the QuakeC's: the work is
+    in the weapons' own functions, still QuakeC.
 
   The damage indicators (`rm_damage_indicator`,
   `rm_damage_received_indicator`) stay QuakeC: they only send messages
@@ -192,11 +201,13 @@ The game as a whole is checked in lockstep
 games of `aggressor` with 4 bots, one with every rule in QuakeC, the
 other in Rust: 30 s in RocketMinsta mode with buffs, 60 s of team
 deathmatch with friendly fire mirrored back, 15 s of minstagib (whose
-plugin hooks change health and armour), and 15 s where health rots
-below 0, so that players die of it. Every frame must end with the same
+plugin hooks change health and armour), 15 s where health rots
+below 0, so that players die of it, and 30 s of akimbo with weapons
+switched at once, the laser on secondary fire and spawn shields. Every frame must end with the same
 entity fields and globals, bit for bit (the functions' own
 slots, the temporaries and the arguments aside, which a function done
-in Rust leaves alone); the server's random numbers have a fixed seed, so the games are
+in Rust leaves alone; every empty string counts as one, as the engine
+compares strings by their text); the server's random numbers have a fixed seed, so the games are
 the same. A difference names the frame and the fields: a rule made to
 add 0.5 to its result shows at frame 48, `entity 1.health` 150 against
 150.5. The rules that change the game's state are checked this way. What bots do not bring
@@ -209,9 +220,11 @@ corpse shot until it gibs, damage shown at
 its inflictor (and a wrong one), a fall
 credited to the last pusher, a team change put off until death, blasts
 reaching far (a player's own, from eyes above his box), without impact
-effect and with a direct hit, and one within another. Only the
-lemmings' explosion (`kill` in a body) and the frag sound (for human
-attackers) are left out.
+effect and with a direct hit, and one within another; the laser
+firing on secondary fire through the weapons' plugin hook, and players
+left without their weapon. Only the lemmings' explosion (`kill` in a
+body), the frag sound (for human attackers) and an akimbo ghost refused
+a weapon are left out.
 
 ## The world
 
