@@ -333,6 +333,53 @@ pub static RULES: &[Rule] = &[
         strings: &["misc/armorimpact.wav", "misc/bodyimpact2.wav", "misc/bodyimpact1.wav", "player_damage:", " have wrong dmg_inflictor\n", "rocket_explode"],
         run: RuleRun::Acts(player_damage),
     },
+    // `damage_radius` (`server/damage.qc`): splash damage. Every entity
+    // that takes damage within the radius, through warp zones, hurt by
+    // how near it is and by how much of it the blast sees (a few lines
+    // traced to random points of its box), pushed away; then the entity
+    // hit directly, in full. `sv_rust_damage_radius`.
+    Rule {
+        function: "damage_radius",
+        cvar: "sv_rust_damage_radius",
+        parms: &[1, 1, 1, 1, 1, 1, 1, 1, 1, 1],
+        returns: 1,
+        fields: &[
+            "origin",
+            "mins",
+            "maxs",
+            "velocity",
+            "flags",
+            "takedamage",
+            "warpzone_findradius_nearest",
+            "warpzone_findradius_dist",
+            "classname",
+            "view_ofs",
+            "size",
+            "chain",
+        ],
+        globals: &[
+            "damage_radius_running",
+            "trace_fraction",
+            "trace_ent",
+            "g_throughfloor_damage",
+            "g_throughfloor_force",
+        ],
+        calls: &[
+            "backtrace",
+            "effect_impact",
+            "warpzone_find_radius",
+            "setsize",
+            "warpzone_transform_origin",
+            "warpzone_untransform_origin",
+            "warpzone_trace_line",
+            "random",
+            "weapon_score_hits",
+            "damage",
+            "entity_nearest_point_on_box",
+        ],
+        strings: &["damage_radius called recursively!\n"],
+        run: RuleRun::Acts(damage_radius),
+    },
 ];
 
 /// `void(entity inflictor, entity attacker, float _damage, float
@@ -762,6 +809,157 @@ fn player_damage(env: &mut RuleEnv, a: &[[u32; 3]]) -> anyhow::Result<Option<[u3
             env.call(F_CLIENT_KILL_NOW_TEAM_CHANGE, &[ent(me(env)), [team, 0, 0]])?;
         }
     }
+    done(env)
+}
+
+/// `void(entity inflictor, entity attacker, float coredamage, float
+/// edgedamage, float rad, entity ignore, float forceintensity, float
+/// impacttype, float deathtype, entity directhitentity)`, statement for
+/// statement, the builtins and functions called in the QuakeC's order.
+fn damage_radius(env: &mut RuleEnv, a: &[[u32; 3]]) -> anyhow::Result<Option<[u32; 3]>> {
+    use rexuiz_game::damage::*;
+    use rexuiz_game::quakec::{bound, max, sub};
+    // Fields.
+    const ORIGIN: usize = 0;
+    const MINS: usize = 1;
+    const MAXS: usize = 2;
+    const VELOCITY: usize = 3;
+    const FLAGS: usize = 4;
+    const TAKEDAMAGE: usize = 5;
+    const WARPZONE_FINDRADIUS_NEAREST: usize = 6;
+    const WARPZONE_FINDRADIUS_DIST: usize = 7;
+    const CLASSNAME: usize = 8;
+    const VIEW_OFS: usize = 9;
+    const SIZE: usize = 10;
+    const CHAIN: usize = 11;
+    // Globals.
+    const G_DAMAGE_RADIUS_RUNNING: usize = 0;
+    const G_TRACE_FRACTION: usize = 1;
+    const G_TRACE_ENT: usize = 2;
+    const G_G_THROUGHFLOOR_DAMAGE: usize = 3;
+    const G_G_THROUGHFLOOR_FORCE: usize = 4;
+    // Functions.
+    const F_BACKTRACE: usize = 0;
+    const F_EFFECT_IMPACT: usize = 1;
+    const F_WARPZONE_FIND_RADIUS: usize = 2;
+    const F_SETSIZE: usize = 3;
+    const F_WARPZONE_TRANSFORM_ORIGIN: usize = 4;
+    const F_WARPZONE_UNTRANSFORM_ORIGIN: usize = 5;
+    const F_WARPZONE_TRACE_LINE: usize = 6;
+    const F_RANDOM: usize = 7;
+    const F_WEAPON_SCORE_HITS: usize = 8;
+    const F_DAMAGE: usize = 9;
+    const F_ENTITY_NEAREST_POINT_ON_BOX: usize = 10;
+    // Strings.
+    const S_RECURSIVE: usize = 0;
+    // `TRACE_MOVE_NOMONSTERS`.
+    const NOMONSTERS: f32 = 1.0;
+    let f = |v: [u32; 3]| f32::from_bits(v[0]);
+    let v = |v: [u32; 3]| v.map(f32::from_bits);
+    let (inflictor, attacker) = (a[0][0], a[1][0]);
+    let (coredamage, edgedamage, rad) = (f(a[2]), f(a[3]), f(a[4]));
+    let ignore = a[5][0];
+    let (forceintensity, impacttype, deathtype) = (f(a[6]), f(a[7]), f(a[8]));
+    let directhitentity = a[9][0];
+    let done = |env: &RuleEnv| -> anyhow::Result<Option<[u32; 3]>> { Ok(Some([env.vm.globals[0]; 3])) };
+
+    if env.global_true(G_DAMAGE_RADIUS_RUNNING) {
+        let text = env.string(S_RECURSIVE);
+        env.call(F_BACKTRACE, &[text])?;
+        return done(env);
+    }
+    env.set_global_float(G_DAMAGE_RADIUS_RUNNING, 1.0);
+    let middle = |env: &RuleEnv, e: u32| -> anyhow::Result<[f32; 3]> { Ok(scale(add(env.field_vec(e, MINS)?, env.field_vec(e, MAXS)?), 0.5)) };
+    let blastorigin = add(env.field_vec(inflictor, ORIGIN)?, middle(env, inflictor)?);
+    if bitand(deathtype, HITTYPE_NOINFO) == 0.0 {
+        let velocity = env.field_vec(inflictor, VELOCITY)?;
+        let force = if vlen(velocity) == 0.0 { [0.0, 0.0, -1.0] } else { rexuiz_assets::math::normalize(velocity) };
+        let (radius, push) = if forceintensity >= 0.0 { (rad, scale(force, forceintensity)) } else { (-rad, scale(force, -forceintensity)) };
+        env.call(F_EFFECT_IMPACT, &[vec3(blastorigin), arg(coredamage), arg(edgedamage), arg(radius), vec3(push), arg(impacttype), ent(attacker)])?;
+    }
+    let record_damage = bitand(env.field_float(attacker, FLAGS)?, FLAG_CLIENT) != 0.0;
+    let mut targ = env.call(F_WARPZONE_FIND_RADIUS, &[vec3(blastorigin), arg(rad), arg(0.0)])?[0];
+    while targ != 0 {
+        if targ != inflictor && ignore != targ && directhitentity != targ && env.field_true(targ, TAKEDAMAGE)? {
+            // The distance to the nearest point of the target (not its
+            // origin): a touch does full damage.
+            let mut nearest = env.field_vec(targ, WARPZONE_FINDRADIUS_NEAREST)?;
+            let diff = env.field_vec(targ, WARPZONE_FINDRADIUS_DIST)?;
+            // Rounded up a little, as a fraction of the radius.
+            let mut power = 1.0 - ((vlen(diff) - 2.0) / rad);
+            if power > 0.0 {
+                if power > 1.0 {
+                    power = 1.0;
+                }
+                let mut finaldmg = coredamage * power + edgedamage * (1.0 - power);
+                if finaldmg > 0.0 || forceintensity > 0.0 {
+                    let mut restoremaxs = None;
+                    // A player's own blast from his eyes.
+                    let center = if env.field_is(targ, CLASSNAME, b"player")? && attacker == targ {
+                        if env.field_vec(targ, VIEW_OFS)?[2] > env.field_vec(targ, MAXS)?[2] {
+                            restoremaxs = Some(env.field_vec(targ, MAXS)?);
+                            let mut maxs = env.field_vec(targ, MAXS)?;
+                            maxs[2] = env.field_vec(targ, VIEW_OFS)?[2];
+                            env.set_field_vec(targ, MAXS, maxs)?;
+                            let (mins, maxs) = (env.field_vector(targ, MINS)?, env.field_vector(targ, MAXS)?);
+                            env.call(F_SETSIZE, &[ent(targ), mins, maxs])?;
+                        }
+                        add(env.field_vec(targ, ORIGIN)?, env.field_vec(targ, VIEW_OFS)?)
+                    } else {
+                        add(env.field_vec(targ, ORIGIN)?, middle(env, targ)?)
+                    };
+                    let from = v(env.call(F_WARPZONE_TRANSFORM_ORIGIN, &[ent(targ), vec3(blastorigin)])?);
+                    let mut force = rexuiz_assets::math::normalize(sub(center, from));
+                    force = scale(scale(force, if coredamage != 0.0 { finaldmg / coredamage } else { 1.0 }), forceintensity);
+                    // Lines of sight to points of the box: a hit if any
+                    // gets through.
+                    let mut hits = 0.0f32;
+                    let total = if env.field_is(targ, CLASSNAME, b"player")? { bound(1.0, finaldmg, 10.0) } else { bound(1.0, finaldmg / 10.0, 5.0) }.ceil();
+                    let mut hitloc = nearest;
+                    let mut c = 0.0f32;
+                    while c < total {
+                        let to = env.call(F_WARPZONE_UNTRANSFORM_ORIGIN, &[ent(targ), vec3(nearest)])?;
+                        env.call(F_WARPZONE_TRACE_LINE, &[vec3(blastorigin), to, arg(NOMONSTERS), ent(inflictor)])?;
+                        if env.global_float(G_TRACE_FRACTION) == 1.0 || env.global(G_TRACE_ENT) == targ {
+                            hits += 1.0;
+                            hitloc = if hits > 1.0 { add(hitloc, nearest) } else { nearest };
+                        }
+                        for k in 0..3 {
+                            let base = env.field_vec(targ, ORIGIN)?[k] + env.field_vec(targ, MINS)?[k];
+                            nearest[k] = base + f(env.call(F_RANDOM, &[])?) * env.field_vec(targ, SIZE)?[k];
+                        }
+                        c += 1.0;
+                    }
+                    if let Some(maxs) = restoremaxs {
+                        let mins = env.field_vector(targ, MINS)?;
+                        env.call(F_SETSIZE, &[ent(targ), mins, vec3(maxs)])?;
+                    }
+                    nearest = scale(hitloc, 1.0 / max(&[1.0, hits]));
+                    let hitratio = hits / total;
+                    let through_damage = env.global_float(G_G_THROUGHFLOOR_DAMAGE);
+                    finaldmg *= bound(0.0, through_damage + (1.0 - through_damage) * hitratio, 1.0);
+                    let through_force = env.global_float(G_G_THROUGHFLOOR_FORCE);
+                    force = scale(force, bound(0.0, through_force + (1.0 - through_force) * hitratio, 1.0));
+                    if hits != 0.0 || env.global_true(G_G_THROUGHFLOOR_DAMAGE) || env.global_true(G_G_THROUGHFLOOR_FORCE) {
+                        if record_damage {
+                            env.call(F_WEAPON_SCORE_HITS, &[ent(attacker), ent(targ), arg(deathtype), arg(1.0), arg(finaldmg)])?;
+                        }
+                        let kind = if deathtype >= DEATH_SPECIAL_START { deathtype } else { bitor(deathtype, HITTYPE_SPLASH) };
+                        env.call(F_DAMAGE, &[ent(targ), ent(inflictor), ent(attacker), arg(finaldmg), arg(kind), vec3(nearest), vec3(force)])?;
+                    }
+                }
+            }
+        }
+        targ = env.field(targ, CHAIN)?;
+    }
+    if directhitentity != 0 && env.field_true(directhitentity, TAKEDAMAGE)? {
+        let at = env.call(F_ENTITY_NEAREST_POINT_ON_BOX, &[ent(directhitentity), vec3(blastorigin)])?;
+        let toward = add(sub(env.field_vec(directhitentity, ORIGIN)?, blastorigin), middle(env, directhitentity)?);
+        let force = scale(rexuiz_assets::math::normalize(toward), forceintensity);
+        env.call(F_DAMAGE, &[ent(directhitentity), ent(inflictor), ent(attacker), arg(coredamage), arg(deathtype), at, vec3(force)])?;
+        env.call(F_WEAPON_SCORE_HITS, &[ent(attacker), ent(directhitentity), arg(deathtype), arg(1.0), arg(coredamage)])?;
+    }
+    env.set_global_float(G_DAMAGE_RADIUS_RUNNING, 0.0);
     done(env)
 }
 

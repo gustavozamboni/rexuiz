@@ -130,6 +130,11 @@ rule gives no result for.
     the QuakeC's order, so the random numbers stay the same, and it
     passes the program's own string constants (`Rule::strings`): a
     temporary string would shift the numbers of the ones after.
+  - `sv_rust_damage_radius`: `damage_radius` (`server/damage.qc`), splash
+    damage, which acts: every entity within the radius (through warp
+    zones) hurt by how near it is and by how much of it the blast sees,
+    pushed away, then the entity hit directly in full. Its 10th argument
+    comes through `EXTPARM#1`.
 - `rust_rules` lists the rules with their mode and their counts since
   the map started: calls, results Rust gave, differences, calls without
   a Rust result.
@@ -159,8 +164,10 @@ about is called in both games by
 all along: `kill`, a team change, an independent player, a stealthy one
 uncloaked, a cloaked one protected, a plasma lock, an Adept's
 Powershield, damage shown at its inflictor (and a wrong one), a fall
-credited to the last pusher, a team change put off until death. Only
-the lemmings' explosion (`kill` in a body) and the frag sound (for human
+credited to the last pusher, a team change put off until death, blasts
+reaching far (a player's own, from eyes above his box), without impact
+effect and with a direct hit, and one within another. Only the
+lemmings' explosion (`kill` in a body) and the frag sound (for human
 attackers) are left out.
 
 ## The world

@@ -573,14 +573,24 @@ impl Vm {
     }
 
     /// Call the program's function number `function` with `args` (3 slots
-    /// each, the first 8 at most) as a QuakeC call would: its Rust rule
-    /// if it has one in use, else its QuakeC. Its result.
+    /// each) as a QuakeC call would: its Rust rule if it has one in use,
+    /// else its QuakeC. Arguments past the 8th go in the `EXTPARM#n`
+    /// globals, as FTEQCC passes them (an error if the program has too
+    /// few). Its result.
     pub fn call(&mut self, function: usize, args: &[[u32; 3]], builtins: &mut dyn Builtins) -> Result<[u32; 3]> {
         if function == 0 || function >= self.progs.functions.len() {
             bail!("NULL function");
         }
-        for (k, a) in args.iter().enumerate().take(progs::MAX_PARMS) {
-            self.globals[OFS_PARM0 + k * 3..OFS_PARM0 + k * 3 + 3].copy_from_slice(a);
+        if args.len() > progs::MAX_PARMS {
+            self.ext_parms = (0..).map_while(|k| self.progs.global(&format!("EXTPARM#{k}")).map(|d| d.ofs as usize)).collect();
+        }
+        for (k, a) in args.iter().enumerate() {
+            let at = if k < progs::MAX_PARMS {
+                OFS_PARM0 + k * 3
+            } else {
+                *self.ext_parms.get(k - progs::MAX_PARMS).ok_or_else(|| anyhow::anyhow!("no EXTPARM#{} for argument {}", k - progs::MAX_PARMS, k + 1))?
+            };
+            self.globals[at..at + 3].copy_from_slice(a);
         }
         self.argc = args.len();
         if !self.run_rule(function, builtins)? {

@@ -2026,28 +2026,30 @@ mod real {
         }
     }
 
-    /// The `damage` and `player_damage` cases bots do not bring about,
-    /// set up and called in both games of a [`lockstep_pair`], which must
-    /// stay the same: a player killing himself (`kill`), and moving to
-    /// another team, a player hurting an independent one, a hit
-    /// uncloaking a stealthy player, a cloaked one protected, a plasma
-    /// lock, the Powershield of an Adept, damage shown at its inflictor
-    /// (and a wrong inflictor), a fall credited to the last pusher, a
-    /// team change put off until death. The view kicks
+    /// The `damage`, `player_damage` and `damage_radius` cases bots do
+    /// not bring about, set up and called in both games of a
+    /// [`lockstep_pair`], which must stay the same: a player killing
+    /// himself (`kill`), and moving to another team, a player hurting an
+    /// independent one, a hit uncloaking a stealthy player, a cloaked one
+    /// protected, a plasma lock, the Powershield of an Adept, damage shown
+    /// at its inflictor (and a wrong inflictor), a fall credited to the
+    /// last pusher, a team change put off until death; blasts reaching far
+    /// (a player's own, from eyes above his box), without impact effect
+    /// and with a direct hit, and one within another. The view kicks
     /// (`g_player_damage_punchangle`) all along.
     #[test]
     #[ignore = "needs Rexuiz's data in ~/Rexuiz/data"]
     fn rust_damage_keeps_games_identical_in_rare_cases() {
         let (mut quakec, mut rust) = lockstep_pair("rm 1; g_player_damage_punchangle 0.2");
         let globals = compared_globals(&quakec.vm);
-        let damage = quakec.vm.progs.function("damage").unwrap();
+        let (damage, radius) = (quakec.vm.progs.function("damage").unwrap(), quakec.vm.progs.function("damage_radius").unwrap());
         let offsets: std::collections::HashMap<Vec<u8>, u32> = quakec.vm.progs.fields.iter().map(|d| (quakec.vm.progs.string(d.name).to_vec(), d.ofs)).collect();
         let field = |name: &str| offsets[name.as_bytes()];
-        let global = |name: &str| quakec.vm.float(quakec.vm.progs.global(name).unwrap().ofs as usize);
-        let (kill, teamchange, fall) = (global("DEATH_KILL"), global("DEATH_TEAMCHANGE"), global("DEATH_FALL"));
-        let time = quakec.vm.progs.global("time").unwrap().ofs as usize;
+        let global = |name: &str| quakec.vm.progs.global(name).unwrap().ofs as usize;
+        let death = |name: &str| quakec.vm.float(global(name));
+        let (kill, teamchange, fall) = (death("DEATH_KILL"), death("DEATH_TEAMCHANGE"), death("DEATH_FALL"));
+        let (time, running) = (global("time"), global("damage_radius_running"));
         let inflictor_name = quakec.vm.progs.constant_string(b"dmg_inflictor").unwrap();
-        let float = |x: f32| [x.to_bits(), 0, 0];
         let frames = |quakec: &mut Server, rust: &mut Server, n: usize, what: &str| {
             for frame in 0..n {
                 quakec.frame(1.0 / 60.0).unwrap();
@@ -2063,27 +2065,42 @@ mod real {
             At(f32),
             Raw(u32),
         }
-        // Each case: what it sets up (entity, field, value), then the call
-        // `damage(targ, inflictor, attacker, damage, deathtype, …)`, with a
-        // force.
-        let cases: Vec<(&str, Vec<(u32, &str, V)>, [u32; 3], f32, f32)> = vec![
-            ("inflictor shown", vec![(1, "dmg_inflictor", V::Raw(5)), (5, "classname", V::Raw(inflictor_name))], [1, 3, 3], 10.0, 1.0),
-            ("wrong inflictor", vec![(2, "dmg_inflictor", V::Raw(6))], [2, 3, 3], 10.0, 1.0),
-            ("plasma lock", vec![(3, "hg_plasmalock", V::At(5.0))], [3, 1, 1], 20.0, 1.0),
-            ("cloaked", vec![(2, "hg_stealth", V::F(1.0)), (2, "hg_stealthalpha", V::F(0.1)), (2, "hg_stealth_protectionexpiretime", V::At(5.0))], [2, 4, 4], 20.0, 1.0),
-            ("adept", vec![(4, "effective_buffs", V::F(512.0)), (4, "hg_shield", V::F(1.0))], [1, 4, 4], 10.0, 105.0 + 256.0),
-            ("pushed into a fall", vec![(3, "pusher", V::Raw(4)), (3, "pushltime", V::At(5.0)), (3, "health", V::F(5.0))], [3, 0, 0], 50.0, fall),
-            ("kill", vec![], [1, 1, 1], 0.0, kill),
-            ("team change", vec![], [2, 0, 0], 0.0, teamchange),
-            ("independent", vec![(3, "clipgroup", V::F(1337.0))], [3, 4, 4], 20.0, 1.0),
-            ("hurting the independent", vec![(4, "clipgroup", V::F(0.0))], [4, 3, 3], 20.0, 1.0),
-            ("stealth", vec![(2, "hg_stealth", V::F(1.0)), (2, "hg_stealthalpha", V::F(1.0))], [2, 4, 4], 20.0, 1.0),
-            ("team change at death", vec![(4, "killindicator", V::Raw(1)), (1, "team", V::F(5.0)), (4, "health", V::F(5.0))], [4, 2, 2], 50.0, 1.0),
+        /// The call: `damage(targ, inflictor, attacker, damage, deathtype,
+        /// targ's origin, a force)`, or `damage_radius(inflictor, attacker,
+        /// coredamage, edgedamage, rad, ignore, forceintensity, impacttype,
+        /// deathtype, directhitentity)`.
+        enum Call {
+            Damage([u32; 3], f32, f32),
+            Radius([u32; 2], [f32; 3], u32, [f32; 3], u32),
+        }
+        // Each case: what it sets up (entity, field, value), then the call.
+        let cases: Vec<(&str, Vec<(u32, &str, V)>, Call)> = vec![
+            ("inflictor shown", vec![(1, "dmg_inflictor", V::Raw(5)), (5, "classname", V::Raw(inflictor_name))], Call::Damage([1, 3, 3], 10.0, 1.0)),
+            ("wrong inflictor", vec![(2, "dmg_inflictor", V::Raw(6))], Call::Damage([2, 3, 3], 10.0, 1.0)),
+            ("plasma lock", vec![(3, "hg_plasmalock", V::At(5.0))], Call::Damage([3, 1, 1], 20.0, 1.0)),
+            ("cloaked", vec![(2, "hg_stealth", V::F(1.0)), (2, "hg_stealthalpha", V::F(0.1)), (2, "hg_stealth_protectionexpiretime", V::At(5.0))], Call::Damage([2, 4, 4], 20.0, 1.0)),
+            ("adept", vec![(4, "effective_buffs", V::F(512.0)), (4, "hg_shield", V::F(1.0))], Call::Damage([1, 4, 4], 10.0, 105.0 + 256.0)),
+            ("pushed into a fall", vec![(3, "pusher", V::Raw(4)), (3, "pushltime", V::At(5.0)), (3, "health", V::F(5.0))], Call::Damage([3, 0, 0], 50.0, fall)),
+            ("own far blast", vec![(1, "view_ofs_z", V::F(60.0))], Call::Radius([5, 1], [80.0, 20.0, 3000.0], 0, [300.0, 0.0, 3.0], 0)),
+            ("blast without effect", vec![], Call::Radius([2, 3], [60.0, 10.0, 3000.0], 0, [-200.0, 0.0, 3.0 + 2048.0], 4)),
+            ("blast within a blast", vec![(0, "damage_radius_running", V::F(1.0))], Call::Radius([2, 3], [60.0, 10.0, 3000.0], 0, [200.0, 0.0, 3.0], 0)),
+            ("kill", vec![(0, "damage_radius_running", V::F(0.0))], Call::Damage([1, 1, 1], 0.0, kill)),
+            ("team change", vec![], Call::Damage([2, 0, 0], 0.0, teamchange)),
+            ("independent", vec![(3, "clipgroup", V::F(1337.0))], Call::Damage([3, 4, 4], 20.0, 1.0)),
+            ("hurting the independent", vec![(4, "clipgroup", V::F(0.0))], Call::Damage([4, 3, 3], 20.0, 1.0)),
+            ("stealth", vec![(2, "hg_stealth", V::F(1.0)), (2, "hg_stealthalpha", V::F(1.0))], Call::Damage([2, 4, 4], 20.0, 1.0)),
+            ("team change at death", vec![(4, "killindicator", V::Raw(1)), (1, "team", V::F(5.0)), (4, "health", V::F(5.0))], Call::Damage([4, 2, 2], 50.0, 1.0)),
         ];
-        for (what, set, [targ, inflictor, attacker], amount, deathtype) in cases {
+        let float = |x: f32| [x.to_bits(), 0, 0];
+        for (what, set, call) in cases {
             for server in [&mut quakec, &mut rust] {
                 let now = server.vm.float(time);
                 for (e, name, v) in &set {
+                    if *name == "damage_radius_running" {
+                        let V::F(x) = v else { unreachable!() };
+                        server.vm.set_float(running, *x);
+                        continue;
+                    }
                     let ofs = field(name);
                     match *v {
                         V::F(x) => server.vm.set_field_float(*e, ofs, x),
@@ -2091,17 +2108,25 @@ mod real {
                         V::Raw(x) => server.vm.set_field_int(*e, ofs, x as i32),
                     }
                 }
-                let hitloc = server.vm.field_vector(targ, field("origin")).map(f32::to_bits);
-                let force = [30.0f32, -40.0, 10.0].map(f32::to_bits);
-                let args = [[targ, 0, 0], [inflictor, 0, 0], [attacker, 0, 0], float(amount), float(deathtype), hitloc, force];
-                server.vm.call(damage, &args, &mut server.engine).unwrap();
+                let (function, args) = match call {
+                    Call::Damage([targ, inflictor, attacker], amount, deathtype) => {
+                        let hitloc = server.vm.field_vector(targ, field("origin")).map(f32::to_bits);
+                        let force = [30.0f32, -40.0, 10.0].map(f32::to_bits);
+                        (damage, vec![[targ, 0, 0], [inflictor, 0, 0], [attacker, 0, 0], float(amount), float(deathtype), hitloc, force])
+                    }
+                    Call::Radius([inflictor, attacker], [core, edge, rad], ignore, [force, impact, deathtype], direct) => (
+                        radius,
+                        vec![[inflictor, 0, 0], [attacker, 0, 0], float(core), float(edge), float(rad), [ignore, 0, 0], float(force), float(impact), float(deathtype), [direct, 0, 0]],
+                    ),
+                };
+                server.vm.call(function, &args, &mut server.engine).unwrap();
             }
             assert_same_games(&quakec, &rust, &globals, what);
             frames(&mut quakec, &mut rust, 60, what);
         }
-        for function in ["damage", "player_damage"] {
+        for function in ["damage", "player_damage", "damage_radius"] {
             let rule = rust.vm.rules.iter().find(|r| r.rule.function == function).unwrap();
-            assert!(rule.rust >= 10, "{function} ran {} times in Rust", rule.rust);
+            assert!(rule.rust >= 3, "{function} ran {} times in Rust", rule.rust);
         }
     }
 

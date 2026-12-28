@@ -36,6 +36,11 @@ pub const DEATH_RM_ENDURANCE: f32 = 10020.0;
 pub const DEATH_FALL: f32 = 10000.0;
 pub const DEATH_DROWN: f32 = 10002.0;
 pub const DEATH_RM_MEODP: f32 = 10023.0;
+/// `HITTYPE_NOINFO`: in `damage_radius`, no impact effect (the bit of
+/// `HITTYPE_HEADSHOT`, "a trick").
+pub const HITTYPE_NOINFO: i32 = 0x800;
+/// `FLAG_CLIENT`: the flag of players' entities.
+pub const FLAG_CLIENT: i32 = 8;
 /// `HITTYPE_SECONDARY`: the bit of a weapon's secondary fire.
 pub const HITTYPE_SECONDARY: i32 = 0x100;
 /// `NADGET_SHIELD`: the Powershield nadget's number, the 6th from 100.
