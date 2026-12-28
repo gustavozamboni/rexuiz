@@ -186,6 +186,14 @@ rule gives no result for.
     their limits, weapons, items, powerups, health and armour, keys
     shared with the team), the sound, the switch to a better weapon, the
     item's targets, and its removal or respawn.
+  - `sv_rust_bot_aim`: `bot_aim_dir` (`server/bot/aim.qc`), the bots'
+    aim, which acts: a view turned like a mouse, the skill setting its
+    error, its anticipation (five chained filters), how often it
+    rethinks and how fast it turns, and whether it fires. Its builtins
+    are done as the server's own (`rexuiz_assets::math`), the random
+    numbers drawn from the server in the QuakeC's order, and its
+    arithmetic as FTEQCC compiled it (`x / 360` as `x * (1 / 360)`).
+    About 2 % of a busy frame in QuakeC.
 
   The damage indicators (`rm_damage_indicator`,
   `rm_damage_received_indicator`) stay QuakeC: they only send messages
@@ -212,7 +220,9 @@ plugin hooks change health and armour), 15 s where health rots
 below 0, so that players die of it, and 30 s of akimbo with weapons
 switched at once, the laser on secondary fire and spawn shields, and
 two of 30 s with weapons that stay (for their ammunition, or not), at
-most 2 weapons, powerups added up and weapons' ammunition limited. Every frame must end with the same
+most 2 weapons, powerups added up and weapons' ammunition limited,
+and two of 15 s for the bots' aim: low skill in a side view, and from
+the top. Every frame must end with the same
 entity fields and globals, bit for bit (the functions' own
 slots, the temporaries and the arguments aside, which a function done
 in Rust leaves alone; every empty string counts as one, as the engine
@@ -236,7 +246,8 @@ negative ammunition counted as infinite, a key shared with the others
 and one already held, an item's targets, the switch to a better weapon,
 weapon stay for ammunition and as akimbo, a full hand taking akimbo, an
 item respawning among its team, a dropped one, a weapon that stays,
-and items in a no-drop brush. Only the lemmings' explosion (`kill` in a
+and items in a no-drop brush; bots without skill aiming at far
+targets, firing by chance. Only the lemmings' explosion (`kill` in a
 body), the frag sound (for human attackers) and an akimbo ghost refused
 a weapon are left out.
 

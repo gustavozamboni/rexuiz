@@ -2022,6 +2022,10 @@ mod real {
             // ammunition limited.
             ("g_weapon_stay 2; g_pickup_weapons_max 2", 1800, false),
             ("g_weapon_stay 1; g_powerup_addition 1; g_pickup_weapon_ammo_limit 1", 1800, false),
+            // Bots of low skill (firing at far targets by chance) in a
+            // side view; then from the top.
+            ("skill 0; g_sideview 1", 900, false),
+            ("g_topview \"90 0 0\"", 900, false),
             ("g_balance_health_rotstable -20; g_balance_health_regenstable -20; g_balance_health_rot 1; g_balance_pause_health_rot_spawn 0", 900, true),
         ];
         let mut calls: std::collections::HashMap<&str, u64> = std::collections::HashMap::new();
@@ -2071,6 +2075,7 @@ mod real {
         let (damage, radius) = (quakec.vm.progs.function("damage").unwrap(), quakec.vm.progs.function("damage_radius").unwrap());
         let weapon_frame = quakec.vm.progs.function("weapon_frame").unwrap();
         let (give, touch) = (quakec.vm.progs.function("item_give_to").unwrap(), quakec.vm.progs.function("item_touch").unwrap());
+        let aim = quakec.vm.progs.function("bot_aim_dir").unwrap();
         let offsets: std::collections::HashMap<Vec<u8>, u32> = quakec.vm.progs.fields.iter().map(|d| (quakec.vm.progs.string(d.name).to_vec(), d.ofs)).collect();
         let field = |name: &str| offsets[name.as_bytes()];
         let global = |name: &str| quakec.vm.progs.global(name).unwrap().ofs as usize;
@@ -2106,6 +2111,8 @@ mod real {
             Give(u32, u32),
             /// `item_touch()`, `self` the item and `other` the player.
             Touch(u32, u32),
+            /// `bot_aim_dir(v, maxfiredeviation)` with `self` the bot.
+            AimDir(u32, [f32; 3], f32),
         }
         // Items: the first that heals (`max_health`), the first weapon,
         // and others for those taken away by a case.
@@ -2175,6 +2182,9 @@ mod real {
             ("touched, the weapon stays", vec![(0, "trace_fraction", V::F(1.0)), (0, "g_weapon_stay", V::F(1.0)), (1, "weapons", V::F(1.0)), (1, "health", V::F(10.0)), (weapon, "solid", V::F(1.0)), (weapon, "owner", V::Raw(0)), (weapon, "spawnshieldtime", V::F(1.0))], Call::Touch(weapon, 1)),
             ("no drop, kept", vec![(0, "trace_fraction", V::F(0.5)), (0, "trace_dpstartcontents", V::F(128.0)), (heal4, "targetname", V::Raw(target))], Call::Touch(heal4, 1)),
             ("no drop", vec![(0, "trace_fraction", V::F(0.5)), (0, "trace_dpstartcontents", V::F(128.0)), (heal4, "targetname", V::Raw(0))], Call::Touch(heal4, 1)),
+            // A bot of no skill aiming at a far target: firing by chance.
+            ("aim far", vec![(0, "bot_skill10", V::F(0.0)), (0, "bot_aggresskill", V::F(0.0)), (0, "trace_endpos_x", V::F(100000.0))], Call::AimDir(2, [1.0, 0.5, -0.2], 180.0)),
+            ("aim far again", vec![(0, "bot_skill10", V::F(0.0)), (0, "bot_aggresskill", V::F(0.0)), (0, "trace_endpos_x", V::F(-100000.0))], Call::AimDir(3, [-1.0, 0.0, 0.3], 180.0)),
         ];
         let float = |x: f32| [x.to_bits(), 0, 0];
         for (what, set, call) in cases {
@@ -2212,10 +2222,11 @@ mod real {
                     Call::WeaponFrame(_) => (weapon_frame, vec![]),
                     Call::Give(item, player) => (give, vec![[item, 0, 0], [player, 0, 0]]),
                     Call::Touch(..) => (touch, vec![]),
+                    Call::AimDir(_, v, deviation) => (aim, vec![v.map(f32::to_bits), float(deviation)]),
                 };
                 let (previous, previous_other) = (server.vm.globals[self_], server.vm.globals[other]);
                 match call {
-                    Call::WeaponFrame(e) => server.vm.globals[self_] = e,
+                    Call::WeaponFrame(e) | Call::AimDir(e, ..) => server.vm.globals[self_] = e,
                     Call::Touch(item, player) => {
                         server.vm.globals[self_] = item;
                         server.vm.globals[other] = player;

@@ -21,8 +21,9 @@
 //! and armour over time, healing), `damage` (hits, splash, players' and
 //! corpses' damage, teams), `buffs` (RocketMinsta's buffs on damage) and
 //! `score` (the scoreboard's order), `weapons` (the weapons' lookups and
-//! frame) and `items` (pickups).
+//! frame), `items` (pickups) and `bots` (their aim).
 
+mod bots;
 mod buffs;
 mod damage;
 mod health;
@@ -65,6 +66,7 @@ pub static RULES: &[Rule] = &[
     items::ITEM_POWERUP_GIVE_TO,
     items::ITEM_GIVE_TO,
     items::ITEM_TOUCH,
+    bots::BOT_AIM_DIR,
 ];
 
 /// A float argument's slots.
