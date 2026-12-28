@@ -2210,6 +2210,14 @@ mod real {
             }
         };
         frames(&mut quakec, &mut rust, 180, "before");
+        /// A case's entity through its `.body` (`BODY | 2`, player 2's
+        /// body), then `.weaponentity` (`BODY | WEAPON | 2`, that body's
+        /// weapon; `WEAPON | 2`, the player's own), read when the case
+        /// sets it.
+        /// Entity 2 as an argument's bits.
+        const E2: f32 = f32::from_bits(2);
+        const BODY: u32 = 1 << 31;
+        const WEAPON: u32 = 1 << 30;
         /// A field's value: a float, from the time on (`At`), or raw bits
         /// (an entity, a string).
         enum V {
@@ -2218,12 +2226,18 @@ mod real {
             Raw(u32),
             /// The program's string constant of this text.
             Str(&'static str),
-            /// The same field's value on this other entity.
+            /// The same field's value on this other entity (named as a
+            /// case's own, `BODY | 2`).
             Copy(u32),
+            /// An entity, named as a case's own (`BODY | WEAPON | 3`).
+            Ent(u32),
             /// The program's function of this name.
             Fn(&'static str),
             /// The same float field on this other entity, plus this.
             Plus(u32, f32),
+            /// The program's field of this name, as a field variable's
+            /// value (`.float f`), for a global.
+            Field(&'static str),
         }
         /// The call: `damage(targ, inflictor, attacker, damage, deathtype,
         /// targ's origin, a force)`, or `damage_radius(inflictor, attacker,
@@ -2682,10 +2696,172 @@ mod real {
             ),
             // An empty client slot: not a bot, no thinking.
             ("an empty slot", vec![(0, "g_climb", V::F(0.0)), (3, "bot_nextthink", V::F(0.0))], Call::OnSelf("SV_PlayerPhysics", 6)),
+            // A player's frame before its move (`player_think`): paused,
+            // the respawn steps by the buttons, the team damage, a team
+            // kill's voice and the automatic taunts.
+            ("paused", vec![(3, "classname", V::Str("player")), (0, "timeout_status", V::F(2.0)), (2, "lastV_angle_y", V::F(45.0)), (2, "lastV_angle_x", V::F(-10.0))], Call::OnSelf("player_think", 2)),
+            ("dying, respawn forced", vec![(0, "timeout_status", V::F(0.0)), (2, "deadflag", V::F(1.0)), (0, "g_forced_respawn", V::F(1.0))], Call::OnSelf("player_think", 2)),
+            ("dying", vec![(2, "deadflag", V::F(1.0)), (0, "g_forced_respawn", V::F(0.0)), (2, "button0", V::F(0.0)), (2, "button2", V::F(0.0)), (2, "button3", V::F(0.0)), (2, "button6", V::F(0.0)), (2, "buttonuse", V::F(0.0))], Call::OnSelf("player_think", 2)),
+            ("dying, attacking", vec![(2, "deadflag", V::F(1.0)), (2, "button0", V::F(1.0))], Call::OnSelf("player_think", 2)),
+            ("dead", vec![(2, "deadflag", V::F(2.0)), (2, "button0", V::F(0.0))], Call::OnSelf("player_think", 2)),
+            ("dead, jumping", vec![(2, "deadflag", V::F(2.0)), (2, "button2", V::F(1.0))], Call::OnSelf("player_think", 2)),
+            ("respawnable, second attack", vec![(2, "deadflag", V::F(3.0)), (2, "button2", V::F(0.0)), (2, "button3", V::F(1.0))], Call::OnSelf("player_think", 2)),
+            ("respawnable, hooking", vec![(2, "deadflag", V::F(3.0)), (2, "button3", V::F(0.0)), (2, "button6", V::F(1.0))], Call::OnSelf("player_think", 2)),
+            ("respawnable, using", vec![(2, "deadflag", V::F(3.0)), (2, "button6", V::F(0.0)), (2, "buttonuse", V::F(1.0))], Call::OnSelf("player_think", 2)),
+            ("respawnable", vec![(2, "deadflag", V::F(3.0)), (2, "buttonuse", V::F(0.0))], Call::OnSelf("player_think", 2)),
+            // The hook and use buttons swapped (`client_pre_think` for
+            // `g_buttons_hookuse_swap`): `BUTTON_HOOK` reads `buttonuse`.
+            (
+                "respawnable, the hook and use buttons swapped",
+                vec![(2, "deadflag", V::F(3.0)), (2, "button6", V::F(0.0)), (2, "buttonuse", V::F(1.0)), (0, "BUTTON_HOOK", V::Field("buttonuse")), (0, "BUTTON_USE", V::Field("button6"))],
+                Call::OnSelf("player_think", 2),
+            ),
+            ("respawnable, swapped back", vec![(2, "deadflag", V::F(3.0)), (2, "buttonuse", V::F(0.0)), (0, "BUTTON_HOOK", V::Field("button6")), (0, "BUTTON_USE", V::Field("buttonuse"))], Call::OnSelf("player_think", 2)),
+            ("respawning, waiting", vec![(2, "deadflag", V::F(4.0)), (2, "death_time", V::At(5.0))], Call::OnSelf("player_think", 2)),
+            ("respawning", vec![(2, "deadflag", V::F(4.0)), (2, "death_time", V::At(-1.0))], Call::OnSelf("player_think", 2)),
+            ("respawning after the end", vec![(2, "deadflag", V::F(4.0)), (2, "death_time", V::At(-1.0)), (0, "map_finished", V::F(1.0))], Call::OnSelf("player_think", 2)),
+            ("dead, counting down", vec![(2, "deadflag", V::F(2.0)), (2, "death_time", V::At(2.2)), (2, "respawn_countdown", V::F(10.0)), (0, "map_finished", V::F(0.0))], Call::OnSelf("player_think", 2)),
+            ("team damage running down", vec![(2, "deadflag", V::F(0.0)), (2, "dmg_team", V::F(50.0)), (0, "g_teamdamage_resetspeed", V::F(20.0))], Call::OnSelf("player_think", 2)),
+            (
+                "a team kill's voice",
+                vec![(2, "teamkill_soundtime", V::At(-0.1)), (2, "teamkill_soundsource", V::Raw(3)), (2, "team", V::F(5.0)), (3, "team", V::F(5.0)), (3, "pusher", V::Raw(1))],
+                Call::OnSelf("player_think", 2),
+            ),
+            (
+                "a team kill's voice, another team",
+                vec![(2, "teamkill_soundtime", V::At(-0.1)), (2, "teamkill_soundsource", V::Raw(3)), (2, "team", V::F(5.0)), (3, "team", V::F(14.0)), (3, "pusher", V::Raw(1))],
+                Call::OnSelf("player_think", 2),
+            ),
+            (
+                "a team kill's voice, then a taunt",
+                vec![
+                    (2, "teamkill_soundtime", V::At(-0.1)),
+                    (2, "teamkill_soundsource", V::Raw(3)),
+                    (2, "team", V::F(5.0)),
+                    (3, "team", V::F(5.0)),
+                    (3, "pusher", V::Raw(1)),
+                    (2, "taunt_soundtime", V::At(-0.1)),
+                    (3, "taunt_soundtime", V::At(-0.2)),
+                    (0, "sv_taunt", V::F(1.0)),
+                    (0, "sv_autotaunt", V::F(1.0)),
+                ],
+                Call::OnSelf("player_think", 2),
+            ),
+            ("a team kill's voice, later", vec![(2, "teamkill_soundtime", V::At(1.0)), (2, "teamkill_soundsource", V::Raw(3))], Call::OnSelf("player_think", 2)),
+            ("taunting", vec![(2, "taunt_soundtime", V::At(-0.1)), (0, "sv_taunt", V::F(1.0)), (0, "sv_autotaunt", V::F(1.0))], Call::OnSelf("player_think", 2)),
+            ("taunting off", vec![(2, "taunt_soundtime", V::At(-0.1)), (0, "sv_autotaunt", V::F(0.0))], Call::OnSelf("player_think", 2)),
+            ("taunting later", vec![(2, "taunt_soundtime", V::At(1.0)), (0, "sv_autotaunt", V::F(1.0))], Call::OnSelf("player_think", 2)),
+            ("no time passing", vec![(0, "frametime", V::F(0.0)), (2, "deadflag", V::F(0.0))], Call::OnSelf("player_think", 2)),
+            ("no time passing, dead", vec![(0, "frametime", V::F(0.0)), (2, "deadflag", V::F(2.0))], Call::OnSelf("player_think", 2)),
             ("observer", vec![(2, "classname", V::Str("observer"))], Call::OnSelf("SV_PlayerPhysics", 2)),
+            // The engine's call before a client's move (`PlayerPreThink`):
+            // the hook and use buttons, the HUD's start time, the time
+            // played, `spectatee_status` and whose think runs; the
+            // spectator block last, as it may drop the client.
+            ("buttons swapped for everyone", vec![(2, "classname", V::Str("player")), (0, "client_ability_hookuseswap", V::F(1.0)), (0, "g_buttons_hookuse_swap", V::F(1.0))], Call::OnSelf("PlayerPreThink", 2)),
+            ("buttons swapped by ability", vec![(0, "g_buttons_hookuse_swap", V::F(0.0)), (2, "abilities", V::F(16777215.0))], Call::OnSelf("PlayerPreThink", 2)),
+            ("buttons not swapped", vec![(2, "abilities", V::F(0.0))], Call::OnSelf("PlayerPreThink", 2)),
+            ("warmup with an end", vec![(0, "client_ability_hookuseswap", V::F(0.0)), (0, "warmup_active", V::F(1.0)), (0, "warmup_end", V::F(30.0))], Call::OnSelf("PlayerPreThink", 2)),
+            ("warmup without an end", vec![(0, "warmup_end", V::F(0.0))], Call::OnSelf("PlayerPreThink", 2)),
+            ("zooming", vec![(0, "warmup_active", V::F(0.0)), (0, "score_leadlimit", V::F(7.0)), (2, "button4", V::F(1.0)), (2, "spectatee_status", V::F(1027.0)), (2, "play_time", V::F(3.0))], Call::OnSelf("PlayerPreThink", 2)),
+            ("a dead player's time", vec![(2, "button4", V::F(0.0)), (2, "deadflag", V::F(2.0))], Call::OnSelf("PlayerPreThink", 2)),
+            ("before the start", vec![(2, "deadflag", V::F(0.0)), (0, "map_starttime", V::F(1e9))], Call::OnSelf("PlayerPreThink", 2)),
+            ("after the end", vec![(0, "map_starttime", V::F(0.0)), (0, "map_finished", V::F(1.0))], Call::OnSelf("PlayerPreThink", 2)),
+            ("no time passing", vec![(0, "map_finished", V::F(0.0)), (0, "frametime", V::F(0.0)), (0, "warmup_active", V::F(1.0))], Call::OnSelf("PlayerPreThink", 2)),
+            ("intermission", vec![(0, "warmup_active", V::F(0.0)), (0, "map_intermission_running", V::F(1.0))], Call::OnSelf("PlayerPreThink", 2)),
+            ("an observer in a team", vec![(0, "map_intermission_running", V::F(0.0)), (3, "classname", V::Str("observer")), (3, "team", V::F(5.0)), (3, "spectatee_status", V::F(300.0))], Call::OnSelf("PlayerPreThink", 3)),
+            ("a spectator", vec![(3, "classname", V::Str("spectator")), (3, "team", V::F(-1.0))], Call::OnSelf("PlayerPreThink", 3)),
+            // An animation set and run on (`anim_set`, `anim_update`), on
+            // player 2 itself.
+            ("animation, a new one", vec![(2, "animstate_startframe", V::F(0.0)), (2, "animstate_numframes", V::F(1.0)), (2, "animstate_framerate", V::F(2.0)), (2, "frame", V::F(9.0))], Call::Args("anim_set", 2, &[[E2, 0.0, 0.0], [5.0, 4.0, 20.0], [1.0; 3], [0.0; 3], [0.0; 3]])),
+            ("animation, the same one", vec![(2, "animstate_startframe", V::F(5.0)), (2, "animstate_numframes", V::F(4.0)), (2, "animstate_framerate", V::F(20.0)), (2, "frame", V::F(7.0))], Call::Args("anim_set", 2, &[[E2, 0.0, 0.0], [5.0, 4.0, 20.0], [0.0; 3], [1.0; 3], [0.0; 3]])),
+            ("animation, the same one restarted", vec![(2, "animstate_startframe", V::F(5.0)), (2, "animstate_numframes", V::F(4.0)), (2, "animstate_framerate", V::F(20.0)), (2, "effects", V::F(0.0))], Call::Args("anim_set", 2, &[[E2, 0.0, 0.0], [5.0, 4.0, 20.0], [0.0; 3], [1.0; 3], [1.0; 3]])),
+            ("animation, one frame restarted", vec![(2, "animstate_startframe", V::F(6.0)), (2, "animstate_numframes", V::F(1.0)), (2, "animstate_framerate", V::F(20.0)), (2, "effects", V::F(8.0))], Call::Args("anim_set", 2, &[[E2, 0.0, 0.0], [6.0, 1.0, 20.0], [1.0; 3], [0.0; 3], [1.0; 3]])),
+            ("animation, one frame restarted again", vec![(2, "animstate_startframe", V::F(6.0)), (2, "animstate_numframes", V::F(1.0)), (2, "animstate_framerate", V::F(20.0)), (2, "effects", V::F(1048584.0))], Call::Args("anim_set", 2, &[[E2, 0.0, 0.0], [6.0, 1.0, 20.0], [1.0; 3], [0.0; 3], [1.0; 3]])),
+            ("animation, one frame, a negative restart", vec![(2, "animstate_startframe", V::F(6.0)), (2, "animstate_numframes", V::F(1.0)), (2, "animstate_framerate", V::F(20.0)), (2, "effects", V::F(8.0))], Call::Args("anim_set", 2, &[[E2, 0.0, 0.0], [6.0, 1.0, 20.0], [1.0; 3], [0.0; 3], [-1.0; 3]])),
+            ("animation, no frame rate", vec![(2, "animstate_startframe", V::F(1.0)), (2, "animstate_numframes", V::F(1.0)), (2, "animstate_framerate", V::F(1.0))], Call::Args("anim_set", 2, &[[E2, 0.0, 0.0], [0.0, 3.0, 0.0], [0.0; 3], [0.0; 3], [0.0; 3]])),
+            ("animation run, running", vec![(2, "animstate_startframe", V::F(2.0)), (2, "animstate_numframes", V::F(20.0)), (2, "animstate_framerate", V::F(10.0)), (2, "animstate_starttime", V::At(-0.5)), (2, "animstate_endtime", V::At(1.0)), (2, "animstate_override", V::F(1.0))], Call::Args("anim_update", 2, &[[E2, 0.0, 0.0]])),
+            ("animation run, looping again", vec![(2, "animstate_endtime", V::At(-0.1)), (2, "animstate_looping", V::F(1.0)), (2, "animstate_override", V::F(1.0))], Call::Args("anim_update", 2, &[[E2, 0.0, 0.0]])),
+            ("animation run, over", vec![(2, "animstate_endtime", V::At(-0.1)), (2, "animstate_looping", V::F(0.0)), (2, "animstate_override", V::F(1.0))], Call::Args("anim_update", 2, &[[E2, 0.0, 0.0]])),
+            ("animation run, past its last frame", vec![(2, "animstate_startframe", V::F(2.0)), (2, "animstate_numframes", V::F(3.0)), (2, "animstate_framerate", V::F(10.0)), (2, "animstate_starttime", V::At(-10.0)), (2, "animstate_endtime", V::At(5.0))], Call::Args("anim_update", 2, &[[E2, 0.0, 0.0]])),
+            ("animation run, not started", vec![(2, "animstate_starttime", V::At(2.0)), (2, "animstate_endtime", V::At(5.0))], Call::Args("anim_update", 2, &[[E2, 0.0, 0.0]])),
+            ("animation run, no frame rate", vec![(2, "animstate_startframe", V::F(2.0)), (2, "animstate_numframes", V::F(3.0)), (2, "animstate_framerate", V::F(0.0)), (2, "animstate_endtime", V::At(-0.1)), (2, "animstate_looping", V::F(1.0))], Call::Args("anim_update", 2, &[[E2, 0.0, 0.0]])),
+            // A body's animation each frame (`player_body_animation`).
+            ("body animation, jumping", vec![(2, "flags", V::F(0.0)), (2, "crouch", V::F(0.0))], Call::OnSelf("player_body_animation", 2)),
+            ("body animation, jumping crouched", vec![(2, "flags", V::F(0.0)), (2, "crouch", V::F(1.0))], Call::OnSelf("player_body_animation", 2)),
+            ("body animation, crouching still", vec![(2, "flags", V::F(512.0)), (2, "movement_x", V::F(0.0)), (2, "movement_y", V::F(0.0))], Call::OnSelf("player_body_animation", 2)),
+            ("body animation, crouching on", vec![(2, "movement_x", V::F(4.0)), (2, "movement_y", V::F(3.0))], Call::OnSelf("player_body_animation", 2)),
+            ("body animation, standing", vec![(2, "crouch", V::F(0.0)), (2, "movement_x", V::F(4.0)), (2, "movement_y", V::F(2.0))], Call::OnSelf("player_body_animation", 2)),
+            ("body animation, running", vec![(2, "movement_x", V::F(320.0)), (2, "movement_y", V::F(0.0))], Call::OnSelf("player_body_animation", 2)),
+            ("body animation, running back", vec![(2, "movement_x", V::F(-320.0))], Call::OnSelf("player_body_animation", 2)),
+            ("body animation, strafing right", vec![(2, "movement_x", V::F(0.0)), (2, "movement_y", V::F(320.0))], Call::OnSelf("player_body_animation", 2)),
+            ("body animation, strafing left", vec![(2, "movement_y", V::F(-320.0))], Call::OnSelf("player_body_animation", 2)),
+            ("body animation, forward left", vec![(2, "movement_x", V::F(320.0))], Call::OnSelf("player_body_animation", 2)),
+            ("body animation, forward right", vec![(2, "movement_y", V::F(320.0))], Call::OnSelf("player_body_animation", 2)),
+            ("body animation, back right", vec![(2, "movement_x", V::F(-320.0))], Call::OnSelf("player_body_animation", 2)),
+            ("body animation, back left", vec![(2, "movement_y", V::F(-320.0))], Call::OnSelf("player_body_animation", 2)),
+            ("body animation, moving up only", vec![(2, "movement_x", V::F(-0.0)), (2, "movement_y", V::F(-0.0)), (2, "movement_z", V::F(400.0))], Call::OnSelf("player_body_animation", 2)),
+            ("body animation, a body dead", vec![(2, "deadflag", V::F(2.0)), (2, "movement_x", V::F(320.0))], Call::OnSelf("player_body_animation", 2)),
+            // A player's model, skin and colours (`player_body_model_setup`).
+            ("body setup, red forced", vec![(0, "team_teams", V::F(2.0)), (2, "team", V::F(5.0)), (0, "g_player_forcecolor_red", V::F(3.0))], Call::OnSelf("player_body_model_setup", 2)),
+            ("body setup, red's own", vec![(0, "team_teams", V::F(2.0)), (2, "team", V::F(5.0)), (0, "g_player_forcecolor_red", V::F(-1.0))], Call::OnSelf("player_body_model_setup", 2)),
+            ("body setup, blue forced", vec![(0, "team_teams", V::F(2.0)), (2, "team", V::F(14.0)), (0, "g_player_forcecolor_blue", V::F(68.0))], Call::OnSelf("player_body_model_setup", 2)),
+            ("body setup, yellow forced", vec![(0, "team_teams", V::F(4.0)), (2, "team", V::F(13.0)), (0, "g_player_forcecolor_yellow", V::F(102.0))], Call::OnSelf("player_body_model_setup", 2)),
+            ("body setup, pink forced", vec![(0, "team_teams", V::F(4.0)), (2, "team", V::F(10.0)), (0, "g_player_forcecolor_pink", V::F(119.0))], Call::OnSelf("player_body_model_setup", 2)),
+            ("body setup, no team forced", vec![(0, "team_teams", V::F(2.0)), (2, "team", V::F(7.0)), (0, "g_player_forcecolor", V::F(-1.0))], Call::OnSelf("player_body_model_setup", 2)),
+            ("body setup, one team", vec![(0, "team_teams", V::F(1.0)), (2, "team", V::F(5.0)), (0, "g_player_forcecolor_red", V::F(136.0))], Call::OnSelf("player_body_model_setup", 2)),
+            ("body setup, the saved model", vec![(2, "health", V::F(150.0)), (2, "playermodel", V::Str("")), (BODY | 2, "playermodel", V::Str("")), (2, "playermodel_save", V::Str("models/player/grunt.dpm"))], Call::OnSelf("player_body_model_setup", 2)),
+            ("body setup, the body's model again", vec![(2, "playermodel", V::Copy(BODY | 2))], Call::OnSelf("player_body_model_setup", 2)),
+            ("body setup, another skin", vec![(2, "skinindex", V::F(0.0)), (2, "playerskin", V::Str("2"))], Call::OnSelf("player_body_model_setup", 2)),
+            ("body setup, Nexus's bright skin in teams", vec![(0, "team_teams", V::F(2.0)), (2, "playermodel", V::Str("")), (BODY | 2, "playermodel", V::Str("models/player/nexus.zym")), (2, "skinindex", V::F(3.0))], Call::OnSelf("player_body_model_setup", 2)),
+            ("body setup, Nexus's bright skin outside teams", vec![(0, "team_teams", V::F(0.0)), (BODY | 2, "playermodel", V::Str("models/player/nexus.zym")), (2, "skinindex", V::F(5.0))], Call::OnSelf("player_body_model_setup", 2)),
+            ("body setup, Nexus's other skin", vec![(0, "team_teams", V::F(2.0)), (BODY | 2, "playermodel", V::Str("models/player/nexus.zym")), (2, "skinindex", V::F(2.0))], Call::OnSelf("player_body_model_setup", 2)),
+            ("body setup, back to Rexus", vec![(2, "playermodel", V::Str("models/player/rexus.dpm"))], Call::OnSelf("player_body_model_setup", 2)),
+            ("body setup, a team colour", vec![(2, "health", V::F(150.0)), (0, "team_teams", V::F(2.0)), (2, "team", V::F(14.0)), (BODY | 2, "usecolormod", V::F(1.0)), (2, "colormap", V::F(1034.0)), (0, "g_player_brightness", V::F(0.0))], Call::OnSelf("player_body_model_setup", 2)),
+            ("body setup, a brighter team colour", vec![(2, "team", V::F(5.0)), (BODY | 2, "usecolormod", V::F(1.0)), (2, "colormap", V::F(1035.0)), (0, "g_player_brightness", V::F(1.5))], Call::OnSelf("player_body_model_setup", 2)),
+            ("body setup, no team's colour", vec![(2, "team", V::F(7.0)), (BODY | 2, "usecolormod", V::F(1.0)), (2, "colormap", V::F(1036.0)), (0, "g_player_brightness", V::F(2.0))], Call::OnSelf("player_body_model_setup", 2)),
+            ("body setup, a torso", vec![(2, "health", V::F(150.0)), (BODY | 2, "weaponentity", V::Ent(WEAPON | 3)), (BODY | 2, "exteriorweaponentity", V::Ent(WEAPON | 4)), (2, "skinindex", V::F(0.0)), (2, "playerskin", V::Str("1")), (BODY | 2, "skin", V::F(5.0)), (WEAPON | 3, "skin", V::F(7.0)), (WEAPON | 4, "skin", V::F(7.0)), (2, "colormap", V::F(1037.0)), (2, "team", V::F(14.0)), (0, "g_player_brightness", V::F(1.0))], Call::OnSelf("player_body_model_setup", 2)),
+            ("body setup, a torso, colour only", vec![(2, "colormap", V::F(1038.0)), (2, "team", V::F(5.0))], Call::OnSelf("player_body_model_setup", 2)),
+            ("body setup, no torso again", vec![(BODY | 2, "weaponentity", V::Raw(0)), (BODY | 2, "exteriorweaponentity", V::Raw(0)), (BODY | 2, "usecolormod", V::F(0.0))], Call::OnSelf("player_body_model_setup", 2)),
+            ("body setup, forced outside teams", vec![(0, "team_teams", V::F(0.0)), (0, "g_player_forcecolor", V::F(17.0))], Call::OnSelf("player_body_model_setup", 2)),
+            ("body setup, nothing forced", vec![(0, "team_teams", V::F(0.0)), (0, "g_player_forcecolor", V::F(-2.0))], Call::OnSelf("player_body_model_setup", 2)),
+            ("body setup, a new model", vec![(2, "playermodel", V::Str("models/player/grunt.dpm"))], Call::OnSelf("player_body_model_setup", 2)),
+            ("body setup, a wrong model", vec![(2, "playermodel", V::Str("1"))], Call::OnSelf("player_body_model_setup", 2)),
+            ("body setup, a new skin", vec![(2, "playerskin", V::Str("1"))], Call::OnSelf("player_body_model_setup", 2)),
+            ("body setup, Nexus in teams", vec![(0, "team_teams", V::F(2.0)), (2, "team", V::F(5.0)), (2, "playermodel", V::Str("models/player/nexus.zym")), (2, "skinindex", V::F(4.0))], Call::OnSelf("player_body_model_setup", 2)),
+            ("body setup, Nexus outside teams", vec![(0, "team_teams", V::F(0.0)), (2, "playermodel", V::Str("models/player/nexus.zym")), (2, "skinindex", V::F(4.0))], Call::OnSelf("player_body_model_setup", 2)),
+            ("body setup, a new colour map in teams", vec![(0, "team_teams", V::F(2.0)), (2, "team", V::F(14.0)), (2, "colormap", V::F(1030.0)), (0, "g_player_brightness", V::F(0.0))], Call::OnSelf("player_body_model_setup", 2)),
+            ("body setup, a brighter colour map in teams", vec![(0, "team_teams", V::F(2.0)), (2, "team", V::F(5.0)), (2, "colormap", V::F(1031.0)), (0, "g_player_brightness", V::F(1.5))], Call::OnSelf("player_body_model_setup", 2)),
+            ("body setup, a new colour map", vec![(0, "team_teams", V::F(0.0)), (2, "colormap", V::F(1032.0)), (0, "g_player_brightness", V::F(2.0))], Call::OnSelf("player_body_model_setup", 2)),
+            ("body setup, a white colour map", vec![(0, "team_teams", V::F(0.0)), (2, "colormap", V::F(1033.0)), (0, "g_player_brightness", V::F(1.0))], Call::OnSelf("player_body_model_setup", 2)),
+            ("body animation, hardly moving", vec![(2, "deadflag", V::F(0.0)), (2, "health", V::F(150.0)), (2, "flags", V::F(512.0)), (2, "crouch", V::F(0.0)), (2, "movement_x", V::F(4.0)), (2, "movement_y", V::F(2.5))], Call::OnSelf("player_body_animation", 2)),
+            ("body animation, its weapon idling", vec![(2, "movement_x", V::F(0.0)), (2, "movement_y", V::F(0.0)), (WEAPON | 2, "animstate_override", V::F(0.0)), (WEAPON | 2, "anim_idle_x", V::F(3.0)), (WEAPON | 2, "anim_idle_y", V::F(2.0)), (WEAPON | 2, "anim_idle_z", V::F(7.0)), (WEAPON | 2, "animstate_startframe", V::F(0.0))], Call::OnSelf("player_body_animation", 2)),
+            ("body animation, its weapon held", vec![(WEAPON | 2, "animstate_override", V::F(1.0)), (WEAPON | 2, "anim_idle_x", V::F(5.0))], Call::OnSelf("player_body_animation", 2)),
+            ("body animation, a body's weapon", vec![(WEAPON | 2, "animstate_override", V::F(0.0)), (BODY | 2, "weaponentity", V::Ent(WEAPON | 3)), (BODY | WEAPON | 2, "animstate_override", V::F(0.0)), (BODY | WEAPON | 2, "animstate_startframe", V::F(0.0)), (BODY | WEAPON | 2, "animstate_endtime", V::F(0.0)), (2, "anim_stand_x", V::F(4.0)), (2, "anim_stand_y", V::F(3.0)), (2, "anim_stand_z", V::F(9.0))], Call::OnSelf("player_body_animation", 2)),
+            ("body animation, a body's weapon held", vec![(2, "health", V::F(150.0)), (BODY | WEAPON | 2, "animstate_override", V::F(1.0)), (BODY | WEAPON | 2, "animstate_endtime", V::F(0.0))], Call::OnSelf("player_body_animation", 2)),
+            ("body animation, a body held", vec![(BODY | WEAPON | 2, "animstate_override", V::F(0.0)), (BODY | 2, "weaponentity", V::Raw(0)), (BODY | 2, "animstate_override", V::F(1.0)), (2, "movement_x", V::F(320.0))], Call::OnSelf("player_body_animation", 2)),
+            ("body animation, moving on", vec![(2, "movement_x", V::F(-0.0)), (2, "movement_y", V::F(25.0))], Call::OnSelf("player_body_animation", 2)),
+            ("body animation, gibbed", vec![(BODY | 2, "animstate_override", V::F(0.0)), (BODY | 2, "frame", V::F(5.0)), (BODY | 2, "dead_frame", V::F(5.0)), (BODY | 2, "animstate_endtime", V::F(0.0))], Call::OnSelf("player_body_animation", 2)),
+            ("spectators blocked, no time passing", vec![(0, "spectator_block", V::F(1.0)), (0, "frametime", V::F(0.0))], Call::OnSelf("PlayerPreThink", 3)),
+            ("spectators blocked", vec![(0, "spectator_block", V::F(1.0))], Call::OnSelf("PlayerPreThink", 3)),
         ];
         let float = |x: f32| [x.to_bits(), 0, 0];
+        // `REXUIZ_TEST_ONLY=a,b`: only the cases whose name holds `a` or
+        // `b`, or that call function `a` or `b`, to check one rule in
+        // seconds (sabotage passes); both games still get the same calls.
+        let only = std::env::var("REXUIZ_TEST_ONLY").ok();
+        let wanted = |what: &str, call: &Call| {
+            let Some(only) = &only else { return true };
+            let function = match call {
+                Call::OnSelf(name, _) | Call::Args(name, ..) => Some(*name),
+                _ => None,
+            };
+            only.split(',').any(|w| what.contains(w) || function == Some(w))
+        };
         for (what, set, call) in cases {
+            if !wanted(what, &call) {
+                continue;
+            }
             // Another program than the submodule's (an older release) may
             // lack what a case sets: the case is skipped there; on the
             // submodule's program a missing name is the case's error.
@@ -2698,7 +2874,25 @@ mod real {
             let mut returned = [0u32; 2];
             for (side, server) in [&mut quakec, &mut rust].into_iter().enumerate() {
                 let now = server.vm.float(time);
+                let resolve = |server: &Server, e: u32| {
+                    let mut entity = e & !(BODY | WEAPON);
+                    for (bit, through) in [(BODY, "body"), (WEAPON, "weaponentity")] {
+                        if e & bit != 0 {
+                            entity = server.vm.field_int(entity, field(through)) as u32;
+                            assert!(
+                                entity != 0,
+                                "{what}: no {through} on {}: {:?}, health {}, deadflag {}",
+                                e & !(BODY | WEAPON),
+                                String::from_utf8_lossy(server.vm.string(server.vm.field_int(e & !(BODY | WEAPON), field("classname")))),
+                                server.vm.field_float(e & !(BODY | WEAPON), field("health")),
+                                server.vm.field_float(e & !(BODY | WEAPON), field("deadflag")),
+                            );
+                        }
+                    }
+                    entity
+                };
                 for (e, name, v) in &set {
+                    let e = &resolve(server, *e);
                     if *name == "damage_radius_running" {
                         let V::F(x) = v else { unreachable!() };
                         server.vm.set_float(running, *x);
@@ -2709,6 +2903,7 @@ mod real {
                         match *v {
                             V::F(x) => server.vm.set_float(at, x),
                             V::Fn(f) => server.vm.globals[at] = server.vm.progs.function(f).unwrap_or_else(|| panic!("no function {f}")) as u32,
+                            V::Field(f) => server.vm.globals[at] = server.vm.progs.field(f).unwrap_or_else(|| panic!("no field {f}")).ofs,
                             _ => unreachable!(),
                         }
                         continue;
@@ -2727,9 +2922,14 @@ mod real {
                             server.vm.set_field_float(*e, ofs, x)
                         }
                         V::Copy(from) => {
-                            let x = server.vm.field_int(from, ofs);
+                            let x = server.vm.field_int(resolve(server, from), ofs);
                             server.vm.set_field_int(*e, ofs, x)
                         }
+                        V::Ent(other) => {
+                            let other = resolve(server, other);
+                            server.vm.set_field_int(*e, ofs, other as i32)
+                        }
+                        V::Field(_) => panic!("{what}: a field variable is set on a global, not on {name}"),
                         V::Str(t) => {
                             // A string the compiler kept as the end of a
                             // longer one is found there.
@@ -2780,6 +2980,9 @@ mod real {
             frames(&mut quakec, &mut rust, 60, what);
         }
         for function in ["damage", "player_damage", "damage_radius", "weapon_frame", "item_give_to", "item_touch"] {
+            if only.is_some() {
+                break;
+            }
             // Left to QuakeC only by another program than the submodule's
             // (see `rust_rules_keep_games_identical`).
             let Some(rule) = rust.vm.rules.iter().find(|r| r.rule.function == function) else {

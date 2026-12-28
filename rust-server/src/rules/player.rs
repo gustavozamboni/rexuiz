@@ -1,9 +1,10 @@
 //! The players' visibility (`server/player.qc`) and their frame's end
 //! (`server/client.qc`).
 
-use super::float;
+use super::{arg, ent, float, vec3};
 use crate::vm::{Rule, RuleEnv, RuleRun, Vm};
-use rexuiz_game::quakec::{sub, vlen};
+use rexuiz_game::quakec::{bitand, bitor, max, scale, sub, vlen};
+use std::cmp::Ordering;
 
 /// `1 / 330` as FTEQCC folds `x / 330` into `x * (1 / 330)`.
 const INV_330: f32 = 1.0 / 330.0;
@@ -215,6 +216,987 @@ fn player_post_think(env: &mut RuleEnv, _: &[[u32; 3]]) -> anyhow::Result<Option
     env.set_field_vec(me, MOVEMENT_OLD, movement)?;
     env.set_field_vec(me, V_ANGLE_OLD, v_angle)?;
     done(env)
+}
+
+/// `player_think` (`server/player.qc`), a player's frame before its
+/// move: the view locked while the game is paused, the plugins' think
+/// and the effects; a dead player's respawn steps (dying, dead,
+/// respawnable when a button is pressed, then respawning once a
+/// second) with the respawn countdown; a living one's body model,
+/// weapons, regeneration and animation, the team damage running down,
+/// a team kill's voice to the teammate who pushed and the automatic
+/// taunts to the players who want them. Switched by
+/// `sv_rust_player_think`.
+pub(super) const PLAYER_THINK: Rule = Rule {
+    function: "player_think",
+    cvar: "sv_rust_player_think",
+    code: 0x77ae2acd4565603a,
+    parms: &[],
+    returns: 0,
+    fields: &[
+        "v_angle",
+        "lastV_angle",
+        "angles",
+        "fixangle",
+        "deadflag",
+        "button0",
+        "button2",
+        "button3",
+        "death_time",
+        "dmg_team",
+        "teamkill_soundtime",
+        "teamkill_soundsource",
+        "pusher",
+        "team",
+        "cvar_cl_voice_directional",
+        "playersound_teamshoot",
+        "taunt_soundtime",
+        "flags",
+        "client_flags",
+        "playersound_taunt",
+        "cvar_cl_voice_directional_taunt_attenuation",
+    ],
+    globals: &[
+        "self",
+        "time",
+        "frametime",
+        "timeout_status",
+        "DEAD_DYING",
+        "DEAD_DEAD",
+        "DEAD_RESPAWNABLE",
+        "DEAD_RESPAWNING",
+        "g_forced_respawn",
+        "g_teamdamage_resetspeed",
+        "msg_entity",
+        "sv_taunt",
+        "sv_autotaunt",
+        "client_max_count",
+        "MSG_ONE",
+        "BUTTON_HOOK",
+        "BUTTON_USE",
+    ],
+    calls: &[
+        "plugin_chain_player_think",
+        "player_effects",
+        "player_body_animation",
+        "player_respawn_countdown",
+        "player_respawn",
+        "player_body_model_setup",
+        "weapon_frame",
+        "akimbo_weapon_frame",
+        "player_regen",
+        "clienttype",
+        "sound_random_by_str",
+        "sound_to",
+        "random",
+        "nextent",
+        "vm_num_for_edict",
+        "bound",
+    ],
+    strings: &[],
+    run: RuleRun::Acts(player_think),
+};
+
+/// `void(void)`. `self` is read again after each call, as the program
+/// does.
+fn player_think(env: &mut RuleEnv, _: &[[u32; 3]]) -> anyhow::Result<Option<[u32; 3]>> {
+    const V_ANGLE: usize = 0;
+    const LAST_V_ANGLE: usize = 1;
+    const ANGLES: usize = 2;
+    const FIXANGLE: usize = 3;
+    const DEADFLAG: usize = 4;
+    const BUTTON_ATCK: usize = 5;
+    const BUTTON_JUMP: usize = 6;
+    const BUTTON_ATCK2: usize = 7;
+    const DEATH_TIME: usize = 8;
+    const DMG_TEAM: usize = 9;
+    const TEAMKILL_SOUNDTIME: usize = 10;
+    const TEAMKILL_SOUNDSOURCE: usize = 11;
+    const PUSHER: usize = 12;
+    const TEAM: usize = 13;
+    const VOICE_DIRECTIONAL: usize = 14;
+    const PLAYERSOUND_TEAMSHOOT: usize = 15;
+    const TAUNT_SOUNDTIME: usize = 16;
+    const FLAGS: usize = 17;
+    const CLIENT_FLAGS: usize = 18;
+    const PLAYERSOUND_TAUNT: usize = 19;
+    const TAUNT_ATTENUATION: usize = 20;
+
+    const G_SELF: usize = 0;
+    const G_TIME: usize = 1;
+    const G_FRAMETIME: usize = 2;
+    const G_TIMEOUT_STATUS: usize = 3;
+    const G_DEAD_DYING: usize = 4;
+    const G_DEAD_DEAD: usize = 5;
+    const G_DEAD_RESPAWNABLE: usize = 6;
+    const G_DEAD_RESPAWNING: usize = 7;
+    const G_FORCED_RESPAWN: usize = 8;
+    const G_TEAMDAMAGE_RESETSPEED: usize = 9;
+    const G_MSG_ENTITY: usize = 10;
+    const G_TAUNT: usize = 11;
+    const G_AUTOTAUNT: usize = 12;
+    const G_CLIENT_MAX_COUNT: usize = 13;
+    const G_MSG_ONE: usize = 14;
+    /// Field variables: which field is the hook button and which the use
+    /// button, `button6` and `buttonuse` or swapped by
+    /// `client_pre_think` for players who want them so.
+    const G_BUTTON_HOOK: usize = 15;
+    const G_BUTTON_USE: usize = 16;
+
+    const F_PLUGIN_THINK: usize = 0;
+    const F_EFFECTS: usize = 1;
+    const F_BODY_ANIMATION: usize = 2;
+    const F_RESPAWN_COUNTDOWN: usize = 3;
+    const F_RESPAWN: usize = 4;
+    const F_BODY_MODEL_SETUP: usize = 5;
+    const F_WEAPON_FRAME: usize = 6;
+    const F_AKIMBO_WEAPON_FRAME: usize = 7;
+    const F_REGEN: usize = 8;
+    const F_CLIENTTYPE: usize = 9;
+    const F_SOUND_RANDOM: usize = 10;
+    const F_SOUND_TO: usize = 11;
+    const F_RANDOM: usize = 12;
+    const F_NEXTENT: usize = 13;
+    const F_NUM_FOR_EDICT: usize = 14;
+    const F_BOUND: usize = 15;
+
+    // The program's constants.
+    /// `timeout_status` while the game is paused.
+    const TIMEOUT_ACTIVE: f32 = 2.0;
+    const CLIENTTYPE_REAL: f32 = 1.0;
+    const FLAG_CLIENT: i32 = 8;
+    const CLIENT_FLAG_AUTOTAUNT: i32 = 32;
+    const CHAN_VOICE: f32 = 2.0;
+    const VOL_BASEVOICE: f32 = 1.0;
+    const ATTN_NONE: f32 = 0.0;
+    /// `ATTN_MIN`, `ATTN_MAX`: `1 / 64`, `255 / 64`.
+    const ATTN_MIN: f32 = 0.015625;
+    const ATTN_MAX: f32 = 3.984375;
+
+    let me = |env: &RuleEnv| env.global(G_SELF);
+    let truth = |x: f32| Vm::truth(x.to_bits());
+
+    // No turning around while the game is paused.
+    if env.global_float(G_TIMEOUT_STATUS) == TIMEOUT_ACTIVE {
+        let e = me(env);
+        env.set_field_vec(e, V_ANGLE, env.field_vec(e, LAST_V_ANGLE)?)?;
+        env.set_field_vec(e, ANGLES, env.field_vec(e, LAST_V_ANGLE)?)?;
+        env.set_field_float(e, FIXANGLE, 1.0)?;
+    }
+    env.call(F_PLUGIN_THINK, &[])?;
+    if env.global_true(G_FRAMETIME) {
+        env.call(F_EFFECTS, &[])?;
+    }
+
+    // Really dead (`PLAYER_REALLY_DEAD`): dying to respawning.
+    let deadflag = env.field_float(me(env), DEADFLAG)?;
+    if deadflag > 0.0 && deadflag <= env.global_float(G_DEAD_RESPAWNING) {
+        if env.global_true(G_FRAMETIME) {
+            env.call(F_BODY_ANIMATION, &[])?;
+        }
+        let e = me(env);
+        // Each button read only while none before it is pressed, as
+        // the program's `||`; the hook and use buttons through their
+        // field variables.
+        let swappable = |env: &RuleEnv, k: usize| -> anyhow::Result<bool> {
+            let ofs = env.global(k);
+            match env.field_by_ofs(e, ofs)? {
+                Some(v) => Ok(Vm::truth(v)),
+                None => anyhow::bail!("player_think: field {ofs} past the entity's fields"),
+            }
+        };
+        let pressed = env.field_true(e, BUTTON_ATCK)?
+            || env.field_true(e, BUTTON_JUMP)?
+            || env.field_true(e, BUTTON_ATCK2)?
+            || swappable(env, G_BUTTON_HOOK)?
+            || swappable(env, G_BUTTON_USE)?;
+        let deadflag = env.field_float(e, DEADFLAG)?;
+        if deadflag == env.global_float(G_DEAD_DYING) {
+            if env.global_true(G_FORCED_RESPAWN) {
+                env.set_field(e, DEADFLAG, env.global(G_DEAD_RESPAWNING))?;
+            } else if !pressed {
+                env.set_field(e, DEADFLAG, env.global(G_DEAD_DEAD))?;
+            }
+        } else if deadflag == env.global_float(G_DEAD_DEAD) {
+            if pressed {
+                env.set_field(e, DEADFLAG, env.global(G_DEAD_RESPAWNABLE))?;
+            }
+        } else if deadflag == env.global_float(G_DEAD_RESPAWNABLE) {
+            if !pressed {
+                env.set_field(e, DEADFLAG, env.global(G_DEAD_RESPAWNING))?;
+            }
+        } else if deadflag == env.global_float(G_DEAD_RESPAWNING) {
+            // Tried again once a second.
+            let time = env.global_float(G_TIME);
+            if time > env.field_float(e, DEATH_TIME)? {
+                env.set_field_float(e, DEATH_TIME, time + 1.0)?;
+                env.call(F_RESPAWN, &[])?;
+            }
+        }
+        env.call(F_RESPAWN_COUNTDOWN, &[])?;
+        return Ok(Some([env.vm.globals[0]; 3]));
+    }
+
+    // Alive.
+    env.call(F_BODY_MODEL_SETUP, &[])?;
+    env.call(F_WEAPON_FRAME, &[])?;
+    env.call(F_AKIMBO_WEAPON_FRAME, &[])?;
+    if env.global_true(G_FRAMETIME) {
+        env.call(F_REGEN, &[])?;
+        env.call(F_BODY_ANIMATION, &[])?;
+    }
+    let e = me(env);
+    let decay = env.global_float(G_TEAMDAMAGE_RESETSPEED) * env.global_float(G_FRAMETIME);
+    let dmg_team = max(&[0.0, env.field_float(e, DMG_TEAM)? - decay]);
+    env.set_field_float(e, DMG_TEAM, dmg_team)?;
+
+    // A team kill's voice, from the victim (the sound source) to the
+    // teammate who pushed it, for a moment the pusher's `pusher`.
+    let teamkill = env.field_float(e, TEAMKILL_SOUNDTIME)?;
+    if truth(teamkill) && env.global_float(G_TIME) > teamkill {
+        env.set_field_float(e, TEAMKILL_SOUNDTIME, 0.0)?;
+        let oldself = e;
+        let source = env.field(e, TEAMKILL_SOUNDSOURCE)?;
+        env.set_global(G_SELF, source);
+        let oldpusher = env.field(source, PUSHER)?;
+        env.set_field(source, PUSHER, oldself)?;
+        let pusher = env.field(source, PUSHER)?;
+        if Vm::truth(pusher) && env.field_float(pusher, TEAM)? == env.field_float(source, TEAM)? {
+            env.set_global(G_MSG_ENTITY, pusher);
+            let to = env.global(G_MSG_ENTITY);
+            if f32::from_bits(env.call(F_CLIENTTYPE, &[ent(to)])?[0]) == CLIENTTYPE_REAL {
+                let directional = env.field_float(env.global(G_MSG_ENTITY), VOICE_DIRECTIONAL)?;
+                let attenuation = if directional == 1.0 {
+                    Some(ATTN_MIN)
+                } else if directional >= 0.0 {
+                    Some(ATTN_NONE)
+                } else {
+                    None
+                };
+                if let Some(attenuation) = attenuation {
+                    let me = me(env);
+                    let sounds = env.field(me, PLAYERSOUND_TEAMSHOOT)?;
+                    let sound = env.call(F_SOUND_RANDOM, &[[sounds, 0, 0]])?[0];
+                    let me = env.global(G_SELF);
+                    let one = env.global(G_MSG_ONE);
+                    env.call(F_SOUND_TO, &[[one, 0, 0], ent(me), arg(CHAN_VOICE), [sound, 0, 0], arg(VOL_BASEVOICE), arg(attenuation)])?;
+                }
+            }
+        }
+        let source = me(env);
+        env.set_field(source, PUSHER, oldpusher)?;
+        env.set_global(G_SELF, oldself);
+    }
+
+    // The automatic taunts, to each real client whose taunt setting
+    // beats the draw.
+    let e = me(env);
+    let taunt = env.field_float(e, TAUNT_SOUNDTIME)?;
+    if truth(taunt) && env.global_float(G_TIME) > taunt {
+        env.set_field_float(e, TAUNT_SOUNDTIME, 0.0)?;
+        if env.global_true(G_TAUNT) && env.global_true(G_AUTOTAUNT) {
+            let draw = f32::from_bits(env.call(F_RANDOM, &[])?[0]);
+            env.set_global(G_MSG_ENTITY, 0);
+            loop {
+                let next = env.call(F_NEXTENT, &[ent(env.global(G_MSG_ENTITY))])?[0];
+                env.set_global(G_MSG_ENTITY, next);
+                if !Vm::truth(next) {
+                    break;
+                }
+                let number = f32::from_bits(env.call(F_NUM_FOR_EDICT, &[ent(env.global(G_MSG_ENTITY))])?[0]);
+                // `<=` as the program tests it: `NaN` ends the loop.
+                if matches!(number.partial_cmp(&env.global_float(G_CLIENT_MAX_COUNT)), None | Some(Ordering::Greater)) {
+                    break;
+                }
+                let to = env.global(G_MSG_ENTITY);
+                if !truth(bitand(env.field_float(to, FLAGS)?, FLAG_CLIENT)) {
+                    continue;
+                }
+                if f32::from_bits(env.call(F_CLIENTTYPE, &[ent(to)])?[0]) != CLIENTTYPE_REAL {
+                    continue;
+                }
+                let to = env.global(G_MSG_ENTITY);
+                // `<` as the program tests it: `NaN` skips the client.
+                if !matches!(draw.partial_cmp(&bitand(env.field_float(to, CLIENT_FLAGS)?, CLIENT_FLAG_AUTOTAUNT)), Some(Ordering::Less)) {
+                    continue;
+                }
+                let directional = env.field_float(to, VOICE_DIRECTIONAL)?;
+                if directional >= 1.0 {
+                    let sounds = env.field(me(env), PLAYERSOUND_TAUNT)?;
+                    let sound = env.call(F_SOUND_RANDOM, &[[sounds, 0, 0]])?[0];
+                    let wanted = env.field(env.global(G_MSG_ENTITY), TAUNT_ATTENUATION)?;
+                    let attenuation = env.call(F_BOUND, &[arg(ATTN_MIN), [wanted, 0, 0], arg(ATTN_MAX)])?[0];
+                    let one = env.global(G_MSG_ONE);
+                    env.call(F_SOUND_TO, &[[one, 0, 0], ent(me(env)), arg(CHAN_VOICE), [sound, 0, 0], arg(VOL_BASEVOICE), [attenuation, 0, 0]])?;
+                } else if directional >= 0.0 {
+                    let sounds = env.field(me(env), PLAYERSOUND_TAUNT)?;
+                    let sound = env.call(F_SOUND_RANDOM, &[[sounds, 0, 0]])?[0];
+                    let one = env.global(G_MSG_ONE);
+                    env.call(F_SOUND_TO, &[[one, 0, 0], ent(me(env)), arg(CHAN_VOICE), [sound, 0, 0], arg(VOL_BASEVOICE), arg(ATTN_NONE)])?;
+                }
+            }
+        }
+    }
+    Ok(Some([env.vm.globals[0]; 3]))
+}
+
+/// `PlayerPreThink` (`server/client.qc`'s `client_pre_think`), the
+/// engine's call for each client before its move: which fields are the
+/// hook and use buttons (swapped for the players who want them so), the
+/// start time and lead limit its HUD shows, a blocked spectator dropped,
+/// then nothing more during the intermission; the time played counted,
+/// the zoom and observer bits of `spectatee_status`, and the think of a
+/// player (`player_think`, then a spectator's view of it), an observer
+/// or a spectator. Switched by `sv_rust_pre_think`.
+pub(super) const PLAYER_PRE_THINK: Rule = Rule {
+    function: "PlayerPreThink",
+    cvar: "sv_rust_pre_think",
+    code: 0x660a2cf936052e28,
+    parms: &[],
+    returns: 0,
+    fields: &["abilities", "buttonuse", "button6", "stat_map_starttime", "stat_leadlimit", "classname", "team", "deadflag", "play_time", "spectatee_status", "button4"],
+    globals: &[
+        "self",
+        "time",
+        "frametime",
+        "client_ability_hookuseswap",
+        "CLIENT_ABILITY_HOOKUSESWAP",
+        "g_buttons_hookuse_swap",
+        "BUTTON_HOOK",
+        "BUTTON_USE",
+        "warmup_active",
+        "warmup_end",
+        "map_starttime",
+        "score_leadlimit",
+        "spectator_block",
+        "map_intermission_running",
+        "DEAD_NO",
+        "map_finished",
+    ],
+    calls: &["cvar", "client_check_spectator_block", "player_think", "spectator_player_think", "spectator_observer_think", "spectator_think"],
+    strings: &["timelimit"],
+    run: RuleRun::Acts(player_pre_think),
+};
+
+/// `void(void)`. `self` is read again after each call, as the program
+/// does.
+fn player_pre_think(env: &mut RuleEnv, _: &[[u32; 3]]) -> anyhow::Result<Option<[u32; 3]>> {
+    const ABILITIES: usize = 0;
+    const BUTTONUSE: usize = 1;
+    const BUTTON6: usize = 2;
+    const STAT_MAP_STARTTIME: usize = 3;
+    const STAT_LEADLIMIT: usize = 4;
+    const CLASSNAME: usize = 5;
+    const TEAM: usize = 6;
+    const DEADFLAG: usize = 7;
+    const PLAY_TIME: usize = 8;
+    const SPECTATEE_STATUS: usize = 9;
+    const BUTTON_ZOOM: usize = 10;
+
+    const G_SELF: usize = 0;
+    const G_TIME: usize = 1;
+    const G_FRAMETIME: usize = 2;
+    const G_HOOKUSESWAP: usize = 3;
+    const G_ABILITY_HOOKUSESWAP: usize = 4;
+    const G_BUTTONS_SWAP: usize = 5;
+    const G_BUTTON_HOOK: usize = 6;
+    const G_BUTTON_USE: usize = 7;
+    const G_WARMUP_ACTIVE: usize = 8;
+    const G_WARMUP_END: usize = 9;
+    const G_MAP_STARTTIME: usize = 10;
+    const G_LEADLIMIT: usize = 11;
+    const G_SPECTATOR_BLOCK: usize = 12;
+    const G_INTERMISSION: usize = 13;
+    const G_DEAD_NO: usize = 14;
+    const G_MAP_FINISHED: usize = 15;
+
+    const F_CVAR: usize = 0;
+    const F_SPECTATOR_BLOCK: usize = 1;
+    const F_PLAYER_THINK: usize = 2;
+    const F_SPECTATOR_PLAYER_THINK: usize = 3;
+    const F_SPECTATOR_OBSERVER_THINK: usize = 4;
+    const F_SPECTATOR_THINK: usize = 5;
+
+    const S_TIMELIMIT: usize = 0;
+
+    // `spectatee_status`: the spectated client's number in the low byte,
+    // zooming and observing above it.
+    const SPECTATEE_NUMBER: i32 = 255;
+    const SPECTATEE_ZOOM: f32 = 256.0;
+    const SPECTATEE_OBSERVER: i32 = 512;
+
+    let me = |env: &RuleEnv| env.global(G_SELF);
+    let truth = |x: f32| Vm::truth(x.to_bits());
+
+    // The hook and use buttons, swapped by the ability or for everyone.
+    if env.global_true(G_HOOKUSESWAP) {
+        let e = me(env);
+        let wants = truth(bitand(env.field_float(e, ABILITIES)?, env.global_float(G_ABILITY_HOOKUSESWAP) as i32));
+        if wants || env.global_true(G_BUTTONS_SWAP) {
+            env.set_global(G_BUTTON_HOOK, env.field_ofs(BUTTONUSE));
+            env.set_global(G_BUTTON_USE, env.field_ofs(BUTTON6));
+        } else {
+            env.set_global(G_BUTTON_HOOK, env.field_ofs(BUTTON6));
+            env.set_global(G_BUTTON_USE, env.field_ofs(BUTTONUSE));
+        }
+    }
+    // The start time the HUD counts from: during warmup, minus its end,
+    // or minus the time limit in seconds.
+    if env.global_true(G_FRAMETIME) {
+        let e = me(env);
+        if env.global_true(G_WARMUP_ACTIVE) {
+            let start = if env.global_true(G_WARMUP_END) {
+                0.0 - env.global_float(G_WARMUP_END)
+            } else {
+                let timelimit = f32::from_bits(env.call(F_CVAR, &[env.string(S_TIMELIMIT)])?[0]);
+                (0.0 - timelimit) * 60.0
+            };
+            env.set_field_float(e, STAT_MAP_STARTTIME, start)?;
+        } else {
+            env.set_field(e, STAT_MAP_STARTTIME, env.global(G_MAP_STARTTIME))?;
+        }
+    }
+    let e = me(env);
+    env.set_field(e, STAT_LEADLIMIT, env.global(G_LEADLIMIT))?;
+    // Only in server frames (`frametime` set), never in a move's.
+    if env.global_true(G_SPECTATOR_BLOCK) && env.global_true(G_FRAMETIME) {
+        env.call(F_SPECTATOR_BLOCK, &[])?;
+    }
+    if env.global_true(G_INTERMISSION) {
+        return Ok(Some([env.vm.globals[0]; 3]));
+    }
+    // The time played: alive, in a running match.
+    if env.global_true(G_FRAMETIME) {
+        let e = me(env);
+        let playing = env.field_is(e, CLASSNAME, b"player")? || env.field_float(e, TEAM)? > 0.0;
+        if playing
+            && env.field_float(e, DEADFLAG)? == env.global_float(G_DEAD_NO)
+            && !env.global_true(G_MAP_FINISHED)
+            && !env.global_true(G_WARMUP_ACTIVE)
+            && env.global_float(G_TIME) > env.global_float(G_MAP_STARTTIME)
+        {
+            let played = env.field_float(e, PLAY_TIME)? + env.global_float(G_FRAMETIME);
+            env.set_field_float(e, PLAY_TIME, played)?;
+        }
+    }
+    let e = me(env);
+    let status = bitand(env.field_float(e, SPECTATEE_STATUS)?, SPECTATEE_NUMBER);
+    env.set_field_float(e, SPECTATEE_STATUS, status)?;
+    if env.field_is(e, CLASSNAME, b"player")? {
+        let zoom = if env.field_true(e, BUTTON_ZOOM)? { SPECTATEE_ZOOM } else { 0.0 };
+        let status = bitor(env.field_float(e, SPECTATEE_STATUS)?, zoom as i32);
+        env.set_field_float(e, SPECTATEE_STATUS, status)?;
+        env.call(F_PLAYER_THINK, &[])?;
+        env.call(F_SPECTATOR_PLAYER_THINK, &[])?;
+    } else if env.field_is(e, CLASSNAME, b"observer")? {
+        let status = bitor(env.field_float(e, SPECTATEE_STATUS)?, SPECTATEE_OBSERVER);
+        env.set_field_float(e, SPECTATEE_STATUS, status)?;
+        env.call(F_SPECTATOR_OBSERVER_THINK, &[])?;
+    } else if env.field_is(e, CLASSNAME, b"spectator")? {
+        env.call(F_SPECTATOR_THINK, &[])?;
+    }
+    Ok(Some([env.vm.globals[0]; 3]))
+}
+
+/// `player_body_animation` (`server/player/body.qc`), each frame of a
+/// player's body: its weapon's idle animation, nothing for a dead or
+/// gibbed body, the body's animation run on, nothing more while dead;
+/// the body's weapon standing, then, unless an animation holds the
+/// body, the jump, crouch or move animation from the keys (a move
+/// counts past `20` of `x² + y²`). Switched by `sv_rust_body_animation`.
+pub(super) const PLAYER_BODY_ANIMATION: Rule = Rule {
+    function: "player_body_animation",
+    cvar: "sv_rust_body_animation",
+    code: 0x572b837b34b0411e,
+    parms: &[],
+    returns: 0,
+    fields: &[
+        "body",
+        "weaponentity",
+        "animstate_override",
+        "anim_idle",
+        "frame",
+        "dead_frame",
+        "deadflag",
+        "anim_stand",
+        "flags",
+        "crouch",
+        "movement",
+        // Passed as field references, the animation to play.
+        "anim_duckjump",
+        "anim_jump",
+        "anim_duckwalk",
+        "anim_duckidle",
+        "anim_run",
+        "anim_runbackwards",
+        "anim_straferight",
+        "anim_strafeleft",
+        "anim_forwardright",
+        "anim_forwardleft",
+        "anim_backright",
+        "anim_backleft",
+    ],
+    globals: &["self", "DEAD_RESPAWNING"],
+    calls: &["anim_set", "anim_update", "player_body_animation_set"],
+    strings: &[],
+    run: RuleRun::Acts(player_body_animation),
+};
+
+/// `void(void)`. `self` is read again after each call, as the program
+/// does; the body (`b`) is the one read first.
+fn player_body_animation(env: &mut RuleEnv, _: &[[u32; 3]]) -> anyhow::Result<Option<[u32; 3]>> {
+    const BODY: usize = 0;
+    const WEAPONENTITY: usize = 1;
+    const ANIMSTATE_OVERRIDE: usize = 2;
+    const ANIM_IDLE: usize = 3;
+    const FRAME: usize = 4;
+    const DEAD_FRAME: usize = 5;
+    const DEADFLAG: usize = 6;
+    const ANIM_STAND: usize = 7;
+    const FLAGS: usize = 8;
+    const CROUCH: usize = 9;
+    const MOVEMENT: usize = 10;
+
+    const ANIM_DUCKJUMP: usize = 11;
+    const ANIM_JUMP: usize = 12;
+    const ANIM_DUCKWALK: usize = 13;
+    const ANIM_DUCKIDLE: usize = 14;
+    const ANIM_RUN: usize = 15;
+    const ANIM_RUNBACKWARDS: usize = 16;
+    const ANIM_STRAFERIGHT: usize = 17;
+    const ANIM_STRAFELEFT: usize = 18;
+    const ANIM_FORWARDRIGHT: usize = 19;
+    const ANIM_FORWARDLEFT: usize = 20;
+    const ANIM_BACKRIGHT: usize = 21;
+    const ANIM_BACKLEFT: usize = 22;
+
+    const G_SELF: usize = 0;
+    const G_DEAD_RESPAWNING: usize = 1;
+
+    const F_ANIM_SET: usize = 0;
+    const F_ANIM_UPDATE: usize = 1;
+    const F_ANIMATION_SET: usize = 2;
+
+    const FLAG_ONGROUND: i32 = 512;
+    /// `x² + y²` of the keys past which the player moves.
+    const MOVING: f32 = 20.0;
+
+    let me = |env: &RuleEnv| env.global(G_SELF);
+    // `anim_set(e, anim, TRUE, FALSE, FALSE)`.
+    let anim_set = |env: &mut RuleEnv, e: u32, anim: [f32; 3]| -> anyhow::Result<()> {
+        env.call(F_ANIM_SET, &[ent(e), vec3(anim), arg(1.0), arg(0.0), arg(0.0)])?;
+        Ok(())
+    };
+    // `player_body_animation_set(self, anim, loop, override, FALSE, 2)`,
+    // the animation a field reference: the program copies the vector
+    // field's reference and its `_y` and `_z` parts' (offsets `+ 1` and
+    // `+ 2`) into the argument.
+    let play = |env: &mut RuleEnv, anim: usize, looped: bool| -> anyhow::Result<()> {
+        let ofs = env.field_ofs(anim);
+        let field = [ofs, ofs + 1, ofs + 2];
+        let (looped, held) = if looped { (1.0, 0.0) } else { (0.0, 1.0) };
+        env.call(F_ANIMATION_SET, &[ent(me(env)), field, arg(looped), arg(held), arg(0.0), arg(2.0)])?;
+        Ok(())
+    };
+
+    let e = me(env);
+    let b = env.field(e, BODY)?;
+    let weapon = env.field(e, WEAPONENTITY)?;
+    if Vm::truth(weapon) && !env.field_true(weapon, ANIMSTATE_OVERRIDE)? {
+        let anim = env.field_vec(env.field(me(env), WEAPONENTITY)?, ANIM_IDLE)?;
+        anim_set(env, weapon, anim)?;
+    }
+    // Dead or gibbed.
+    if b == 0 || env.field_float(b, FRAME)? == env.field_float(b, DEAD_FRAME)? {
+        return Ok(Some([env.vm.globals[0]; 3]));
+    }
+    env.call(F_ANIM_UPDATE, &[ent(b)])?;
+    // Really dead (`PLAYER_REALLY_DEAD`).
+    let deadflag = env.field_float(me(env), DEADFLAG)?;
+    if deadflag > 0.0 && deadflag <= env.global_float(G_DEAD_RESPAWNING) {
+        return Ok(Some([env.vm.globals[0]; 3]));
+    }
+    let weapon = env.field(b, WEAPONENTITY)?;
+    if Vm::truth(weapon) {
+        if !env.field_true(weapon, ANIMSTATE_OVERRIDE)? {
+            let anim = env.field_vec(me(env), ANIM_STAND)?;
+            anim_set(env, weapon, anim)?;
+        }
+        let weapon = env.field(b, WEAPONENTITY)?;
+        env.call(F_ANIM_UPDATE, &[ent(weapon)])?;
+    }
+    if env.field_true(b, ANIMSTATE_OVERRIDE)? {
+        return Ok(Some([env.vm.globals[0]; 3]));
+    }
+    let e = me(env);
+    let flags = env.field_float(e, FLAGS)?;
+    if !Vm::truth(bitand(flags, FLAG_ONGROUND).to_bits()) {
+        let anim = if env.field_true(e, CROUCH)? { ANIM_DUCKJUMP } else { ANIM_JUMP };
+        play(env, anim, false)?;
+        return Ok(Some([env.vm.globals[0]; 3]));
+    }
+    let m = env.field_vec(e, MOVEMENT)?;
+    let moving = m[0] * m[0] + m[1] * m[1] > MOVING;
+    let anim = if env.field_true(e, CROUCH)? {
+        if moving { ANIM_DUCKWALK } else { ANIM_DUCKIDLE }
+    } else if moving {
+        let (x, y) = (m[0], m[1]);
+        if x > 0.0 && y == 0.0 {
+            ANIM_RUN
+        } else if x < 0.0 && y == 0.0 {
+            ANIM_RUNBACKWARDS
+        } else if x == 0.0 && y > 0.0 {
+            ANIM_STRAFERIGHT
+        } else if x == 0.0 && y < 0.0 {
+            ANIM_STRAFELEFT
+        } else if x > 0.0 && y > 0.0 {
+            ANIM_FORWARDRIGHT
+        } else if x > 0.0 && y < 0.0 {
+            ANIM_FORWARDLEFT
+        } else if x < 0.0 && y > 0.0 {
+            ANIM_BACKRIGHT
+        } else if x < 0.0 && y < 0.0 {
+            ANIM_BACKLEFT
+        } else {
+            ANIM_RUN
+        }
+    } else {
+        ANIM_IDLE
+    };
+    play(env, anim, true)?;
+    Ok(Some([env.vm.globals[0]; 3]))
+}
+
+/// `player_body_model_setup` (`server/player/body.qc`), each frame of a
+/// living player: the forced colour (by team, `-1` for the team's own,
+/// below `-1` none), a new player model checked and loaded (its levels
+/// of detail, the box kept) and a new skin, the species and hat set up
+/// again when either changed, the colours a plugin may change, then
+/// the body's and its weapons' skin, colour map and colour (the team's,
+/// times `g_player_brightness`, none when white). Switched by
+/// `sv_rust_body_model_setup`.
+pub(super) const PLAYER_BODY_MODEL_SETUP: Rule = Rule {
+    function: "player_body_model_setup",
+    cvar: "sv_rust_body_model_setup",
+    code: 0x0341_c933_6e68_4d8a,
+    parms: &[],
+    returns: 0,
+    fields: &[
+        "team",
+        "playermodel",
+        "body",
+        "playermodel_save",
+        "mins",
+        "maxs",
+        "skinindex",
+        "playerskin",
+        "clientcolors",
+        "skin",
+        "weaponentity",
+        "exteriorweaponentity",
+        "colormap",
+        "usecolormod",
+        "colormod",
+    ],
+    globals: &[
+        "self",
+        "team_teams",
+        "COLOR_TEAM1",
+        "COLOR_TEAM2",
+        "COLOR_TEAM3",
+        "COLOR_TEAM4",
+        "g_player_forcecolor_red",
+        "g_player_forcecolor_blue",
+        "g_player_forcecolor_yellow",
+        "g_player_forcecolor_pink",
+        "g_player_forcecolor",
+        "g_player_brightness",
+    ],
+    calls: &[
+        "player_body_model_check",
+        "player_body_setup_lod",
+        "setsize",
+        "str_unzone_ifneeded",
+        "str_zone_ifneeded",
+        "vm_stof",
+        "player_body_allowed_skin",
+        "player_species_setup",
+        "hat_attach",
+        "plugin_chain_player_colors_mod",
+        "player_set_colors",
+        "team_colormod",
+    ],
+    strings: &["", "models/player/nexus.zym"],
+    run: RuleRun::Acts(player_body_model_setup),
+};
+
+/// `void(void)`. `self` and its `body` are read again after each call,
+/// as the program does; strings compare by their text.
+fn player_body_model_setup(env: &mut RuleEnv, _: &[[u32; 3]]) -> anyhow::Result<Option<[u32; 3]>> {
+    const TEAM: usize = 0;
+    const PLAYERMODEL: usize = 1;
+    const BODY: usize = 2;
+    const PLAYERMODEL_SAVE: usize = 3;
+    const MINS: usize = 4;
+    const MAXS: usize = 5;
+    const SKININDEX: usize = 6;
+    const PLAYERSKIN: usize = 7;
+    const CLIENTCOLORS: usize = 8;
+    const SKIN: usize = 9;
+    const WEAPONENTITY: usize = 10;
+    const EXTERIORWEAPONENTITY: usize = 11;
+    const COLORMAP: usize = 12;
+    const USECOLORMOD: usize = 13;
+    const COLORMOD: usize = 14;
+
+    const G_SELF: usize = 0;
+    const G_TEAM_TEAMS: usize = 1;
+    const G_COLOR_TEAM1: usize = 2;
+    const G_COLOR_TEAM2: usize = 3;
+    const G_COLOR_TEAM3: usize = 4;
+    const G_COLOR_TEAM4: usize = 5;
+    const G_FORCECOLOR_RED: usize = 6;
+    const G_FORCECOLOR_BLUE: usize = 7;
+    const G_FORCECOLOR_YELLOW: usize = 8;
+    const G_FORCECOLOR_PINK: usize = 9;
+    const G_FORCECOLOR: usize = 10;
+    const G_BRIGHTNESS: usize = 11;
+
+    const F_MODEL_CHECK: usize = 0;
+    const F_SETUP_LOD: usize = 1;
+    const F_SETSIZE: usize = 2;
+    const F_UNZONE: usize = 3;
+    const F_ZONE: usize = 4;
+    const F_STOF: usize = 5;
+    const F_ALLOWED_SKIN: usize = 6;
+    const F_SPECIES_SETUP: usize = 7;
+    const F_HAT_ATTACH: usize = 8;
+    const F_COLORS_MOD: usize = 9;
+    const F_SET_COLORS: usize = 10;
+    const F_TEAM_COLORMOD: usize = 11;
+
+    const S_EMPTY: usize = 0;
+    const S_NEXUS: usize = 1;
+
+    /// The Nexus model's full-bright skins (3 to 5), shown as skin 6 in
+    /// team games.
+    const NEXUS_FULLBRIGHT: (f32, f32) = (3.0, 5.0);
+    const NEXUS_TEAM_SKIN: f32 = 6.0;
+    const WHITE: [f32; 3] = [1.0, 1.0, 1.0];
+
+    let me = |env: &RuleEnv| env.global(G_SELF);
+    let body = |env: &RuleEnv| -> anyhow::Result<u32> { env.field(env.global(G_SELF), BODY) };
+    // `==` on strings: their texts.
+    let same = |env: &RuleEnv, a: u32, b: u32| env.vm.string(a as i32) == env.vm.string(b as i32);
+    let empty = |env: &RuleEnv, a: u32| env.vm.string(a as i32).is_empty();
+
+    // The forced colour: the team's setting, `-1` for the team's own
+    // colour, the general one outside team games.
+    let forcecolor = if env.global_float(G_TEAM_TEAMS) > 1.0 {
+        let team = env.field_float(me(env), TEAM)?;
+        let setting = if team == env.global_float(G_COLOR_TEAM1) {
+            G_FORCECOLOR_RED
+        } else if team == env.global_float(G_COLOR_TEAM2) {
+            G_FORCECOLOR_BLUE
+        } else if team == env.global_float(G_COLOR_TEAM3) {
+            G_FORCECOLOR_YELLOW
+        } else if team == env.global_float(G_COLOR_TEAM4) {
+            G_FORCECOLOR_PINK
+        } else {
+            G_FORCECOLOR
+        };
+        let mut f = env.global(setting);
+        if f32::from_bits(f) < 0.0 {
+            f = ((env.field_float(me(env), TEAM)? - 1.0) * 17.0).to_bits();
+        }
+        f
+    } else {
+        env.global(G_FORCECOLOR)
+    };
+
+    // A new model: checked, then loaded unless the body has it.
+    let mut changed = false;
+    let e = me(env);
+    let model = env.field(e, PLAYERMODEL)?;
+    let wanted = !empty(env, model) && !same(env, env.field(body(env)?, PLAYERMODEL)?, model);
+    if wanted || empty(env, env.field(body(env)?, PLAYERMODEL)?) {
+        let e = me(env);
+        let model = env.field(e, PLAYERMODEL)?;
+        let name = if empty(env, model) { env.field(e, PLAYERMODEL_SAVE)? } else { model };
+        let checked = env.call(F_MODEL_CHECK, &[[name, 0, 0]])?[0];
+        env.set_field(e, PLAYERMODEL, checked)?;
+        let e = me(env);
+        if !same(env, env.field(e, PLAYERMODEL)?, env.field(body(env)?, PLAYERMODEL)?) {
+            let (m1, m2) = (env.field_vec(e, MINS)?, env.field_vec(e, MAXS)?);
+            let model = env.field(e, PLAYERMODEL)?;
+            env.call(F_SETUP_LOD, &[[model, 0, 0]])?;
+            env.call(F_SETSIZE, &[ent(me(env)), vec3(m1), vec3(m2)])?;
+            let e = me(env);
+            changed = !same(env, env.field(e, PLAYERMODEL_SAVE)?, env.field(e, PLAYERMODEL)?);
+        }
+        let e = me(env);
+        if !empty(env, env.field(e, PLAYERMODEL)?) {
+            env.call(F_UNZONE, &[[env.field(e, PLAYERMODEL_SAVE)?, 0, 0]])?;
+            let e = me(env);
+            let zoned = env.call(F_ZONE, &[[env.field(e, PLAYERMODEL)?, 0, 0]])?[0];
+            env.set_field(e, PLAYERMODEL_SAVE, zoned)?;
+            env.set_field(e, PLAYERMODEL, env.string(S_EMPTY)[0])?;
+        }
+    } else if !empty(env, env.field(me(env), PLAYERMODEL)?) {
+        env.set_field(me(env), PLAYERMODEL, env.string(S_EMPTY)[0])?;
+    }
+
+    // A new skin, allowed for the model.
+    let e = me(env);
+    let oldskin = env.field_float(e, SKININDEX)?;
+    if !empty(env, env.field(e, PLAYERSKIN)?) {
+        let model = env.field(e, PLAYERMODEL_SAVE)?;
+        let number = env.call(F_STOF, &[[env.field(e, PLAYERSKIN)?, 0, 0]])?[0];
+        let skin = env.call(F_ALLOWED_SKIN, &[[model, 0, 0], [number, 0, 0]])?[0];
+        env.set_field(e, SKININDEX, skin)?;
+        env.set_field(me(env), PLAYERSKIN, env.string(S_EMPTY)[0])?;
+    }
+    let e = me(env);
+    if env.global_true(G_TEAM_TEAMS) && same(env, env.field(body(env)?, PLAYERMODEL)?, env.string(S_NEXUS)[0]) {
+        let skin = env.field_float(e, SKININDEX)?;
+        if skin >= NEXUS_FULLBRIGHT.0 && skin <= NEXUS_FULLBRIGHT.1 {
+            env.set_field_float(e, SKININDEX, NEXUS_TEAM_SKIN)?;
+        }
+    }
+    if changed || oldskin != env.field_float(me(env), SKININDEX)? {
+        env.call(F_SPECIES_SETUP, &[])?;
+        env.call(F_HAT_ATTACH, &[ent(me(env))])?;
+    }
+
+    // The colours, a plugin having its say.
+    if f32::from_bits(forcecolor) > -2.0 {
+        let colors = env.call(F_COLORS_MOD, &[[forcecolor, 0, 0]])?[0];
+        let e = me(env);
+        if env.field_float(e, CLIENTCOLORS)? != f32::from_bits(colors) {
+            env.call(F_SET_COLORS, &[ent(e), [colors, 0, 0]])?;
+        }
+    }
+
+    // The body's skin, and its weapons'.
+    let e = me(env);
+    let b = body(env)?;
+    let skin = env.field(e, SKININDEX)?;
+    if env.field_float(b, SKIN)? != f32::from_bits(skin) {
+        env.set_field(b, SKIN, skin)?;
+        let weapon = env.field(b, WEAPONENTITY)?;
+        if Vm::truth(weapon) {
+            env.set_field(weapon, SKIN, skin)?;
+            let exterior = env.field(b, EXTERIORWEAPONENTITY)?;
+            if Vm::truth(exterior) {
+                env.set_field(exterior, SKIN, skin)?;
+            }
+        }
+    }
+
+    // The body's colour map and colour: the team's, times the
+    // brightness (0 taken as 1), or white times the brightness; white
+    // is none.
+    let b = body(env)?;
+    let colormap = env.field(e, COLORMAP)?;
+    if env.field_float(b, COLORMAP)? != f32::from_bits(colormap) {
+        env.set_field(b, COLORMAP, colormap)?;
+        if env.global_true(G_TEAM_TEAMS) && env.field_true(b, USECOLORMOD)? {
+            let team = env.field(e, TEAM)?;
+            // Stored on the body read before the call, as the program
+            // takes the field's address first.
+            let colormod = env.call(F_TEAM_COLORMOD, &[[team, 0, 0]])?;
+            env.set_field_vec(b, COLORMOD, colormod.map(f32::from_bits))?;
+            let b = body(env)?;
+            if env.field_vec(b, COLORMOD)? == [0.0; 3] {
+                env.set_field_vec(b, COLORMOD, WHITE)?;
+            }
+            let brightness = if env.global_true(G_BRIGHTNESS) { env.global_float(G_BRIGHTNESS) } else { 1.0 };
+            env.set_field_vec(b, COLORMOD, scale(env.field_vec(b, COLORMOD)?, brightness))?;
+        } else {
+            env.set_field_vec(b, COLORMOD, scale(WHITE, env.global_float(G_BRIGHTNESS)))?;
+        }
+        let b = body(env)?;
+        if env.field_vec(b, COLORMOD)? == WHITE {
+            env.set_field_vec(b, COLORMOD, [0.0; 3])?;
+        }
+        let weapon = env.field(b, WEAPONENTITY)?;
+        if Vm::truth(weapon) {
+            env.set_field(weapon, COLORMAP, env.field(b, COLORMAP)?)?;
+            env.set_field_vec(weapon, COLORMOD, env.field_vec(b, COLORMOD)?)?;
+            let exterior = env.field(b, EXTERIORWEAPONENTITY)?;
+            if Vm::truth(exterior) {
+                env.set_field_vec(exterior, COLORMOD, env.field_vec(b, COLORMOD)?)?;
+            }
+        }
+    }
+    Ok(Some([env.vm.globals[0]; 3]))
+}
+
+/// `player_body_animation_set` (`server/player/body.qc`): player `e`'s
+/// animation, its field `anim` (shifted by `akimbo_animation_shift`
+/// frames while akimbo), set on its body: with a separate torso (the
+/// body's `weaponentity`), on the torso (`torsolegs & 1`) and the legs
+/// (`& 2`) as asked; else on the whole body. Nothing without a body.
+/// Switched by `sv_rust_body_animation_set`.
+pub(super) const PLAYER_BODY_ANIMATION_SET: Rule = Rule {
+    function: "player_body_animation_set",
+    cvar: "sv_rust_body_animation_set",
+    code: 0xc5eda63b487538f8,
+    // A `.vector` parameter takes 3 slots, its field's reference first.
+    parms: &[1, 3, 1, 1, 1, 1],
+    returns: 0,
+    fields: &["body", "akimbo_animation_shift", "weaponentity"],
+    globals: &[],
+    calls: &["akimbo_active", "anim_set"],
+    strings: &[],
+    run: RuleRun::Acts(player_body_animation_set),
+};
+
+/// `void(entity e, .vector anim, float looping, float override, float
+/// restart, float torsolegs)`. The flags pass on as given, bit for bit.
+fn player_body_animation_set(env: &mut RuleEnv, a: &[[u32; 3]]) -> anyhow::Result<Option<[u32; 3]>> {
+    const BODY: usize = 0;
+    const AKIMBO_ANIMATION_SHIFT: usize = 1;
+    const WEAPONENTITY: usize = 2;
+    const F_AKIMBO_ACTIVE: usize = 0;
+    const F_ANIM_SET: usize = 1;
+    const TORSO: i32 = 1;
+    const LEGS: i32 = 2;
+
+    let e = a[0][0];
+    if !Vm::truth(env.field(e, BODY)?) {
+        return Ok(Some([env.vm.globals[0]; 3]));
+    }
+    // The vector field `anim` refers to, its 3 slots.
+    let ofs = a[1][0];
+    let mut anim = [0u32; 3];
+    for (i, slot) in anim.iter_mut().enumerate() {
+        *slot = env.field_by_ofs(e, ofs + i as u32)?.ok_or_else(|| anyhow::anyhow!("player_body_animation_set: field {ofs} past the entity's fields"))?;
+    }
+    if env.field_true(e, AKIMBO_ANIMATION_SHIFT)? && Vm::truth(env.call(F_AKIMBO_ACTIVE, &[ent(e)])?[0]) {
+        anim[0] = (f32::from_bits(anim[0]) + env.field_float(e, AKIMBO_ANIMATION_SHIFT)?).to_bits();
+    }
+    let flags = [[a[2][0], 0, 0], [a[3][0], 0, 0], [a[4][0], 0, 0]];
+    let set = |env: &mut RuleEnv, target: u32| -> anyhow::Result<()> {
+        env.call(F_ANIM_SET, &[ent(target), anim, flags[0], flags[1], flags[2]])?;
+        Ok(())
+    };
+    let torsolegs = f32::from_bits(a[5][0]);
+    let body = env.field(e, BODY)?;
+    if Vm::truth(env.field(body, WEAPONENTITY)?) {
+        if bitand(torsolegs, TORSO) != 0.0 {
+            let torso = env.field(env.field(e, BODY)?, WEAPONENTITY)?;
+            set(env, torso)?;
+            if bitand(torsolegs, LEGS) != 0.0 {
+                set(env, env.field(e, BODY)?)?;
+            }
+        } else if bitand(torsolegs, LEGS) != 0.0 {
+            set(env, env.field(e, BODY)?)?;
+        }
+    } else {
+        set(env, env.field(e, BODY)?)?;
+    }
+    Ok(Some([env.vm.globals[0]; 3]))
 }
 
 #[cfg(test)]

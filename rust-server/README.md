@@ -124,7 +124,11 @@ every rule installed:
         cargo test --release -p rexuiz-server --locked -- --ignored
 
 Without it they run on the installed release, its rules left to QuakeC
-listed. A rule that
+listed. `REXUIZ_TEST_ONLY=anim_set,body setup` keeps, of
+`rust_damage_keeps_games_identical_in_rare_cases`, the cases that call
+one of the functions named or whose name holds one of the words: a
+rule's own cases in seconds instead of a minute, to check that a
+change to one line of it is seen. A rule that
 inlines another function's code (a macro is part of the function) is
 checked for its own function only.
 
@@ -314,6 +318,52 @@ checked for its own function only.
     and the globals stored back, with a jump sound when a climb starts.
     Default `1`; `0` leaves it to the QuakeC, the rules it calls keeping
     their own cvars.
+  - `sv_rust_player_think`: `player_think` (`server/player.qc`), a
+    player's frame before its move: the view locked while the game is
+    paused, the plugins' think and the effects; a dead player's respawn
+    steps (dying, dead, respawnable once a button is pressed,
+    respawning, retried once a second, with `g_forced_respawn` going
+    straight to respawning) and the countdown; a living player's body
+    model, weapons, regeneration and animation, the team damage running
+    down (`g_teamdamage_resetspeed`), a team kill's voice to the
+    teammate who pushed, and the automatic taunts (`sv_taunt`,
+    `sv_autotaunt`) to the players who want them. Default `1`; `0`
+    leaves it to the QuakeC, the rules it calls keeping their own cvars.
+  - `sv_rust_pre_think`: `PlayerPreThink` (`server/client.qc`'s
+    `client_pre_think`), the engine's call for each client before its
+    move: the hook and use buttons swapped for the players who want it
+    (`g_buttons_hookuse_swap`), the start time and lead limit the HUD
+    shows (minus the warmup's end or time limit during warmup), a
+    blocked spectator dropped, nothing more during the intermission,
+    the time played counted, the zoom and observer bits of
+    `spectatee_status`, then the think of a player, an observer or a
+    spectator. Default `1`; `0` leaves it to the QuakeC, the rules it
+    calls keeping their own cvars.
+  - `sv_rust_body_animation`: `player_body_animation`
+    (`server/player/body.qc`), each frame of a player's body: its
+    weapon's idle animation, nothing for a dead or gibbed body, the
+    body's animation run on, nothing more while dead, the body's weapon
+    standing, then (unless an animation holds the body) the jump, crouch
+    or move animation from the keys. Default `1`; `0` leaves it to the
+    QuakeC.
+  - `sv_rust_body_model_setup`: `player_body_model_setup`
+    (`server/player/body.qc`), each frame of a living player: the
+    forced colour (`g_player_forcecolor` and its per-team settings), a
+    new player model checked and loaded and a new skin, the species and
+    hat set up again when either changed, the colours a plugin may
+    change, then the body's and its weapons' skin, colour map and colour
+    (the team's times `g_player_brightness`). Default `1`; `0` leaves it
+    to the QuakeC, the rules it calls keeping their own cvars.
+  - `sv_rust_body_animation_set`: `player_body_animation_set`
+    (`server/player/body.qc`), a player's animation (shifted while
+    akimbo) set on its body, or on its torso and legs as asked when the
+    model has a separate torso. Default `1`; `0` leaves it to the QuakeC.
+  - `sv_rust_anim_set`: `anim_set` (`server/anim.qc`), an entity's
+    animation set from its first frame, the same one again only when
+    restarted. Default `1`; `0` leaves it to the QuakeC.
+  - `sv_rust_anim_update`: `anim_update` (`server/anim.qc`), an
+    entity's animation run on to the time, a looping one starting
+    again. Default `1`; `0` leaves it to the QuakeC.
   - `sv_rust_score_strings`: `score_player_string` (`server/score.qc`),
     a player's scores as a status string (the fields' labels for the
     world), which `score_winning_condition_helper` makes every frame for

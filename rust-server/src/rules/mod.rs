@@ -25,6 +25,7 @@
 //! visibility and the end of its frame), `physics` (its moves) and
 //! `frame` (the hooks around a move, the triggers it meets).
 
+mod anim;
 mod bots;
 mod buffs;
 mod damage;
@@ -96,6 +97,13 @@ pub static RULES: &[Rule] = &[
     frame::PHYSICS_PLAYER_FRAME,
     frame::PHYSICS_PLAYER,
     frame::PHYSICS_PLAYER_PRE,
+    player::PLAYER_THINK,
+    player::PLAYER_PRE_THINK,
+    player::PLAYER_BODY_ANIMATION,
+    player::PLAYER_BODY_MODEL_SETUP,
+    player::PLAYER_BODY_ANIMATION_SET,
+    anim::ANIM_SET,
+    anim::ANIM_UPDATE,
 ];
 
 /// A float argument's slots.
