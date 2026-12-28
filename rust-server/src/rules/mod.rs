@@ -19,11 +19,13 @@
 //!
 //! By area, each rule's declaration beside its code: `health` (health
 //! and armour over time, healing), `damage` (hits, splash, players' and
-//! corpses' damage, teams) and `buffs` (RocketMinsta's buffs on damage).
+//! corpses' damage, teams), `buffs` (RocketMinsta's buffs on damage) and
+//! `score` (the scoreboard's order).
 
 mod buffs;
 mod damage;
 mod health;
+mod score;
 
 use crate::console::Cvars;
 use crate::vm::{Rule, RuleMode, RuleRun, Vm};
@@ -48,6 +50,7 @@ pub static RULES: &[Rule] = &[
     buffs::RM_BUFFS_MEDIC_DAMAGE,
     damage::PLAYER_CORPSE_DAMAGE,
     health::RM_HEAL,
+    score::SCORE_COMPARE_PLAYERS,
 ];
 
 /// A float argument's slots.

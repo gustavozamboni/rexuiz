@@ -261,6 +261,19 @@ impl RuleCtx<'_> {
         f32::from_bits(self.vm.globals[self.offsets[self.fields + k] as usize])
     }
 
+    /// Element `i` of field array `k` (`.float f[N]`, whose fields follow
+    /// the first) of `entity`, as [`RuleCtx::field_float`].
+    pub fn field_float_at(&self, entity: u32, k: usize, i: usize) -> Option<f32> {
+        (entity < self.vm.max_edicts).then(|| self.vm.field_float(entity, self.offsets[k] + i as u32))
+    }
+
+    /// Element `i` of global array `k` (`float g[N]`, in the slots after
+    /// the first), as a float.
+    pub fn global_float_at(&self, k: usize, i: usize) -> f32 {
+        let at = self.offsets[self.fields + k] as usize + i;
+        self.vm.globals.get(at).map_or(0.0, |&v| f32::from_bits(v))
+    }
+
     /// QuakeC's truth of global `k` ([`Vm::truth`]: `-0.0` is false).
     pub fn global_true(&self, k: usize) -> bool {
         Vm::truth(self.vm.globals[self.offsets[self.fields + k] as usize])

@@ -150,6 +150,11 @@ rule gives no result for.
   - `sv_rust_heal`: `rm_heal` (`server/rm.qc`), healing, which acts:
     health and armour up to their limits, rot paused, the Conduit fed,
     effects and sounds, a push.
+  - `sv_rust_score_compare`: `score_compare_players` (`server/score.qc`),
+    which of two players ranks first, by the priorities of their score
+    fields. Sorting the scoreboard made it the costliest QuakeC: with 16
+    bots, a frame went from 2.27 ms to 2.13 ms on average. Compared on
+    `aggressor` with 8 bots: 31,373 calls, no difference.
 
   The damage indicators (`rm_damage_indicator`,
   `rm_damage_received_indicator`) stay QuakeC: they only send messages
