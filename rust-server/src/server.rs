@@ -2122,6 +2122,14 @@ mod real {
             ("g_walljump 1; g_doublejump 1; g_pogostick 0", 1800, false),
             ("g_cpmdoublejump 1; g_jumpvelocity_nodecrease 1", 900, false),
             ("g_jumpvelocity_nodecrease 1; g_jumpvelocity_noincrease 1", 900, false),
+            // A player's frame: steps of 8 ms, walking along slopes, the
+            // view lowered under ceilings, CPMA's frictionless landing
+            // after skimming, water friction by depth, dodging.
+            ("g_physics_fixed 1; g_walk_align_to_ground 1; g_adjust_view_offset 1; g_nofriction_cpm_hacks 1; g_skimming_time 0.25; g_waterfriction_use_waterlevel 1; g_dodging 1", 900, false),
+            // CPMA's air moves: stopping, strafing at a lower top speed
+            // and a higher acceleration, QuakeWorld's acceleration in
+            // part, side friction.
+            ("g_airstopaccelerate 2.5; g_maxairstrafespeed 100; g_airstrafeaccelerate 70; g_airaccel_qw 0.95; g_airaccel_sideways_friction 0.3", 900, false),
         ];
         let mut calls: std::collections::HashMap<&str, u64> = std::collections::HashMap::new();
         for (settings, frames, deaths) in games {
@@ -2520,9 +2528,115 @@ mod real {
                 vec![(2, "origin_x", V::Plus(1, 0.0)), (2, "origin_y", V::Plus(1, 0.0)), (2, "origin_z", V::Plus(1, 69.25)), (0, "physics_flags", V::F(0.0)), (0, "physics_button_jump", V::F(1.0)), (0, "physics_velocity_z", V::F(-400.0)), (0, "frametime", V::F(0.00025))],
                 Call::OnSelf("physics_move", 2),
             ),
+            // A player's frame (`physics_player_frame`) in the ways bots
+            // never move, the status left out (`physics_is_player` 0):
+            // noclipping (straight through), flying (no gravity),
+            // swimming frozen (floating up), still (drifting down) or
+            // jumping (rising), a water jump running out, sliding to a
+            // stop on a slick slope (CPMA's frictionless landing),
+            // crouched; CPMA's air stop and strafe, Warsow's turn.
+            (
+                "noclip",
+                vec![(0, "physics_is_player", V::F(0.0)), (0, "physics_deadflag", V::F(0.0)), (0, "physics_movetype", V::F(128.0)), (0, "physics_flags", V::F(2.0)), (0, "physics_teleport_time", V::F(0.0)), (0, "physics_crouch", V::F(0.0)), (0, "physics_button_jump", V::F(0.0)), (0, "physics_ladder", V::F(0.0)), (0, "physics_ladder_normal_x", V::F(0.0)), (0, "physics_ladder_normal_y", V::F(0.0)), (0, "physics_ladder_normal_z", V::F(0.0)), (0, "physics_velocity_x", V::F(100.0)), (0, "physics_velocity_y", V::F(50.0)), (0, "physics_velocity_z", V::F(20.0)), (0, "physics_movement_x", V::F(320.0)), (0, "physics_movement_y", V::F(0.0)), (0, "physics_movement_z", V::F(100.0)), (0, "physics_v_angle_x", V::F(10.0)), (0, "physics_v_angle_y", V::F(45.0))],
+                Call::OnSelf("physics_player_frame", 2),
+            ),
+            ("flying", vec![(0, "physics_is_player", V::F(0.0)), (0, "physics_flags", V::F(1.0)), (0, "physics_velocity_z", V::F(-50.0))], Call::OnSelf("physics_player_frame", 2)),
+            (
+                "swimming frozen",
+                vec![(0, "physics_is_player", V::F(0.0)), (0, "physics_flags", V::F(0.0)), (0, "physics_waterlevel", V::F(3.0)), (0, "physics_deadflag", V::F(5.0)), (0, "g_waterfriction_use_waterlevel", V::F(1.0)), (0, "physics_velocity_z", V::F(-50.0))],
+                Call::OnSelf("physics_player_frame", 2),
+            ),
+            (
+                "swimming still",
+                vec![(0, "physics_is_player", V::F(0.0)), (0, "physics_flags", V::F(0.0)), (0, "physics_waterlevel", V::F(2.0)), (0, "physics_deadflag", V::F(0.0)), (0, "g_waterfriction_use_waterlevel", V::F(0.0)), (0, "physics_movement_x", V::F(0.0)), (0, "physics_movement_y", V::F(0.0)), (0, "physics_movement_z", V::F(0.0)), (0, "physics_button_jump", V::F(0.0))],
+                Call::OnSelf("physics_player_frame", 2),
+            ),
+            ("swimming up", vec![(0, "physics_is_player", V::F(0.0)), (0, "physics_flags", V::F(0.0)), (0, "physics_waterlevel", V::F(2.0)), (0, "physics_button_jump", V::F(1.0)), (0, "physics_movement_x", V::F(200.0))], Call::OnSelf("physics_player_frame", 2)),
+            ("water jump running out", vec![(0, "physics_is_player", V::F(0.0)), (0, "physics_flags", V::F(2048.0)), (0, "physics_teleport_time", V::F(-0.5)), (0, "physics_waterlevel", V::F(2.0)), (2, "movedir_x", V::F(-30.0))], Call::OnSelf("physics_player_frame", 2)),
+            ("water jump pushing", vec![(0, "physics_is_player", V::F(0.0)), (0, "physics_flags", V::F(2048.0)), (0, "physics_teleport_time", V::F(1.0)), (0, "physics_waterlevel", V::F(1.0)), (0, "physics_velocity_z", V::F(200.0)), (2, "movedir_y", V::F(25.0))], Call::OnSelf("physics_player_frame", 2)),
+            (
+                "sliding to a stop",
+                vec![(0, "physics_is_player", V::F(0.0)), (0, "physics_flags", V::F(512.0 + 524288.0)), (0, "physics_teleport_time", V::F(0.0)), (0, "physics_waterlevel", V::F(0.0)), (0, "physics_groundvelocity_dotproduct", V::F(0.0)), (0, "g_walk_align_to_ground", V::F(1.0)), (0, "physics_ground_normal_x", V::F(0.0)), (0, "physics_ground_normal_y", V::F(0.6)), (0, "physics_ground_normal_z", V::F(0.8)), (0, "physics_velocity_x", V::F(50.0)), (0, "physics_velocity_y", V::F(0.0)), (0, "physics_velocity_z", V::F(0.0)), (0, "physics_movement_x", V::F(0.0)), (0, "physics_button_jump", V::F(0.0))],
+                Call::OnSelf("physics_player_frame", 2),
+            ),
+            (
+                "stopping",
+                vec![(0, "physics_is_player", V::F(0.0)), (0, "physics_flags", V::F(512.0)), (0, "physics_groundvelocity_dotproduct", V::F(-1.0)), (0, "g_walk_align_to_ground", V::F(0.0)), (0, "physics_velocity_x", V::F(5.0)), (0, "physics_velocity_y", V::F(-3.0)), (0, "frametime", V::F(0.1)), (0, "g_nofriction_cpm_hacks", V::F(1.0)), (0, "physics_nofriction", V::F(0.5)), (0, "physics_skimming", V::F(0.0))],
+                Call::OnSelf("physics_player_frame", 2),
+            ),
+            (
+                "landing without friction",
+                vec![(0, "physics_is_player", V::F(0.0)), (0, "physics_flags", V::F(512.0)), (0, "physics_groundvelocity_dotproduct", V::F(0.0)), (0, "physics_velocity_x", V::F(400.0)), (0, "physics_velocity_y", V::F(30.0)), (0, "physics_nofriction", V::F(0.5)), (0, "physics_skimming", V::F(0.2)), (0, "physics_movement_x", V::F(320.0)), (0, "physics_crouch", V::F(1.0))],
+                Call::OnSelf("physics_player_frame", 2),
+            ),
+            (
+                "air stop and strafe",
+                vec![(0, "physics_is_player", V::F(0.0)), (0, "physics_flags", V::F(0.0)), (0, "physics_crouch", V::F(0.0)), (0, "g_nofriction_cpm_hacks", V::F(0.0)), (0, "physics_v_angle_y", V::F(0.0)), (0, "physics_velocity_x", V::F(0.0)), (0, "physics_velocity_y", V::F(200.0)), (0, "physics_movement_x", V::F(0.0)), (0, "physics_movement_y", V::F(320.0)), (0, "sv_airstopaccelerate", V::F(2.5)), (0, "sv_maxairstrafespeed", V::F(30.0)), (0, "sv_airstrafeaccelerate", V::F(1000.0))],
+                Call::OnSelf("physics_player_frame", 2),
+            ),
+            // Strafing slower than the air speed: the strafe speed alone
+            // makes the move full Quake 1 (`sv_airaccel_qw` 1).
+            (
+                "air strafe slower than the air speed",
+                vec![(0, "physics_is_player", V::F(0.0)), (0, "physics_flags", V::F(0.0)), (0, "physics_crouch", V::F(0.0)), (0, "physics_v_angle_y", V::F(0.0)), (0, "physics_velocity_x", V::F(0.0)), (0, "physics_velocity_y", V::F(200.0)), (0, "physics_movement_x", V::F(0.0)), (0, "physics_movement_y", V::F(320.0)), (0, "sv_airstopaccelerate", V::F(0.0)), (0, "sv_maxairstrafespeed", V::F(30.0)), (0, "sv_airstrafeaccelerate", V::F(0.0)), (0, "sv_airaccel_qw", V::F(0.5))],
+                Call::OnSelf("physics_player_frame", 2),
+            ),
+            // A frozen player at a ledge, through the player's own steps.
+            // `aggressor` has no water, so the status update sets the
+            // water level to 0 and the water jump check stays out.
+            (
+                "frozen at a ledge",
+                vec![(3, "origin_x", V::F(-407.5)), (3, "origin_y", V::F(10.2)), (3, "origin_z", V::F(57.0)), (3, "mins_z", V::F(-24.0)), (3, "maxs_z", V::F(45.0)), (3, "angles_x", V::F(0.0)), (3, "angles_y", V::F(135.0)), (3, "deadflag", V::F(5.0)), (3, "waterlevel", V::F(2.0)), (0, "physics_is_player", V::F(1.0)), (0, "physics_flags", V::F(0.0)), (0, "physics_waterlevel", V::F(2.0)), (0, "physics_deadflag", V::F(5.0)), (0, "physics_v_angle_x", V::F(0.0)), (0, "physics_v_angle_y", V::F(135.0))],
+                Call::OnSelf("physics_player_frame", 3),
+            ),
+            ("following", vec![(0, "physics_is_player", V::F(0.0)), (0, "physics_movetype", V::F(12.0)), (0, "physics_velocity_x", V::F(100.0))], Call::OnSelf("physics_player_frame", 2)),
+            // A ceiling 16 units over the origin: the view lowered under it.
+            (
+                "view under a ceiling",
+                vec![(2, "origin_x", V::F(-448.0)), (2, "origin_y", V::F(196.0)), (2, "origin_z", V::F(-135.96875)), (0, "physics_is_player", V::F(1.0)), (0, "g_adjust_view_offset", V::F(1.0))],
+                Call::OnSelf("physics_player_frame", 2),
+            ),
+            (
+                "air turn",
+                vec![(0, "physics_is_player", V::F(0.0)), (0, "physics_flags", V::F(0.0)), (0, "physics_velocity_x", V::F(300.0)), (0, "physics_velocity_y", V::F(0.0)), (0, "physics_movement_x", V::F(320.0)), (0, "physics_movement_y", V::F(0.0)), (0, "sv_airstopaccelerate", V::F(0.0)), (0, "sv_maxairstrafespeed", V::F(0.0)), (0, "sv_airstrafeaccelerate", V::F(0.0)), (0, "sv_warsowbunny_turnaccel", V::F(9.0)), (0, "sv_aircontrol", V::F(100.0)), (0, "physics_teleport_time", V::F(0.0))],
+                Call::OnSelf("physics_player_frame", 2),
+            ),
+            // A water volume made of ladders: the water level set by
+            // where its top is, from the eyes down to under the feet
+            // (the bot 100 up, its eyes at 100 + `view_ofs_z`, its middle
+            // at 110.5, its feet at 76), the move slowed to its speed.
+            (
+                "water ladder over the eyes",
+                vec![(0, "physics_is_player", V::F(0.0)), (0, "physics_flags", V::F(0.0)), (0, "physics_waterlevel", V::F(0.0)), (0, "sv_warsowbunny_turnaccel", V::F(0.0)), (0, "sv_aircontrol", V::F(0.0)), (2, "origin_z", V::F(100.0)), (2, "mins_z", V::F(-24.0)), (2, "maxs_z", V::F(45.0)), (2, "view_ofs_z", V::F(35.0)), (0, "physics_ladder", V::F(1.0)), (0, "physics_ladder_iswater", V::F(1.0)), (0, "physics_ladder_speed", V::F(100.0)), (0, "physics_ladder_watertype", V::F(-3.0)), (0, "physics_ladder_top", V::F(140.0)), (0, "physics_movement_x", V::F(320.0)), (0, "physics_movement_z", V::F(200.0)), (0, "physics_button_jump", V::F(1.0))],
+                Call::OnSelf("physics_player_frame", 2),
+            ),
+            ("water ladder to the middle", vec![(0, "physics_is_player", V::F(0.0)), (0, "physics_flags", V::F(0.0)), (0, "physics_waterlevel", V::F(0.0)), (2, "origin_z", V::F(100.0)), (0, "physics_ladder", V::F(1.0)), (0, "physics_ladder_iswater", V::F(1.0)), (0, "physics_ladder_top", V::F(120.0)), (0, "physics_button_jump", V::F(0.0))], Call::OnSelf("physics_player_frame", 2)),
+            ("water ladder to the feet", vec![(0, "physics_is_player", V::F(0.0)), (0, "physics_flags", V::F(0.0)), (0, "physics_waterlevel", V::F(0.0)), (2, "origin_z", V::F(100.0)), (0, "physics_ladder", V::F(1.0)), (0, "physics_ladder_iswater", V::F(1.0)), (0, "physics_ladder_top", V::F(80.0))], Call::OnSelf("physics_player_frame", 2)),
+            ("water ladder dry", vec![(0, "physics_is_player", V::F(0.0)), (0, "physics_flags", V::F(0.0)), (0, "physics_waterlevel", V::F(0.0)), (2, "origin_z", V::F(100.0)), (0, "physics_ladder", V::F(1.0)), (0, "physics_ladder_iswater", V::F(1.0)), (0, "physics_ladder_top", V::F(50.0))], Call::OnSelf("physics_player_frame", 2)),
+            // Not moving (`VM_MOVETYPE_NONE`); the plugins' hooks taking
+            // the frame (`physics_plug`) or the move
+            // (`physics_player_plug`), a car's physics standing in;
+            // dead; crouching and standing up again.
+            ("not moving", vec![(0, "physics_is_player", V::F(0.0)), (0, "physics_ladder", V::F(0.0)), (0, "physics_movetype", V::F(0.0))], Call::OnSelf("physics_player_frame", 2)),
+            ("a plugin's frame", vec![(0, "physics_is_player", V::F(1.0)), (0, "physics_movetype", V::F(128.0)), (0, "physics_plug", V::Fn("physics_car"))], Call::OnSelf("physics_player_frame", 2)),
+            ("a plugin's move", vec![(0, "physics_is_player", V::F(1.0)), (0, "physics_plug", V::F(0.0)), (0, "physics_deadflag", V::F(0.0)), (0, "physics_player_plug", V::Fn("physics_car"))], Call::OnSelf("physics_player_frame", 2)),
+            ("dead", vec![(0, "physics_is_player", V::F(1.0)), (0, "physics_player_plug", V::F(0.0)), (0, "physics_deadflag", V::F(1.0))], Call::OnSelf("physics_player_frame", 2)),
+            ("crouching", vec![(0, "physics_is_player", V::F(1.0)), (0, "physics_deadflag", V::F(0.0)), (0, "physics_button_crouch", V::F(1.0)), (0, "physics_crouch", V::F(0.0)), (0, "sv_disable_crouch", V::F(0.0))], Call::OnSelf("physics_player_frame", 2)),
+            ("standing up", vec![(0, "physics_is_player", V::F(1.0)), (0, "physics_deadflag", V::F(0.0)), (0, "physics_button_crouch", V::F(0.0)), (0, "physics_crouch", V::F(1.0)), (0, "g_adjust_view_offset", V::F(1.0))], Call::OnSelf("physics_player_frame", 2)),
+            // In steps of 8 ms (`physics_player`), 2 of them and 4 ms left.
+            ("fixed steps", vec![(0, "g_physics_fixed", V::F(1.0)), (0, "frametime", V::F(0.02)), (0, "physics_frametime_accumulator", V::F(0.0))], Call::OnSelf("physics_player", 2)),
+            ("fixed steps off", vec![(0, "g_physics_fixed", V::F(0.0)), (0, "g_adjust_view_offset", V::F(0.0))], Call::OnSelf("physics_player", 2)),
         ];
         let float = |x: f32| [x.to_bits(), 0, 0];
         for (what, set, call) in cases {
+            // Another program than the submodule's (an older release) may
+            // lack what a case sets: the case is skipped there; on the
+            // submodule's program a missing name is the case's error.
+            let missing = set.iter().find(|(_, name, _)| *name != "damage_radius_running" && !offsets.contains_key(name.as_bytes()) && quakec.vm.progs.global(name).is_none());
+            if let (Some((_, name, _)), None) = (missing, std::env::var_os("REXUIZ_TEST_PROGS")) {
+                eprintln!("  {what}: skipped, this program has no {name}");
+                continue;
+            }
             // What each side's call returned, compared as the games are.
             let mut returned = [0u32; 2];
             for (side, server) in [&mut quakec, &mut rust].into_iter().enumerate() {
@@ -2534,9 +2648,12 @@ mod real {
                         continue;
                     }
                     if !offsets.contains_key(name.as_bytes()) {
-                        let V::F(x) = v else { unreachable!() };
                         let at = server.vm.progs.global(name).unwrap_or_else(|| panic!("no field or global {name}")).ofs as usize;
-                        server.vm.set_float(at, *x);
+                        match *v {
+                            V::F(x) => server.vm.set_float(at, x),
+                            V::Fn(f) => server.vm.globals[at] = server.vm.progs.function(f).unwrap_or_else(|| panic!("no function {f}")) as u32,
+                            _ => unreachable!(),
+                        }
                         continue;
                     }
                     let ofs = field(name);

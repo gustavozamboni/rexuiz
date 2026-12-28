@@ -5,7 +5,7 @@
 use super::{arg, ent, float, vec3};
 use crate::vm::{Rule, RuleEnv, RuleRun, Vm};
 use rexuiz_assets::math::normalize;
-use rexuiz_game::quakec::{add, bitand, max, min, scale, sub, vlen};
+use rexuiz_game::quakec::{add, bitand, bitor, dot, max, min, scale, sub, vlen};
 
 /// `CHAN_PLAYER`, `VOL_BASE`, `ATTN_NORM`: constants the program folds.
 const CHAN_PLAYER: f32 = 7.0;
@@ -427,6 +427,695 @@ fn physics_check_ground_hook(env: &mut RuleEnv, _: &[[u32; 3]]) -> anyhow::Resul
     }
     if !truth(env.field_float(me, WASFLYING)?) {
         env.set_field_float(me, LASTGROUND, time)?;
+    }
+    Ok(Some([env.vm.globals[0]; 3]))
+}
+
+/// `physics_player_frame` (`client-server/physics.qc`): one physics
+/// frame of a player or an observer. The wall-jump and dodging timers
+/// run down; in side view the yaw snaps to 0 or 180 and the keys turn
+/// into a move in the view's plane, in top view the move follows the
+/// map's angle. After the begin hook and the speed mod, a player runs
+/// the plugins' hook (`physics_plug`, which may take the whole frame),
+/// its status, then a dead one only stops (on the ground) or slows (in
+/// water); a live one crouches or stands up (when there is room), lands,
+/// jumps or lets the button go (and dodges), may jump out of the water,
+/// and runs the player plugins' hook (`physics_player_plug`, which may
+/// take the move). Then, unless it does not move or follows: a water jump
+/// keeps its push; on the ground it walks (friction, then acceleration,
+/// half speed crouched, along the ground's slope with
+/// `g_walk_align_to_ground`); flying or noclipping, it moves freely;
+/// swimming, it swims (drifting down without keys, rising when frozen);
+/// on a ladder it climbs (a water ladder setting the water level);
+/// otherwise it moves in the air (with the CPMA and Warsow options).
+/// Last the move itself (`physics_move`, without gravity when flying,
+/// straight through when noclipping), the view height lowered under a
+/// ceiling with `g_adjust_view_offset`, and the end hook. Switched by
+/// `sv_rust_physics_player`, with the next one.
+pub(super) const PHYSICS_PLAYER_FRAME: Rule = Rule {
+    function: "physics_player_frame",
+    cvar: "sv_rust_physics_player",
+    code: 0xe1936c780787eca2,
+    parms: &[],
+    returns: 0,
+    fields: &[
+        "lastwj",
+        "last_FORWARD_KEY_time",
+        "last_BACKWARD_KEY_time",
+        "last_LEFT_KEY_time",
+        "last_RIGHT_KEY_time",
+        "last_dodging_time",
+        "view_ofs",
+        "crouch_view_ofs",
+        "crouch_mins",
+        "crouch_maxs",
+        "stand_mins",
+        "stand_maxs",
+        "stand_view_ofs",
+        "origin",
+        "movedir",
+        "mins",
+        "maxs",
+    ],
+    globals: &[
+        "self",
+        "frametime",
+        "physics_gravity_factor",
+        "g_dodging",
+        "g_sideview",
+        "g_topview",
+        "g_topview_angles",
+        "physics_v_angle",
+        "physics_movement",
+        "sv_maxspeed",
+        "physics_is_player",
+        "physics_plug",
+        "physics_deadflag",
+        "DEAD_NO",
+        "DEAD_FREEZE",
+        "physics_flags",
+        "physics_velocity",
+        "physics_waterlevel",
+        "sv_friction",
+        "physics_button_crouch",
+        "sv_disable_crouch",
+        "physics_crouch",
+        "trace_startsolid",
+        "trace_fraction",
+        "physics_button_jump",
+        "physics_ladder",
+        "physics_ladder_normal",
+        "physics_player_plug",
+        "physics_movetype",
+        "physics_teleport_time",
+        "physics_groundvelocity_dotproduct",
+        "v_forward",
+        "v_right",
+        "g_nofriction_cpm_hacks",
+        "physics_nofriction",
+        "physics_skimming",
+        "sv_stopspeed",
+        "sv_accelerate",
+        "g_walk_align_to_ground",
+        "physics_ground_normal",
+        "sv_gravity",
+        "g_maxwaterspeed",
+        "g_waterfriction",
+        "g_waterfriction_use_waterlevel",
+        "g_wateraccelerate",
+        "sv_jumpvelocity",
+        "physics_ladder_iswater",
+        "physics_ladder_speed",
+        "physics_ladder_watertype",
+        "physics_watertype",
+        "physics_ladder_top",
+        "sv_maxairspeed",
+        "sv_airaccelerate",
+        "sv_airaccel_qw",
+        "sv_airstopaccelerate",
+        "sv_maxairstrafespeed",
+        "sv_airstrafeaccelerate",
+        "sv_warsowbunny_turnaccel",
+        "sv_airaccel_sideways_friction",
+        "sv_aircontrol",
+        "g_adjust_view_offset",
+        "trace_endpos",
+    ],
+    calls: &[
+        "makevectors",
+        "physics_frame_begin_hook",
+        "physics_max_speed_mod",
+        "physics_update_status",
+        "setsize",
+        "physics_on_crouch_hook",
+        "vm_tracebox",
+        "physics_check_ground_hook",
+        "physics_player_jump",
+        "physics_dodging",
+        "physics_check_ladder_surface",
+        "physics_check_water_jump",
+        "physics_accelerate",
+        "physics_air_accelerate",
+        "physics_aircontrol",
+        "setorigin",
+        "physics_move",
+        "vm_traceline",
+        "physics_frame_end_hook",
+    ],
+    strings: &[],
+    run: RuleRun::Acts(physics_player_frame),
+};
+
+/// `void(void)`.
+fn physics_player_frame(env: &mut RuleEnv, _: &[[u32; 3]]) -> anyhow::Result<Option<[u32; 3]>> {
+    // Fields.
+    const LASTWJ: usize = 0;
+    const FORWARD_KEY_TIME: usize = 1;
+    const RIGHT_KEY_TIME: usize = 4;
+    const DODGING_TIME: usize = 5;
+    const VIEW_OFS: usize = 6;
+    const CROUCH_VIEW_OFS: usize = 7;
+    const CROUCH_MINS: usize = 8;
+    const CROUCH_MAXS: usize = 9;
+    const STAND_MINS: usize = 10;
+    const STAND_MAXS: usize = 11;
+    const STAND_VIEW_OFS: usize = 12;
+    const ORIGIN: usize = 13;
+    const MOVEDIR: usize = 14;
+    const MINS: usize = 15;
+    const MAXS: usize = 16;
+    // Globals.
+    const G_SELF: usize = 0;
+    const G_FRAMETIME: usize = 1;
+    const G_GRAVITY_FACTOR: usize = 2;
+    const G_DODGING: usize = 3;
+    const G_SIDEVIEW: usize = 4;
+    const G_TOPVIEW: usize = 5;
+    const G_TOPVIEW_ANGLES: usize = 6;
+    const G_V_ANGLE: usize = 7;
+    const G_MOVEMENT: usize = 8;
+    const G_MAXSPEED: usize = 9;
+    const G_IS_PLAYER: usize = 10;
+    const G_PLUG: usize = 11;
+    const G_DEADFLAG: usize = 12;
+    const G_DEAD_NO: usize = 13;
+    const G_DEAD_FREEZE: usize = 14;
+    const G_FLAGS: usize = 15;
+    const G_VELOCITY: usize = 16;
+    const G_WATERLEVEL: usize = 17;
+    const G_FRICTION: usize = 18;
+    const G_BUTTON_CROUCH: usize = 19;
+    const G_DISABLE_CROUCH: usize = 20;
+    const G_CROUCH: usize = 21;
+    const G_TRACE_STARTSOLID: usize = 22;
+    const G_TRACE_FRACTION: usize = 23;
+    const G_BUTTON_JUMP: usize = 24;
+    const G_LADDER: usize = 25;
+    const G_LADDER_NORMAL: usize = 26;
+    const G_PLAYER_PLUG: usize = 27;
+    const G_MOVETYPE: usize = 28;
+    const G_TELEPORT_TIME: usize = 29;
+    const G_GROUND_DOT: usize = 30;
+    const G_V_FORWARD: usize = 31;
+    const G_V_RIGHT: usize = 32;
+    const G_CPM_HACKS: usize = 33;
+    const G_NOFRICTION: usize = 34;
+    const G_SKIMMING: usize = 35;
+    const G_STOPSPEED: usize = 36;
+    const G_ACCELERATE: usize = 37;
+    const G_ALIGN_TO_GROUND: usize = 38;
+    const G_GROUND_NORMAL: usize = 39;
+    const G_GRAVITY: usize = 40;
+    const G_MAXWATERSPEED: usize = 41;
+    const G_WATERFRICTION: usize = 42;
+    const G_WATERFRICTION_USE_LEVEL: usize = 43;
+    const G_WATERACCELERATE: usize = 44;
+    const G_JUMPVELOCITY: usize = 45;
+    const G_LADDER_ISWATER: usize = 46;
+    const G_LADDER_SPEED: usize = 47;
+    const G_LADDER_WATERTYPE: usize = 48;
+    const G_WATERTYPE: usize = 49;
+    const G_LADDER_TOP: usize = 50;
+    const G_MAXAIRSPEED: usize = 51;
+    const G_AIRACCELERATE: usize = 52;
+    const G_AIRACCEL_QW: usize = 53;
+    const G_AIRSTOPACCELERATE: usize = 54;
+    const G_MAXAIRSTRAFESPEED: usize = 55;
+    const G_AIRSTRAFEACCELERATE: usize = 56;
+    const G_TURNACCEL: usize = 57;
+    const G_SIDEWAYS_FRICTION: usize = 58;
+    const G_AIRCONTROL: usize = 59;
+    const G_ADJUST_VIEW_OFFSET: usize = 60;
+    const G_TRACE_ENDPOS: usize = 61;
+    // Functions.
+    const F_MAKEVECTORS: usize = 0;
+    const F_BEGIN_HOOK: usize = 1;
+    const F_MAX_SPEED_MOD: usize = 2;
+    const F_UPDATE_STATUS: usize = 3;
+    const F_SETSIZE: usize = 4;
+    const F_ON_CROUCH_HOOK: usize = 5;
+    const F_TRACEBOX: usize = 6;
+    const F_CHECK_GROUND_HOOK: usize = 7;
+    const F_PLAYER_JUMP: usize = 8;
+    const F_DODGING: usize = 9;
+    const F_CHECK_LADDER_SURFACE: usize = 10;
+    const F_CHECK_WATER_JUMP: usize = 11;
+    const F_ACCELERATE: usize = 12;
+    const F_AIR_ACCELERATE: usize = 13;
+    const F_AIRCONTROL: usize = 14;
+    const F_SETORIGIN: usize = 15;
+    const F_MOVE: usize = 16;
+    const F_TRACELINE: usize = 17;
+    const F_END_HOOK: usize = 18;
+    // `FLAG_FLY | FLAG_SWIM`, `FLAG_SWIM` (noclip), `FLAG_ONGROUND`,
+    // `FLAG_WATERJUMP`, `FLAG_JUMPRELEASED`, `FLAG_SLICK`.
+    const FLAG_FLY_SWIM: i32 = 3;
+    const FLAG_SWIM: i32 = 2;
+    const FLAG_ONGROUND: i32 = 512;
+    const FLAG_WATERJUMP: i32 = 2048;
+    const FLAG_JUMPRELEASED: i32 = 4096;
+    const FLAG_SLICK: i32 = 524288;
+    // `VM_WATERLEVEL_*`, `CONTENT_EMPTY`.
+    const WATERLEVEL_WETFEET: f32 = 1.0;
+    const WATERLEVEL_SWIMMING: f32 = 2.0;
+    const WATERLEVEL_SUBMERGED: f32 = 3.0;
+    const CONTENT_EMPTY: f32 = -1.0;
+    // `VM_MOVETYPE_NONE`, `_FOLLOW`, `_QCWALK`.
+    const MOVETYPE_NONE: f32 = 0.0;
+    const MOVETYPE_FOLLOW: f32 = 12.0;
+    const MOVETYPE_QCWALK: f32 = 128.0;
+    // `TRACE_MOVE_WORLDONLY`.
+    const WORLDONLY: f32 = 3.0;
+    const Y: [f32; 3] = [0.0, 1.0, 0.0];
+    const UP: [f32; 3] = [0.0, 0.0, 1.0];
+    /// How the frame left its body: the `end` label (the move) or the
+    /// `finish` one (the end hook only).
+    enum Exit {
+        End,
+        Finish,
+    }
+    let frametime = |env: &RuleEnv| env.global_float(G_FRAMETIME);
+    let flags = |env: &RuleEnv| env.global_float(G_FLAGS);
+    let set_flags = |env: &mut RuleEnv, f: f32| env.set_global_float(G_FLAGS, f);
+    // `physics_ladder || (physics_ladder_normal != '0 0 0' &&
+    // physics_check_ladder_surface())`.
+    let on_ladder = |env: &mut RuleEnv| -> anyhow::Result<bool> {
+        Ok(env.global_true(G_LADDER) || (nonzero(env.global_vec(G_LADDER_NORMAL)) && Vm::truth(env.call(F_CHECK_LADDER_SURFACE, &[])?[0])))
+    };
+    // The axes of the view, its yaw only in side view.
+    let view_vectors = |env: &mut RuleEnv| -> anyhow::Result<()> {
+        let angles = if env.global_true(G_SIDEVIEW) { scale(Y, env.global_vec(G_V_ANGLE)[1]) } else { env.global_vec(G_V_ANGLE) };
+        env.call(F_MAKEVECTORS, &[vec3(angles)])?;
+        Ok(())
+    };
+    // `v_forward * movement_x + v_right * movement_y`, then
+    // `+ '0 0 1' * movement_z` when `up`.
+    let wish = |env: &RuleEnv, up: bool| {
+        let m = env.global_vec(G_MOVEMENT);
+        let v = add(scale(env.global_vec(G_V_FORWARD), m[0]), scale(env.global_vec(G_V_RIGHT), m[1]));
+        if up { add(v, scale(UP, m[2])) } else { v }
+    };
+    let accelerate = |env: &mut RuleEnv, dir: [f32; 3], speed: f32, speed0: f32, accel: f32, qw: f32, sidefric: f32| -> anyhow::Result<()> {
+        env.call(F_ACCELERATE, &[vec3(dir), arg(speed), arg(speed0), arg(accel), arg(qw), arg(sidefric)])?;
+        Ok(())
+    };
+    let gravity_factor_save = env.global(G_GRAVITY_FACTOR);
+    let me = env.global(G_SELF);
+    let run_down = |env: &mut RuleEnv, k: usize| -> anyhow::Result<()> {
+        let t = env.field_float(me, k)?;
+        if t > 0.0 {
+            env.set_field_float(me, k, t - frametime(env))?;
+        }
+        Ok(())
+    };
+    run_down(env, LASTWJ)?;
+    if env.global_true(G_DODGING) {
+        for k in FORWARD_KEY_TIME..=RIGHT_KEY_TIME {
+            run_down(env, k)?;
+        }
+    }
+    run_down(env, DODGING_TIME)?;
+    if env.global_true(G_SIDEVIEW) {
+        let mut angle = env.global_vec(G_V_ANGLE);
+        let yaw = angle[1];
+        angle[1] = if (90.0..270.0).contains(&yaw) || (-270.0..-90.0).contains(&yaw) { 180.0 } else { 0.0 };
+        env.set_global_vec(G_V_ANGLE, angle);
+        let maxspeed = env.global_float(G_MAXSPEED);
+        let mut m = env.global_vec(G_MOVEMENT);
+        if truth(m[0]) {
+            // `-sv_maxspeed` is `0 - sv_maxspeed` in the compiled code.
+            if m[0] > 0.0 {
+                m[2] = maxspeed;
+            } else if m[0] < 0.0 {
+                m[2] = 0.0 - maxspeed;
+            }
+            m[0] = 0.0;
+        }
+        if angle[1] == 0.0 {
+            if m[1] > 0.0 {
+                m[0] = maxspeed;
+            } else if m[1] < 0.0 {
+                m[0] = 0.0 - maxspeed;
+            }
+        } else if m[1] > 0.0 {
+            m[0] = 0.0 - maxspeed;
+        } else if m[1] < 0.0 {
+            m[0] = maxspeed;
+        }
+        m[1] = 0.0;
+        env.set_global_vec(G_MOVEMENT, m);
+    } else if env.global_true(G_TOPVIEW) {
+        let mut angle = env.global_vec(G_V_ANGLE);
+        angle[0] = 0.0;
+        env.set_global_vec(G_V_ANGLE, angle);
+        let turn = scale(Y, env.global_vec(G_TOPVIEW_ANGLES)[1]);
+        env.call(F_MAKEVECTORS, &[vec3(sub(angle, turn))])?;
+        let m = env.global_vec(G_MOVEMENT);
+        let left = sub([0.0; 3], env.global_vec(G_V_RIGHT));
+        let moved = add(add(scale(left, m[1]), scale(env.global_vec(G_V_FORWARD), m[0])), scale(UP, m[2]));
+        env.set_global_vec(G_MOVEMENT, moved);
+    }
+    env.call(F_BEGIN_HOOK, &[])?;
+    let maxspd_mod = f32::from_bits(env.call(F_MAX_SPEED_MOD, &[])?[0]);
+    let exit = 'body: {
+        if env.global_true(G_IS_PLAYER) {
+            let plug = env.global(G_PLUG);
+            if Vm::truth(plug) && Vm::truth(env.call_function(plug as usize, &[])?[0]) {
+                break 'body Exit::Finish;
+            }
+            env.call(F_UPDATE_STATUS, &[])?;
+            let deadflag = env.global_float(G_DEADFLAG);
+            if deadflag != env.global_float(G_DEAD_NO) && deadflag != env.global_float(G_DEAD_FREEZE) {
+                if truth(bitand(flags(env), FLAG_ONGROUND)) {
+                    env.set_global_vec(G_VELOCITY, [0.0; 3]);
+                } else if env.global_float(G_WATERLEVEL) >= WATERLEVEL_SWIMMING {
+                    let f = 1.0 - frametime(env) * env.global_float(G_FRICTION);
+                    env.set_global_vec(G_VELOCITY, scale(env.global_vec(G_VELOCITY), f));
+                }
+                break 'body Exit::End;
+            }
+            if env.global_true(G_BUTTON_CROUCH) {
+                if !env.global_true(G_DISABLE_CROUCH) && !env.global_true(G_CROUCH) {
+                    env.set_global_float(G_CROUCH, 1.0);
+                    env.set_field_vec(me, VIEW_OFS, env.field_vec(me, CROUCH_VIEW_OFS)?)?;
+                    let (mins, maxs) = (env.field_vec(me, CROUCH_MINS)?, env.field_vec(me, CROUCH_MAXS)?);
+                    env.call(F_SETSIZE, &[ent(me), vec3(mins), vec3(maxs)])?;
+                    env.call(F_ON_CROUCH_HOOK, &[])?;
+                }
+            } else if env.global_true(G_CROUCH) {
+                // Room to stand up: the box from the crouched top to the
+                // standing one, in the standing box's width.
+                let v = [0.0, 0.0, env.field_vec(me, STAND_MAXS)?[2] - env.field_vec(me, CROUCH_MINS)?[2]];
+                let origin = env.field_vec(me, ORIGIN)?;
+                let (mins, maxs) = (env.field_vec(me, STAND_MINS)?, sub(env.field_vec(me, STAND_MAXS)?, v));
+                env.call(F_TRACEBOX, &[vec3(origin), vec3(mins), vec3(maxs), vec3(add(env.field_vec(me, ORIGIN)?, v)), arg(0.0), ent(me)])?;
+                if !env.global_true(G_TRACE_STARTSOLID) && env.global_float(G_TRACE_FRACTION) == 1.0 {
+                    env.set_global_float(G_CROUCH, 0.0);
+                    env.set_field_vec(me, VIEW_OFS, env.field_vec(me, STAND_VIEW_OFS)?)?;
+                    let (mins, maxs) = (env.field_vec(me, STAND_MINS)?, env.field_vec(me, STAND_MAXS)?);
+                    env.call(F_SETSIZE, &[ent(me), vec3(mins), vec3(maxs)])?;
+                }
+            }
+            env.call(F_CHECK_GROUND_HOOK, &[])?;
+            if env.global_true(G_BUTTON_JUMP) {
+                env.call(F_PLAYER_JUMP, &[])?;
+            } else {
+                set_flags(env, bitor(flags(env), FLAG_JUMPRELEASED));
+                env.call(F_DODGING, &[])?;
+            }
+            if env.global_float(G_WATERLEVEL) == WATERLEVEL_SWIMMING
+                && !on_ladder(env)?
+                && env.global_float(G_DEADFLAG) == env.global_float(G_DEAD_NO)
+            {
+                env.call(F_CHECK_WATER_JUMP, &[])?;
+            }
+            let plug = env.global(G_PLAYER_PLUG);
+            if Vm::truth(plug) && Vm::truth(env.call_function(plug as usize, &[arg(maxspd_mod)])?[0]) {
+                break 'body Exit::End;
+            }
+        }
+        let movetype = env.global_float(G_MOVETYPE);
+        if movetype == MOVETYPE_NONE || movetype == MOVETYPE_FOLLOW {
+            break 'body Exit::Finish;
+        }
+        let maxspeed = |env: &RuleEnv| env.global_float(G_MAXSPEED) * maxspd_mod;
+        if truth(bitand(flags(env), FLAG_WATERJUMP)) {
+            // Out of the water: pushed against the wall until it falls,
+            // leaves the water or the 2 s pass.
+            let movedir = env.field_vec(me, MOVEDIR)?;
+            let mut velocity = env.global_vec(G_VELOCITY);
+            velocity[0] = movedir[0];
+            velocity[1] = movedir[1];
+            env.set_global_vec(G_VELOCITY, velocity);
+            if env.global_float(G_TELEPORT_TIME) < 0.0 || env.global_float(G_WATERLEVEL) == 0.0 || velocity[2] < 0.0 {
+                set_flags(env, bitand(flags(env), !FLAG_WATERJUMP));
+                env.set_global_float(G_TELEPORT_TIME, 0.0);
+            }
+        } else if truth(bitand(flags(env), FLAG_ONGROUND)) && env.global_float(G_GROUND_DOT) <= 0.0 {
+            // Walking.
+            env.call(F_MAKEVECTORS, &[vec3(scale(Y, env.global_vec(G_V_ANGLE)[1]))])?;
+            let wishvel = wish(env, false);
+            if env.global_true(G_CPM_HACKS) && env.global_true(G_NOFRICTION) && env.global_true(G_SKIMMING) {
+                env.set_global(G_NOFRICTION, env.global(G_SKIMMING));
+            }
+            let mut v = env.global_vec(G_VELOCITY);
+            v[2] = 0.0;
+            let f = vlen(v);
+            if f > 0.0 {
+                let friction = if truth(bitand(flags(env), FLAG_SLICK)) || env.global_float(G_NOFRICTION) > 0.0 {
+                    0.0
+                } else {
+                    env.global_float(G_FRICTION)
+                };
+                let stopspeed = env.global_float(G_STOPSPEED);
+                let f = if f < stopspeed {
+                    1.0 - frametime(env) * (stopspeed / f) * friction
+                } else {
+                    1.0 - frametime(env) * friction
+                };
+                let mut velocity = env.global_vec(G_VELOCITY);
+                if f > 0.0 {
+                    velocity = scale(velocity, f);
+                } else {
+                    velocity[0] = 0.0;
+                    velocity[1] = 0.0;
+                }
+                env.set_global_vec(G_VELOCITY, velocity);
+            }
+            let wishdir = normalize(wishvel);
+            let mut wishspeed = vlen(wishvel);
+            if wishspeed > maxspeed(env) {
+                wishspeed = maxspeed(env);
+            }
+            if env.global_true(G_CROUCH) {
+                wishspeed *= 0.5;
+            }
+            if env.global_float(G_TELEPORT_TIME) <= 0.0 {
+                accelerate(env, wishdir, wishspeed, wishspeed, env.global_float(G_ACCELERATE) * maxspd_mod, 1.0, 0.0)?;
+            }
+            let normal = env.global_vec(G_GROUND_NORMAL);
+            if env.global_true(G_ALIGN_TO_GROUND) && normal != UP {
+                let velocity = env.global_vec(G_VELOCITY);
+                let f = vlen(velocity);
+                let velocity = sub(velocity, scale(normal, dot(velocity, normal)));
+                env.set_global_vec(G_VELOCITY, scale(normalize(velocity), f));
+            }
+        } else if truth(bitand(flags(env), FLAG_FLY_SWIM)) {
+            // Flying or noclipping.
+            let f = 1.0 - frametime(env) * env.global_float(G_FRICTION);
+            env.set_global_vec(G_VELOCITY, scale(env.global_vec(G_VELOCITY), f));
+            view_vectors(env)?;
+            let wishvel = wish(env, true);
+            let wishdir = normalize(wishvel);
+            let mut wishspeed = vlen(wishvel);
+            if wishspeed > maxspeed(env) {
+                wishspeed = maxspeed(env);
+            }
+            if env.global_float(G_TELEPORT_TIME) <= 0.0 {
+                accelerate(env, wishdir, wishspeed, wishspeed, env.global_float(G_ACCELERATE) * maxspd_mod, 1.0, 0.0)?;
+            }
+        } else if env.global_float(G_WATERLEVEL) >= WATERLEVEL_SWIMMING {
+            // Swimming.
+            set_flags(env, bitand(flags(env), !FLAG_ONGROUND));
+            view_vectors(env)?;
+            env.set_global_float(G_GRAVITY_FACTOR, 0.0);
+            if env.global_true(G_BUTTON_JUMP) {
+                let mut m = env.global_vec(G_MOVEMENT);
+                m[2] = env.global_float(G_MAXSPEED);
+                env.set_global_vec(G_MOVEMENT, m);
+            }
+            let mut wishvel = wish(env, true);
+            let gravity = env.global_float(G_GRAVITY);
+            if env.global_float(G_DEADFLAG) == env.global_float(G_DEAD_FREEZE) {
+                // Frozen: floats up.
+                let accel = env.global_float(G_ACCELERATE);
+                if env.global_float(G_WATERLEVEL) >= WATERLEVEL_SWIMMING {
+                    accelerate(env, UP, 0.0, gravity * 0.25, accel, 1.0, 0.0)?;
+                } else {
+                    accelerate(env, UP, gravity * 0.25, gravity * 0.25, accel, 1.0, 0.0)?;
+                }
+            } else if wishvel == [0.0; 3] {
+                // Drifts down; `-sv_gravity` is `0 - sv_gravity`.
+                wishvel[2] = (0.0 - gravity) * 0.075;
+            }
+            let wishdir = normalize(wishvel);
+            let mut wishspeed = vlen(wishvel);
+            let top = env.global_float(G_MAXWATERSPEED) * maxspd_mod;
+            if wishspeed > top {
+                wishspeed = env.global_float(G_MAXWATERSPEED) * maxspd_mod;
+            }
+            let level = if env.global_true(G_WATERFRICTION_USE_LEVEL) { env.global_float(G_WATERLEVEL) - 1.0 } else { 1.0 };
+            let f = max(&[0.0, 1.0 - frametime(env) * env.global_float(G_WATERFRICTION) * level]);
+            env.set_global_vec(G_VELOCITY, scale(env.global_vec(G_VELOCITY), f));
+            accelerate(env, wishdir, wishspeed, wishspeed, env.global_float(G_WATERACCELERATE) * maxspd_mod, 1.0, 0.0)?;
+        } else if on_ladder(env)? {
+            // On a ladder, or in a water volume made of ladders.
+            set_flags(env, bitand(flags(env), !FLAG_ONGROUND));
+            view_vectors(env)?;
+            let mut wishvel = wish(env, true);
+            if env.global_true(G_BUTTON_JUMP) {
+                wishvel[2] += env.global_float(G_JUMPVELOCITY);
+            }
+            env.set_global_float(G_GRAVITY_FACTOR, 0.0);
+            let f = max(&[0.0, 1.0 - frametime(env) * env.global_float(G_FRICTION)]);
+            env.set_global_vec(G_VELOCITY, scale(env.global_vec(G_VELOCITY), f));
+            if env.global_true(G_LADDER_ISWATER) {
+                let f = vlen(wishvel);
+                let speed = env.global_float(G_LADDER_SPEED);
+                if f > speed {
+                    wishvel = scale(wishvel, speed / f);
+                }
+                env.set_global(G_WATERTYPE, env.global(G_LADDER_WATERTYPE));
+                let top = env.global_float(G_LADDER_TOP);
+                let z = env.field_vec(me, ORIGIN)?[2];
+                let (mins, maxs) = (env.field_vec(me, MINS)?[2], env.field_vec(me, MAXS)?[2]);
+                let level = if z + env.field_vec(me, VIEW_OFS)?[2] < top {
+                    WATERLEVEL_SUBMERGED
+                } else if z + (mins + maxs) * 0.5 < top {
+                    WATERLEVEL_SWIMMING
+                } else if z + mins + 1.0 < top {
+                    WATERLEVEL_WETFEET
+                } else {
+                    env.set_global_float(G_WATERTYPE, CONTENT_EMPTY);
+                    0.0
+                };
+                env.set_global_float(G_WATERLEVEL, level);
+            }
+            let wishdir = normalize(wishvel);
+            let mut wishspeed = vlen(wishvel);
+            if wishspeed > maxspeed(env) {
+                wishspeed = maxspeed(env);
+            }
+            if env.global_float(G_TELEPORT_TIME) <= 0.0 {
+                accelerate(env, wishdir, wishspeed, wishspeed, env.global_float(G_ACCELERATE) * maxspd_mod, 1.0, 0.0)?;
+            }
+        } else {
+            // In the air.
+            let maxspd_mod2 = min(&[1.0, maxspd_mod]);
+            let maxairspd = env.global_float(G_MAXAIRSPEED) * maxspd_mod;
+            let mut airaccel = env.global_float(G_AIRACCELERATE) * maxspd_mod2;
+            env.call(F_MAKEVECTORS, &[vec3(scale(Y, env.global_vec(G_V_ANGLE)[1]))])?;
+            let wishvel = scale(wish(env, false), maxspd_mod);
+            let wishdir = normalize(wishvel);
+            let mut wishspeed = vlen(wishvel);
+            let mut wishspeed0 = wishspeed;
+            if wishspeed0 > maxspeed(env) {
+                wishspeed0 = maxspeed(env);
+            }
+            if wishspeed > maxairspd {
+                wishspeed = maxairspd;
+            }
+            if env.global_true(G_CROUCH) {
+                wishspeed *= 0.5;
+            }
+            if env.global_float(G_TELEPORT_TIME) <= 0.0 {
+                let mut airaccelqw = env.global_float(G_AIRACCEL_QW);
+                let accelerating = dot(env.global_vec(G_VELOCITY), wishdir) > 0.0;
+                let wishspeed2 = wishspeed;
+                // CPMA: stopping, and strafing without forward keys.
+                let airstop = env.global_float(G_AIRSTOPACCELERATE);
+                if truth(airstop) && dot(env.global_vec(G_VELOCITY), wishdir) < 0.0 {
+                    airaccel = airstop * maxspd_mod2;
+                }
+                let m = env.global_vec(G_MOVEMENT);
+                if m[0] == 0.0 && m[1] != 0.0 {
+                    let strafespeed = env.global_float(G_MAXAIRSTRAFESPEED);
+                    if truth(strafespeed) {
+                        wishspeed = min(&[wishspeed, strafespeed * maxspd_mod2]);
+                        if strafespeed < env.global_float(G_MAXAIRSPEED) {
+                            airaccelqw = 1.0;
+                        }
+                    }
+                    let strafeaccel = env.global_float(G_AIRSTRAFEACCELERATE);
+                    if truth(strafeaccel) {
+                        airaccel = strafeaccel * maxspd_mod2;
+                        if strafeaccel > env.global_float(G_AIRACCELERATE) {
+                            airaccelqw = 1.0;
+                        }
+                    }
+                }
+                if env.global_true(G_TURNACCEL) && accelerating && m[1] == 0.0 && m[0] != 0.0 {
+                    env.call(F_AIR_ACCELERATE, &[vec3(wishdir), arg(wishspeed)])?;
+                } else {
+                    let sidefric = env.global_float(G_SIDEWAYS_FRICTION) / maxairspd;
+                    accelerate(env, wishdir, wishspeed, wishspeed0, airaccel, airaccelqw, sidefric)?;
+                }
+                if env.global_true(G_AIRCONTROL) {
+                    env.call(F_AIRCONTROL, &[vec3(wishdir), arg(wishspeed2)])?;
+                }
+            }
+        }
+        Exit::End
+    };
+    if let Exit::End = exit {
+        if truth(bitand(flags(env), FLAG_FLY_SWIM)) {
+            if truth(bitand(flags(env), FLAG_SWIM)) {
+                // Noclip: straight through.
+                let to = add(env.field_vec(me, ORIGIN)?, scale(env.global_vec(G_VELOCITY), frametime(env)));
+                env.call(F_SETORIGIN, &[ent(me), vec3(to)])?;
+            } else {
+                // Flying: no gravity.
+                let gravity = env.global(G_GRAVITY);
+                env.set_global_float(G_GRAVITY, 0.0);
+                env.call(F_MOVE, &[])?;
+                env.set_global(G_GRAVITY, gravity);
+            }
+        } else if env.global_float(G_MOVETYPE) == MOVETYPE_QCWALK {
+            env.call(F_MOVE, &[])?;
+        }
+        env.set_global(G_GRAVITY_FACTOR, gravity_factor_save);
+        if env.global_true(G_ADJUST_VIEW_OFFSET) && env.global_true(G_IS_PLAYER) {
+            // The view lowered under a ceiling, 2 units below it.
+            let ofs = if env.global_true(G_CROUCH) { CROUCH_VIEW_OFS } else { STAND_VIEW_OFS };
+            let origin = env.field_vec(me, ORIGIN)?;
+            let end = add(add(origin, env.field_vec(me, ofs)?), [0.0, 0.0, 2.0]);
+            env.call(F_TRACELINE, &[vec3(origin), vec3(end), arg(WORLDONLY), ent(me)])?;
+            if env.global_float(G_TRACE_FRACTION) < 1.0 {
+                let view_ofs = sub(sub(env.global_vec(G_TRACE_ENDPOS), env.field_vec(me, ORIGIN)?), [0.0, 0.0, 2.0]);
+                env.set_field_vec(me, VIEW_OFS, view_ofs)?;
+            }
+        }
+    }
+    env.call(F_END_HOOK, &[])?;
+    Ok(Some([env.vm.globals[0]; 3]))
+}
+
+/// `physics_player` (`client-server/physics.qc`): a player's physics
+/// frame, or with `g_physics_fixed` as many 8 ms frames as the time
+/// since the last one holds, the rest kept in
+/// `physics_frametime_accumulator` (`frametime` 0.008 during them).
+pub(super) const PHYSICS_PLAYER: Rule = Rule {
+    function: "physics_player",
+    cvar: "sv_rust_physics_player",
+    code: 0x89bb92c1e4d3ac05,
+    parms: &[],
+    returns: 0,
+    fields: &[],
+    globals: &["g_physics_fixed", "frametime", "physics_frametime_accumulator"],
+    calls: &["physics_player_frame"],
+    strings: &[],
+    run: RuleRun::Acts(physics_player),
+};
+
+/// `void(void)`.
+fn physics_player(env: &mut RuleEnv, _: &[[u32; 3]]) -> anyhow::Result<Option<[u32; 3]>> {
+    const G_FIXED: usize = 0;
+    const G_FRAMETIME: usize = 1;
+    const G_ACCUMULATOR: usize = 2;
+    const F_FRAME: usize = 0;
+    const STEP: f32 = 0.008;
+    if env.global_true(G_FIXED) {
+        let oldframetime = env.global(G_FRAMETIME);
+        let mut f = env.global_float(G_FRAMETIME) + env.global_float(G_ACCUMULATOR);
+        env.set_global_float(G_FRAMETIME, STEP);
+        while f >= STEP {
+            env.call(F_FRAME, &[])?;
+            f -= STEP;
+        }
+        env.set_global_float(G_ACCUMULATOR, f);
+        env.set_global(G_FRAMETIME, oldframetime);
+    } else {
+        env.call(F_FRAME, &[])?;
     }
     Ok(Some([env.vm.globals[0]; 3]))
 }

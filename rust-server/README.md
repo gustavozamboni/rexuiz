@@ -294,6 +294,15 @@ checked for its own function only.
     `physics_triggers` (the triggers and projectiles the move went
     through, the way halved when long). An empty box or too deep a
     halving stays QuakeC, which prints it.
+  - `sv_rust_physics_player`: a player's physics frame
+    (`client-server/physics.qc`), `physics_player_frame` (the timers
+    running down, side and top views, the plugins' hooks, dead players
+    stopping, crouching, jumping, then walking, flying, swimming,
+    climbing a ladder or moving in the air, the move and the view
+    height lowered under a ceiling) and `physics_player`, which runs it
+    in steps of 8 ms when `g_physics_fixed` is on. Default `1`; `0`
+    leaves both to the QuakeC, the rules they call keeping their own
+    cvars.
   - `sv_rust_score_strings`: `score_player_string` (`server/score.qc`),
     a player's scores as a status string (the fields' labels for the
     world), which `score_winning_condition_helper` makes every frame for
