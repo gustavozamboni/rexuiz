@@ -136,9 +136,12 @@ jobs:
       fail-fast: false
       matrix:
         target: [x86_64-apple-darwin, aarch64-apple-darwin]
-    # The Intel runners are the ones GitHub reliably gives out; they build
-    # for Apple processors too.
+    # The Intel runners build for Apple processors too. GitHub often
+    # gives out no macOS runner ("not acquired by Runner"): the macOS
+    # jobs may fail without failing the run, whose mail then means Linux
+    # or Windows; that release then has no macOS files.
     runs-on: macos-15-intel
+    continue-on-error: true
     steps:
       - uses: actions/checkout@v4
         with:
@@ -159,6 +162,7 @@ jobs:
   macos:
     needs: macos-build
     runs-on: macos-15-intel
+    continue-on-error: true
     permissions:
       contents: write
     steps:
