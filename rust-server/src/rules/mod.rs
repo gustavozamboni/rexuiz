@@ -20,11 +20,13 @@
 //! By area, each rule's declaration beside its code: `health` (health
 //! and armour over time, healing), `damage` (hits, splash, players' and
 //! corpses' damage, teams), `buffs` (RocketMinsta's buffs on damage) and
-//! `score` (the scoreboard's order) and `weapons` (the weapons' lookups).
+//! `score` (the scoreboard's order), `weapons` (the weapons' lookups and
+//! frame) and `items` (pickups).
 
 mod buffs;
 mod damage;
 mod health;
+mod items;
 mod score;
 mod weapons;
 
@@ -60,6 +62,9 @@ pub static RULES: &[Rule] = &[
     weapons::WEAPON_MELEE_POSSIBLE,
     weapons::WEAPON_ACTION,
     weapons::WEAPON_FRAME,
+    items::ITEM_POWERUP_GIVE_TO,
+    items::ITEM_GIVE_TO,
+    items::ITEM_TOUCH,
 ];
 
 /// A float argument's slots.

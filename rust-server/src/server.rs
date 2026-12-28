@@ -2017,6 +2017,11 @@ mod real {
             // frame on secondary fire, spawn shields ended by firing,
             // akimbo ghosts.
             ("g_balance_weaponswitchdelay 0; g_laser 1; g_spawnshieldtime 3; g_profile akimbo", 1800, false),
+            // Pickups: weapons that stay, for their ammunition (2) or
+            // not (1), at most 2 weapons, powerups added up, weapons'
+            // ammunition limited.
+            ("g_weapon_stay 2; g_pickup_weapons_max 2", 1800, false),
+            ("g_weapon_stay 1; g_powerup_addition 1; g_pickup_weapon_ammo_limit 1", 1800, false),
             ("g_balance_health_rotstable -20; g_balance_health_regenstable -20; g_balance_health_rot 1; g_balance_pause_health_rot_spawn 0", 900, true),
         ];
         let mut calls: std::collections::HashMap<&str, u64> = std::collections::HashMap::new();
@@ -2065,12 +2070,13 @@ mod real {
         let globals = compared_globals(&quakec.vm);
         let (damage, radius) = (quakec.vm.progs.function("damage").unwrap(), quakec.vm.progs.function("damage_radius").unwrap());
         let weapon_frame = quakec.vm.progs.function("weapon_frame").unwrap();
+        let (give, touch) = (quakec.vm.progs.function("item_give_to").unwrap(), quakec.vm.progs.function("item_touch").unwrap());
         let offsets: std::collections::HashMap<Vec<u8>, u32> = quakec.vm.progs.fields.iter().map(|d| (quakec.vm.progs.string(d.name).to_vec(), d.ofs)).collect();
         let field = |name: &str| offsets[name.as_bytes()];
         let global = |name: &str| quakec.vm.progs.global(name).unwrap().ofs as usize;
         let death = |name: &str| quakec.vm.float(global(name));
         let (kill, teamchange, fall) = (death("DEATH_KILL"), death("DEATH_TEAMCHANGE"), death("DEATH_FALL"));
-        let (time, running, self_) = (global("time"), global("damage_radius_running"), global("self"));
+        let (time, running, self_, other) = (global("time"), global("damage_radius_running"), global("self"), global("other"));
         let inflictor_name = quakec.vm.progs.constant_string(b"dmg_inflictor").unwrap();
         let frames = |quakec: &mut Server, rust: &mut Server, n: usize, what: &str| {
             for frame in 0..n {
@@ -2096,7 +2102,22 @@ mod real {
             Radius([u32; 2], [f32; 3], u32, [f32; 3], u32),
             /// `weapon_frame()` with `self` the entity.
             WeaponFrame(u32),
+            /// `item_give_to(item, player)`.
+            Give(u32, u32),
+            /// `item_touch()`, `self` the item and `other` the player.
+            Touch(u32, u32),
         }
+        // Items: the first that heals (`max_health`), the first weapon,
+        // and others for those taken away by a case.
+        let items: Vec<u32> = (1..quakec.engine.num_edicts)
+            .filter(|&e| quakec.vm.field_float(e, field("flags")) as i32 & 256 != 0 && !quakec.engine.is_free(e))
+            .collect();
+        let healing: Vec<u32> = items.iter().copied().filter(|&e| quakec.vm.field_float(e, field("max_health")) > 0.0).collect();
+        let weapon = *items.iter().find(|&&e| quakec.vm.field_float(e, field("flags")) as i32 & 8192 != 0).expect("a weapon on the map");
+        let (heal, heal2, heal3, heal4) = (healing[0], healing[1], healing[2], healing[3]);
+        let weapon_bits = quakec.vm.field_float(weapon, field("weapons"));
+        let constant = |text: &[u8]| quakec.vm.progs.constant_string(text).unwrap();
+        let (dropped, target) = (constant(b"droppedweapon"), constant(b"dmg_inflictor"));
         // Each case: what it sets up (entity, field, value), then the call.
         let cases: Vec<(&str, Vec<(u32, &str, V)>, Call)> = vec![
             ("inflictor shown", vec![(1, "dmg_inflictor", V::Raw(5)), (5, "classname", V::Raw(inflictor_name))], Call::Damage([1, 3, 3], 10.0, 1.0)),
@@ -2131,6 +2152,29 @@ mod real {
             ("weapons lost", vec![(2, "weapons", V::F(1.0)), (2, "weapons_extra", V::F(0.0))], Call::WeaponFrame(2)),
             ("weapons lost too", vec![(3, "weapons", V::F(1.0)), (3, "weapons_extra", V::F(0.0))], Call::WeaponFrame(3)),
             ("weapons lost again", vec![(4, "weapons", V::F(1.0)), (4, "weapons_extra", V::F(0.0))], Call::WeaponFrame(4)),
+            // Pickups (`item_give_to`, `item_touch`); a name that is no
+            // field sets that global. Powerups started, then added up.
+            ("powerup", vec![(heal, "strength_finished", V::F(30.0)), (heal, "spawnshieldtime", V::F(1.0))], Call::Give(heal, 2)),
+            ("powerup added", vec![(0, "g_powerup_addition", V::F(1.0))], Call::Give(heal, 2)),
+            ("fuel", vec![(0, "g_powerup_addition", V::F(0.0)), (0, "g_use_ammunition", V::F(1.0)), (heal, "ammo_fuel", V::F(50.0)), (2, "ammo_fuel", V::F(0.0))], Call::Give(heal, 2)),
+            ("infinite ammunition", vec![(0, "g_pickup_ammo_negative_is_infinite", V::F(1.0)), (heal, "ammo_shells", V::F(-5.0)), (2, "ammo_shells", V::F(0.0))], Call::Give(heal, 2)),
+            ("a key, shared", vec![(0, "g_pickup_ammo_negative_is_infinite", V::F(0.0)), (0, "sv_gameplayfix_keys_vanish", V::F(1.0)), (heal, "items", V::F(65536.0))], Call::Give(heal, 3)),
+            ("a key held", vec![], Call::Give(heal, 3)),
+            ("targets", vec![(heal, "items", V::F(0.0)), (heal, "target", V::Raw(target)), (1, "health", V::F(10.0))], Call::Give(heal, 1)),
+            // A better weapon picked up with autoswitch.
+            ("switch", vec![(heal, "target", V::Raw(0)), (4, "client_flags", V::F(16.0)), (4, "weapons", V::F(1.0)), (4, "switchweapon", V::F(1.0)), (4, "weapon", V::F(1.0))], Call::Give(weapon, 4)),
+            // Weapon stay: a held weapon's ammunition (2), as akimbo (1).
+            ("stay for ammunition", vec![(0, "g_weapon_stay", V::F(2.0)), (3, "weapons", V::F(weapon_bits)), (3, "ammo_shells", V::F(0.0)), (3, "ammo_nails", V::F(0.0)), (3, "ammo_rockets", V::F(0.0)), (3, "ammo_cells", V::F(0.0)), (weapon, "ammo_rockets", V::F(15.0)), (weapon, "ammo_cells", V::F(15.0))], Call::Give(weapon, 3)),
+            ("stay as akimbo", vec![(0, "g_weapon_stay", V::F(1.0)), (0, "g_akimbo_weapons", V::F(weapon_bits)), (0, "akimbo_supported_weapons", V::F(weapon_bits))], Call::Give(weapon, 3)),
+            ("weapons full, as akimbo", vec![(0, "g_weapon_stay", V::F(0.0)), (0, "g_pickup_weapons_max", V::F(1.0)), (2, "weapons", V::F(weapon_bits))], Call::Give(weapon, 2)),
+            // Touches: a respawn among the item's team, a dropped item,
+            // a weapon that stays, then items in a no-drop brush (with a
+            // target name: kept).
+            ("touched, its team", vec![(0, "g_pickup_weapons_max", V::F(0.0)), (0, "trace_fraction", V::F(1.0)), (heal2, "team", V::F(77.0)), (heal3, "team", V::F(77.0)), (1, "deadflag", V::F(0.0)), (1, "health", V::F(10.0)), (heal2, "solid", V::F(1.0)), (heal2, "spawnshieldtime", V::F(1.0)), (heal2, "owner", V::Raw(0))], Call::Touch(heal2, 1)),
+            ("touched, dropped", vec![(heal3, "classname", V::Raw(dropped)), (heal3, "solid", V::F(1.0)), (heal3, "owner", V::Raw(0)), (1, "health", V::F(10.0))], Call::Touch(heal3, 1)),
+            ("touched, the weapon stays", vec![(0, "trace_fraction", V::F(1.0)), (0, "g_weapon_stay", V::F(1.0)), (1, "weapons", V::F(1.0)), (1, "health", V::F(10.0)), (weapon, "solid", V::F(1.0)), (weapon, "owner", V::Raw(0)), (weapon, "spawnshieldtime", V::F(1.0))], Call::Touch(weapon, 1)),
+            ("no drop, kept", vec![(0, "trace_fraction", V::F(0.5)), (0, "trace_dpstartcontents", V::F(128.0)), (heal4, "targetname", V::Raw(target))], Call::Touch(heal4, 1)),
+            ("no drop", vec![(0, "trace_fraction", V::F(0.5)), (0, "trace_dpstartcontents", V::F(128.0)), (heal4, "targetname", V::Raw(0))], Call::Touch(heal4, 1)),
         ];
         let float = |x: f32| [x.to_bits(), 0, 0];
         for (what, set, call) in cases {
@@ -2140,6 +2184,12 @@ mod real {
                     if *name == "damage_radius_running" {
                         let V::F(x) = v else { unreachable!() };
                         server.vm.set_float(running, *x);
+                        continue;
+                    }
+                    if !offsets.contains_key(name.as_bytes()) {
+                        let V::F(x) = v else { unreachable!() };
+                        let at = server.vm.progs.global(name).unwrap_or_else(|| panic!("no field or global {name}")).ofs as usize;
+                        server.vm.set_float(at, *x);
                         continue;
                     }
                     let ofs = field(name);
@@ -2160,18 +2210,26 @@ mod real {
                         vec![[inflictor, 0, 0], [attacker, 0, 0], float(core), float(edge), float(rad), [ignore, 0, 0], float(force), float(impact), float(deathtype), [direct, 0, 0]],
                     ),
                     Call::WeaponFrame(_) => (weapon_frame, vec![]),
+                    Call::Give(item, player) => (give, vec![[item, 0, 0], [player, 0, 0]]),
+                    Call::Touch(..) => (touch, vec![]),
                 };
-                let previous = server.vm.globals[self_];
-                if let Call::WeaponFrame(e) = call {
-                    server.vm.globals[self_] = e;
+                let (previous, previous_other) = (server.vm.globals[self_], server.vm.globals[other]);
+                match call {
+                    Call::WeaponFrame(e) => server.vm.globals[self_] = e,
+                    Call::Touch(item, player) => {
+                        server.vm.globals[self_] = item;
+                        server.vm.globals[other] = player;
+                    }
+                    _ => {}
                 }
                 server.vm.call(function, &args, &mut server.engine).unwrap();
                 server.vm.globals[self_] = previous;
+                server.vm.globals[other] = previous_other;
             }
             assert_same_games(&quakec, &rust, &globals, what);
             frames(&mut quakec, &mut rust, 60, what);
         }
-        for function in ["damage", "player_damage", "damage_radius", "weapon_frame"] {
+        for function in ["damage", "player_damage", "damage_radius", "weapon_frame", "item_give_to", "item_touch"] {
             let rule = rust.vm.rules.iter().find(|r| r.rule.function == function).unwrap();
             assert!(rule.rust >= 3, "{function} ran {} times in Rust", rule.rust);
         }

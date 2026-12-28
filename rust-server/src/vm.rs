@@ -161,6 +161,24 @@ impl RuleEnv<'_> {
     pub fn field_ofs(&self, k: usize) -> u32 {
         self.offsets[k]
     }
+    /// The field at offset `ofs` of `entity`, a field reference passed as
+    /// an argument (`.float f`): `None` past an entity's fields, where
+    /// the QuakeC stops with its error.
+    pub fn field_by_ofs(&self, entity: u32, ofs: u32) -> Result<Option<u32>> {
+        if entity >= self.vm.max_edicts {
+            bail!("read of an out of bounds edict number ({entity})");
+        }
+        Ok((ofs < self.vm.entity_fields).then(|| self.vm.fields[(entity * self.vm.entity_fields + ofs) as usize]))
+    }
+    /// Set the field at offset `ofs` of `entity`, one below
+    /// `entity_fields` ([`RuleEnv::field_by_ofs`]).
+    pub fn set_field_by_ofs(&mut self, entity: u32, ofs: u32, v: u32) -> Result<()> {
+        if entity >= self.vm.max_edicts || ofs >= self.vm.entity_fields {
+            bail!("write to an out of bounds edict ({entity}) or field ({ofs})");
+        }
+        self.vm.fields[(entity * self.vm.entity_fields + ofs) as usize] = v;
+        Ok(())
+    }
     pub fn set_field(&mut self, entity: u32, k: usize, v: u32) -> Result<()> {
         if entity >= self.vm.max_edicts {
             bail!("write to an out of bounds edict ({entity})");

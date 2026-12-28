@@ -179,6 +179,13 @@ rule gives no result for.
     switches `weapon_action`, which asks a weapon's handler (think,
     clear, reset…) for `self`. Their speed is the QuakeC's: the work is
     in the weapons' own functions, still QuakeC.
+  - `sv_rust_items`: `item_touch`, `item_give_to` and
+    `item_powerup_give_to` (`server/item.qc`), pickups, which act: an
+    item in a no-drop brush removed, what an item gives (the plugins'
+    hook, weapon stay, `g_pickup_weapons_max`, ammunition and fuel up to
+    their limits, weapons, items, powerups, health and armour, keys
+    shared with the team), the sound, the switch to a better weapon, the
+    item's targets, and its removal or respawn.
 
   The damage indicators (`rm_damage_indicator`,
   `rm_damage_received_indicator`) stay QuakeC: they only send messages
@@ -203,7 +210,9 @@ other in Rust: 30 s in RocketMinsta mode with buffs, 60 s of team
 deathmatch with friendly fire mirrored back, 15 s of minstagib (whose
 plugin hooks change health and armour), 15 s where health rots
 below 0, so that players die of it, and 30 s of akimbo with weapons
-switched at once, the laser on secondary fire and spawn shields. Every frame must end with the same
+switched at once, the laser on secondary fire and spawn shields, and
+two of 30 s with weapons that stay (for their ammunition, or not), at
+most 2 weapons, powerups added up and weapons' ammunition limited. Every frame must end with the same
 entity fields and globals, bit for bit (the functions' own
 slots, the temporaries and the arguments aside, which a function done
 in Rust leaves alone; every empty string counts as one, as the engine
@@ -222,7 +231,12 @@ credited to the last pusher, a team change put off until death, blasts
 reaching far (a player's own, from eyes above his box), without impact
 effect and with a direct hit, and one within another; the laser
 firing on secondary fire through the weapons' plugin hook, and players
-left without their weapon. Only the lemmings' explosion (`kill` in a
+left without their weapon; pickups: powerups started and added up, fuel,
+negative ammunition counted as infinite, a key shared with the others
+and one already held, an item's targets, the switch to a better weapon,
+weapon stay for ammunition and as akimbo, a full hand taking akimbo, an
+item respawning among its team, a dropped one, a weapon that stays,
+and items in a no-drop brush. Only the lemmings' explosion (`kill` in a
 body), the frag sound (for human attackers) and an akimbo ghost refused
 a weapon are left out.
 
