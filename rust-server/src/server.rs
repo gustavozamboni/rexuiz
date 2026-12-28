@@ -2289,6 +2289,19 @@ mod real {
                 vec![(2, "nextaim", V::F(0.0)), (2, "enemy", V::Raw(3)), (2, "waterlevel", V::F(2.0)), (3, "waterlevel", V::F(3.0)), (2, "velocity_z", V::F(-120.0)), (3, "velocity_z", V::F(75.0))],
                 Call::OnSelf("havocbot_aim", 2),
             ),
+            // The end of a client's frame: a blank name and a one-letter
+            // one, then impulses
+            // for a player, for the map vote and for an observer (last:
+            // the bot stays one).
+            ("blank name", vec![(2, "netname", V::Str(" "))], Call::OnSelf("PlayerPostThink", 2)),
+            ("one-letter name", vec![(2, "netname", V::Str("1"))], Call::OnSelf("PlayerPostThink", 2)),
+            ("player impulse", vec![(2, "classname", V::Copy(3)), (2, "impulse", V::F(10.0))], Call::OnSelf("PlayerPostThink", 2)),
+            ("vote impulse", vec![(2, "map_finished", V::F(1.0)), (2, "impulse", V::F(1.0))], Call::OnSelf("PlayerPostThink", 2)),
+            (
+                "observer impulse",
+                vec![(2, "map_finished", V::F(0.0)), (2, "classname", V::Str("observer")), (2, "impulse", V::F(1.0))],
+                Call::OnSelf("PlayerPostThink", 2),
+            ),
         ];
         let float = |x: f32| [x.to_bits(), 0, 0];
         for (what, set, call) in cases {
@@ -2318,7 +2331,13 @@ mod real {
                             server.vm.set_field_int(*e, ofs, x)
                         }
                         V::Str(t) => {
-                            let text = server.vm.progs.constant_string(t.as_bytes()).unwrap_or_else(|| panic!("no string {t:?}"));
+                            // A string the compiler kept as the end of a
+                            // longer one is found there.
+                            let suffix = |strings: &[u8]| {
+                                let at = strings.windows(t.len() + 1).position(|w| &w[..t.len()] == t.as_bytes() && w[t.len()] == 0)?;
+                                Some(at as u32)
+                            };
+                            let text = server.vm.progs.constant_string(t.as_bytes()).or_else(|| suffix(&server.vm.progs.strings)).unwrap_or_else(|| panic!("no string {t:?}"));
                             server.vm.set_field_int(*e, ofs, text as i32)
                         }
                     }

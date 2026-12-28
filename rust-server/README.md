@@ -210,6 +210,14 @@ rule gives no result for.
     the player a spectator follows, a teammate fading near, the
     plugins' modifiers (`plugin_chain_player_alpha_mod`) and the floor
     of 0.01 for oneself and flag carriers.
+  - `sv_rust_post_think`: `PlayerPostThink` (`client_post_think`,
+    `server/client.qc`), the end of a client's frame: a blank name
+    becomes "Empty Name", impulses go to the map vote, the player or the
+    observer, then `player_post_think` and the buttons and moves that
+    tell an idle client. The engine calls it directly: an entry point's
+    rule runs as a call from QuakeC does. Human players and team
+    spectators, whom idling can move or kick (`sv_maxidle`,
+    `sv_maxidle_forcespec`), stay with the QuakeC code.
   - `sv_rust_score_strings`: `score_player_string` (`server/score.qc`),
     a player's scores as a status string (the fields' labels for the
     world), which `score_winning_condition_helper` makes every frame for
@@ -274,7 +282,8 @@ targets, firing by chance; a shot of no speed, one out of reach, and
 one blocked ahead; how visible an observer, a spectator, the dead, a
 teammate near and an invisible player are, and through the eyes of the
 one followed; a bot facing a teammate too faint to attack; a bot and
-its enemy in water. Each call's
+its enemy in water; a blank name and a one-letter one; an impulse for
+a player, for the map vote and for an observer. Each call's
 return value is compared too. Only the lemmings' explosion (`kill` in a
 body), the frag sound (for human attackers) and an akimbo ghost refused
 a weapon are left out.

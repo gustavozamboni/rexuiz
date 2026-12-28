@@ -75,6 +75,7 @@ pub static RULES: &[Rule] = &[
     bots::HAVOCBOT_AIM,
     bots::HAVOCBOT_CHOOSEENEMY,
     player::PLAYER_ALPHA,
+    player::PLAYER_POST_THINK,
 ];
 
 /// A float argument's slots.

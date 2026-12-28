@@ -978,7 +978,13 @@ impl Vm {
             return self.call_builtin((-f.first_statement) as u32, builtins);
         }
         let (depth, temp, saved) = (self.stack.len(), self.temp.len(), (self.function, self.statement));
-        let result = self.run(function, depth, builtins);
+        // An entry point the engine calls (`PlayerPostThink`…) has its
+        // Rust rule too.
+        let result = match self.run_rule(function, builtins) {
+            Ok(true) => Ok(()),
+            Ok(false) => self.run(function, depth, builtins),
+            Err(e) => Err(e),
+        };
         if let Err(e) = result {
             let trace = self.stack_trace();
             // Back to where this run started, as `PRVM_Crash` resets.
