@@ -405,6 +405,13 @@ checked for its own function only.
     of walls) and goes, the recoil (`g_recoil_extra`'s spread and kick,
     else a plain kick), the weapon's sound, the accuracy stats. Default
     `1`; `0` leaves it to the QuakeC.
+  - `sv_rust_weapon_model_think`: `weapon_model_think`
+    (`server/weapon/model.qc`), each frame of each player's first-person
+    gun: set up again for a new weapon (models, animations, the shot,
+    casing and muzzle places from its tags), coloured and faded as its
+    owner, lowered while switching, else moved along its morphs (with
+    `sv_qcweaponanimation` or a melee frame). Default `1`; `0` leaves it
+    to the QuakeC.
   - `sv_rust_score_strings`: `score_player_string` (`server/score.qc`),
     a player's scores as a status string (the fields' labels for the
     world), which `score_winning_condition_helper` makes every frame for

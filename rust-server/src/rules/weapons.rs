@@ -932,6 +932,569 @@ fn weapon_setup_shotdir(env: &mut RuleEnv, a: &[[u32; 3]]) -> anyhow::Result<Opt
     Ok(Some([env.vm.globals[0]; 3]))
 }
 
+/// `weapon_model_think` (`server/weapon/model.qc`), each frame of each
+/// player's weapon model (the first-person gun): set up again for a new
+/// weapon (its models, animations and the shot, casing and muzzle
+/// places from its tags), coloured and faded as its owner, then moved
+/// for the weapon's state: lowered while switching, else (with
+/// `sv_qcweaponanimation` or a melee frame) along its morphs, a new idle
+/// morph drawn at random when they are over. Switched by
+/// `sv_rust_weapon_model_think`.
+pub(super) const WEAPON_MODEL_THINK: Rule = Rule {
+    function: "weapon_model_think",
+    cvar: "sv_rust_weapon_model_think",
+    code: 0x8906c7467ba258cc,
+    parms: &[],
+    returns: 0,
+    fields: &[
+        "nextthink",
+        "frame",
+        "anim_idle",
+        "owner",
+        "weaponentity",
+        "deadflag",
+        "model",
+        "cnt",
+        "weapon",
+        "weaponname",
+        "dlc_reset",
+        "angles",
+        "movedir",
+        "spawnorigin",
+        "view_ofs",
+        "state",
+        "shotorg_visual",
+        "effects",
+        "realowner",
+        "body",
+        "colormap",
+        "alpha",
+        "cvar_cl_gunalpha",
+        "wframe",
+        "weapon_nextthink",
+        "anim_fire1",
+        "anim_fire2",
+        "anim_reload",
+        "viewmodelforclient",
+        "exteriorweaponentity",
+        "colormod",
+        "oldorigin",
+        "origin",
+        "weapon_morph0time",
+        "weapon_morph0angles",
+        "weapon_morph0origin",
+        "weapon_morph1time",
+        "weapon_morph1angles",
+        "weapon_morph1origin",
+        "weapon_morph2time",
+        "weapon_morph2angles",
+        "weapon_morph2origin",
+        "weapon_morph3time",
+        "weapon_morph3angles",
+        "weapon_morph3origin",
+        "weapon_morph4time",
+        "weapon_morph4angles",
+        "weapon_morph4origin",
+    ],
+    globals: &[
+        "self",
+        "time",
+        "map_intermission_running",
+        "DEAD_RESPAWNING",
+        "sv_qcweaponanimation",
+        "weapon_offset",
+        "weapon_adjust",
+        "v_forward",
+        "v_right",
+        "v_up",
+        "g_weaponratefactor",
+        "g_balance_weaponswitchdelay",
+        "sv_debug_weapon_tags",
+    ],
+    calls: &[
+        "weapon_model_remove",
+        "vm_strcat",
+        "setmodel",
+        "weapon_gettagindex",
+        "makevectors",
+        "akimbo_active",
+        "weapon_shotorg_adjust",
+        "setorigin",
+        "anim_set",
+        "player_alpha",
+        "akimbo_owner",
+        "weapon_rate_factor_for",
+        "pow",
+        "weapon_info",
+        "weapon_model_dlc_reset",
+        "spawn",
+        "gettaginfo",
+        "setattachment",
+        "print",
+        "remove",
+        "random",
+        "randomvec",
+    ],
+    strings: &[
+        "",
+        "models/weapons/v_",
+        ".md3",
+        "shot",
+        "models/weapons/h_",
+        ".dpm",
+        "weapon",
+        "models/ebomb.mdl",
+        "shell",
+        "handle",
+        "WARNING: weapon model ",
+        " does not support the 'shot' tag, will display shots TOTALLY wrong\n",
+        " does not support the 'shell' tag, will display casings wrong\n",
+        " does not support the 'handle' tag and neither does the v_ model support the 'shot' tag, will display muzzle flashes TOTALLY wrong\n",
+    ],
+    run: RuleRun::Acts(weapon_model_think),
+};
+
+/// `void(void)`, `self` the weapon model. Every value is computed as the
+/// program does, in its order and part by part (`QCWEAPONANIMATION_ORIGIN`,
+/// the lerps between morphs), so the floats match to the bit; `NULL` is
+/// the world.
+fn weapon_model_think(env: &mut RuleEnv, _: &[[u32; 3]]) -> anyhow::Result<Option<[u32; 3]>> {
+    const NEXTTHINK: usize = 0;
+    const FRAME: usize = 1;
+    const ANIM_IDLE: usize = 2;
+    const OWNER: usize = 3;
+    const WEAPONENTITY: usize = 4;
+    const DEADFLAG: usize = 5;
+    const MODEL: usize = 6;
+    const CNT: usize = 7;
+    const WEAPON: usize = 8;
+    const WEAPONNAME: usize = 9;
+    const DLC_RESET: usize = 10;
+    const ANGLES: usize = 11;
+    const MOVEDIR: usize = 12;
+    const SPAWNORIGIN: usize = 13;
+    const VIEW_OFS: usize = 14;
+    const STATE: usize = 15;
+    const SHOTORG_VISUAL: usize = 16;
+    const EFFECTS: usize = 17;
+    const REALOWNER: usize = 18;
+    const BODY: usize = 19;
+    const COLORMAP: usize = 20;
+    const ALPHA: usize = 21;
+    const GUNALPHA: usize = 22;
+    const WFRAME: usize = 23;
+    const WEAPON_NEXTTHINK: usize = 24;
+    const ANIM_FIRE1: usize = 25;
+    const ANIM_FIRE2: usize = 26;
+    const ANIM_RELOAD: usize = 27;
+    const VIEWMODELFORCLIENT: usize = 28;
+    const EXTERIOR: usize = 29;
+    const COLORMOD: usize = 30;
+    const OLDORIGIN: usize = 31;
+    const ORIGIN: usize = 32;
+    /// `weapon_morph<n>time`, `angles`, `origin`: `MORPH + 3 * n + 0, 1, 2`.
+    const MORPH: usize = 33;
+    const G_SELF: usize = 0;
+    const G_TIME: usize = 1;
+    const G_INTERMISSION: usize = 2;
+    const G_DEAD_RESPAWNING: usize = 3;
+    const G_QCANIMATION: usize = 4;
+    const G_WEAPON_OFFSET: usize = 5;
+    const G_WEAPON_ADJUST: usize = 6;
+    const G_V_FORWARD: usize = 7;
+    const G_V_RIGHT: usize = 8;
+    const G_V_UP: usize = 9;
+    const G_RATEFACTOR: usize = 10;
+    const G_SWITCHDELAY: usize = 11;
+    const G_DEBUG_TAGS: usize = 12;
+    const F_MODEL_REMOVE: usize = 0;
+    const F_STRCAT: usize = 1;
+    const F_SETMODEL: usize = 2;
+    const F_GETTAGINDEX: usize = 3;
+    const F_MAKEVECTORS: usize = 4;
+    const F_AKIMBO_ACTIVE: usize = 5;
+    const F_SHOTORG_ADJUST: usize = 6;
+    const F_SETORIGIN: usize = 7;
+    const F_ANIM_SET: usize = 8;
+    const F_PLAYER_ALPHA: usize = 9;
+    const F_AKIMBO_OWNER: usize = 10;
+    const F_RATE_FACTOR_FOR: usize = 11;
+    const F_POW: usize = 12;
+    const F_WEAPON_INFO: usize = 13;
+    const F_DLC_RESET: usize = 14;
+    const F_SPAWN: usize = 15;
+    const F_GETTAGINFO: usize = 16;
+    const F_SETATTACHMENT: usize = 17;
+    const F_PRINT: usize = 18;
+    const F_REMOVE: usize = 19;
+    const F_RANDOM: usize = 20;
+    const F_RANDOMVEC: usize = 21;
+    const S_EMPTY: usize = 0;
+    const S_V: usize = 1;
+    const S_MD3: usize = 2;
+    const S_SHOT: usize = 3;
+    const S_H: usize = 4;
+    const S_DPM: usize = 5;
+    const S_WEAPON: usize = 6;
+    const S_EBOMB: usize = 7;
+    const S_SHELL: usize = 8;
+    const S_HANDLE: usize = 9;
+    const S_WARNING: usize = 10;
+    const S_NO_SHOT: usize = 11;
+    const S_NO_SHELL: usize = 12;
+    const S_NO_HANDLE: usize = 13;
+    // `WEAPON_STATE_*`.
+    const STATE_CLEAR: f32 = 0.0;
+    const STATE_RAISE: f32 = 1.0;
+    const STATE_DROP: f32 = 2.0;
+    const STATE_READY: f32 = 4.0;
+    /// `WEAPON_FRAME_MELEE`.
+    const FRAME_MELEE: f32 = 4.0;
+    /// `VM_EF_ADDITIVE | VM_EF_RED | VM_EF_BLUE`.
+    const BODY_EFFECTS: i32 = 224;
+    /// The animation of a model without a weapon.
+    const NO_ANIM: [f32; 3] = [0.0, 1.0, 0.01];
+
+    let add = |x: [f32; 3], y: [f32; 3]| [x[0] + y[0], x[1] + y[1], x[2] + y[2]];
+    let sub = |x: [f32; 3], y: [f32; 3]| [x[0] - y[0], x[1] - y[1], x[2] - y[2]];
+    let mul = |x: [f32; 3], f: f32| [x[0] * f, x[1] * f, x[2] * f];
+    let vec_of = |v: [u32; 3]| v.map(f32::from_bits);
+    let float_of = |v: [u32; 3]| f32::from_bits(v[0]);
+    // `makevectors(a_x * '-1 0 0' + a_y * '0 1 0' + a_z * '0 0 1')`.
+    let view = |env: &mut RuleEnv, a: [f32; 3]| -> anyhow::Result<()> {
+        let v = [0, 1, 2].map(|i| a[0] * [-1.0, 0.0, 0.0][i] + a[1] * [0.0, 1.0, 0.0][i] + a[2] * [0.0, 0.0, 1.0][i]);
+        env.call(F_MAKEVECTORS, &[vec3(v)])?;
+        Ok(())
+    };
+    let me = env.global(G_SELF);
+    // `QCWEAPONANIMATION_ORIGIN(self)`.
+    let qc_origin = |env: &RuleEnv| -> anyhow::Result<[f32; 3]> {
+        let v = env.field_vec(me, VIEW_OFS)?;
+        if !env.global_true(G_QCANIMATION) {
+            return Ok(v);
+        }
+        let o = env.global_vec(G_WEAPON_OFFSET);
+        let (f, r, u, adj) = (env.global_vec(G_V_FORWARD), env.global_vec(G_V_RIGHT), env.global_vec(G_V_UP), env.global_vec(G_WEAPON_ADJUST));
+        let (p, q, s) = (o[0] + v[0], o[1] + v[1], o[2] + v[2]);
+        Ok([0, 1, 2].map(|i| ((p * f[i] - q * r[i]) + s * u[i]) + adj[i]))
+    };
+    let set_origin = |env: &mut RuleEnv, o: [f32; 3]| -> anyhow::Result<()> {
+        env.call(F_SETORIGIN, &[ent(me), vec3(o)])?;
+        Ok(())
+    };
+    let tag = |env: &mut RuleEnv, name: usize| -> anyhow::Result<u32> { Ok(env.call(F_GETTAGINDEX, &[ent(me), env.string(name)])?[0]) };
+    let warn = |env: &mut RuleEnv, what: usize| -> anyhow::Result<()> {
+        let model = env.field(me, MODEL)?;
+        env.call(F_PRINT, &[env.string(S_WARNING), [model, 0, 0], env.string(what)])?;
+        Ok(())
+    };
+    let time = env.global_float(G_TIME);
+    let done = |env: &RuleEnv| -> anyhow::Result<Option<[u32; 3]>> { Ok(Some([env.vm.globals[0]; 3])) };
+
+    env.set_field_float(me, NEXTTHINK, time)?;
+    if env.global_true(G_INTERMISSION) {
+        env.set_field(me, FRAME, env.field(me, ANIM_IDLE)?)?;
+    }
+    let owner = env.field(me, OWNER)?;
+    if env.field(owner, WEAPONENTITY)? != me {
+        env.call(F_MODEL_REMOVE, &[ent(me)])?;
+        return done(env);
+    }
+    // `PLAYER_REALLY_DEAD(self.owner)`.
+    let dead = env.field_float(owner, DEADFLAG)?;
+    if dead > 0.0 && dead <= env.global_float(G_DEAD_RESPAWNING) {
+        let empty = env.string(S_EMPTY)[0];
+        env.set_field(me, MODEL, empty)?;
+        let we = env.field(me, WEAPONENTITY)?;
+        if Vm::truth(we) {
+            env.set_field(we, MODEL, empty)?;
+        }
+        return done(env);
+    }
+    if env.field_float(me, CNT)? != env.field_float(owner, WEAPON)? || env.field_float(me, DEADFLAG)? != env.field_float(owner, DEADFLAG)? {
+        env.set_field(me, DEADFLAG, env.field(owner, DEADFLAG)?)?;
+        let name = env.field(owner, WEAPONNAME)?;
+        if !env.vm.string(name as i32).is_empty() && Vm::truth(env.field(owner, WEAPON)?) {
+            env.set_field(me, CNT, env.field(owner, WEAPON)?)?;
+            // A child entity is hidden until it is known to be used.
+            let we = env.field(me, WEAPONENTITY)?;
+            if Vm::truth(we) {
+                env.set_field(we, MODEL, env.string(S_EMPTY)[0])?;
+            }
+            let model_of = |env: &mut RuleEnv, prefix: usize, suffix: usize| -> anyhow::Result<[u32; 3]> {
+                let name = env.field(env.field(me, OWNER)?, WEAPONNAME)?;
+                env.call(F_STRCAT, &[env.string(prefix), [name, 0, 0], env.string(suffix)])
+            };
+            let v_model = model_of(env, S_V, S_MD3)?;
+            env.call(F_SETMODEL, &[ent(me), v_model])?;
+            let v_shot_idx = tag(env, S_SHOT)?;
+            env.set_field(me, DLC_RESET, 0)?;
+            if env.global_true(G_QCANIMATION) {
+                env.set_field_vec(me, ANGLES, [0.0; 3])?;
+                view(env, env.field_vec(me, ANGLES)?)?;
+                let o = env.global_vec(G_WEAPON_OFFSET);
+                let (f, r, u, adj) = (env.global_vec(G_V_FORWARD), env.global_vec(G_V_RIGHT), env.global_vec(G_V_UP), env.global_vec(G_WEAPON_ADJUST));
+                env.set_field_vec(me, MOVEDIR, [0, 1, 2].map(|i| ((o[0] * f[i] - o[1] * r[i]) + o[2] * u[i]) + adj[i]))?;
+                let mut movedir = env.field_vec(me, MOVEDIR)?;
+                movedir[0] += 32.0;
+                env.set_field_vec(me, MOVEDIR, movedir)?;
+                env.set_field_vec(me, SPAWNORIGIN, env.field_vec(me, MOVEDIR)?)?;
+            } else {
+                let h_model = model_of(env, S_H, S_DPM)?;
+                env.call(F_SETMODEL, &[ent(me), h_model])?;
+                let e = env.call(F_WEAPON_INFO, &[[env.field(env.field(me, OWNER)?, WEAPON)?, 0, 0]])?[0];
+                for k in [ANIM_FIRE1, ANIM_FIRE2, ANIM_IDLE, ANIM_RELOAD] {
+                    env.set_field_vec(me, k, env.field_vec(e, k)?)?;
+                }
+                // A "weapon" tag: the v_ model attached to it (an
+                // invisible hand); else a really animated model.
+                if Vm::truth(tag(env, S_WEAPON)?) {
+                    if !Vm::truth(env.field(me, WEAPONENTITY)?) {
+                        let spawned = env.call(F_SPAWN, &[])?[0];
+                        env.set_field(me, WEAPONENTITY, spawned)?;
+                    }
+                    let we = env.field(me, WEAPONENTITY)?;
+                    let v_model = model_of(env, S_V, S_MD3)?;
+                    env.call(F_SETMODEL, &[ent(we), v_model])?;
+                    env.set_field(me, DLC_RESET, env.function(F_DLC_RESET))?;
+                    let reset = env.field(me, DLC_RESET)?;
+                    env.call_function(reset as usize, &[])?;
+                } else {
+                    let we = env.field(me, WEAPONENTITY)?;
+                    if Vm::truth(we) {
+                        env.call(F_REMOVE, &[ent(we)])?;
+                    }
+                    env.set_field(me, WEAPONENTITY, 0)?;
+                }
+                set_origin(env, [0.0; 3])?;
+                env.set_field_vec(me, ANGLES, [0.0; 3])?;
+                env.set_field_float(me, FRAME, 0.0)?;
+                env.set_field(me, VIEWMODELFORCLIENT, 0)?;
+                let debug = |env: &mut RuleEnv, holder: u32, colour: [f32; 3], name: usize| -> anyhow::Result<()> {
+                    if !Vm::truth(env.field(holder, EXTERIOR)?) {
+                        let spawned = env.call(F_SPAWN, &[])?[0];
+                        env.set_field(holder, EXTERIOR, spawned)?;
+                    }
+                    let marker = env.field(holder, EXTERIOR)?;
+                    env.call(F_SETMODEL, &[ent(marker), env.string(S_EBOMB)])?;
+                    env.set_field_vec(env.field(holder, EXTERIOR)?, COLORMOD, colour)?;
+                    let marker = env.field(holder, EXTERIOR)?;
+                    env.call(F_SETATTACHMENT, &[ent(marker), ent(me), env.string(name)])?;
+                    Ok(())
+                };
+                let idx = tag(env, S_SHOT)?;
+                if Vm::truth(idx) {
+                    let at = env.call(F_GETTAGINFO, &[ent(me), [idx, 0, 0]])?;
+                    env.set_field_vec(me, MOVEDIR, vec_of(at))?;
+                    if env.global_true(G_DEBUG_TAGS) {
+                        debug(env, me, [1.0, 0.0, 0.0], S_SHOT)?;
+                    }
+                } else {
+                    warn(env, S_NO_SHOT)?;
+                    env.set_field_vec(me, MOVEDIR, [0.0; 3])?;
+                }
+                let idx = tag(env, S_SHELL)?;
+                if Vm::truth(idx) {
+                    let at = env.call(F_GETTAGINFO, &[ent(me), [idx, 0, 0]])?;
+                    env.set_field_vec(me, SPAWNORIGIN, vec_of(at))?;
+                    if env.global_true(G_DEBUG_TAGS) {
+                        let holder = env.field(me, EXTERIOR)?;
+                        debug(env, holder, [1.0, 1.0, 0.0], S_SHELL)?;
+                    }
+                } else {
+                    warn(env, S_NO_SHELL)?;
+                    env.set_field_vec(me, SPAWNORIGIN, env.field_vec(me, MOVEDIR)?)?;
+                }
+                if Vm::truth(v_shot_idx) {
+                    env.set_field_vec(me, OLDORIGIN, [0.0; 3])?;
+                } else {
+                    let name = if Vm::truth(env.field(me, WEAPONENTITY)?) { S_WEAPON } else { S_HANDLE };
+                    let idx = tag(env, name)?;
+                    if Vm::truth(idx) {
+                        let movedir = env.field_vec(me, MOVEDIR)?;
+                        let at = env.call(F_GETTAGINFO, &[ent(me), [idx, 0, 0]])?;
+                        env.set_field_vec(me, OLDORIGIN, sub(movedir, vec_of(at)))?;
+                    } else {
+                        // No way to recover from this.
+                        warn(env, S_NO_HANDLE)?;
+                        env.set_field_vec(me, OLDORIGIN, [0.0; 3])?;
+                    }
+                }
+                let viewer = env.call(F_AKIMBO_OWNER, &[ent(env.field(me, OWNER)?)])?[0];
+                env.set_field(me, VIEWMODELFORCLIENT, viewer)?;
+            }
+        } else {
+            env.set_field(me, MODEL, env.string(S_EMPTY)[0])?;
+            env.set_field_float(me, CNT, 0.0)?;
+            let we = env.field(me, WEAPONENTITY)?;
+            if Vm::truth(we) {
+                env.call(F_REMOVE, &[ent(we)])?;
+            }
+            env.set_field(me, WEAPONENTITY, 0)?;
+            for k in [MOVEDIR, SPAWNORIGIN, OLDORIGIN] {
+                env.set_field_vec(me, k, [0.0; 3])?;
+            }
+            for k in [ANIM_FIRE1, ANIM_FIRE2, ANIM_IDLE, ANIM_RELOAD] {
+                env.set_field_vec(me, k, NO_ANIM)?;
+            }
+        }
+        env.set_field_vec(me, VIEW_OFS, [0.0; 3])?;
+        if env.field_float(me, MOVEDIR)? >= 0.0 {
+            let v0 = env.field_vec(me, MOVEDIR)?;
+            let akimbo = env.call(F_AKIMBO_ACTIVE, &[ent(env.field(me, OWNER)?)])?;
+            let adjust = |env: &mut RuleEnv, visual: f32| env.call(F_SHOTORG_ADJUST, &[vec3(v0), arg(0.0), arg(visual), akimbo]);
+            let shot = adjust(env, 0.0)?;
+            env.set_field_vec(me, MOVEDIR, vec_of(shot))?;
+            let shown = adjust(env, 1.0)?;
+            env.set_field_vec(me, SHOTORG_VISUAL, vec_of(shown))?;
+            let shown = adjust(env, 1.0)?;
+            env.set_field_vec(me, VIEW_OFS, sub(vec_of(shown), v0))?;
+        }
+        // The casings' place moved by the same.
+        env.set_field_vec(me, SPAWNORIGIN, add(env.field_vec(me, SPAWNORIGIN)?, env.field_vec(me, VIEW_OFS)?))?;
+        if env.global_true(G_QCANIMATION) {
+            // An instant switch.
+            if env.field_float(me, STATE)? == STATE_READY {
+                env.set_field_vec(me, ANGLES, [0.0; 3])?;
+                view(env, env.field_vec(me, ANGLES)?)?;
+                let o = qc_origin(env)?;
+                set_origin(env, o)?;
+            }
+        } else {
+            set_origin(env, env.field_vec(me, VIEW_OFS)?)?;
+            let idle = env.field_vec(me, ANIM_IDLE)?;
+            env.call(F_ANIM_SET, &[ent(me), vec3(idle), arg(1.0), arg(0.0), arg(1.0)])?;
+        }
+        for n in 0..=4 {
+            env.set_field_float(me, MORPH + 3 * n, 0.0)?;
+        }
+    }
+    let body = env.field(env.field(me, REALOWNER)?, BODY)?;
+    env.set_field_float(me, EFFECTS, bitand(env.field_float(body, EFFECTS)?, BODY_EFFECTS))?;
+    let owner = env.field(me, OWNER)?;
+    env.set_field(me, COLORMAP, env.field(owner, COLORMAP)?)?;
+    let viewer = env.call(F_AKIMBO_OWNER, &[ent(owner)])?;
+    let alpha = env.call(F_PLAYER_ALPHA, &[ent(owner), viewer])?;
+    env.set_field(me, ALPHA, alpha[0])?;
+    let owner = env.field(me, OWNER)?;
+    if Vm::truth(env.field(owner, GUNALPHA)?) {
+        env.set_field_float(me, ALPHA, env.field_float(me, ALPHA)? * env.field_float(owner, GUNALPHA)?)?;
+    }
+    let we = env.field(me, WEAPONENTITY)?;
+    if Vm::truth(we) {
+        for k in [EFFECTS, ALPHA, COLORMAP] {
+            env.set_field(env.field(me, WEAPONENTITY)?, k, env.field(me, k)?)?;
+        }
+    }
+    env.set_field_vec(me, ANGLES, [0.0; 3])?;
+    let qc = env.global_true(G_QCANIMATION) || env.field_float(me, WFRAME)? >= FRAME_MELEE;
+    let state = env.field_float(me, STATE)?;
+    let switching = !env.global_true(G_INTERMISSION) && env.global_true(G_SWITCHDELAY);
+    // Lowered by `f` (0 up, 1 down), and placed for it.
+    let lowered = |env: &mut RuleEnv, f: f32| -> anyhow::Result<Option<[u32; 3]>> {
+        let mut angles = env.field_vec(me, ANGLES)?;
+        angles[0] = -90.0 * f * f;
+        env.set_field_vec(me, ANGLES, angles)?;
+        if qc {
+            view(env, env.field_vec(me, ANGLES)?)?;
+            let o = qc_origin(env)?;
+            set_origin(env, o)?;
+        }
+        done(env)
+    };
+    // How far the switch is: `(weapon_nextthink - time) * g_weaponratefactor
+    // * (1 / weapon_rate_factor_for(owner)) / g_balance_weaponswitchdelay`.
+    let switched = |env: &mut RuleEnv| -> anyhow::Result<f32> {
+        let owner = env.field(me, OWNER)?;
+        let left = (env.field_float(owner, WEAPON_NEXTTHINK)? - time) * env.global_float(G_RATEFACTOR);
+        let rate = float_of(env.call(F_RATE_FACTOR_FOR, &[ent(env.field(me, OWNER)?)])?);
+        Ok(left * (1.0 / rate) / env.global_float(G_SWITCHDELAY))
+    };
+    if state == STATE_RAISE && switching {
+        let f = switched(env)?;
+        return lowered(env, f);
+    }
+    if state == STATE_DROP && switching {
+        let f = 1.0 - switched(env)?;
+        return lowered(env, f);
+    }
+    if state == STATE_CLEAR {
+        return lowered(env, 1.0);
+    }
+    if !qc {
+        return done(env);
+    }
+    // Between morphs `n - 1` and `n`.
+    for n in 1..=4 {
+        let owner = env.field(me, OWNER)?;
+        if time < env.field_float(owner, MORPH + 3 * n)? {
+            let from = |k: usize| MORPH + 3 * (n - 1) + k;
+            let to = |k: usize| MORPH + 3 * n + k;
+            let start = env.field_float(owner, from(0))?;
+            let f = (time - start) / (env.field_float(owner, to(0))? - env.field_float(owner, from(0))?);
+            let f = 1.0 - float_of(env.call(F_POW, &[arg(1.0 - f), arg(3.0)])?);
+            let owner = env.field(me, OWNER)?;
+            let angles = add(mul(env.field_vec(owner, from(1))?, 1.0 - f), mul(env.field_vec(owner, to(1))?, f));
+            env.set_field_vec(me, ANGLES, angles)?;
+            let origin = add(mul(env.field_vec(owner, from(2))?, 1.0 - f), mul(env.field_vec(owner, to(2))?, f));
+            set_origin(env, origin)?;
+            return done(env);
+        }
+    }
+    // A new idle morph.
+    let owner = env.field(me, OWNER)?;
+    env.set_field_float(owner, MORPH, time)?;
+    env.set_field_vec(owner, MORPH + 1, env.field_vec(me, ANGLES)?)?;
+    env.set_field_vec(owner, MORPH + 2, env.field_vec(me, ORIGIN)?)?;
+    // Morph `n` at `at`, its angles a random vector times `scale`, plus
+    // `offset` if any (none: `'0 0 0'`).
+    let morph = |env: &mut RuleEnv, n: usize, at: f32, angles: Option<(f32, Option<[f32; 3]>)>| -> anyhow::Result<()> {
+        let k = MORPH + 3 * n;
+        env.set_field_float(env.field(me, OWNER)?, k, at)?;
+        let angles = match angles {
+            Some((scale, offset)) => {
+                let r = mul(vec_of(env.call(F_RANDOMVEC, &[])?), scale);
+                offset.map_or(r, |offset| add(r, offset))
+            }
+            None => [0.0; 3],
+        };
+        env.set_field_vec(env.field(me, OWNER)?, k + 1, angles)?;
+        view(env, env.field_vec(env.field(me, OWNER)?, k + 1)?)?;
+        let o = qc_origin(env)?;
+        env.set_field_vec(env.field(me, OWNER)?, k + 2, o)?;
+        Ok(())
+    };
+    let r = float_of(env.call(F_RANDOM, &[])?);
+    let t;
+    if r < 0.1 {
+        // The gun turned left, to look at it.
+        t = 2.0f32;
+        morph(env, 1, time + t * 0.2, Some((3.0, Some([-5.0, 30.0, 0.0]))))?;
+        morph(env, 2, time + t * 0.6, Some((3.0, Some([-5.0, 30.0, 0.0]))))?;
+        morph(env, 3, time + t, None)?;
+    } else if r < 0.2 {
+        // Raised a bit.
+        t = 2.0;
+        morph(env, 1, time + t * 0.2, Some((3.0, Some([30.0, -10.0, 0.0]))))?;
+        morph(env, 2, time + t * 0.5, Some((3.0, Some([30.0, -10.0, 5.0]))))?;
+        morph(env, 3, time + t, None)?;
+    } else if r < 0.3 {
+        // Tweaked a bit.
+        t = 5.0;
+        morph(env, 1, time + t * 0.3, Some((6.0, None)))?;
+        morph(env, 2, time + t * 0.7, Some((6.0, None)))?;
+        morph(env, 3, time + t, None)?;
+    } else {
+        // Held mostly steady.
+        t = float_of(env.call(F_RANDOM, &[])?) * 6.0 + 4.0;
+        morph(env, 1, time + t * 0.2, Some((1.0, None)))?;
+        morph(env, 2, time + t * 0.5, Some((1.0, None)))?;
+        morph(env, 3, time + t * 0.7, Some((1.0, None)))?;
+    }
+    morph(env, 4, time + t, None)?;
+    done(env)
+}
+
 /// `akimbo_weapon_frame` (`server/akimbo.qc`), each frame of a living
 /// player: its akimbo ghosts 2 and 3, each holding the player's weapon
 /// if the player has a second (third) one of it. A ghost follows the

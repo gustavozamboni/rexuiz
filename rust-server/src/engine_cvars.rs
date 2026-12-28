@@ -461,7 +461,8 @@ pub const ENGINE_CVARS: &[(&str, &str, bool, bool)] = &[
     // `sv_rust_weapon_ammo` for `weapon_ammo_check` and
     // `weapon_ammo_check_secondary`, `sv_rust_weapon_prepareattack` for
     // `weapon_prepareattack`, `sv_rust_weapon_shotdir` for
-    // `weapon_setup_shotdir`.
+    // `weapon_setup_shotdir`, `sv_rust_weapon_model_think` for
+    // `weapon_model_think`.
     ("sv_rust_rules", "1", false, false),
     ("sv_rust_rot_regen", "1", false, false),
     ("sv_rust_teams", "1", false, false),
@@ -510,6 +511,7 @@ pub const ENGINE_CVARS: &[(&str, &str, bool, bool)] = &[
     ("sv_rust_weapon_ammo", "1", false, false),
     ("sv_rust_weapon_prepareattack", "1", false, false),
     ("sv_rust_weapon_shotdir", "1", false, false),
+    ("sv_rust_weapon_model_think", "1", false, false),
     // Not the engine's: `rexuiz-rs` clients may download the map's packs
     // over the game connection (`Engine::start_download`); 0 turns it off.
     ("sv_rust_packdownloads", "1", false, false),

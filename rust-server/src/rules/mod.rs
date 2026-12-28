@@ -112,6 +112,7 @@ pub static RULES: &[Rule] = &[
     weapons::WEAPON_AMMO_CHECK_SECONDARY,
     weapons::WEAPON_PREPAREATTACK,
     weapons::WEAPON_SETUP_SHOTDIR,
+    weapons::WEAPON_MODEL_THINK,
 ];
 
 /// A float argument's slots.
