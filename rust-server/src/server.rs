@@ -2297,6 +2297,9 @@ mod real {
             /// The program's function of this name with `self` this
             /// entity, each argument a vector (a float its first slot).
             Args(&'static str, u32, &'static [[f32; 3]]),
+            /// `weapon_thinkf(fr, t, func)` with `self` this entity,
+            /// `func` the program's function of this name.
+            Thinkf(u32, f32, f32, &'static str),
         }
         // Items: the first that heals (`max_health`), the first weapon,
         // and others for those taken away by a case.
@@ -2842,6 +2845,38 @@ mod real {
             ("body animation, back left", vec![(2, "movement_y", V::F(-320.0))], Call::OnSelf("player_body_animation", 2)),
             ("body animation, moving up only", vec![(2, "movement_x", V::F(-0.0)), (2, "movement_y", V::F(-0.0)), (2, "movement_z", V::F(400.0))], Call::OnSelf("player_body_animation", 2)),
             ("body animation, a body dead", vec![(2, "deadflag", V::F(2.0)), (2, "movement_x", V::F(320.0))], Call::OnSelf("player_body_animation", 2)),
+            // A weapon's next step (`weapon_thinkf`).
+            ("next step, fire", vec![(2, "health", V::F(150.0))], Call::Thinkf(2, 0.0, 0.3, "weapon_ready")),
+            ("next step, secondary fire", vec![], Call::Thinkf(2, 1.0, 0.3, "weapon_ready")),
+            ("next step, idle", vec![], Call::Thinkf(2, 2.0, 0.5, "weapon_ready")),
+            ("next step, reload", vec![], Call::Thinkf(2, 3.0, 0.7, "weapon_ready")),
+            ("next step, unchanged frame", vec![(WEAPON | 2, "wframe", V::F(1.0))], Call::Thinkf(2, -1.0, 0.4, "weapon_ready")),
+            ("next step, melee", vec![], Call::Thinkf(2, 4.0, 0.6, "weapon_ready")),
+            ("next step, melee 2", vec![], Call::Thinkf(2, 5.0, 0.6, "weapon_ready")),
+            ("next step, no time", vec![], Call::Thinkf(2, 0.0, 0.0, "weapon_ready")),
+            ("next step, late", vec![(2, "weapon_nextthink", V::At(-1.0)), (2, "weapon_think", V::Fn("weapon_reload"))], Call::Thinkf(2, 0.0, 0.2, "weapon_reload")),
+            ("next step, early", vec![(2, "weapon_nextthink", V::At(1.0)), (2, "weapon_think", V::Fn("weapon_reload"))], Call::Thinkf(2, 1.0, 0.2, "weapon_reload")),
+            ("next step, on time", vec![(2, "weapon_nextthink", V::At(0.0)), (2, "weapon_think", V::Fn("weapon_reload"))], Call::Thinkf(2, 0.0, 0.2, "weapon_reload")),
+            ("next step, raised then overridden", vec![(2, "weapon_think", V::Fn("weapon_ready")), (WEAPON | 2, "state", V::F(1.0))], Call::Thinkf(2, 0.0, 0.2, "weapon_reload")),
+            ("next step, crouching", vec![(2, "crouch", V::F(1.0))], Call::Thinkf(2, 0.0, 0.3, "weapon_ready")),
+            ("next step, crouching, holding it", vec![(2, "crouch", V::F(1.0)), (BODY | 2, "weaponentity", V::Ent(WEAPON | 2))], Call::Thinkf(2, 0.0, 0.3, "weapon_ready")),
+            ("next step, melee crouching, holding it", vec![(2, "crouch", V::F(1.0)), (BODY | 2, "weaponentity", V::Ent(WEAPON | 2))], Call::Thinkf(2, 4.0, 0.3, "weapon_ready")),
+            ("next step, melee 2 standing", vec![(2, "crouch", V::F(0.0)), (BODY | 2, "weaponentity", V::Ent(0))], Call::Thinkf(2, 5.0, 0.3, "weapon_ready")),
+            ("next step, rate factor", vec![(0, "g_weaponratefactor", V::F(2.0))], Call::Thinkf(2, 1.0, 0.3, "weapon_ready")),
+            ("next step, its own weapon", vec![(WEAPON | 2, "weaponentity", V::Ent(BODY | 2))], Call::Thinkf(2, 0.0, 0.3, "weapon_ready")),
+            ("next step, qc animation", vec![(0, "g_weaponratefactor", V::F(1.0)), (WEAPON | 2, "weaponentity", V::Ent(0)), (0, "sv_qcweaponanimation", V::F(1.0)), (0, "weapon_offset_y", V::F(-7.0)), (0, "weapon_adjust_z", V::F(3.0)), (WEAPON | 2, "view_ofs_x", V::F(2.0))], Call::Thinkf(2, 0.0, 0.3, "weapon_ready")),
+            ("next step, qc animation, secondary", vec![], Call::Thinkf(2, 1.0, 0.3, "weapon_ready")),
+            ("next step, qc animation, idle", vec![], Call::Thinkf(2, 2.0, 0.3, "weapon_ready")),
+            ("next step, qc animation, reload", vec![], Call::Thinkf(2, 3.0, 0.3, "weapon_ready")),
+            ("next step, qc animation, melee", vec![(0, "sv_qcanimation_melee_morph1angles_y", V::F(20.0)), (0, "sv_qcanimation_melee_morph2origin_z", V::F(4.0))], Call::Thinkf(2, 4.0, 0.3, "weapon_ready")),
+            ("next step, qc animation, melee 2", vec![(0, "sv_qcanimation_melee2_morph1angles_x", V::F(-15.0)), (0, "sv_qcanimation_melee2_morph1origin_x", V::F(6.0)), (0, "sv_qcanimation_melee2_morph2angles_z", V::F(9.0)), (0, "sv_qcanimation_melee2_morph2origin_y", V::F(-2.0))], Call::Thinkf(2, 5.0, 0.3, "weapon_ready")),
+            ("next step, melee without", vec![(0, "sv_qcweaponanimation", V::F(0.0)), (WEAPON | 2, "view_ofs_y", V::F(1.5))], Call::Thinkf(2, 4.0, 0.3, "weapon_ready")),
+            ("next step, unknown frame", vec![], Call::Thinkf(2, 7.0, 0.3, "weapon_ready")),
+            ("next step, its own second fire", vec![(WEAPON | 2, "anim_fire2_x", V::F(3.0)), (WEAPON | 2, "anim_fire2_z", V::F(9.0))], Call::Thinkf(2, 1.0, 0.3, "weapon_ready")),
+            // The chainsaw's second fire, a melee attack (its hook,
+            // `weapon_chainsaw_weapon_animation_is_melee`).
+            ("next step, a chainsaw", vec![(2, "weapon", V::F(19.0))], Call::Thinkf(2, 1.0, 0.3, "weapon_ready")),
+            ("next step, a laser again", vec![(2, "weapon", V::F(1.0))], Call::Thinkf(2, 2.0, 0.3, "weapon_ready")),
             // A player's akimbo ghosts (`akimbo_weapon_frame`).
             ("akimbo, a powerup", vec![(2, "health", V::F(150.0)), (0, "akimbo_supported_weapons", V::F(8388607.0)), (2, "akimbo_finished", V::At(20.0))], Call::OnSelf("akimbo_weapon_frame", 2)),
             ("akimbo, a ghost behind", vec![(GHOST | 2, "switchweapon", V::F(0.0)), (GHOST | 2, "weapons", V::F(0.0))], Call::OnSelf("akimbo_weapon_frame", 2)),
@@ -2936,6 +2971,7 @@ mod real {
             let Some(only) = &only else { return true };
             let function = match call {
                 Call::OnSelf(name, _) | Call::Args(name, ..) => Some(*name),
+                Call::Thinkf(..) => Some("weapon_thinkf"),
                 _ => None,
             };
             only.split(',').any(|w| what.contains(w) || function == Some(w))
@@ -3044,10 +3080,14 @@ mod real {
                     Call::ShouldAttack(_, e) => (should_attack, vec![[e, 0, 0]]),
                     Call::OnSelf(name, _) => (server.vm.progs.function(name).unwrap_or_else(|| panic!("no function {name}")), vec![]),
                     Call::Args(name, _, args) => (server.vm.progs.function(name).unwrap_or_else(|| panic!("no function {name}")), args.iter().map(|v| v.map(f32::to_bits)).collect()),
+                    Call::Thinkf(_, fr, t, func) => {
+                        let func = server.vm.progs.function(func).unwrap_or_else(|| panic!("no function {func}"));
+                        (server.vm.progs.function("weapon_thinkf").unwrap(), vec![[fr.to_bits(), 0, 0], [t.to_bits(), 0, 0], [func as u32, 0, 0]])
+                    }
                 };
                 let (previous, previous_other) = (server.vm.globals[self_], server.vm.globals[other]);
                 match call {
-                    Call::WeaponFrame(e) | Call::AimDir(e, ..) | Call::Aim(e, _) | Call::ShouldAttack(e, _) | Call::OnSelf(_, e) | Call::Args(_, e, _) => server.vm.globals[self_] = e,
+                    Call::WeaponFrame(e) | Call::AimDir(e, ..) | Call::Aim(e, _) | Call::ShouldAttack(e, _) | Call::OnSelf(_, e) | Call::Args(_, e, _) | Call::Thinkf(e, ..) => server.vm.globals[self_] = e,
                     Call::Touch(item, player) => {
                         server.vm.globals[self_] = item;
                         server.vm.globals[other] = player;

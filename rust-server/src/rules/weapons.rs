@@ -4,7 +4,7 @@
 //! call by call. And the weapon's frame (`weapon_frame`, `weapon_action`
 //! in `server/weapon.qc`), which acts: checked by the lockstep games.
 
-use super::{arg, ent, float};
+use super::{arg, ent, float, vec3};
 use crate::vm::{Rule, RuleCtx, RuleEnv, RuleRun, Vm};
 use rexuiz_game::quakec::{array_index, bitand, bitor};
 
@@ -670,6 +670,286 @@ fn akimbo_weapon_frame(env: &mut RuleEnv, _: &[[u32; 3]]) -> anyhow::Result<Opti
         }
     }
     env.set_global(G_SELF, pl);
+    Ok(Some([env.vm.globals[0]; 3]))
+}
+
+
+/// `weapon_thinkf` (`server/weapon.qc`): a weapon's next step, which
+/// every firing, reload and switch goes through. It shows the step's
+/// frame (the weapon model's animation, or with `sv_qcweaponanimation`
+/// and for melee frames the morphs the client draws), schedules the
+/// step's function after its time scaled by the rate factor, and plays
+/// the player body's attack animation. Switched by
+/// `sv_rust_weapon_thinkf`.
+pub(super) const WEAPON_THINKF: Rule = Rule {
+    function: "weapon_thinkf",
+    cvar: "sv_rust_weapon_thinkf",
+    code: 0x7b91af44b3663559,
+    parms: &[1, 1, 1],
+    returns: 0,
+    fields: &[
+        "weaponentity",
+        "wframe",
+        "weapon_morph0time",
+        "weapon_morph0angles",
+        "weapon_morph0origin",
+        "weapon_morph1time",
+        "weapon_morph1angles",
+        "weapon_morph1origin",
+        "weapon_morph2time",
+        "weapon_morph2angles",
+        "weapon_morph2origin",
+        "weapon_morph3time",
+        "weapon_morph3angles",
+        "weapon_morph3origin",
+        "weapon_morph4time",
+        "weapon_morph4angles",
+        "weapon_morph4origin",
+        "angles",
+        "origin",
+        "view_ofs",
+        "frame",
+        "anim_idle",
+        "anim_fire1",
+        "anim_fire2",
+        "anim_reload",
+        "weapon_think",
+        "state",
+        "weapon_nextthink",
+        "crouch",
+        "body",
+        "anim_melee2",
+        "animstate_endtime",
+    ],
+    globals: &[
+        "self",
+        "time",
+        "frametime",
+        "v_forward",
+        "v_right",
+        "v_up",
+        "sv_qcweaponanimation",
+        "weapon_offset",
+        "weapon_adjust",
+        "g_weaponratefactor",
+        "sv_qcanimation_melee_morph1angles",
+        "sv_qcanimation_melee_morph1origin",
+        "sv_qcanimation_melee_morph2angles",
+        "sv_qcanimation_melee_morph2origin",
+        "sv_qcanimation_melee2_morph1angles",
+        "sv_qcanimation_melee2_morph1origin",
+        "sv_qcanimation_melee2_morph2angles",
+        "sv_qcanimation_melee2_morph2origin",
+        ".anim_melee",
+        ".anim_shoot",
+        ".anim_duckidle",
+    ],
+    calls: &[
+        "makevectors",
+        "anim_set",
+        "weapon_ready",
+        "backtrace",
+        "weapon_rate_factor",
+        "player_body_animation_set",
+        "plugin_chain_weapon_animation_is_melee",
+    ],
+    strings: &["Tried to override initial weapon think function - should this really happen?"],
+    run: RuleRun::Acts(weapon_thinkf),
+};
+
+/// `void(float fr, float t, void() func)`: `fr` a `WEAPON_FRAME_*`
+/// (`-1` keeps the weapon entity's frame), `t` the step's time in
+/// seconds, `func` the step's function. `v_forward`, `v_right` and
+/// `v_up` are given back as they were. Each value is computed as the
+/// program does, in its order (`(t * 0.1) + time`, a vector's parts one
+/// by one), so the floats match to the bit.
+fn weapon_thinkf(env: &mut RuleEnv, a: &[[u32; 3]]) -> anyhow::Result<Option<[u32; 3]>> {
+    const WEAPONENTITY: usize = 0;
+    const WFRAME: usize = 1;
+    /// `weapon_morph<n>time`, `angles` and `origin` are
+    /// `MORPH + 3 * n + 0, 1, 2`.
+    const MORPH: usize = 2;
+    const ANGLES: usize = 17;
+    const ORIGIN: usize = 18;
+    const VIEW_OFS: usize = 19;
+    const FRAME: usize = 20;
+    /// `anim_idle`, `anim_fire1`, `anim_fire2`, `anim_reload`, by frame
+    /// (`IDLE`, `FIRE1`, `FIRE2`, `RELOAD`).
+    const ANIM_IDLE: usize = 21;
+    const ANIM_FIRE1: usize = 22;
+    const ANIM_FIRE2: usize = 23;
+    const ANIM_RELOAD: usize = 24;
+    const WEAPON_THINK: usize = 25;
+    const STATE: usize = 26;
+    const WEAPON_NEXTTHINK: usize = 27;
+    const CROUCH: usize = 28;
+    const BODY: usize = 29;
+    const ANIM_MELEE2: usize = 30;
+    const ANIMSTATE_ENDTIME: usize = 31;
+    const G_SELF: usize = 0;
+    const G_TIME: usize = 1;
+    const G_FRAMETIME: usize = 2;
+    const G_V_FORWARD: usize = 3;
+    const G_V_RIGHT: usize = 4;
+    const G_V_UP: usize = 5;
+    const G_QCANIMATION: usize = 6;
+    const G_WEAPON_OFFSET: usize = 7;
+    const G_WEAPON_ADJUST: usize = 8;
+    const G_RATEFACTOR: usize = 9;
+    /// `sv_qcanimation_melee_morph1angles`, `…1origin`, `…2angles`,
+    /// `…2origin`, then the same of `melee2`.
+    const G_MELEE: usize = 10;
+    const G_MELEE2: usize = 14;
+    const G_ANIM_MELEE: usize = 18;
+    const G_ANIM_SHOOT: usize = 19;
+    const G_ANIM_DUCKIDLE: usize = 20;
+    const F_MAKEVECTORS: usize = 0;
+    const F_ANIM_SET: usize = 1;
+    const F_WEAPON_READY: usize = 2;
+    const F_BACKTRACE: usize = 3;
+    const F_RATE_FACTOR: usize = 4;
+    const F_BODY_ANIMATION_SET: usize = 5;
+    const F_IS_MELEE: usize = 6;
+    const S_OVERRIDE: usize = 0;
+    // `WEAPON_FRAME_*`.
+    const DONTCHANGE: f32 = -1.0;
+    const FIRE1: f32 = 0.0;
+    const FIRE2: f32 = 1.0;
+    const IDLE: f32 = 2.0;
+    const RELOAD: f32 = 3.0;
+    const MELEE: f32 = 4.0;
+    const MELEE2: f32 = 5.0;
+    /// `WEAPON_STATE_RAISE`.
+    const STATE_RAISE: f32 = 1.0;
+
+    let (mut fr, mut t, func) = (f32::from_bits(a[0][0]), f32::from_bits(a[1][0]), a[2][0]);
+    let me = env.global(G_SELF);
+    let time = env.global_float(G_TIME);
+    let restartanim = if fr == DONTCHANGE {
+        fr = env.field_float(env.field(me, WEAPONENTITY)?, WFRAME)?;
+        false
+    } else {
+        fr != IDLE
+    };
+    let saved = [G_V_FORWARD, G_V_RIGHT, G_V_UP].map(|k| env.global_vec(k));
+    let we = env.field(me, WEAPONENTITY)?;
+    if Vm::truth(we) {
+        env.set_field_float(we, WFRAME, fr)?;
+        if env.global_true(G_QCANIMATION) || fr >= MELEE {
+            if fr != IDLE {
+                // Morph `n`: its angles, time and the weapon's place
+                // seen from them (`QCWEAPONANIMATION_ORIGIN`, plus
+                // `add`).
+                let morph = |env: &mut RuleEnv, n: usize, angles: [f32; 3], at: f32, add: Option<[f32; 3]>| -> anyhow::Result<()> {
+                    let k = MORPH + 3 * n;
+                    env.set_field_vec(me, k + 1, angles)?;
+                    env.set_field_float(me, k, at)?;
+                    let [x, y, z] = env.field_vec(me, k + 1)?;
+                    let view = [0, 1, 2].map(|i| x * [-1.0, 0.0, 0.0][i] + y * [0.0, 1.0, 0.0][i] + z * [0.0, 0.0, 1.0][i]);
+                    env.call(F_MAKEVECTORS, &[vec3(view)])?;
+                    let we = env.field(me, WEAPONENTITY)?;
+                    let mut origin = if env.global_true(G_QCANIMATION) {
+                        let (o, v) = (env.global_vec(G_WEAPON_OFFSET), env.field_vec(we, VIEW_OFS)?);
+                        let (f, r, u, adj) = (env.global_vec(G_V_FORWARD), env.global_vec(G_V_RIGHT), env.global_vec(G_V_UP), env.global_vec(G_WEAPON_ADJUST));
+                        let (p, q, s) = (o[0] + v[0], o[1] + v[1], o[2] + v[2]);
+                        [0, 1, 2].map(|i| ((p * f[i] - q * r[i]) + s * u[i]) + adj[i])
+                    } else {
+                        env.field_vec(we, VIEW_OFS)?
+                    };
+                    if let Some(add) = add {
+                        origin = [0, 1, 2].map(|i| origin[i] + add[i]);
+                    }
+                    env.set_field_vec(me, k + 2, origin)
+                };
+                env.set_field_float(me, MORPH, time)?;
+                env.set_field_vec(me, MORPH + 1, env.field_vec(we, ANGLES)?)?;
+                env.set_field_vec(me, MORPH + 2, env.field_vec(we, ORIGIN)?)?;
+                for n in 1..=4 {
+                    morph(env, n, [0.0; 3], time + t, None)?;
+                }
+                if fr == FIRE1 || fr == FIRE2 {
+                    let pitch = if fr == FIRE1 { 5.0 } else { 10.0 };
+                    morph(env, 1, [pitch, 0.0, 0.0], time + t * 0.1, None)?;
+                    // The idle effect, delayed.
+                    env.set_field_float(me, MORPH + 3 * 4, time + t + 1.0)?;
+                } else if fr == RELOAD {
+                    morph(env, 1, [-10.0, 40.0, 0.0], time + t * 0.05, None)?;
+                    morph(env, 2, [-10.0, 40.0, 5.0], time + t * 0.15, None)?;
+                    morph(env, 3, [-10.0, 40.0, 0.0], time + t * 0.25, None)?;
+                } else if fr == MELEE || fr == MELEE2 {
+                    let g = if fr == MELEE { G_MELEE } else { G_MELEE2 };
+                    morph(env, 1, env.global_vec(g), time + t * 0.25, Some(env.global_vec(g + 1)))?;
+                    morph(env, 2, env.global_vec(g + 2), time + t * 0.65, Some(env.global_vec(g + 3)))?;
+                }
+            }
+        } else {
+            // Another frame (or none) keeps the animation `'0 0 0'`.
+            let anim = [(IDLE, ANIM_IDLE), (FIRE1, ANIM_FIRE1), (FIRE2, ANIM_FIRE2), (RELOAD, ANIM_RELOAD)]
+                .into_iter()
+                .find(|&(f, _)| f == fr)
+                .map(|(_, k)| env.field_vec(we, k))
+                .transpose()?
+                .unwrap_or([0.0; 3]);
+            let anim = [anim[0], anim[1], anim[2] * env.global_float(G_RATEFACTOR)];
+            let restart = arg(if restartanim { 1.0 } else { 0.0 });
+            env.call(F_ANIM_SET, &[ent(we), vec3(anim), arg(if restartanim { 0.0 } else { 1.0 }), restart, restart])?;
+        }
+        let we = env.field(me, WEAPONENTITY)?;
+        let inner = env.field(we, WEAPONENTITY)?;
+        if Vm::truth(inner) {
+            env.set_field_float(inner, FRAME, env.field_float(we, FRAME)? + 1.0)?;
+        }
+    }
+    for (k, v) in [G_V_FORWARD, G_V_RIGHT, G_V_UP].into_iter().zip(saved) {
+        env.set_global_vec(k, v);
+    }
+    let ready = env.function(F_WEAPON_READY);
+    let think = env.field(me, WEAPON_THINK)?;
+    if think == ready && func != ready && env.field_float(env.field(me, WEAPONENTITY)?, STATE)? == STATE_RAISE {
+        env.call(F_BACKTRACE, &[env.string(S_OVERRIDE)])?;
+    }
+    t *= f32::from_bits(env.call(F_RATE_FACTOR, &[])?[0]);
+    if env.field(me, WEAPON_THINK)? == ready {
+        env.set_field_float(me, WEAPON_NEXTTHINK, time)?;
+    }
+    let next = env.field_float(me, WEAPON_NEXTTHINK)?;
+    let slack = env.global_float(G_FRAMETIME) * 1.5;
+    if next < time - slack || next > time + slack {
+        env.set_field_float(me, WEAPON_NEXTTHINK, time)?;
+    }
+    env.set_field_float(me, WEAPON_NEXTTHINK, env.field_float(me, WEAPON_NEXTTHINK)? + t)?;
+    env.set_field(me, WEAPON_THINK, func)?;
+    // The body's attack animation; it stands the player up, so not
+    // while crouching unless the body holds the weapon.
+    let body_weapon = |env: &RuleEnv| -> anyhow::Result<bool> { Ok(Vm::truth(env.field(env.field(me, BODY)?, WEAPONENTITY)?)) };
+    if !(restartanim && Vm::truth(t.to_bits()) && (!env.field_true(me, CROUCH)? || body_weapon(env)?)) {
+        return Ok(Some([env.vm.globals[0]; 3]));
+    }
+    let body_anim = |env: &mut RuleEnv, g: usize, group: f32| -> anyhow::Result<()> {
+        let anim = env.global_vec(g);
+        env.call(F_BODY_ANIMATION_SET, &[ent(me), vec3(anim), arg(0.0), arg(1.0), arg(1.0), arg(group)])?;
+        Ok(())
+    };
+    if fr == MELEE2 {
+        let anim = env.field_vec(me, ANIM_MELEE2)?;
+        env.call(F_ANIM_SET, &[ent(env.field(me, BODY)?), vec3(anim), arg(0.0), arg(1.0), arg(1.0)])?;
+    } else if fr == MELEE || Vm::truth(env.call(F_IS_MELEE, &[arg(fr)])?[0]) {
+        body_anim(env, G_ANIM_MELEE, 1.0)?;
+        let body = env.field(me, BODY)?;
+        if Vm::truth(body) {
+            env.set_field_float(body, ANIMSTATE_ENDTIME, time + t)?;
+        }
+        if fr != MELEE {
+            env.set_field_float(me, MORPH, time)?;
+            env.set_field_float(me, MORPH + 3, time + t * 0.25)?;
+            env.set_field_float(me, MORPH + 6, time + t * 0.65)?;
+        }
+    } else {
+        body_anim(env, G_ANIM_SHOOT, 1.0)?;
+    }
+    if body_weapon(env)? && env.field_true(me, CROUCH)? {
+        body_anim(env, G_ANIM_DUCKIDLE, 2.0)?;
+    }
     Ok(Some([env.vm.globals[0]; 3]))
 }
 

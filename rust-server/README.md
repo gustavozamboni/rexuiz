@@ -384,6 +384,11 @@ checked for its own function only.
     ghosts take its state and run their weapon's frame when it has a
     second (third) one of its weapon, else are hidden. Default `1`; `0`
     leaves it to the QuakeC, the rules it calls keeping their own cvars.
+  - `sv_rust_weapon_thinkf`: `weapon_thinkf` (`server/weapon.qc`), a
+    weapon's next step (firing, reloading, switching): its frame's
+    animation or morphs, the step's function after its time scaled by
+    the rate factor, the body's attack animation. Default `1`; `0`
+    leaves it to the QuakeC.
   - `sv_rust_score_strings`: `score_player_string` (`server/score.qc`),
     a player's scores as a status string (the fields' labels for the
     world), which `score_winning_condition_helper` makes every frame for
