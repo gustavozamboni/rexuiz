@@ -106,7 +106,21 @@ functions by their names. Two builds of the same QuakeC give the same
 fingerprints (all 3,918 functions of the release and of its source
 rebuilt with gmqcc). A constant turned into a constant expression the
 compiler folds now counts as a change: the function stays QuakeC, which
-is safe. A rule ported again gets the new fingerprint. A rule that
+is safe. A rule ported again gets the new fingerprint.
+
+The rules follow the `1vs1` submodule's revision, which moves to
+upstream's latest. A Rexuiz release older than it keeps the QuakeC of
+the functions changed since. `build-progs.sh` builds that revision's
+`progs.dat` and `rexuiz-extra.cfg` as a release would (gmqcc from the
+`gmqcc` submodule, 1vs1's Makefile, all in `target/progs`); the
+ignored tests run on them with `REXUIZ_TEST_PROGS`, and then require
+every rule installed:
+
+    REXUIZ_TEST_PROGS=$(rust-server/build-progs.sh | tail -n1) \
+        cargo test --release -p rexuiz-server --locked -- --ignored
+
+Without it they run on the installed release, its rules left to QuakeC
+listed. A rule that
 inlines another function's code (a macro is part of the function) is
 checked for its own function only.
 
@@ -190,7 +204,10 @@ checked for its own function only.
     (at once, or lowered and raised over `g_balance_weaponswitchdelay`;
     an akimbo ghost only to a weapon it has), a weapon lost replaced by
     the best left, then up to 5 rounds of the weapon's think and its
-    scheduled `weapon_think`; firing ends the spawn shield. The same cvar
+    scheduled `weapon_think`; firing ends the spawn shield. The items
+    say whether the weapon held is low on or out of ammunition
+    (`ITEM_LOW_AMMO`, `ITEM_NO_AMMO`, below `g_weapon_ammo_*_low`) unless
+    ammunition is unlimited. The same cvar
     switches `weapon_action`, which asks a weapon's handler (think,
     clear, reset…) for `self`. Their speed is the QuakeC's: the work is
     in the weapons' own functions, still QuakeC.
@@ -298,7 +315,8 @@ one blocked ahead; how visible an observer, a spectator, the dead, a
 teammate near and an invisible player are, and through the eyes of the
 one followed; a bot facing a teammate too faint to attack; a bot and
 its enemy in water; a blank name and a one-letter one; an impulse for
-a player, for the map vote and for an observer. Each call's
+a player, for the map vote and for an observer; a weapon low on
+ammunition, out of it, and out of it but unlimited. Each call's
 return value is compared too. Only the lemmings' explosion (`kill` in a
 body), the frag sound (for human attackers) and an akimbo ghost refused
 a weapon are left out.

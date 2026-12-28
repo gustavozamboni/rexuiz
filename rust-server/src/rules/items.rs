@@ -141,7 +141,6 @@ pub(super) const ITEM_GIVE_TO: Rule = Rule {
         "g_pickup_weapon_ammo_limit",
         "g_pickup_fuel_max",
         "g_balance_pause_fuel_rot",
-        "IT_PICKUPMASK",
         "rm_active",
         "g_balance_pause_health_rot",
         "g_balance_pause_armor_rot",
@@ -221,11 +220,14 @@ const G_NEGATIVE_IS_INFINITE: usize = 17;
 const G_WEAPON_AMMO_LIMIT: usize = 18;
 const G_FUEL_MAX: usize = 19;
 const G_PAUSE_FUEL_ROT: usize = 20;
-const G_IT_PICKUPMASK: usize = 21;
-const G_RM_ACTIVE: usize = 22;
-const G_PAUSE_HEALTH_ROT: usize = 23;
-const G_PAUSE_ARMOR_ROT: usize = 24;
-const G_DEATH_RM_ITEM: usize = 25;
+const G_RM_ACTIVE: usize = 21;
+const G_PAUSE_HEALTH_ROT: usize = 22;
+const G_PAUSE_ARMOR_ROT: usize = 23;
+const G_DEATH_RM_ITEM: usize = 24;
+/// `ITEM_FUEL_REGEN | ITEM_JETPACK | ITEM_UNLIMITED_AMMO`
+/// (`client-server/item.qh`, folded by the compiler): the items an item
+/// gives besides its powerups and keys.
+const ITEM_PICKUPS: i32 = 32 | 16 | 3;
 /// The ammunition's fields, in the QuakeC's order.
 const AMMO: [usize; 4] = [AMMO_SHELLS, AMMO_NAILS, AMMO_ROCKETS, AMMO_CELLS];
 // Its functions.
@@ -514,9 +516,9 @@ fn give_rest(env: &mut RuleEnv, item: u32, player: u32, pickedup: &mut bool, swi
             e = next_info(env, e)?;
         }
     }
-    // Items (`IT_PICKUPMASK`) the player lacks.
+    // Items ([`ITEM_PICKUPS`]) the player lacks.
     let items = f(env, item, ITEMS)?;
-    let it = bitand(items - bitand(items, f(env, player, ITEMS)? as i32), env.global_float(G_IT_PICKUPMASK) as i32);
+    let it = bitand(items - bitand(items, f(env, player, ITEMS)? as i32), ITEM_PICKUPS);
     if t(it) {
         *pickedup = true;
         let v = bitor(f(env, player, ITEMS)?, it as i32);

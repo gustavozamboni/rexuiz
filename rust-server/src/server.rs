@@ -2095,11 +2095,14 @@ mod real {
                 *calls.entry(r.rule.function).or_default() += r.calls;
             }
         }
-        // Every rule installed: none left out by its fingerprint, unless
-        // the test runs on another program.
-        if std::env::var_os("REXUIZ_TEST_PROGS").is_none() {
-            for rule in crate::rules::RULES {
-                assert!(calls.contains_key(rule.function), "{} was left to QuakeC", rule.function);
+        // On the program built from the 1vs1 submodule
+        // (`build-progs.sh`, given by `REXUIZ_TEST_PROGS`), the code the
+        // rules were ported from: every rule installed. Another program
+        // (an older release) may leave some to QuakeC.
+        for rule in crate::rules::RULES {
+            if !calls.contains_key(rule.function) {
+                assert!(std::env::var_os("REXUIZ_TEST_PROGS").is_none(), "{} was left to QuakeC", rule.function);
+                eprintln!("  {}: left to QuakeC by this program", rule.function);
             }
         }
         for (function, n) in &calls {
@@ -2160,6 +2163,8 @@ mod real {
             Str(&'static str),
             /// The same field's value on this other entity.
             Copy(u32),
+            /// The program's function of this name.
+            Fn(&'static str),
         }
         /// The call: `damage(targ, inflictor, attacker, damage, deathtype,
         /// targ's origin, a force)`, or `damage_radius(inflictor, attacker,
@@ -2196,6 +2201,8 @@ mod real {
         let weapon = *items.iter().find(|&&e| quakec.vm.field_float(e, field("flags")) as i32 & 8192 != 0).expect("a weapon on the map");
         let (heal, heal2, heal3, heal4) = (healing[0], healing[1], healing[2], healing[3]);
         let weapon_bits = quakec.vm.field_float(weapon, field("weapons"));
+        // Its number: its bit is `1 << (number - 1)`.
+        let weapon_number = (weapon_bits as u32).trailing_zeros() as f32 + 1.0;
         let constant = |text: &[u8]| quakec.vm.progs.constant_string(text).unwrap();
         let (dropped, target) = (constant(b"droppedweapon"), constant(b"dmg_inflictor"));
         // Each case: what it sets up (entity, field, value), then the call.
@@ -2232,6 +2239,15 @@ mod real {
             ("weapons lost", vec![(2, "weapons", V::F(1.0)), (2, "weapons_extra", V::F(0.0))], Call::WeaponFrame(2)),
             ("weapons lost too", vec![(3, "weapons", V::F(1.0)), (3, "weapons_extra", V::F(0.0))], Call::WeaponFrame(3)),
             ("weapons lost again", vec![(4, "weapons", V::F(1.0)), (4, "weapons_extra", V::F(0.0))], Call::WeaponFrame(4)),
+            // The map's weapon held, its ammunition low, out, then out but
+            // unlimited (`ITEM_LOW_AMMO`, `ITEM_NO_AMMO`).
+            (
+                "ammunition low",
+                vec![(2, "weapons", V::F(weapon_bits)), (2, "weapon", V::F(weapon_number)), (2, "switchweapon", V::F(weapon_number)), (2, "items", V::F(0.0)), (2, "ammo_shells", V::F(1.0)), (2, "ammo_nails", V::F(1.0)), (2, "ammo_rockets", V::F(1.0)), (2, "ammo_cells", V::F(1.0))],
+                Call::WeaponFrame(2),
+            ),
+            ("ammunition out", vec![(2, "weapon", V::F(weapon_number)), (2, "switchweapon", V::F(weapon_number)), (2, "ammo_shells", V::F(0.0)), (2, "ammo_nails", V::F(0.0)), (2, "ammo_rockets", V::F(0.0)), (2, "ammo_cells", V::F(0.0))], Call::WeaponFrame(2)),
+            ("ammunition unlimited", vec![(2, "weapon", V::F(weapon_number)), (2, "switchweapon", V::F(weapon_number)), (2, "items", V::F(1.0))], Call::WeaponFrame(2)),
             // Pickups (`item_give_to`, `item_touch`); a name that is no
             // field sets that global. Powerups started, then added up.
             ("powerup", vec![(heal, "strength_finished", V::F(30.0)), (heal, "spawnshieldtime", V::F(1.0))], Call::Give(heal, 2)),
@@ -2250,7 +2266,9 @@ mod real {
             // Touches: a respawn among the item's team, a dropped item,
             // a weapon that stays, then items in a no-drop brush (with a
             // target name: kept).
-            ("touched, its team", vec![(0, "g_pickup_weapons_max", V::F(0.0)), (0, "trace_fraction", V::F(1.0)), (heal2, "team", V::F(77.0)), (heal3, "team", V::F(77.0)), (1, "deadflag", V::F(0.0)), (1, "health", V::F(10.0)), (heal2, "solid", V::F(1.0)), (heal2, "spawnshieldtime", V::F(1.0)), (heal2, "owner", V::Raw(0))], Call::Touch(heal2, 1)),
+            // Player 1, which the bots may have killed by now, is
+            // brought back to life first: its damage handler too.
+            ("touched, its team", vec![(0, "g_pickup_weapons_max", V::F(0.0)), (0, "trace_fraction", V::F(1.0)), (heal2, "team", V::F(77.0)), (heal3, "team", V::F(77.0)), (1, "deadflag", V::F(0.0)), (1, "event_damage", V::Fn("player_damage")), (1, "health", V::F(10.0)), (heal2, "solid", V::F(1.0)), (heal2, "spawnshieldtime", V::F(1.0)), (heal2, "owner", V::Raw(0))], Call::Touch(heal2, 1)),
             ("touched, dropped", vec![(heal3, "classname", V::Raw(dropped)), (heal3, "solid", V::F(1.0)), (heal3, "owner", V::Raw(0)), (1, "health", V::F(10.0))], Call::Touch(heal3, 1)),
             ("touched, the weapon stays", vec![(0, "trace_fraction", V::F(1.0)), (0, "g_weapon_stay", V::F(1.0)), (1, "weapons", V::F(1.0)), (1, "health", V::F(10.0)), (weapon, "solid", V::F(1.0)), (weapon, "owner", V::Raw(0)), (weapon, "spawnshieldtime", V::F(1.0))], Call::Touch(weapon, 1)),
             ("no drop, kept", vec![(0, "trace_fraction", V::F(0.5)), (0, "trace_dpstartcontents", V::F(128.0)), (heal4, "targetname", V::Raw(target))], Call::Touch(heal4, 1)),
@@ -2338,6 +2356,10 @@ mod real {
                         V::F(x) => server.vm.set_field_float(*e, ofs, x),
                         V::At(x) => server.vm.set_field_float(*e, ofs, now + x),
                         V::Raw(x) => server.vm.set_field_int(*e, ofs, x as i32),
+                        V::Fn(name) => {
+                            let f = server.vm.progs.function(name).unwrap_or_else(|| panic!("no function {name}"));
+                            server.vm.set_field_int(*e, ofs, f as i32)
+                        }
                         V::Copy(from) => {
                             let x = server.vm.field_int(from, ofs);
                             server.vm.set_field_int(*e, ofs, x)
@@ -2391,7 +2413,12 @@ mod real {
             frames(&mut quakec, &mut rust, 60, what);
         }
         for function in ["damage", "player_damage", "damage_radius", "weapon_frame", "item_give_to", "item_touch"] {
-            let rule = rust.vm.rules.iter().find(|r| r.rule.function == function).unwrap();
+            // Left to QuakeC only by another program than the submodule's
+            // (see `rust_rules_keep_games_identical`).
+            let Some(rule) = rust.vm.rules.iter().find(|r| r.rule.function == function) else {
+                assert!(std::env::var_os("REXUIZ_TEST_PROGS").is_none(), "{function} was left to QuakeC");
+                continue;
+            };
             assert!(rule.rust >= 3, "{function} ran {} times in Rust", rule.rust);
         }
     }

@@ -152,14 +152,22 @@ mod tests {
         }
     }
 
-    /// Rexuiz's own `progs.dat`, its rules installed.
+    /// Rexuiz's own `progs.dat`, or the one in `REXUIZ_TEST_PROGS`
+    /// (`build-progs.sh`), its rules installed: all of them on the
+    /// latter, the submodule's; an older release may keep some in
+    /// QuakeC (their tests then skipped).
     fn rexuiz_vm() -> Vm {
         let home = std::env::var("HOME").unwrap();
         let mut vfs = rexuiz_assets::vfs::Vfs::new();
         vfs.mount_game_dir(std::path::Path::new(&format!("{home}/Rexuiz/data"))).unwrap();
+        let built = std::env::var_os("REXUIZ_TEST_PROGS");
+        if let Some(dir) = &built {
+            vfs.mount_game_dir(std::path::Path::new(dir)).unwrap();
+        }
         let progs = crate::progs::Progs::parse(&vfs.read("progs.dat").expect("progs.dat")).unwrap();
         let mut vm = Vm::new(progs, crate::offsets::ENGINE_FIELDS, crate::offsets::ENGINE_GLOBALS, 16);
-        assert!(vm.install_rules(RULES).is_empty(), "every rule fits this progs.dat");
+        let left = vm.install_rules(RULES);
+        assert!(left.iter().all(|(_, why)| built.is_none() && why.starts_with("its QuakeC code")), "rules left to QuakeC: {left:?}");
         vm
     }
 
@@ -167,7 +175,10 @@ mod tests {
     /// entity numbers, one slot each) set as the callers set them: the
     /// same bits.
     fn same_as_quakec(vm: &mut Vm, name: &str, args: &[u32]) {
-        let i = vm.rules.iter().position(|r| r.rule.function == name).unwrap();
+        let Some(i) = vm.rules.iter().position(|r| r.rule.function == name) else {
+            eprintln!("{name}: left to QuakeC by this program, not compared");
+            return;
+        };
         let f = vm.rules[i].function;
         for (k, &a) in args.iter().enumerate() {
             let at = if k < 8 { OFS_PARM0 + k * 3 } else { vm.progs.global(&format!("EXTPARM#{}", k - 8)).unwrap().ofs as usize };

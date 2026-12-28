@@ -6,7 +6,7 @@
 
 use super::float;
 use crate::vm::{Rule, RuleCtx, RuleEnv, RuleRun, Vm};
-use rexuiz_game::quakec::{array_index, bitand};
+use rexuiz_game::quakec::{array_index, bitand, bitor};
 
 /// `WEAPON_FIRST`: the first weapon number.
 const WEAPON_FIRST: f32 = 1.0;
@@ -259,11 +259,14 @@ fn weapon_action(env: &mut RuleEnv, a: &[[u32; 3]]) -> anyhow::Result<Option<[u3
 /// ghost only to a weapon it has), a weapon lost replaced by the best
 /// left, then up to 5 rounds of the weapon's think and its scheduled
 /// `weapon_think` (several shots in a frame for a fast weapon on a slow
-/// server). Firing ends the spawn shield. `sv_rust_weapon_frame`.
+/// server). Firing ends the spawn shield. The items say whether the
+/// weapon held is low on or out of ammunition (`ITEM_LOW_AMMO`,
+/// `ITEM_NO_AMMO`, by `weapon_ammo_check`), unless ammunition is
+/// unlimited. `sv_rust_weapon_frame`.
 pub(super) const WEAPON_FRAME: Rule = Rule {
     function: "weapon_frame",
     cvar: "sv_rust_weapon_frame",
-    code: 0x12d08c42ab24e209,
+    code: 0x3fedf432d206d2ea,
     parms: &[],
     returns: 1,
     fields: &[
@@ -282,7 +285,7 @@ pub(super) const WEAPON_FRAME: Rule = Rule {
         "weapon_nextthink",
         "weapon_think",
     ],
-    globals: &["self", "g_balance_weaponswitchdelay", "IT_AMMO", "time", "frametime", "v_forward", "v_right", "v_up", ".anim_draw"],
+    globals: &["self", "g_balance_weaponswitchdelay", "time", "frametime", "v_forward", "v_right", "v_up", ".anim_draw"],
     calls: &[
         "makevectors",
         "plugin_chain_weapon_frame_handle",
@@ -299,6 +302,7 @@ pub(super) const WEAPON_FRAME: Rule = Rule {
         "weapon_info",
         "weapon_best",
         "weapon_switch_force",
+        "weapon_ammo_check",
     ],
     strings: &["", "weapons/weapon_switch.wav"],
     run: RuleRun::Acts(weapon_frame),
@@ -326,13 +330,12 @@ fn weapon_frame(env: &mut RuleEnv, _: &[[u32; 3]]) -> anyhow::Result<Option<[u32
     // Globals.
     const G_SELF: usize = 0;
     const G_SWITCHDELAY: usize = 1;
-    const G_IT_AMMO: usize = 2;
-    const G_TIME: usize = 3;
-    const G_FRAMETIME: usize = 4;
-    const G_V_FORWARD: usize = 5;
-    const G_V_RIGHT: usize = 6;
-    const G_V_UP: usize = 7;
-    const G_ANIM_DRAW: usize = 8;
+    const G_TIME: usize = 2;
+    const G_FRAMETIME: usize = 3;
+    const G_V_FORWARD: usize = 4;
+    const G_V_RIGHT: usize = 5;
+    const G_V_UP: usize = 6;
+    const G_ANIM_DRAW: usize = 7;
     // Functions.
     const F_MAKEVECTORS: usize = 0;
     const F_HANDLE: usize = 1;
@@ -349,6 +352,7 @@ fn weapon_frame(env: &mut RuleEnv, _: &[[u32; 3]]) -> anyhow::Result<Option<[u32
     const F_WEAPON_INFO: usize = 12;
     const F_WEAPON_BEST: usize = 13;
     const F_WEAPON_SWITCH_FORCE: usize = 14;
+    const F_WEAPON_AMMO_CHECK: usize = 15;
     // Strings.
     const S_EMPTY: usize = 0;
     const S_SWITCH_SOUND: usize = 1;
@@ -363,6 +367,14 @@ fn weapon_frame(env: &mut RuleEnv, _: &[[u32; 3]]) -> anyhow::Result<Option<[u32
     const FRAME_IDLE: f32 = 2.0;
     const FRAME_DONTCHANGE: f32 = -1.0;
     const CHAN_WEAPON2: f32 = 5.0;
+    // `ITEM_*` (`client-server/item.qh`, constants the program folds).
+    const ITEM_UNLIMITED_WEAPON_AMMO: i32 = 1;
+    const ITEM_LOW_AMMO: i32 = 4;
+    const ITEM_NO_AMMO: i32 = 8;
+    const ITEM_AMMO: i32 = 7936;
+    /// `weapon_ammo_check`'s answers: none left, low; else enough.
+    const AMMO_NONE: f32 = 0.0;
+    const AMMO_LOW: f32 = 1.0;
     // `self` is read anew at each use, as the QuakeC does.
     let me = |env: &RuleEnv| env.global(G_SELF);
     let truth = Vm::truth;
@@ -372,6 +384,8 @@ fn weapon_frame(env: &mut RuleEnv, _: &[[u32; 3]]) -> anyhow::Result<Option<[u32
     env.set_field_float(me(env), AMMOCLIP, 0.0)?;
     let angle = env.field_vector(me(env), V_ANGLE)?;
     env.call(F_MAKEVECTORS, &[angle])?;
+    let items = env.field_float(me(env), ITEMS)?;
+    env.set_field_float(me(env), ITEMS, bitand(items, !(ITEM_LOW_AMMO | ITEM_NO_AMMO)))?;
     if truth(env.call(F_HANDLE, &[])?[0]) {
         return done(env);
     }
@@ -382,8 +396,7 @@ fn weapon_frame(env: &mut RuleEnv, _: &[[u32; 3]]) -> anyhow::Result<Option<[u32
     let switch = env.call(F_SWITCH_MOD, &[[switch, 0, 0]])?[0];
     if !env.field_true(me(env), WEAPON)? {
         let items = env.field_float(me(env), ITEMS)?;
-        let mask = -1.0 - env.global_float(G_IT_AMMO);
-        env.set_field_float(me(env), ITEMS, bitand(items, mask as i32))?;
+        env.set_field_float(me(env), ITEMS, bitand(items, !ITEM_AMMO))?;
         let empty = env.string(S_EMPTY)[0];
         env.set_field(me(env), WEAPONNAME, empty)?;
     }
@@ -423,7 +436,24 @@ fn weapon_frame(env: &mut RuleEnv, _: &[[u32; 3]]) -> anyhow::Result<Option<[u32
             env.call(F_WEAPON_THINKF, &[arg(FRAME_DONTCHANGE), [delay, 0, 0], [clear, 0, 0]])?;
         }
     }
-    let mut wi = if env.field_true(me(env), WEAPON)? { env.call(F_WEAPON_INFO, &[[env.field(me(env), WEAPON)?, 0, 0]])?[0] } else { 0 };
+    let mut wi = 0;
+    if env.field_true(me(env), WEAPON)? {
+        wi = env.call(F_WEAPON_INFO, &[[env.field(me(env), WEAPON)?, 0, 0]])?[0];
+        if !truth(bitand(env.field_float(me(env), ITEMS)?, ITEM_UNLIMITED_WEAPON_AMMO).to_bits()) {
+            let ammo = f32::from_bits(env.call(F_WEAPON_AMMO_CHECK, &[ent(wi)])?[0]);
+            let flag = if ammo == AMMO_NONE {
+                Some(ITEM_NO_AMMO)
+            } else if ammo == AMMO_LOW {
+                Some(ITEM_LOW_AMMO)
+            } else {
+                None
+            };
+            if let Some(flag) = flag {
+                let items = env.field_float(me(env), ITEMS)?;
+                env.set_field_float(me(env), ITEMS, bitor(items, flag))?;
+            }
+        }
+    }
     // Up to 5 rounds, while the weapon's next think is due.
     let mut i = 0.0f32;
     while i < 5.0 {
