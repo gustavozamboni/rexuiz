@@ -2165,6 +2165,8 @@ mod real {
             Copy(u32),
             /// The program's function of this name.
             Fn(&'static str),
+            /// The same float field on this other entity, plus this.
+            Plus(u32, f32),
         }
         /// The call: `damage(targ, inflictor, attacker, damage, deathtype,
         /// targ's origin, a force)`, or `damage_radius(inflictor, attacker,
@@ -2332,6 +2334,41 @@ mod real {
                 vec![(2, "map_finished", V::F(0.0)), (2, "classname", V::Str("observer")), (2, "impulse", V::F(1.0))],
                 Call::OnSelf("PlayerPostThink", 2),
             ),
+            // The ground under a player (`physics_update_status`), most
+            // cases standing on another (1/32 above it, where DarkPlaces'
+            // traces leave a standing box): a fast landing starts
+            // skimming; the time without friction running out or not; the
+            // CPMA double jump's timer in the air and on the ground; stuck
+            // 10 units in the floor another player stands on (only the
+            // map counts there); standing on one; skimming off
+            // a ground it moves away from, or a double jump allowed there.
+            // (Aggressor has no liquid: the water depths are not tried.)
+            ("landing fast", vec![(2, "origin_x", V::Plus(1, 0.0)), (2, "origin_y", V::Plus(1, 0.0)), (2, "origin_z", V::Plus(1, 69.03125)), (0, "physics_flags", V::F(0.0)), (0, "physics_velocity_z", V::F(-400.0)), (0, "g_skimming_time", V::F(0.25))], Call::OnSelf("physics_update_status", 2)),
+            ("no friction running out", vec![(0, "physics_have_doubjejump", V::F(0.0)), (0, "physics_nofriction", V::F(0.01))], Call::OnSelf("physics_update_status", 2)),
+            ("no friction left", vec![(0, "physics_nofriction", V::F(1.0))], Call::OnSelf("physics_update_status", 2)),
+            (
+                "CPMA timer in the air",
+                vec![(0, "g_cpmdoublejump", V::F(1.0)), (0, "physics_cpmdoublejump_time", V::F(0.5)), (0, "physics_flags", V::F(0.0))],
+                Call::OnSelf("physics_update_status", 2),
+            ),
+            ("CPMA timer on the ground", vec![(0, "physics_cpmdoublejump_time", V::F(0.5)), (0, "physics_flags", V::F(512.0))], Call::OnSelf("physics_update_status", 2)),
+            ("stuck in the floor", vec![(0, "g_cpmdoublejump", V::F(0.0)), (2, "origin_x", V::Plus(1, 0.0)), (2, "origin_y", V::Plus(1, 0.0)), (2, "origin_z", V::Plus(1, -10.0))], Call::OnSelf("physics_update_status", 2)),
+            (
+                "standing on a player",
+                vec![(2, "origin_x", V::Plus(1, 0.0)), (2, "origin_y", V::Plus(1, 0.0)), (2, "origin_z", V::Plus(1, 69.03125)), (0, "physics_velocity_z", V::F(-100.0))],
+                Call::OnSelf("physics_update_status", 2),
+            ),
+            (
+                "skimming off a slope",
+                vec![(2, "origin_x", V::Plus(1, 0.0)), (2, "origin_y", V::Plus(1, 0.0)), (2, "origin_z", V::Plus(1, 69.03125)), (0, "g_skimming_time", V::F(0.0)), (0, "physics_skimming", V::F(0.1)), (0, "physics_velocity_z", V::F(300.0))],
+                Call::OnSelf("physics_update_status", 2),
+            ),
+            (
+                "double jump off the ground",
+                vec![(2, "origin_x", V::Plus(1, 0.0)), (2, "origin_y", V::Plus(1, 0.0)), (2, "origin_z", V::Plus(1, 69.03125)), (0, "physics_skimming", V::F(0.0)), (0, "physics_velocity_z", V::F(300.0)), (0, "physics_have_doubjejump", V::F(1.0)), (0, "g_doublejump_nopogostick", V::F(0.0))],
+                Call::OnSelf("physics_update_status", 2),
+            ),
+            ("no double jump", vec![(0, "physics_have_doubjejump", V::F(0.0))], Call::OnSelf("physics_update_status", 2)),
         ];
         let float = |x: f32| [x.to_bits(), 0, 0];
         for (what, set, call) in cases {
@@ -2359,6 +2396,10 @@ mod real {
                         V::Fn(name) => {
                             let f = server.vm.progs.function(name).unwrap_or_else(|| panic!("no function {name}"));
                             server.vm.set_field_int(*e, ofs, f as i32)
+                        }
+                        V::Plus(from, x) => {
+                            let x = server.vm.field_float(from, ofs) + x;
+                            server.vm.set_field_float(*e, ofs, x)
                         }
                         V::Copy(from) => {
                             let x = server.vm.field_int(from, ofs);

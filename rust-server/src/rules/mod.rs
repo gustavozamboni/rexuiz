@@ -29,6 +29,7 @@ mod buffs;
 mod damage;
 mod health;
 mod items;
+mod physics;
 mod player;
 mod score;
 mod weapons;
@@ -76,6 +77,7 @@ pub static RULES: &[Rule] = &[
     bots::HAVOCBOT_CHOOSEENEMY,
     player::PLAYER_ALPHA,
     player::PLAYER_POST_THINK,
+    physics::PHYSICS_UPDATE_STATUS,
 ];
 
 /// A float argument's slots.

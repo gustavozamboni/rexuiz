@@ -254,6 +254,13 @@ checked for its own function only.
     rule runs as a call from QuakeC does. Human players and team
     spectators, whom idling can move or kick (`sv_maxidle`,
     `sv_maxidle_forcespec`), stay with the QuakeC code.
+  - `sv_rust_physics_status`: `physics_update_status`
+    (`client-server/physics.qc`), at the start of each player move
+    (`SV_PlayerPhysics`): how deep the player is in water, lava or
+    slime, then the ground 1/8 unit under it (unstuck first when stuck
+    in the map), a slick, a sky surface, the start of skimming, the
+    speed into the ground taken off (not over a trigger or a corpse),
+    and the CPMA double jump's and the no-friction timers.
   - `sv_rust_score_strings`: `score_player_string` (`server/score.qc`),
     a player's scores as a status string (the fields' labels for the
     world), which `score_winning_condition_helper` makes every frame for
