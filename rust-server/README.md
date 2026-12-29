@@ -304,6 +304,20 @@ checked for its own function only.
     weapon's state and attack time, the mode hooks' part, its waypoints,
     and a leaving player's body. Default `1`; `0` leaves it to the
     QuakeC.
+  - `sv_rust_player_helpers`: small player and team helpers: whether a
+    player may fire (`player_can_fire`), health regeneration and rot
+    steps (`player_calc_regen`, `player_calc_rot`), what only a player
+    and its spectators see (`player_real_customize`), the entity standing
+    for a player (`player_entity`), the info entities' updates
+    (`player_info_health_armor_update`, `player_info_spec_update`) and a
+    team colour's number and colour code (`team_index`,
+    `team_color_code`). Default `1`; `0` leaves them to the QuakeC.
+  - `sv_rust_player_setup`: a player put at its spawn point
+    (`client_put_to_spot`, `server/client.qc`), its move set up
+    (`player_physics_setup`), its colours and team (`player_set_colors`,
+    `player_set_team`) and the obituary prints
+    (`player_obituary_print_all`, `player_obituary_print_center`), in
+    `server/player.qc`. Default `1`; `0` leaves them to the QuakeC.
   - `sv_rust_effects`: the casings a gun throws (`casing_spawn`,
     `server/casing.qc`) and gib splashes (`violence_gib_splash_at`,
     `violence_gib_splash`, `server/violence.qc`), the same messages byte

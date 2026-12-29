@@ -541,6 +541,13 @@ pub const ENGINE_CVARS: &[(&str, &str, bool, bool)] = &[
     // `item_schedule_respawn`, `item_schedule_respawn_in`,
     // `item_schedule_initial_respawn` and `item_reset`,
     // `sv_rust_player_clear` for `player_clear`,
+    // `sv_rust_player_helpers` for `player_can_fire`, `player_calc_regen`,
+    // `player_calc_rot`, `player_real_customize`, `player_entity`,
+    // `player_info_health_armor_update`, `player_info_spec_update`,
+    // `team_index` and `team_color_code`,
+    // `sv_rust_player_setup` for `client_put_to_spot`,
+    // `player_physics_setup`, `player_set_colors`, `player_set_team`,
+    // `player_obituary_print_all` and `player_obituary_print_center`,
     // `sv_rust_effects` for `casing_spawn`, `violence_gib_splash_at` and
     // `violence_gib_splash`,
     // `sv_rust_spectator_camera` for `client_view_angles_set`,
@@ -666,6 +673,8 @@ pub const ENGINE_CVARS: &[(&str, &str, bool, bool)] = &[
     ("sv_rust_damage_handlers", "1", false, false),
     ("sv_rust_player_clear", "1", false, false),
     ("sv_rust_effects", "1", false, false),
+    ("sv_rust_player_helpers", "1", false, false),
+    ("sv_rust_player_setup", "1", false, false),
     // Not the engine's: `rexuiz-rs` clients may download the map's packs
     // over the game connection (`Engine::start_download`); 0 turns it off.
     ("sv_rust_packdownloads", "1", false, false),

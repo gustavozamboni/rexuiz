@@ -2238,6 +2238,12 @@ mod real {
                 // and speed; no match is reset: the rare cases call the
                 // others.
                 "item_reset",
+                // Only with a real spectator, which the games lack.
+                "player_info_spec_update",
+                "player_real_customize",
+                // Only called by `player_calc_rot_regen`, in Rust.
+                "player_calc_regen",
+                "player_calc_rot",
                 // Only Jailbreak picks a camera for its clients.
                 "spectator_camera_adjust",
                 "spectator_camera_unadjust",
@@ -3301,6 +3307,63 @@ mod real {
             ("teleport marked, the moving one, friction hacks", vec![(0, "g_nofriction_cpm_hacks", V::F(1.0))], Call::Args("physics_mark_as_teleported", 2, &[[E3, 0.0, 0.0], [0.75, 0.0, 0.0]])),
             ("teleport marked, no time", vec![(0, "physics_current_player", V::Raw(0)), (3, "teleport_time", V::F(0.0))], Call::Args("physics_mark_as_teleported", 2, &[[E3, 0.0, 0.0], [0.0, 0.0, 0.0]])),
             ("teleport marked, no physics entity", vec![(3, "player_physic", V::Raw(0)), (0, "g_nofriction_cpm_hacks", V::F(0.0))], Call::Args("physics_mark_as_teleported", 2, &[[E3, 0.0, 0.0], [0.5, 0.0, 0.0]])),
+            // Small helpers: firing allowed or not (dead, before the
+            // start, the map restarting); regeneration and rot above,
+            // near and below their stable value; what only a player and
+            // its spectators see; the spectator info sent again; a
+            // team's number and colour code, and none.
+            ("can fire, dead", vec![(3, "deadflag", V::F(1.0))], Call::Args("player_can_fire", 3, &[[E3, 0.0, 0.0], [2.0, 0.0, 0.0]])),
+            ("can fire, before the start", vec![(3, "deadflag", V::F(0.0)), (0, "map_starttime", V::At(5.0)), (0, "map_restart_active", V::F(0.0))], Call::Args("player_can_fire", 3, &[[E3, 0.0, 0.0], [2.0, 0.0, 0.0]])),
+            ("can fire, the map restarting", vec![(0, "map_restart_active", V::F(1.0))], Call::Args("player_can_fire", 3, &[[E3, 0.0, 0.0], [2.0, 0.0, 0.0]])),
+            ("can fire, started", vec![(0, "map_starttime", V::F(0.0)), (0, "map_restart_active", V::F(0.0))], Call::Args("player_can_fire", 3, &[[E3, 0.0, 0.0], [3.0, 0.0, 0.0]])),
+            ("regen, above", vec![], Call::Args("player_calc_regen", 2, &[[120.0, 0.0, 0.0], [100.0, 0.0, 0.0], [0.1, 0.0, 0.0], [0.05, 0.0, 0.0]])),
+            ("regen, close", vec![], Call::Args("player_calc_regen", 2, &[[99.8, 0.0, 0.0], [100.0, 0.0, 0.0], [0.1, 0.0, 0.0], [0.05, 0.0, 0.0]])),
+            ("regen, below", vec![], Call::Args("player_calc_regen", 2, &[[37.3, 0.0, 0.0], [100.0, 0.0, 0.0], [0.1, 0.0, 0.0], [0.05, 0.0, 0.0]])),
+            ("regen, past it", vec![], Call::Args("player_calc_regen", 2, &[[37.3, 0.0, 0.0], [100.0, 0.0, 0.0], [30.0, 0.0, 0.0], [0.5, 0.0, 0.0]])),
+            ("rot, below", vec![], Call::Args("player_calc_rot", 2, &[[80.0, 0.0, 0.0], [100.0, 0.0, 0.0], [0.1, 0.0, 0.0], [0.05, 0.0, 0.0]])),
+            ("rot, close", vec![], Call::Args("player_calc_rot", 2, &[[100.2, 0.0, 0.0], [100.0, 0.0, 0.0], [0.1, 0.0, 0.0], [0.05, 0.0, 0.0]])),
+            ("rot, above", vec![], Call::Args("player_calc_rot", 2, &[[173.9, 0.0, 0.0], [100.0, 0.0, 0.0], [0.1, 0.0, 0.0], [0.05, 0.0, 0.0]])),
+            ("rot, past it", vec![], Call::Args("player_calc_rot", 2, &[[173.9, 0.0, 0.0], [100.0, 0.0, 0.0], [30.0, 0.0, 0.0], [0.5, 0.0, 0.0]])),
+            ("real customize, itself", vec![], Call::TouchBy("player_real_customize", 2, 2)),
+            ("real customize, a watcher", vec![(4, "clientcamera", V::Raw(2))], Call::TouchBy("player_real_customize", 2, 4)),
+            ("real customize, another", vec![(4, "clientcamera", V::Raw(4))], Call::TouchBy("player_real_customize", 2, 4)),
+            ("spec info sent", vec![(ENTCS | 2, "weaponentity", V::Ent(ENTCS | 3)), (ENTCS | 3, "SendFlags", V::F(6.0))], Call::Args("player_info_spec_update", 2, &[[E2, 0.0, 0.0]])),
+            ("spec info none", vec![(ENTCS | 2, "weaponentity", V::Raw(0))], Call::Args("player_info_spec_update", 2, &[[E2, 0.0, 0.0]])),
+            ("team index, red", vec![], Call::Args("team_index", 2, &[[5.0, 0.0, 0.0]])),
+            ("team index, blue", vec![], Call::Args("team_index", 2, &[[14.0, 0.0, 0.0]])),
+            ("team index, yellow", vec![], Call::Args("team_index", 2, &[[13.0, 0.0, 0.0]])),
+            ("team index, pink", vec![], Call::Args("team_index", 2, &[[10.0, 0.0, 0.0]])),
+            ("team index, none", vec![], Call::Args("team_index", 2, &[[-1.0, 0.0, 0.0]])),
+            ("team colour, red", vec![], Call::Args("team_color_code", 2, &[[5.0, 0.0, 0.0]])),
+            ("team colour, blue", vec![], Call::Args("team_color_code", 2, &[[14.0, 0.0, 0.0]])),
+            ("team colour, yellow", vec![], Call::Args("team_color_code", 2, &[[13.0, 0.0, 0.0]])),
+            ("team colour, pink", vec![], Call::Args("team_color_code", 2, &[[10.0, 0.0, 0.0]])),
+            ("team colour, none", vec![], Call::Args("team_color_code", 2, &[[0.0, 0.0, 0.0]])),
+            // A player put at a spot (crouching, the spot's roll
+            // dropped); its move set up with and without player clips,
+            // independent, in teams passing through each other or not;
+            // its colours in and out of teams; its team changed told,
+            // untold, the same, to none; obituaries told or not.
+            ("put to a spot", vec![(3, "crouch", V::F(1.0)), (ENTCS | 3, "angles_x", V::F(10.0)), (ENTCS | 3, "angles_y", V::F(200.0)), (ENTCS | 3, "angles_z", V::F(30.0))], Call::Args("client_put_to_spot", 3, &[[E3, 0.0, 0.0]])),
+            ("move set up", vec![(0, "g_playerclip_collisions", V::F(0.0)), (0, "player_independent", V::F(0.0)), (0, "team_teams", V::F(0.0)), (3, "clipgroup", V::F(7.0))], Call::Args("player_physics_setup", 3, &[[E3, 0.0, 0.0]])),
+            ("move set up, player clips", vec![(0, "g_playerclip_collisions", V::F(1.0))], Call::Args("player_physics_setup", 3, &[[E3, 0.0, 0.0]])),
+            ("move set up, independent", vec![(0, "g_playerclip_collisions", V::F(0.0)), (0, "player_independent", V::F(1.0))], Call::Args("player_physics_setup", 3, &[[E3, 0.0, 0.0]])),
+            ("move set up, teams passing", vec![(0, "player_independent", V::F(0.0)), (0, "team_teams", V::F(2.0)), (0, "g_sideview", V::F(0.0)), (0, "g_player_team_collisions", V::F(0.0)), (3, "team", V::F(14.0))], Call::Args("player_physics_setup", 3, &[[E3, 0.0, 0.0]])),
+            ("move set up, teams colliding", vec![(0, "g_player_team_collisions", V::F(1.0))], Call::Args("player_physics_setup", 3, &[[E3, 0.0, 0.0]])),
+            ("move set up, side view", vec![(0, "g_sideview", V::F(1.0))], Call::Args("player_physics_setup", 3, &[[E3, 0.0, 0.0]])),
+            ("colours in teams", vec![(0, "team_teams", V::F(2.0))], Call::Args("player_set_colors", 3, &[[E3, 0.0, 0.0], [58.0, 0.0, 0.0]])),
+            ("colours alone", vec![(0, "team_teams", V::F(0.0))], Call::Args("player_set_colors", 3, &[[E3, 0.0, 0.0], [58.0, 0.0, 0.0]])),
+            ("colours, one team", vec![(0, "team_teams", V::F(1.0))], Call::Args("player_set_colors", 3, &[[E3, 0.0, 0.0], [255.0, 0.0, 0.0]])),
+            ("team set, told", vec![(0, "team_teams", V::F(2.0))], Call::Args("player_set_team", 3, &[[E3, 0.0, 0.0], [2.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 0.0]])),
+            ("team set, untold", vec![], Call::Args("player_set_team", 3, &[[E3, 0.0, 0.0], [1.0, 0.0, 0.0], [2.0, 0.0, 0.0], [1.0, 0.0, 0.0]])),
+            ("team set, the same", vec![], Call::Args("player_set_team", 3, &[[E3, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 0.0]])),
+            ("team set, none", vec![], Call::Args("player_set_team", 3, &[[E3, 0.0, 0.0], [0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 0.0]])),
+            ("obituary told", vec![(0, "g_player_obituary", V::F(1.0)), (0, "sv_notification_type", V::F(0.0))], Call::StrArgs("player_obituary_print_all", 3, &[], "{1}^7 has changed from {2} to {3}")),
+            ("obituary untold", vec![(0, "g_player_obituary", V::F(0.0))], Call::StrArgs("player_obituary_print_all", 3, &[], "{1}^7 has changed from {2} to {3}")),
+            ("obituary as notifications", vec![(0, "g_player_obituary", V::F(1.0)), (0, "sv_notification_type", V::F(1.0))], Call::StrArgs("player_obituary_print_all", 3, &[], "{1}^7 has changed from {2} to {3}")),
+            ("obituary in the middle", vec![(0, "sv_notification_type", V::F(0.0))], Call::StrArgs("player_obituary_print_center", 3, &[[E4, 0.0, 0.0]], "{1}^7 has changed from {2} to {3}")),
+            ("obituary in the middle, as notifications", vec![(0, "sv_notification_type", V::F(1.0))], Call::StrArgs("player_obituary_print_center", 3, &[[E4, 0.0, 0.0]], "{1}^7 has changed from {2} to {3}")),
+            ("set up back", vec![(0, "g_playerclip_collisions", V::F(1.0)), (0, "sv_notification_type", V::F(0.0)), (0, "team_teams", V::F(0.0)), (0, "g_sideview", V::F(0.0)), (3, "team", V::Copy(4))], Call::Args("player_physics_setup", 3, &[[E3, 0.0, 0.0]])),
             // Effects broadcast as temporary entities: a casing above
             // `g_casings` (none) or thrown with its angles from the gun's
             // spawn point; gibs with a species' bits, a tiny and a huge
@@ -3319,9 +3382,12 @@ mod real {
             // of this test take over 25 minutes instead of 2 (an
             // optimizer quirk).
             ("left behind at death", vec![(3, "attack_finished_for", V::At(1.0))], Call::Args("player_clear", 3, &[[1.0, 0.0, 0.0]])),
-            ("left behind", vec![(3, "attack_finished_for[5]", V::At(2.0))], Call::Args("player_clear", 3, &[[0.0, 0.0, 0.0]])),
+            ("left behind", vec![(3, "attack_finished_for[5]", V::At(2.0)), (3, "attack_finished_for[38]", V::At(3.0))], Call::Args("player_clear", 3, &[[0.0, 0.0, 0.0]])),
             ("left behind, leaving", vec![(3, "classname", V::Str("disconnecting"))], Call::Args("player_clear", 3, &[[0.0, 0.0, 0.0]])),
             ("left behind, back", vec![(3, "classname", V::Str("player"))], Call::Args("player_clear", 3, &[[1.0, 0.0, 0.0]])),
+            // Player 3's body and gun again, which leaving took away.
+            ("body made again, 3", vec![], Call::Args("player_body_spawn", 3, &[[0.0, 0.0, 0.0]])),
+            ("gun made again, 3", vec![], Call::OnSelf("weapon_model_spawn", 3)),
             ("antilag, no time between", vec![], Call::Args("antilag_lerp", 2, &[[2.0, 0.0, 0.0], [1.0, 2.0, 3.0], [2.0, 0.0, 0.0], [10.0, 20.0, -30.0], [3.0, 0.0, 0.0]])),
             // Around a move: an observer's top speed
             // (`physics_max_speed_mod`, sent to its client when it
@@ -4211,7 +4277,7 @@ mod real {
             ("the nex, a rail that blows up a rocket, at once", vec![(ROCKET | 4, "health", V::F(1.0))], Call::RailAt(4, ROCKET | 4, &[[100.0; 3], [200.0; 3], [0.0; 3], [0.0; 3], [0.0; 3], [0.0; 3], [7.0; 3]])),
             ("the nex, a rail, no clip group, per player, at once", vec![(0, "g_projectile_use_clipgroup", V::F(0.0)), (0, "entity_per_player_entities", V::F(1.0)), (4, "clipgroup", V::F(2.0))], Call::RailAt(4, 2, &[[100.0; 3], [200.0; 3], [0.0; 3], [0.0; 3], [0.0; 3], [0.0; 3], [7.0; 3]])),
             ("the nex, a rail by a ghost, at once", vec![(0, "g_projectile_use_clipgroup", V::F(1.0)), (0, "entity_per_player_entities", V::F(0.0)), (4, "clipgroup", V::F(0.0)), (0, "akimbo_supported_weapons", V::F(8388607.0)), (2, "akimbo_finished", V::At(20.0))], Call::OnSelf("akimbo_weapon_frame", 2)),
-            ("the nex, a ghost's rail", vec![(4, "health", V::F(150.0))], Call::RailAt(GHOST | 2, 4, &[[100.0; 3], [200.0; 3], [0.0; 3], [0.0; 3], [0.0; 3], [0.0; 3], [7.0; 3]])),
+            ("the nex, a ghost's rail", vec![(4, "health", V::F(150.0)), (2, "health", V::F(1000.0))], Call::RailAt(GHOST | 2, 4, &[[100.0; 3], [200.0; 3], [0.0; 3], [0.0; 3], [0.0; 3], [0.0; 3], [7.0; 3]])),
             ("the nex, a ghost's nex", vec![(0, "sv_announcer_extra_twohits", V::Str(""))], Call::OnSelf("weapon_nex_attack", GHOST | 2)),
             ("the nex, ghost over", vec![(2, "akimbo_finished", V::F(0.0))], Call::OnSelf("akimbo_weapon_frame", 2)),
             ("the nex, a rail that kills player 2, at once", vec![(2, "health", V::F(1.0)), (2, "armorvalue", V::F(0.0)), (2, "deadflag", V::F(0.0)), (2, "spawnshieldtime", V::F(0.0))], Call::RailAt(4, 2, &[[100.0; 3], [200.0; 3], [0.0; 3], [0.0; 3], [0.0; 3], [0.0; 3], [7.0; 3]])),

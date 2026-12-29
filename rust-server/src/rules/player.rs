@@ -2305,3 +2305,467 @@ fn player_clear(env: &mut RuleEnv, args: &[[u32; 3]]) -> anyhow::Result<Option<[
     }
     Ok(Some([env.vm.globals[0]; 3]))
 }
+
+/// `player_can_fire` (`server/player.qc`): whether player `plr` may
+/// fire weapon `wep`: not dead, not before the match starts (unless the
+/// map restarts), then as the mode hooks say
+/// (`plugin_chain_player_can_fire`). Switched by
+/// `sv_rust_player_helpers`.
+pub(super) const PLAYER_CAN_FIRE: Rule = Rule {
+    function: "player_can_fire",
+    cvar: "sv_rust_player_helpers",
+    code: 0x30b9fa1d7c8472e3,
+    parms: &[1, 1],
+    returns: 1,
+    fields: &["deadflag"],
+    globals: &["time", "map_starttime", "map_restart_active", "plugin_chain_player_can_fire"],
+    calls: &[],
+    strings: &[],
+    run: RuleRun::Acts(player_can_fire),
+};
+
+/// `float(entity plr, float wep)`.
+fn player_can_fire(env: &mut RuleEnv, args: &[[u32; 3]]) -> anyhow::Result<Option<[u32; 3]>> {
+    const DEADFLAG: usize = 0;
+    const G_TIME: usize = 0;
+    const G_START: usize = 1;
+    const G_RESTART: usize = 2;
+    const G_CHAIN: usize = 3;
+    if env.field_true(args[0][0], DEADFLAG)? {
+        return Ok(float(0.0));
+    }
+    if env.global_float(G_TIME) < env.global_float(G_START) && !env.global_true(G_RESTART) {
+        return Ok(float(0.0));
+    }
+    let r = env.call_function(env.global(G_CHAIN) as usize, &[args[0], args[1]])?;
+    Ok(Some([r[0], 0, 0]))
+}
+
+/// `player_calc_regen` (`server/player.qc`): `current` regenerated
+/// toward `stable` (by `regenfactor` × `regenframetime` of the gap, at
+/// most to it); snapped to it within 0.25 below; unchanged above it.
+/// Switched by `sv_rust_player_helpers`.
+pub(super) const PLAYER_CALC_REGEN: Rule = Rule {
+    function: "player_calc_regen",
+    cvar: "sv_rust_player_helpers",
+    code: 0x52cd2210fbd8e505,
+    parms: &[1, 1, 1, 1],
+    returns: 1,
+    fields: &[],
+    globals: &[],
+    calls: &["min"],
+    strings: &[],
+    run: RuleRun::Acts(player_calc_regen),
+};
+
+/// `float(float current, float stable, float regenfactor, float
+/// regenframetime)`.
+fn player_calc_regen(env: &mut RuleEnv, args: &[[u32; 3]]) -> anyhow::Result<Option<[u32; 3]>> {
+    let [current, stable, factor, frametime] = [0, 1, 2, 3].map(|k| f32::from_bits(args[k][0]));
+    if current > stable {
+        return Ok(float(current));
+    }
+    if current > stable - 0.25 {
+        return Ok(float(stable));
+    }
+    let r = env.call(0, &[arg(stable), arg(current + (stable - current) * factor * frametime)])?;
+    Ok(Some([r[0], 0, 0]))
+}
+
+/// `player_calc_rot` (`server/player.qc`): `current` rotting toward
+/// `stable` (by `rotfactor` × `rotframetime` of the gap, at least to
+/// it); snapped to it within 0.25 above; unchanged below it. Switched by
+/// `sv_rust_player_helpers`.
+pub(super) const PLAYER_CALC_ROT: Rule = Rule {
+    function: "player_calc_rot",
+    cvar: "sv_rust_player_helpers",
+    code: 0x65a4ca0b380fad69,
+    parms: &[1, 1, 1, 1],
+    returns: 1,
+    fields: &[],
+    globals: &[],
+    calls: &["max"],
+    strings: &[],
+    run: RuleRun::Acts(player_calc_rot),
+};
+
+/// `float(float current, float stable, float rotfactor, float
+/// rotframetime)`.
+fn player_calc_rot(env: &mut RuleEnv, args: &[[u32; 3]]) -> anyhow::Result<Option<[u32; 3]>> {
+    let [current, stable, factor, frametime] = [0, 1, 2, 3].map(|k| f32::from_bits(args[k][0]));
+    if current < stable {
+        return Ok(float(current));
+    }
+    if current < stable + 0.25 {
+        return Ok(float(stable));
+    }
+    let r = env.call(0, &[arg(stable), arg(current + (stable - current) * factor * frametime)])?;
+    Ok(Some([r[0], 0, 0]))
+}
+
+/// `player_real_customize` (`server/player.qc`): an entity only its
+/// player `self` and those watching it (`clientcamera`) see. Switched by
+/// `sv_rust_player_helpers`.
+pub(super) const PLAYER_REAL_CUSTOMIZE: Rule = Rule {
+    function: "player_real_customize",
+    cvar: "sv_rust_player_helpers",
+    code: 0x464d430894b3b311,
+    parms: &[],
+    returns: 1,
+    fields: &["clientcamera"],
+    globals: &["other", "self"],
+    calls: &[],
+    strings: &[],
+    run: RuleRun::Acts(|env, _| {
+        let (other, me) = (env.global(0), env.global(1));
+        let seen = (env.field(other, 0)? == me && other != me) || other == me;
+        Ok(float(if seen { 1.0 } else { 0.0 }))
+    }),
+};
+
+/// `player_entity` (`server/player.qc`): the entity standing for `pl`:
+/// for a player, the one the mode hooks say (`plugin_chain_player_entity`,
+/// a vehicle for instance), else `pl`. Switched by
+/// `sv_rust_player_helpers`.
+pub(super) const PLAYER_ENTITY: Rule = Rule {
+    function: "player_entity",
+    cvar: "sv_rust_player_helpers",
+    code: 0x8753846921ea700b,
+    parms: &[1],
+    returns: 1,
+    fields: &["classname"],
+    globals: &["plugin_chain_player_entity"],
+    calls: &[],
+    strings: &["player"],
+    run: RuleRun::Acts(|env, args| {
+        let pl = args[0][0];
+        if env.field_is(pl, 0, b"player")? {
+            let r = env.call_function(env.global(0) as usize, &[ent(pl)])?;
+            return Ok(Some([r[0], 0, 0]));
+        }
+        Ok(Some([pl, 0, 0]))
+    }),
+};
+
+/// `player_info_health_armor_update` (`server/player/info.qc`): every
+/// client playing (`FL_CLIENT`, `classname` "player") sends its health
+/// and armour again with its info entity (`entcs.SendFlags` bit 16).
+/// Switched by `sv_rust_player_helpers`.
+pub(super) const PLAYER_INFO_HEALTH_ARMOR_UPDATE: Rule = Rule {
+    function: "player_info_health_armor_update",
+    cvar: "sv_rust_player_helpers",
+    code: 0xc2060dc01be7182d,
+    parms: &[],
+    returns: 0,
+    fields: &["flags", "classname", "entcs", "SendFlags"],
+    globals: &["client_max_count"],
+    calls: &["nextent", "vm_num_for_edict"],
+    strings: &["player"],
+    run: RuleRun::Acts(player_info_health_armor_update),
+};
+
+/// `void(void)`.
+fn player_info_health_armor_update(env: &mut RuleEnv, _: &[[u32; 3]]) -> anyhow::Result<Option<[u32; 3]>> {
+    const FLAGS: usize = 0;
+    const CLASSNAME: usize = 1;
+    const ENTCS: usize = 2;
+    const SENDFLAGS: usize = 3;
+    const G_MAX: usize = 0;
+    const F_NEXTENT: usize = 0;
+    const F_NUM: usize = 1;
+    let mut e = 0;
+    loop {
+        e = next_client(env, e, FLAGS, (F_NEXTENT, F_NUM), G_MAX)?;
+        if e == 0 {
+            break;
+        }
+        if env.field_is(e, CLASSNAME, b"player")? {
+            let info = env.field(e, ENTCS)?;
+            let flags = bitor(env.field_float(info, SENDFLAGS)?, 16);
+            env.set_field_float(info, SENDFLAGS, flags)?;
+        }
+    }
+    Ok(Some([env.vm.globals[0]; 3]))
+}
+
+/// `player_info_spec_update` (`server/player/info.qc`): the spectator
+/// info of `pl` (its info entity's `weaponentity`), when it has one, is
+/// sent whole again (`SendFlags` 1). Switched by `sv_rust_player_helpers`.
+pub(super) const PLAYER_INFO_SPEC_UPDATE: Rule = Rule {
+    function: "player_info_spec_update",
+    cvar: "sv_rust_player_helpers",
+    code: 0x17bb4d77b498227d,
+    parms: &[1],
+    returns: 0,
+    fields: &["entcs", "weaponentity", "SendFlags"],
+    globals: &[],
+    calls: &[],
+    strings: &[],
+    run: RuleRun::Acts(|env, args| {
+        let spec = env.field(env.field(args[0][0], 0)?, 1)?;
+        if Vm::truth(spec) {
+            env.set_field_float(spec, 2, 1.0)?;
+        }
+        Ok(Some([env.vm.globals[0]; 3]))
+    }),
+};
+
+/// `team_index` (`client-server/team.qc`): a team colour's number,
+/// 1 to 4 (`COLOR_TEAM1` … `COLOR_TEAM4`), 0 for none. Switched by
+/// `sv_rust_player_helpers`.
+pub(super) const TEAM_INDEX: Rule = Rule {
+    function: "team_index",
+    cvar: "sv_rust_player_helpers",
+    code: 0xd383c764e09f7a72,
+    parms: &[1],
+    returns: 1,
+    fields: &[],
+    globals: &["COLOR_TEAM1", "COLOR_TEAM2", "COLOR_TEAM3", "COLOR_TEAM4"],
+    calls: &[],
+    strings: &[],
+    run: RuleRun::Acts(|env, args| {
+        let t = f32::from_bits(args[0][0]);
+        let index = (0..4).find(|&k| t == env.global_float(k)).map_or(0.0, |k| (k + 1) as f32);
+        Ok(float(index))
+    }),
+};
+
+/// `team_color_code` (`client-server/team.qc`): a team colour's colour
+/// code in text (`^1` red, `^4` blue, `^3` yellow, `^6` pink), `^7`
+/// (white) for none. Switched by `sv_rust_player_helpers`.
+pub(super) const TEAM_COLOR_CODE: Rule = Rule {
+    function: "team_color_code",
+    cvar: "sv_rust_player_helpers",
+    code: 0xc72d56eda937ae53,
+    parms: &[1],
+    returns: 1,
+    fields: &[],
+    globals: &["COLOR_TEAM1", "COLOR_TEAM2", "COLOR_TEAM3", "COLOR_TEAM4"],
+    calls: &[],
+    strings: &["^1", "^4", "^3", "^6", "^7"],
+    run: RuleRun::Acts(|env, args| {
+        let t = f32::from_bits(args[0][0]);
+        let k = (0..4).find(|&k| t == env.global_float(k)).unwrap_or(4);
+        Ok(Some([env.string(k)[0], 0, 0]))
+    }),
+};
+
+/// `client_put_to_spot` (`server/client.qc`): `self` put at spawn point
+/// `spot`: its angles (not rolled), standing, moved there
+/// (`teleport_origin_set`, no teleport time) and told its view angles
+/// (`client_view_angles_set`). Switched by `sv_rust_player_setup`.
+pub(super) const CLIENT_PUT_TO_SPOT: Rule = Rule {
+    function: "client_put_to_spot",
+    cvar: "sv_rust_player_setup",
+    code: 0xfa489e40714736ec,
+    parms: &[1],
+    returns: 0,
+    fields: &["angles", "crouch", "origin"],
+    globals: &["self"],
+    calls: &["teleport_origin_set", "client_view_angles_set"],
+    strings: &[],
+    run: RuleRun::Acts(client_put_to_spot),
+};
+
+/// `void(entity spot)`.
+fn client_put_to_spot(env: &mut RuleEnv, args: &[[u32; 3]]) -> anyhow::Result<Option<[u32; 3]>> {
+    const ANGLES: usize = 0;
+    const CROUCH: usize = 1;
+    const ORIGIN: usize = 2;
+    const G_SELF: usize = 0;
+    const F_TELEPORT: usize = 0;
+    const F_VIEW: usize = 1;
+    let spot = args[0][0];
+    let me = env.global(G_SELF);
+    let mut angles = env.field_vector(spot, ANGLES)?;
+    angles[2] = 0;
+    env.set_field_vec(me, ANGLES, angles.map(f32::from_bits))?;
+    env.set_field_float(me, CROUCH, 0.0)?;
+    let to = env.field_vector(spot, ORIGIN)?;
+    env.call(F_TELEPORT, &[ent(me), to, arg(0.0)])?;
+    let me = env.global(G_SELF);
+    let angles = env.field_vector(me, ANGLES)?;
+    env.call(F_VIEW, &[ent(me), angles])?;
+    Ok(Some([env.vm.globals[0]; 3]))
+}
+
+/// `player_physics_setup` (`server/player.qc`): a player's move set up:
+/// its move state forgotten (`physics_clear`), walking under the
+/// QuakeC's control (`MOVETYPE_QCWALK` 128), a box that slides (`SOLID_SLIDEBOX`
+/// 3), hitting solids and bodies (and player clips with
+/// `g_playerclip_collisions`); its own clip group (1337) with
+/// `player_independent`, else none; in teams, its team's when
+/// teammates pass through each other (`g_sideview` or no
+/// `g_player_team_collisions`). Switched by `sv_rust_player_setup`.
+pub(super) const PLAYER_PHYSICS_SETUP: Rule = Rule {
+    function: "player_physics_setup",
+    cvar: "sv_rust_player_setup",
+    code: 0x512ed32174b07058,
+    parms: &[1],
+    returns: 0,
+    fields: &["movetype", "solid", "dphitcontentsmask", "clipgroup", "team"],
+    globals: &["g_playerclip_collisions", "player_independent", "team_teams", "g_sideview", "g_player_team_collisions"],
+    calls: &["physics_clear"],
+    strings: &[],
+    run: RuleRun::Acts(player_physics_setup),
+};
+
+/// `void(entity pl)`.
+fn player_physics_setup(env: &mut RuleEnv, args: &[[u32; 3]]) -> anyhow::Result<Option<[u32; 3]>> {
+    const MOVETYPE: usize = 0;
+    const SOLID: usize = 1;
+    const HITMASK: usize = 2;
+    const CLIPGROUP: usize = 3;
+    const TEAM: usize = 4;
+    const G_PLAYERCLIP: usize = 0;
+    const G_INDEPENDENT: usize = 1;
+    const G_TEAMS: usize = 2;
+    const G_SIDEVIEW: usize = 3;
+    const G_TEAM_COLLISIONS: usize = 4;
+    const F_PHYSICS_CLEAR: usize = 0;
+    /// `VM_MOVETYPE_QCWALK`, `VM_SOLID_SLIDEBOX`, `VM_DPCONTENTS_SOLID |
+    /// VM_DPCONTENTS_BODY`, `VM_DPCONTENTS_PLAYERCLIP`,
+    /// `PLAYER_INDPENDENT_CLIPGROUP`.
+    const QCWALK: f32 = 128.0;
+    const SLIDEBOX: f32 = 3.0;
+    const SOLID_BODY: f32 = 33.0;
+    const PLAYERCLIP: i32 = 256;
+    const INDEPENDENT: f32 = 1337.0;
+    let pl = args[0][0];
+    env.call(F_PHYSICS_CLEAR, &[ent(pl)])?;
+    env.set_field_float(pl, MOVETYPE, QCWALK)?;
+    env.set_field_float(pl, SOLID, SLIDEBOX)?;
+    let clip = if env.global_true(G_PLAYERCLIP) { PLAYERCLIP } else { 0 };
+    env.set_field_float(pl, HITMASK, bitor(SOLID_BODY, clip))?;
+    env.set_field_float(pl, CLIPGROUP, if env.global_true(G_INDEPENDENT) { INDEPENDENT } else { 0.0 })?;
+    if env.global_true(G_TEAMS) && (env.global_true(G_SIDEVIEW) || !env.global_true(G_TEAM_COLLISIONS)) {
+        let team = env.field(pl, TEAM)?;
+        env.set_field(pl, CLIPGROUP, team)?;
+    }
+    Ok(Some([env.vm.globals[0]; 3]))
+}
+
+/// `player_set_colors` (`server/player.qc`): player `pl`'s colours from
+/// `_color` (pants the low 4 bits, shirt the high 4): in teams of more
+/// than one, its pants colour for both; its team kept (`setcolor` may
+/// change it). Switched by `sv_rust_player_setup`.
+pub(super) const PLAYER_SET_COLORS: Rule = Rule {
+    function: "player_set_colors",
+    cvar: "sv_rust_player_setup",
+    code: 0x307f7af22d769124,
+    parms: &[1, 1],
+    returns: 0,
+    fields: &["team"],
+    globals: &["team_teams"],
+    calls: &["setcolor"],
+    strings: &[],
+    run: RuleRun::Acts(player_set_colors),
+};
+
+/// `void(entity pl, float _color)`.
+fn player_set_colors(env: &mut RuleEnv, args: &[[u32; 3]]) -> anyhow::Result<Option<[u32; 3]>> {
+    const TEAM: usize = 0;
+    const G_TEAMS: usize = 0;
+    const F_SETCOLOR: usize = 0;
+    let (pl, color) = (args[0][0], f32::from_bits(args[1][0]));
+    let pants = bitand(color, 0x0F);
+    let shirt = bitand(color, 0xF0);
+    let team = env.field(pl, TEAM)?;
+    // `16 * pants + pants`, in the QuakeC's order.
+    let c = if env.global_float(G_TEAMS) > 1.0 { 16.0 * pants + pants } else { shirt + pants };
+    env.call(F_SETCOLOR, &[ent(pl), arg(c)])?;
+    env.set_field(pl, TEAM, team)?;
+    Ok(Some([env.vm.globals[0]; 3]))
+}
+
+/// `player_set_team` (`server/player.qc`): player `pl` put in team
+/// number `t` (1 to 4, `team_from_index`; nothing for none), the change
+/// from team number `s` told to all unless `noprint`; its score and
+/// model brought up to date (`score_touch`, `player_body_reset`).
+/// Switched by `sv_rust_player_setup`.
+pub(super) const PLAYER_SET_TEAM: Rule = Rule {
+    function: "player_set_team",
+    cvar: "sv_rust_player_setup",
+    code: 0x29154600b5797d63,
+    parms: &[1, 1, 1, 1],
+    returns: 0,
+    fields: &["team", "netname"],
+    globals: &[],
+    calls: &["team_from_index", "team_name_by_no", "print_all", "score_touch", "player_body_reset"],
+    strings: &["{1}^7 has changed from {2} to {3}"],
+    run: RuleRun::Acts(player_set_team),
+};
+
+/// `void(entity pl, float t, float s, float noprint)`.
+fn player_set_team(env: &mut RuleEnv, args: &[[u32; 3]]) -> anyhow::Result<Option<[u32; 3]>> {
+    const TEAM: usize = 0;
+    const NETNAME: usize = 1;
+    const F_FROM_INDEX: usize = 0;
+    const F_NAME: usize = 1;
+    const F_PRINT_ALL: usize = 2;
+    const F_SCORE_TOUCH: usize = 3;
+    const F_BODY_RESET: usize = 4;
+    const S_CHANGED: usize = 0;
+    /// `PRINT_INFO`.
+    const PRINT_INFO: f32 = 1.0;
+    let (pl, t, s, noprint) = (args[0][0], f32::from_bits(args[1][0]), args[2], args[3][0]);
+    let team = env.call(F_FROM_INDEX, &[arg(t - 1.0)])?[0];
+    if !Vm::truth(team) {
+        return Ok(Some([env.vm.globals[0]; 3]));
+    }
+    env.set_field(pl, TEAM, team)?;
+    if !Vm::truth(noprint) && t != f32::from_bits(s[0]) {
+        let name = env.field(pl, NETNAME)?;
+        let from = env.call(F_NAME, &[s])?[0];
+        let to = env.call(F_NAME, &[arg(t)])?[0];
+        let text = env.string(S_CHANGED);
+        env.call(F_PRINT_ALL, &[arg(PRINT_INFO), text, [name, 0, 0], [from, 0, 0], [to, 0, 0]])?;
+    }
+    env.call(F_SCORE_TOUCH, &[ent(pl)])?;
+    env.call(F_BODY_RESET, &[ent(pl)])?;
+    Ok(Some([env.vm.globals[0]; 3]))
+}
+
+/// `player_obituary_print_all` (`server/player.qc`): an obituary told
+/// to all (`print_all`, `PRINT_INFO`), with `g_player_obituary` and
+/// without notifications (`sv_notification_type`). Switched by
+/// `sv_rust_player_setup`.
+pub(super) const PLAYER_OBITUARY_PRINT_ALL: Rule = Rule {
+    function: "player_obituary_print_all",
+    cvar: "sv_rust_player_setup",
+    code: 0xba30af99fc2f8538,
+    parms: &[1, 1, 1, 1],
+    returns: 0,
+    fields: &[],
+    globals: &["g_player_obituary", "sv_notification_type"],
+    calls: &["print_all"],
+    strings: &[],
+    run: RuleRun::Acts(|env, args| {
+        if env.global_true(0) && !env.global_true(1) {
+            env.call(0, &[arg(1.0), args[0], args[1], args[2], args[3]])?;
+        }
+        Ok(Some([env.vm.globals[0]; 3]))
+    }),
+};
+
+/// `player_obituary_print_center` (`server/player.qc`): an obituary in
+/// the middle of `to`'s screen and its spectators' (`print_to_spec`,
+/// `PRINT_CENTER`), without notifications (`sv_notification_type`).
+/// Switched by `sv_rust_player_setup`.
+pub(super) const PLAYER_OBITUARY_PRINT_CENTER: Rule = Rule {
+    function: "player_obituary_print_center",
+    cvar: "sv_rust_player_setup",
+    code: 0xc4a032804a1522f4,
+    parms: &[1, 1, 1, 1, 1],
+    returns: 0,
+    fields: &[],
+    globals: &["sv_notification_type"],
+    calls: &["print_to_spec"],
+    strings: &[],
+    run: RuleRun::Acts(|env, args| {
+        if !env.global_true(0) {
+            env.call(0, &[args[0], arg(0.0), args[1], args[2], args[3], args[4]])?;
+        }
+        Ok(Some([env.vm.globals[0]; 3]))
+    }),
+};
