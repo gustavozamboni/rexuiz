@@ -3298,7 +3298,7 @@ impl Shell {
                 Start::Join(server) => format!("loading the map of {server}"),
                 Start::Host(map) => format!("loading {map}"),
                 Start::Demo(name) => format!("loading the map of demo {name}"),
-                Start::Menu => String::new(),
+                Start::Menu | Start::DemoFile(..) => String::new(),
             })
         };
         let ctx = ui.ctx().clone();
@@ -3832,6 +3832,7 @@ impl Shell {
                 self.console.print(line);
             }
         }
+        let egui_start = std::time::Instant::now();
         let output = ctx.run_ui(input, |root| {
             actions = self.menus(root);
             if self.console.open {
@@ -3847,6 +3848,9 @@ impl Shell {
         let ui = self.ui.as_mut().expect("checked above");
         ui.state.handle_platform_output(&window, output.platform_output);
         let primitives = ui.ctx.tessellate(output.shapes, output.pixels_per_point);
+        if let Some(game) = &mut self.game {
+            game.profile.add("menus and console (egui)", egui_start.elapsed());
+        }
         let pixels_per_point = output.pixels_per_point;
         // With those of frames not drawn, oldest first.
         let mut textures = std::mem::take(&mut ui.pending);
@@ -5067,6 +5071,10 @@ impl ApplicationHandler for Shell {
             Some(Start::Map(map)) => self.act(Action::Map(map), event_loop),
             Some(Start::Join(server)) => self.act(Action::Join(server), event_loop),
             Some(Start::Host(map)) => self.act(Action::Host(map), event_loop),
+            Some(Start::DemoFile(path, timedemo)) => {
+                let name = path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned());
+                self.act(Action::PlayDemo(path, name, timedemo), event_loop);
+            }
             Some(Start::Menu) | Some(Start::Demo(_)) | None => {}
         }
     }
@@ -5320,6 +5328,9 @@ impl ApplicationHandler for Shell {
         } else if self.game.as_ref().is_some_and(App::disconnected) {
             let note = self.game.as_ref().and_then(App::end_note);
             if let Some(note) = &note {
+                // On the standard output too, for scripts (a timedemo's
+                // frame rate).
+                println!("{note}");
                 self.console.print(note.clone());
             }
             self.end_game(Some(note.unwrap_or_else(|| "the server closed the connection".into())));

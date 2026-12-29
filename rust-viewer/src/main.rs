@@ -14,7 +14,8 @@
 //! directories of the weapons the map places, as the game requires them
 //! (`weapon_dlcs`). `--rm` places the weapons of the game's RM mode
 //! (`rm 1`, off by default): the flak where a map puts the super shotgun
-//! and the pry axe where it puts the chainsaw. `--no-vsync` renders as fast as possible to
+//! and the pry axe where it puts the chainsaw. `--no-vsync` (or
+//! `vid_vsync 0` in the viewer's settings) renders as fast as possible to
 //! measure the frame rate. `--no-culling` starts with visibility culling
 //! off, to compare. `--camera` starts at a fixed place instead of the first
 //! spawn point (Quake units, angles in degrees), for repeatable views.
@@ -758,6 +759,9 @@ enum Start {
     Host(String),
     /// A demo, by its name.
     Demo(String),
+    /// A demo file played in the window (`--playdemo`, or `--timedemo`
+    /// when the flag is true) without `--no-window`.
+    DemoFile(PathBuf, bool),
 }
 
 /// A game on a server: the view follows your entity there and the
@@ -3528,6 +3532,11 @@ impl App {
         match Renderer::new(gpu, &self.map, &self.models, self.quality, &mover_models) {
             Ok(mut renderer) => {
                 println!("GPU: {}, {} draw calls per frame", renderer.adapter_name(), renderer.draw_count());
+                // A new vertex buffer: the server's still models are
+                // placed and uploaded again.
+                if let Some(net) = &mut self.net {
+                    net.models.forget_placed();
+                }
                 let view_copies: Vec<usize> = self
                     .view_weapons
                     .iter()
@@ -4051,6 +4060,9 @@ impl App {
                     renderer.render(view_proj, drawn.sky_view_proj(aspect), time, &self.settings, &lights, &pics, console_width, overlay);
                     self.profile.part("draw");
                     self.profile.add("of which GPU wait", renderer.acquire_wait);
+                    for &(name, time) in &renderer.draw_parts {
+                        self.profile.add(name, time);
+                    }
                     self.profile.count("particles", self.particles.as_ref().map_or(0, |(p, _)| p.len()));
                     self.profile.count("lights", lights.len());
                     self.profile.count("draw calls", renderer.draw_calls());
@@ -4406,6 +4418,7 @@ fn run(arguments: Vec<String>, event_loop: impl FnOnce() -> Result<EventLoop<()>
             "--no-decals" => decals = false,
             // A demo without a window (`--no-window`): played to its end,
             // then what it showed (`--timedemo`: as fast as it reads).
+            // With a window, it plays there as the console's command does.
             "--playdemo" | "--timedemo" => {
                 let path = args.next().with_context(|| format!("{arg} needs a demo file"))?;
                 demo_file = Some((PathBuf::from(path), arg == "--timedemo"));
@@ -4770,6 +4783,10 @@ fn run(arguments: Vec<String>, event_loop: impl FnOnce() -> Result<EventLoop<()>
         return compress_all_textures(&dirs, &saved, target);
     }
 
+    // `vid_vsync` (the viewer's file or console, read at start): 0 draws
+    // without waiting for the screen, as `--no-vsync`. Default 1 (DarkPlaces'
+    // is 0): waiting spares the GPU and the battery.
+    let vsync = vsync && saved.game_number("vid_vsync", 1.0) != 0.0;
     let options = Options {
         fullscreen,
         config: saved,
@@ -5063,6 +5080,10 @@ fn run(arguments: Vec<String>, event_loop: impl FnOnce() -> Result<EventLoop<()>
         return Ok(());
     }
     let start = match (play, map_name) {
+        _ if demo_file.is_some() => {
+            let (path, timedemo) = demo_file.unwrap_or_default();
+            Start::DemoFile(path, timedemo)
+        }
         (Some(server), _) => Start::Join(server),
         (None, _) if host_map.is_some() => Start::Host(host_map.unwrap_or_default()),
         (None, Some(map)) => Start::Map(map),

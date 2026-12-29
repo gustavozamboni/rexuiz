@@ -395,6 +395,30 @@ pub struct NetModels {
     /// The models that ran short of copies (an entity not drawn, or drawn
     /// in another's look), for [`NetModels::grow`].
     short: std::collections::BTreeSet<usize>,
+    /// What each copy of a still model holds in the renderer's vertex
+    /// buffer, by copy number ([`StillPlaced`]). Forget it
+    /// ([`NetModels::forget_placed`]) when the renderer is built again.
+    still: HashMap<usize, StillPlaced>,
+}
+
+/// What decides a still model's placed vertices: the model, the
+/// entity's matrix, `EF_FULLBRIGHT` and its alpha (the light comes from
+/// the map at the matrix's origin).
+#[derive(Clone, Copy, PartialEq)]
+struct StillKey {
+    model: usize,
+    matrix: Affine3A,
+    fullbright: bool,
+    alpha: i32,
+}
+
+/// A still model's copy as last uploaded: its key, its placed vertices
+/// (for the auras) and its bounds.
+struct StillPlaced {
+    key: StillKey,
+    placed: Vec<Vec<Vertex>>,
+    lo: Vec3,
+    hi: Vec3,
 }
 
 /// Where a copy goes this frame: its number, and its origin and bounds
@@ -431,6 +455,12 @@ impl NetModels {
                 variant.look = Look::default();
             }
         }
+    }
+
+    /// Forget what the copies of still models hold: the renderer was
+    /// built again, its vertex buffer back to the models' own vertices.
+    pub fn forget_placed(&mut self) {
+        self.still.clear();
     }
 
     /// Whether some model ran short of copies since the last
@@ -629,7 +659,7 @@ impl NetModels {
                 NetModel { shape, variants, skins, colored, glow: glow.into_iter().collect(), md3_tags, autosprite }
             }));
         }
-        Self { models: out, names: std::iter::once(String::new()).chain(names.iter().cloned()).collect(), palette: Colormap::load(vfs), started: HashMap::new(), painted: HashMap::new(), short: Default::default() }
+        Self { models: out, names: std::iter::once(String::new()).chain(names.iter().cloned()).collect(), palette: Colormap::load(vfs), started: HashMap::new(), painted: HashMap::new(), short: Default::default(), still: HashMap::new() }
     }
 
     /// The models with skins or colour masks: their index and skins, and
@@ -648,7 +678,7 @@ impl NetModels {
     /// No models: places entities without poses or alias pitch, for
     /// reports.
     pub fn none() -> Self {
-        Self { models: Vec::new(), names: Vec::new(), palette: None, started: HashMap::new(), painted: HashMap::new(), short: Default::default() }
+        Self { models: Vec::new(), names: Vec::new(), palette: None, started: HashMap::new(), painted: HashMap::new(), short: Default::default(), still: HashMap::new() }
     }
 
     /// Where entity `n` stands in the world ([`Self::world`], without
@@ -735,6 +765,26 @@ impl NetModels {
             let Some(Some(model)) = self.models.get(index) else { continue };
             let copy = model.variants[v].first + slot;
             let m = matrices[&n];
+            // A still model (an item, a weapon on the floor) already in
+            // this copy as it would be placed now: neither placed nor
+            // uploaded again. Not for parts turned toward the viewer.
+            let still = matches!((&model.shape, poses.get(&n)), (Shape::Static(_), None)) && !model.autosprite.contains(&true);
+            let key = StillKey { model: index, matrix: m, fullbright: e.effects & EF_FULLBRIGHT != 0, alpha: e.alpha };
+            if still && let Some(cached) = self.still.get(&copy).filter(|c| c.key == key) {
+                let (origin, lo, hi) = (Vec3::from(m.translation), cached.lo, cached.hi);
+                out.push((copy, Some((origin, lo, hi))));
+                if e.alpha >= 255 {
+                    for (ring, look) in auras(e.effects, mega.contains(&n), armor.get(&n).copied()).into_iter().enumerate() {
+                        let used = glows_used.entry(index).or_default();
+                        let Some(glow) = model.glow_copy(*used) else { break };
+                        *used += 1;
+                        let inflate = GLOW_INFLATE * (ring + 1) as f32;
+                        update(glow, &armor_glow(&cached.placed, look, (lo + hi) / 2.0, inflate));
+                        out.push((glow, Some((origin, lo - Vec3::splat(inflate), hi + Vec3::splat(inflate)))));
+                    }
+                }
+                continue;
+            }
             let placed = match (&model.shape, poses.get(&n)) {
                 (_, Some(posed)) => place_entity(map, &posed.parts, e, m),
                 (Shape::Static(base), None) => place_entity(map, base, e, m),
@@ -776,6 +826,11 @@ impl NetModels {
                     update(glow, &armor_glow(&placed, look, (lo + hi) / 2.0, inflate));
                     out.push((glow, Some((origin, lo - Vec3::splat(inflate), hi + Vec3::splat(inflate)))));
                 }
+            }
+            if still {
+                self.still.insert(copy, StillPlaced { key, placed, lo, hi });
+            } else {
+                self.still.remove(&copy);
             }
         }
         let shown: std::collections::HashSet<usize> = out.iter().map(|(c, _)| *c).collect();
@@ -1177,7 +1232,7 @@ mod tests {
 
     #[test]
     fn sets_change_looks_only_when_a_new_look_comes() {
-        let mut models = NetModels { models: vec![None, Some(model(true, 1))], names: Vec::new(), palette: None, started: HashMap::new(), painted: HashMap::new(), short: Default::default() };
+        let mut models = NetModels { models: vec![None, Some(model(true, 1))], names: Vec::new(), palette: None, started: HashMap::new(), painted: HashMap::new(), short: Default::default(), still: HashMap::new() };
         let scores = vec![Score { colors: 0x11, ..Score::default() }, Score { colors: 0x22, ..Score::default() }];
         let entity = |slot: i32| NetEntity { active: true, model: 1, colormap: slot, ..NetEntity::default() };
         let entities: Entities = [(3, entity(1)), (4, entity(2)), (5, entity(1))].into_iter().collect();
@@ -1220,7 +1275,7 @@ mod tests {
             let instances = (0..v.pool).map(|_| crate::render::Instance { origin: [0.0; 3], spins: false, parts: vec![Vec::new()] }).collect();
             placed.push(crate::render::PlacedModel { parts: vec![test_part()], instances });
         }
-        let mut models = NetModels { models: vec![None, Some(m)], names: Vec::new(), palette: None, started: HashMap::new(), painted: HashMap::new(), short: Default::default() };
+        let mut models = NetModels { models: vec![None, Some(m)], names: Vec::new(), palette: None, started: HashMap::new(), painted: HashMap::new(), short: Default::default(), still: HashMap::new() };
         let scores = vec![Score::default()];
         // One look more than there are sets: one entity in another's look.
         let many: Entities = (0..=VARIANTS as u32).map(|n| (n + 10, NetEntity { active: true, model: 1, flags: RENDER_COLORMAPPED, colormap: n as i32, ..NetEntity::default() })).collect();
@@ -1257,7 +1312,7 @@ mod tests {
 
     #[test]
     fn attached_entities_follow_their_parent_and_its_bones() {
-        let models = NetModels { models: vec![None], names: Vec::new(), palette: None, started: HashMap::new(), painted: HashMap::new(), short: Default::default() };
+        let models = NetModels { models: vec![None], names: Vec::new(), palette: None, started: HashMap::new(), painted: HashMap::new(), short: Default::default(), still: HashMap::new() };
         let mut state = crate::client::ParseState::default();
         let at = |origin: [f32; 3], yaw: f32| NetEntity { active: true, origin, angles: [0.0, yaw, 0.0], ..NetEntity::default() };
         // A parent turned 90 degrees; a child 10 units ahead of it.
@@ -1299,7 +1354,7 @@ mod tests {
         let turned_over = [-1.0, 0.0, 0.0, 68.0, 0.0, 1.0, 0.0, 42.0, 0.0, 0.0, -1.0, 24.0];
         let tags = rexuiz_assets::tags::TagModel::Md3 { names: vec!["wheel_f_r".into(), "wheel_f_l".into()], frames: vec![vec![rexuiz_assets::tags::IDENTITY, turned_over]] };
         let car = NetModel { md3_tags: Some(tags), ..model(false, 1) };
-        let models = NetModels { models: vec![None, Some(car)], names: Vec::new(), palette: None, started: HashMap::new(), painted: HashMap::new(), short: Default::default() };
+        let models = NetModels { models: vec![None, Some(car)], names: Vec::new(), palette: None, started: HashMap::new(), painted: HashMap::new(), short: Default::default(), still: HashMap::new() };
         let mut state = crate::client::ParseState::default();
         state.entities.insert(1, NetEntity { active: true, model: 1, origin: [100.0, 0.0, 0.0], angles: [0.0, 90.0, 0.0], ..NetEntity::default() });
         state.entities.insert(2, NetEntity { active: true, tag_entity: 1, tag_index: 2, ..NetEntity::default() });

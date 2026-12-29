@@ -1199,7 +1199,11 @@ DarkPlacesRM's gun bob (`cl_bobmodel`) and is drawn in front of the world,
 so it never pokes into walls. It is hidden in third person and once dead.
 
 `--no-vsync` draws as many frames as possible to measure the FPS, which
-show in the window title with the number of triangles drawn.
+show in the window title with the number of triangles drawn. The setting
+`vid_vsync` does the same from `rexuiz-viewer.cfg` or the console, at the
+next start: `1` (the default) waits for the screen, which caps the frame
+rate at its refresh rate; `0` does not. `cl_maxfps` still limits the
+frames when set.
 `viewer_graphics_api` (Graphics menu; applied at the next start) picks
 the graphics API: `auto` (the default: Vulkan, Metal on macOS, Vulkan or
 DirectX 12 on Windows, and OpenGL when that fails), `vulkan`, `metal`,

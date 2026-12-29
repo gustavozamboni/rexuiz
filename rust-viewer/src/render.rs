@@ -57,7 +57,25 @@ struct GpuMaterial {
     frames: Vec<wgpu::BindGroup>,
     frequency: f32,
     tc_mods: Vec<TcMod>,
-    transform: Option<wgpu::Buffer>,
+    /// Its slot's offset in [`Renderer::transforms`] when the shader
+    /// has `tcMod`s (else it binds the identity).
+    transform: Option<u64>,
+}
+
+/// The bytes between two materials' slots in [`Renderer::transforms`]:
+/// a [`TexUniform`] rounded up to the GPU's uniform offset alignment.
+fn tc_slot(device: &wgpu::Device) -> u64 {
+    let align = u64::from(device.limits().min_uniform_buffer_offset_alignment).max(1);
+    (std::mem::size_of::<TexUniform>() as u64).div_ceil(align) * align
+}
+
+/// A material's texture matrix binding: its slot of `transforms`, or
+/// `identity` for a material without `tcMod`s (`None`).
+fn transform_binding<'a>(transforms: &'a wgpu::Buffer, identity: &'a wgpu::Buffer, offset: Option<u64>) -> wgpu::BindingResource<'a> {
+    match offset {
+        Some(offset) => wgpu::BindingResource::Buffer(wgpu::BufferBinding { buffer: transforms, offset, size: wgpu::BufferSize::new(std::mem::size_of::<TexUniform>() as u64) }),
+        None => identity.as_entire_binding(),
+    }
 }
 
 impl GpuMaterial {
@@ -658,6 +676,9 @@ pub struct Renderer {
     /// next image (`get_current_texture`): with vsync or a busy GPU, the
     /// time the GPU took on the frames before ([`crate::profile`]).
     pub acquire_wait: std::time::Duration,
+    /// The parts of the last [`Renderer::render`] after that wait, for
+    /// the frame profile: name and time.
+    pub draw_parts: Vec<(&'static str, std::time::Duration)>,
     /// The HUD's pictures.
     overlay: crate::overlay::Overlay,
     /// The world at a lower resolution (`r_viewscale`).
@@ -670,6 +691,12 @@ pub struct Renderer {
     material_layout: wgpu::BindGroupLayout,
     repeat: wgpu::Sampler,
     identity: wgpu::Buffer,
+    /// The `tcMod` materials' texture matrices, one slot each (aligned
+    /// for a uniform binding), written in one go when some moved: one
+    /// write per material and frame took 0.5 ms with 140 of them.
+    transforms: wgpu::Buffer,
+    /// What `transforms` holds, as last written.
+    transforms_data: Vec<u8>,
     picmip: u32,
     /// The textures uploaded, shared by the materials whose images share
     /// their pixels ([`cached_texture`]).
@@ -1014,14 +1041,23 @@ impl Renderer {
                 ],
             })
         };
-        let material_group = |view: &wgpu::TextureView, sampler: &wgpu::Sampler, transform: &wgpu::Buffer| {
+        // One slot per material with `tcMod`s, the map's and the models'.
+        let tc_count = map.materials.iter().chain(models.iter().flat_map(|m| m.parts.iter().map(|p| &p.material))).filter(|m| m.info.as_ref().is_some_and(|i| !i.tc_mods.is_empty())).count();
+        let transforms = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("tcMod matrices"),
+            size: tc_count.max(1) as u64 * tc_slot(&device),
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let tc_next = std::cell::Cell::new(0u64);
+        let material_group = |view: &wgpu::TextureView, sampler: &wgpu::Sampler, transform: wgpu::BindingResource| {
             device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: None,
                 layout: &material_layout,
                 entries: &[
                     wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(view) },
                     wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(sampler) },
-                    wgpu::BindGroupEntry { binding: 2, resource: transform.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 2, resource: transform },
                 ],
             })
         };
@@ -1030,18 +1066,15 @@ impl Renderer {
         let gpu_material = |material: &Material, picmip: u32| {
             let tc_mods = material.info.as_ref().map(|i| i.tc_mods.clone()).unwrap_or_default();
             let transform = (!tc_mods.is_empty()).then(|| {
-                device.create_buffer(&wgpu::BufferDescriptor {
-                    label: Some("tcMod"),
-                    size: std::mem::size_of::<TexUniform>() as u64,
-                    usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-                    mapped_at_creation: false,
-                })
+                let offset = tc_next.get();
+                tc_next.set(offset + tc_slot(&device));
+                offset
             });
-            let buffer = transform.as_ref().unwrap_or(&identity);
+            let binding = || transform_binding(&transforms, &identity, transform);
             let first = [material.image.clone().unwrap_or_else(|| missing.clone())];
             let images = if material.frames.is_empty() { &first[..] } else { &material.frames[..] };
             GpuMaterial {
-                frames: images.iter().map(|image| material_group(&upload_reduced(image, true, picmip), &repeat, buffer)).collect(),
+                frames: images.iter().map(|image| material_group(&upload_reduced(image, true, picmip), &repeat, binding())).collect(),
                 frequency: material.info.as_ref().map_or(0.0, |i| i.anim_frequency),
                 tc_mods,
                 transform,
@@ -1333,7 +1366,7 @@ impl Renderer {
                 }),
                 sides: images
                     .iter()
-                    .map(|image| material_group(&upload_reduced(image, false, quality.picmip), &clamp, &identity))
+                    .map(|image| material_group(&upload_reduced(image, false, quality.picmip), &clamp, identity.as_entire_binding()))
                     .collect(),
             }
         });
@@ -1356,6 +1389,8 @@ impl Renderer {
                 model_materials,
                 material_layout,
                 repeat,
+                transforms_data: vec![0; transforms.size() as usize],
+                transforms,
                 identity,
                 picmip: quality.picmip,
                 textures,
@@ -1388,6 +1423,7 @@ impl Renderer {
                 indirect,
                 visible_triangles: 0,
                 acquire_wait: std::time::Duration::ZERO,
+                draw_parts: Vec::new(),
             };
             renderer.set_visible(None, None);
             renderer
@@ -1497,14 +1533,14 @@ impl Renderer {
     pub fn set_part_image(&mut self, model: usize, part: usize, image: &Image) {
         let Some(&Some(m)) = self.model_materials.get(model).and_then(|p| p.get(part)) else { return };
         let view = cached_texture(&mut self.textures.borrow_mut(), &self.device, &self.queue, image, true, self.picmip);
-        let transform = self.materials[m].transform.as_ref().unwrap_or(&self.identity);
+        let transform = transform_binding(&self.transforms, &self.identity, self.materials[m].transform);
         let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: None,
             layout: &self.material_layout,
             entries: &[
                 wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&view) },
                 wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.repeat) },
-                wgpu::BindGroupEntry { binding: 2, resource: transform.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 2, resource: transform },
             ],
         });
         self.materials[m].frames = vec![group];
@@ -1679,6 +1715,13 @@ impl Renderer {
         let acquire = std::time::Instant::now();
         let frame = self.gpu.frame();
         self.acquire_wait = acquire.elapsed();
+        self.draw_parts.clear();
+        let mut mark = std::time::Instant::now();
+        let mut part = |parts: &mut Vec<(&'static str, std::time::Duration)>, name: &'static str| {
+            let now = std::time::Instant::now();
+            parts.push((name, now - mark));
+            mark = now;
+        };
         let Some(frame) = frame else {
             // A lost surface was reconfigured: the depth buffer follows.
             if (self.gpu.config.width, self.gpu.config.height) != size {
@@ -1707,12 +1750,22 @@ impl Renderer {
             eye: [0.0; 4],
             lights: [[0.0; 8]; MAX_LIGHTS],
         };
+        // The texture matrices, written in one go when one moved.
+        let mut moved = false;
         for material in &self.materials {
-            if let Some(buffer) = &material.transform {
+            if let Some(offset) = material.transform {
                 let m = TexUniform::new(texture_matrix(&material.tc_mods, time));
-                self.queue.write_buffer(buffer, 0, bytemuck::bytes_of(&m));
+                let slot = &mut self.transforms_data[offset as usize..offset as usize + std::mem::size_of::<TexUniform>()];
+                if slot != bytemuck::bytes_of(&m) {
+                    slot.copy_from_slice(bytemuck::bytes_of(&m));
+                    moved = true;
+                }
             }
         }
+        if moved {
+            self.queue.write_buffer(&self.transforms, 0, &self.transforms_data);
+        }
+        part(&mut self.draw_parts, "draw: texture matrices");
 
         let view = frame.view.clone();
         // `r_viewscale` below 1: the world goes to a smaller texture,
@@ -1812,6 +1865,7 @@ impl Renderer {
             }
             self.draw_scene(&mut pass, false, time, (width as f32, height as f32));
         }
+        part(&mut self.draw_parts, "draw: world");
         if scaled.is_some() {
             self.upscale.blur(&self.device, &mut encoder, settings.blur);
             self.upscale.draw(&mut encoder, &view, settings.fxaa);
@@ -1821,9 +1875,13 @@ impl Renderer {
         } else {
             self.bloom.release();
         }
+        part(&mut self.draw_parts, "draw: effects");
         self.overlay.draw(&self.device, &mut encoder, &view, pics, console_width, &settings.color);
+        part(&mut self.draw_parts, "draw: hud");
         overlay(&self.gpu, &mut encoder, &view);
+        part(&mut self.draw_parts, "draw: menus and console");
         self.gpu.present(encoder, frame);
+        part(&mut self.draw_parts, "draw: submit and present");
     }
 }
 
