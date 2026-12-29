@@ -299,6 +299,15 @@ checked for its own function only.
     state forgotten (`physics_clear`) and a teleport marked
     (`physics_mark_as_teleported`), in `server/physics.qc`. Default `1`;
     `0` leaves them to the QuakeC.
+  - `sv_rust_player_clear`: what a player leaves behind when it dies or
+    leaves (`player_clear`, `server/player.qc`): its portals, each
+    weapon's state and attack time, the mode hooks' part, its waypoints,
+    and a leaving player's body. Default `1`; `0` leaves it to the
+    QuakeC.
+  - `sv_rust_effects`: the casings a gun throws (`casing_spawn`,
+    `server/casing.qc`) and gib splashes (`violence_gib_splash_at`,
+    `violence_gib_splash`, `server/violence.qc`), the same messages byte
+    for byte. Default `1`; `0` leaves them to the QuakeC.
   - `sv_rust_spectator_camera`: a client's view angles sent to it and
     to its spectators (`client_view_angles_set`, `server/client.qc`) and
     the cameras a mode picks for clients (`spectator_camera_adjust`,

@@ -540,6 +540,9 @@ pub const ENGINE_CVARS: &[(&str, &str, bool, bool)] = &[
     // `sv_rust_item_respawn` for `item_show`, `item_respawn`,
     // `item_schedule_respawn`, `item_schedule_respawn_in`,
     // `item_schedule_initial_respawn` and `item_reset`,
+    // `sv_rust_player_clear` for `player_clear`,
+    // `sv_rust_effects` for `casing_spawn`, `violence_gib_splash_at` and
+    // `violence_gib_splash`,
     // `sv_rust_spectator_camera` for `client_view_angles_set`,
     // `spectator_camera_adjust` and `spectator_camera_unadjust`,
     // `sv_rust_damage_handlers` for `physics_player_damage_handle` and
@@ -661,6 +664,8 @@ pub const ENGINE_CVARS: &[(&str, &str, bool, bool)] = &[
     ("sv_rust_physics_sizes", "1", false, false),
     ("sv_rust_spectator_camera", "1", false, false),
     ("sv_rust_damage_handlers", "1", false, false),
+    ("sv_rust_player_clear", "1", false, false),
+    ("sv_rust_effects", "1", false, false),
     // Not the engine's: `rexuiz-rs` clients may download the map's packs
     // over the game connection (`Engine::start_download`); 0 turns it off.
     ("sv_rust_packdownloads", "1", false, false),

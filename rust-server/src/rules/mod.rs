@@ -27,6 +27,7 @@
 
 mod anim;
 mod antilag;
+mod effects;
 mod bots;
 mod buffs;
 mod damage;
@@ -150,6 +151,10 @@ pub static RULES: &[Rule] = &[
     player::SPECTATOR_CAMERA_UNADJUST,
     physics::PHYSICS_PLAYER_DAMAGE_HANDLE,
     score::DAMAGE_SCORE_PLAYER_DAMAGE_HANDLE,
+    player::PLAYER_CLEAR,
+    effects::CASING_SPAWN,
+    effects::VIOLENCE_GIB_SPLASH_AT,
+    effects::VIOLENCE_GIB_SPLASH,
     frame::PHYSICS_TRIGGERS,
     frame::PHYSICS_FRAME_END_HOOK,
     frame::PHYSICS_FRAME_BEGIN_HOOK,

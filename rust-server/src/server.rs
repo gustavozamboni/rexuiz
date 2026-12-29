@@ -3086,6 +3086,12 @@ mod real {
             ("customize model, farthest", vec![(0, "sv_loddistance2", V::F(2.0))], Call::TouchBy("player_body_customize", BODY | 2, 3)),
             ("customize model, near", vec![(0, "sv_loddistance1", V::F(100000.0)), (0, "sv_loddistance2", V::F(200000.0))], Call::TouchBy("player_body_customize", BODY | 2, 3)),
             ("customize model, at 100", vec![(3, "cvar_cl_playerdetailreduction", V::F(0.001)), (0, "sv_loddistance1", V::F(0.0)), (0, "sv_loddistance2", V::F(1000.0))], Call::TouchBy("player_body_customize", BODY | 2, 3)),
+            ("customize model, no reduction, distances below 0", vec![(3, "cvar_cl_playerdetailreduction", V::F(0.0)), (0, "sv_loddistance1", V::F(-1.0)), (0, "sv_loddistance2", V::F(-1.0))], Call::TouchBy("player_body_customize", BODY | 2, 3)),
+            // A viewer (player 3's info entity) right on player 2: the
+            // distance 0, so `far` is 100 × the reduction exactly.
+            ("customize model, close, middle", vec![(ENTCS | 3, "cvar_cl_playerdetailreduction", V::F(1.0)), (ENTCS | 3, "origin_x", V::Copy(2)), (ENTCS | 3, "origin_y", V::Copy(2)), (ENTCS | 3, "origin_z", V::Copy(2)), (0, "sv_loddistance1", V::F(99.5)), (0, "sv_loddistance2", V::F(1000.0))], Call::TouchBy("player_body_customize", BODY | 2, ENTCS | 3)),
+            ("customize model, close, far", vec![(0, "sv_loddistance1", V::F(0.0)), (0, "sv_loddistance2", V::F(99.5))], Call::TouchBy("player_body_customize", BODY | 2, ENTCS | 3)),
+            ("customize model, close, near", vec![(0, "sv_loddistance1", V::F(100.5)), (0, "sv_loddistance2", V::F(1000.0))], Call::TouchBy("player_body_customize", BODY | 2, ENTCS | 3)),
             ("customize model, distance back", vec![(3, "cvar_cl_playerdetailreduction", V::F(0.0)), (0, "sv_loddistance1", V::F(1000.0)), (0, "sv_loddistance2", V::F(2000.0))], Call::TouchBy("player_body_customize", BODY | 2, 3)),
             ("customize spectators, a spectator", vec![(4, "client_flags", V::F(128.0)), (4, "clientcamera", V::Ent(2))], Call::TouchBy("player_info_spec_customize", ENTCS | 2, 4)),
             ("customize spectators, not asked", vec![(4, "client_flags", V::F(1.0))], Call::TouchBy("player_info_spec_customize", ENTCS | 2, 4)),
@@ -3128,13 +3134,13 @@ mod real {
             // or another, already stopped or not, the stop bounded; the
             // damage score, out of teams, to a teammate or not, to
             // itself, by the Port-O-Launch, by an attacker without score.
-            ("view angles, watched", vec![(4, "clientcamera", V::Raw(3))], Call::Args("client_view_angles_set", 3, &[[E3, 0.0, 0.0], [10.0, 90.0, -5.0]])),
+            ("view angles, watched", vec![(4, "clientcamera", V::Raw(3)), (0, "msg_entity", V::Raw(0))], Call::Args("client_view_angles_set", 3, &[[E3, 0.0, 0.0], [10.0, 90.0, -5.0]])),
             ("view angles, its own", vec![(4, "clientcamera", V::Raw(4))], Call::Args("client_view_angles_set", 4, &[[E4, 0.0, 0.0], [-30.0, 180.0, 0.0]])),
             ("view angles, of a bot unwatched", vec![], Call::Args("client_view_angles_set", 2, &[[E2, 0.0, 0.0], [0.0, 45.0, 0.0]])),
-            ("cameras picked", vec![(0, "jb_camera_view", V::Raw(2)), (2, "team", V::F(5.0)), (3, "team", V::F(14.0)), (4, "classname", V::Str("spectator")), (4, "clientcamera", V::Raw(3)), (4, "enemy", V::Raw(3))], Call::FnArgs("spectator_camera_adjust", 4, "jb_camera_view_adjust", &[])),
+            ("cameras picked", vec![(0, "jb_camera_view", V::Raw(2)), (2, "team", V::F(5.0)), (3, "team", V::F(14.0)), (4, "classname", V::Str("spectator")), (4, "clientcamera", V::Raw(3)), (4, "enemy", V::Raw(3)), (6, "clientcamera", V::Raw(2))], Call::FnArgs("spectator_camera_adjust", 4, "jb_camera_view_adjust", &[])),
             ("cameras dropped, another picker", vec![], Call::FnArgs("spectator_camera_unadjust", 4, "world_winners_clear", &[[E3, 0.0, 0.0]])),
             ("cameras dropped", vec![], Call::FnArgs("spectator_camera_unadjust", 4, "jb_camera_view_adjust", &[[E2, 0.0, 0.0]])),
-            ("cameras back", vec![(4, "classname", V::Str("player")), (2, "team", V::Copy(4)), (3, "team", V::Copy(4)), (3, "clientcamera", V::Raw(3)), (4, "clientcamera", V::Raw(4)), (2, "clientcamera", V::Raw(2)), (0, "jb_camera_view", V::Raw(0))], Call::FnArgs("spectator_camera_unadjust", 4, "jb_camera_view_adjust", &[[E2, 0.0, 0.0]])),
+            ("cameras back", vec![(4, "classname", V::Str("player")), (2, "team", V::Copy(4)), (3, "team", V::Copy(4)), (3, "clientcamera", V::Raw(3)), (4, "clientcamera", V::Raw(4)), (2, "clientcamera", V::Raw(2)), (6, "clientcamera", V::Raw(0)), (0, "jb_camera_view", V::Raw(0))], Call::FnArgs("spectator_camera_unadjust", 4, "jb_camera_view_adjust", &[[E2, 0.0, 0.0]])),
             ("friction stopped, another", vec![(0, "physics_player_damage_handle_next", V::Fn("stdproc_false")), (0, "physics_current_player", V::Raw(2)), (3, "physics_nofriction_time", V::F(0.0))], Call::Args("physics_player_damage_handle", 3, &[[E2, 0.0, 0.0], [E2, 0.0, 0.0], [50.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 0.0], [0.0, 0.0, 0.0]])),
             ("friction stopped, already", vec![(3, "physics_nofriction_time", V::F(0.3))], Call::Args("physics_player_damage_handle", 3, &[[E2, 0.0, 0.0], [E2, 0.0, 0.0], [50.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 0.0], [0.0, 0.0, 0.0]])),
             ("friction stopped, little", vec![(3, "physics_nofriction_time", V::F(0.0))], Call::Args("physics_player_damage_handle", 3, &[[E2, 0.0, 0.0], [E2, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 0.0], [0.0, 0.0, 0.0]])),
@@ -3155,10 +3161,10 @@ mod real {
             ("antilag, the bot's shot over", vec![], Call::OnSelf("antilag_end", 2)),
             ("antilag, the world shoots", vec![], Call::Args("antilag_begin", 2, &[[0.0, 0.0, 0.0]])),
             ("antilag, the world's shot over", vec![(0, "antilag_lag", V::F(0.25))], Call::OnSelf("antilag_end", 2)),
-            ("antilag, an entity on the chain", vec![(0, "antilag_lag", V::F(0.0))], Call::EntArgs("antilag_add", ENTCS | 2, &[])),
+            ("antilag, an entity on the chain", vec![(0, "antilag_lag", V::F(0.0)), (ENTCS | 2, "origin_y", V::F(-555.0))], Call::EntArgs("antilag_add", ENTCS | 2, &[])),
             ("antilag, a second on the chain", vec![], Call::EntArgs("antilag_add", ENTCS | 3, &[])),
             ("antilag, the chain shot", vec![(4, "ping", V::F(200.0)), (4, "movetype", V::Copy(2)), (ENTCS | 2, "antilag_saved_origin_x", V::F(12345.0)), (ENTCS | 3, "antilag_saved_origin_y", V::F(-12345.0))], Call::EntArgs("antilag_begin", 4, &[])),
-            ("antilag, the chain shot over", vec![], Call::OnSelf("antilag_end", 4)),
+            ("antilag, the chain shot over", vec![(0, "antilag_lag", V::F(0.2)), (ENTCS | 2, "origin_x", V::F(777.0))], Call::OnSelf("antilag_end", 4)),
             ("antilag, one off the chain's end", vec![], Call::EntArgs("antilag_remove", ENTCS | 2, &[])),
             ("antilag, one not on the chain", vec![], Call::EntArgs("antilag_remove", ENTCS | 4, &[])),
             ("antilag, the chain's first off", vec![(ENTCS | 2, "antilag_chain", V::Raw(0))], Call::EntArgs("antilag_remove", ENTCS | 3, &[])),
@@ -3166,6 +3172,7 @@ mod real {
             ("antilag, three on the chain, at once", vec![], Call::EntArgs("antilag_add", ENTCS | 2, &[])),
             ("antilag, three on the chain, again, at once", vec![], Call::EntArgs("antilag_add", ENTCS | 3, &[])),
             ("antilag, three on the chain", vec![], Call::EntArgs("antilag_add", ENTCS | 4, &[])),
+            ("antilag, the last off", vec![], Call::EntArgs("antilag_remove", ENTCS | 2, &[])),
             ("antilag, the middle off", vec![], Call::EntArgs("antilag_remove", ENTCS | 3, &[])),
             ("antilag, the chain emptied, at once", vec![], Call::EntArgs("antilag_remove", ENTCS | 4, &[])),
             ("antilag, the chain emptied", vec![], Call::EntArgs("antilag_remove", ENTCS | 2, &[])),
@@ -3200,6 +3207,8 @@ mod real {
             ("powerup strength, a person's countdown", vec![(4, "items", V::F(4194304.0 + 1.0)), (4, "strength_finished", V::At(3.005)), (4, "effects", V::F(0.0))], Call::OnSelf("powerup_strength_player_effects", 4)),
             ("powerup strength, a person's early countdown", vec![(4, "strength_finished", V::At(7.005))], Call::OnSelf("powerup_strength_player_effects", 4)),
             ("powerup strength, a person's within a second", vec![(4, "strength_finished", V::At(3.5))], Call::OnSelf("powerup_strength_player_effects", 4)),
+            ("powerup strength, worn off, a fraction", vec![(2, "items", V::F(4194304.5)), (2, "strength_finished", V::At(-0.5))], Call::OnSelf("powerup_strength_player_effects", 2)),
+            ("powerup strength, given at once", vec![(2, "items", V::F(0.0)), (2, "strength_finished", V::At(0.5))], Call::OnSelf("powerup_strength_player_effects", 2)),
             ("powerup strength, a person's worn off", vec![(4, "strength_finished", V::At(-0.5))], Call::OnSelf("powerup_strength_player_effects", 4)),
             ("powerup strength, a person's given", vec![(4, "items", V::F(1.0)), (4, "strength_finished", V::At(5.0))], Call::OnSelf("powerup_strength_player_effects", 4)),
             ("powerup strength, a person's over", vec![(4, "items", V::F(0.0)), (4, "strength_finished", V::F(0.0))], Call::OnSelf("powerup_strength_player_effects", 4)),
@@ -3228,6 +3237,7 @@ mod real {
             ("powerup speed, a person's given", vec![(4, "items", V::F(1.0)), (4, "speed_finished", V::At(5.0))], Call::OnSelf("powerup_speed_player_effects", 4)),
             ("powerup speed, a person's over", vec![(4, "items", V::F(0.0)), (4, "speed_finished", V::F(0.0))], Call::OnSelf("powerup_speed_player_effects", 4)),
             ("powerup invisibility, held", vec![(0, "powerup_invisibility_player_effects_next", V::Fn("stdproc_nothing")), (2, "items", V::F(524288.0)), (2, "invisibility_finished", V::At(10.0)), (2, "effects", V::F(0.0))], Call::OnSelf("powerup_invisibility_player_effects", 2)),
+            ("powerup invisibility, worn off, a fraction", vec![(2, "items", V::F(524288.5)), (2, "invisibility_finished", V::At(-0.5))], Call::OnSelf("powerup_invisibility_player_effects", 2)),
             ("powerup invisibility, worn off", vec![(2, "invisibility_finished", V::At(-0.5))], Call::OnSelf("powerup_invisibility_player_effects", 2)),
             ("powerup invisibility, fading", vec![], Call::OnSelf("powerup_invisibility_player_effects", 2)),
             ("powerup invisibility, faded", vec![(2, "invisibility_finished", V::At(-2.0))], Call::OnSelf("powerup_invisibility_player_effects", 2)),
@@ -3281,6 +3291,9 @@ mod real {
             ("eyes, the same", vec![], Call::Args("physics_set_view_offsets", 3, &[[E3, 0.0, 0.0], [0.0, 0.0, 35.0], [0.0, 0.0, 15.0]])),
             ("eyes, crouched", vec![(2, "crouch", V::F(1.0))], Call::Args("physics_set_view_offsets", 2, &[[E3, 0.0, 0.0], [0.0, 0.0, 35.0], [0.0, 0.0, 14.0]])),
             ("eyes, standing", vec![(2, "crouch", V::F(0.0))], Call::Args("physics_set_view_offsets", 2, &[[E3, 0.0, 0.0], [0.0, 0.0, 36.0], [0.0, 0.0, 14.0]])),
+            ("sizes, a person's", vec![(4, "crouch", V::F(0.0))], Call::Args("physics_set_sizes", 4, &[[E4, 0.0, 0.0], [-16.0, -16.0, -24.0], [16.0, 16.0, 47.0], [-16.0, -16.0, -24.0], [16.0, 16.0, 25.0]])),
+            ("eyes, a person's", vec![], Call::Args("physics_set_view_offsets", 4, &[[E4, 0.0, 0.0], [0.0, 0.0, 37.0], [0.0, 0.0, 15.0]])),
+            ("teleport marked, a person", vec![(0, "physics_current_player", V::Raw(0))], Call::Args("physics_mark_as_teleported", 4, &[[E4, 0.0, 0.0], [0.0, 0.0, 0.0]])),
             ("move forgotten", vec![(3, "waterlevel", V::F(2.0)), (3, "teleport_time", V::F(5.0)), (3, "physics_nofriction_time", V::F(1.0)), (3, "cpmdoublejump", V::F(1.0)), (3, "last_dodging_time", V::F(3.0))], Call::Args("physics_clear", 2, &[[E3, 0.0, 0.0]])),
             ("teleport marked, another", vec![(0, "physics_current_player", V::Raw(2)), (0, "g_nofriction_cpm_hacks", V::F(0.0))], Call::Args("physics_mark_as_teleported", 2, &[[E3, 0.0, 0.0], [0.5, 0.0, 0.0]])),
             ("teleport marked, another, friction hacks", vec![(0, "g_nofriction_cpm_hacks", V::F(1.0))], Call::Args("physics_mark_as_teleported", 2, &[[E3, 0.0, 0.0], [0.25, 0.0, 0.0]])),
@@ -3288,6 +3301,27 @@ mod real {
             ("teleport marked, the moving one, friction hacks", vec![(0, "g_nofriction_cpm_hacks", V::F(1.0))], Call::Args("physics_mark_as_teleported", 2, &[[E3, 0.0, 0.0], [0.75, 0.0, 0.0]])),
             ("teleport marked, no time", vec![(0, "physics_current_player", V::Raw(0)), (3, "teleport_time", V::F(0.0))], Call::Args("physics_mark_as_teleported", 2, &[[E3, 0.0, 0.0], [0.0, 0.0, 0.0]])),
             ("teleport marked, no physics entity", vec![(3, "player_physic", V::Raw(0)), (0, "g_nofriction_cpm_hacks", V::F(0.0))], Call::Args("physics_mark_as_teleported", 2, &[[E3, 0.0, 0.0], [0.5, 0.0, 0.0]])),
+            // Effects broadcast as temporary entities: a casing above
+            // `g_casings` (none) or thrown with its angles from the gun's
+            // spawn point; gibs with a species' bits, a tiny and a huge
+            // amount (bounded), places rounded down in quarters, and the
+            // splash from a player's eye.
+            ("casing, none above the limit", vec![(0, "g_casings", V::F(1.0))], Call::Args("casing_spawn", 2, &[[10.0, 20.0, 30.0], [0.0, 0.0, 0.0], [10.0, 45.0, 359.0], [0.0, 0.0, 0.0], [0.0, 0.0, 0.0], [2.0, 0.0, 0.0], [E2, 0.0, 0.0]])),
+            ("casing", vec![(0, "g_casings", V::F(2.0)), (WEAPON | 2, "spawnorigin_x", V::F(10.5)), (WEAPON | 2, "spawnorigin_y", V::F(-3.25)), (WEAPON | 2, "spawnorigin_z", V::F(2.0)), (0, "v_forward_x", V::F(0.6)), (0, "v_forward_y", V::F(0.8)), (0, "v_right_x", V::F(0.8)), (0, "v_right_y", V::F(-0.6)), (0, "v_up_z", V::F(1.0))], Call::Args("casing_spawn", 2, &[[-150.0, 75.5, 200.0], [1.0, 0.0, 0.0], [12.5, 270.0, -90.0], [0.0, 0.0, 0.0], [0.0, 0.0, 0.0], [2.0, 0.0, 0.0], [E2, 0.0, 0.0]])),
+            ("casing, shell type", vec![], Call::Args("casing_spawn", 2, &[[0.0, 0.0, 0.0], [0.0, 0.0, 0.0], [359.9, 0.4, 181.0], [0.0, 0.0, 0.0], [0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [E2, 0.0, 0.0]])),
+            ("gibs at a place", vec![(2, "species", V::F(1.0))], Call::Args("violence_gib_splash_at", 2, &[[-13.0, 7.9, 1234.6], [100.0, -50.0, 300.0], [3.0, 0.0, 0.0], [0.5, 0.0, 0.0], [E2, 0.0, 0.0], [E3, 0.0, 0.0]])),
+            ("gibs at a place, a few", vec![(2, "species", V::F(0.0))], Call::Args("violence_gib_splash_at", 2, &[[0.25, -0.25, -4.1], [0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.01, 0.0, 0.0], [E2, 0.0, 0.0], [E3, 0.0, 0.0]])),
+            ("gibs at a place, a lot", vec![(2, "species", V::F(1.0))], Call::Args("violence_gib_splash_at", 2, &[[4000.0, -4000.0, 33.3], [0.0, 0.0, -900.0], [4.0, 0.0, 0.0], [100.0, 0.0, 0.0], [E2, 0.0, 0.0], [E3, 0.0, 0.0]])),
+            ("gibs", vec![(3, "velocity_x", V::F(320.0)), (3, "velocity_z", V::F(-45.0)), (2, "species", V::F(0.0))], Call::Args("violence_gib_splash", 2, &[[E3, 0.0, 0.0], [1.0, 0.0, 0.0], [2.0, 0.0, 0.0], [E2, 0.0, 0.0]])),
+            // What a player leaves behind (`player_clear`): at death,
+            // when cleared, when it leaves (its body goes). Kept away from
+            // the list's end: cases appended there made the release build
+            // of this test take over 25 minutes instead of 2 (an
+            // optimizer quirk).
+            ("left behind at death", vec![(3, "attack_finished_for", V::At(1.0))], Call::Args("player_clear", 3, &[[1.0, 0.0, 0.0]])),
+            ("left behind", vec![(3, "attack_finished_for[5]", V::At(2.0))], Call::Args("player_clear", 3, &[[0.0, 0.0, 0.0]])),
+            ("left behind, leaving", vec![(3, "classname", V::Str("disconnecting"))], Call::Args("player_clear", 3, &[[0.0, 0.0, 0.0]])),
+            ("left behind, back", vec![(3, "classname", V::Str("player"))], Call::Args("player_clear", 3, &[[1.0, 0.0, 0.0]])),
             ("antilag, no time between", vec![], Call::Args("antilag_lerp", 2, &[[2.0, 0.0, 0.0], [1.0, 2.0, 3.0], [2.0, 0.0, 0.0], [10.0, 20.0, -30.0], [3.0, 0.0, 0.0]])),
             // Around a move: an observer's top speed
             // (`physics_max_speed_mod`, sent to its client when it

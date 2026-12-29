@@ -2240,3 +2240,68 @@ fn spectator_camera_unadjust(env: &mut RuleEnv, args: &[[u32; 3]]) -> anyhow::Re
     }
     Ok(Some([env.vm.globals[0]; 3]))
 }
+
+/// `player_clear` (`server/player.qc`): what a player leaves behind when
+/// it dies (`killed`, its portals cleared later) or leaves the game: its
+/// portals, each weapon's state for it (`weapon_action` with
+/// `WEAPON_REQUEST_RESETPLAYER` then `WEAPON_REQUEST_CLEAR`, weapons
+/// `WEAPON_FIRST` 1 to `WEAPON_LAST_EXTRA` 39, folded) and its time to
+/// the next attack with each (the `attack_finished_for` field array, 0),
+/// the chain's (`plugin_chain_player_clear`), its waypoints; a player
+/// disconnecting loses its body and its model's name. `self` is read
+/// again after each call, as the QuakeC does. Switched by
+/// `sv_rust_player_clear`.
+pub(super) const PLAYER_CLEAR: Rule = Rule {
+    function: "player_clear",
+    cvar: "sv_rust_player_clear",
+    code: 0x80242f7143be340b,
+    parms: &[1],
+    returns: 0,
+    fields: &["classname", "body", "playermodel"],
+    globals: &["self", "plugin_chain_player_clear"],
+    calls: &["portal_clear_all_later", "portal_clear_all", "weapon_action", "attack_finished_for##GETFP", "marker_PlayerDead", "str_unzone_ifneeded", "player_body_remove"],
+    strings: &["disconnecting"],
+    run: RuleRun::Acts(player_clear),
+};
+
+/// `void(float killed)`.
+fn player_clear(env: &mut RuleEnv, args: &[[u32; 3]]) -> anyhow::Result<Option<[u32; 3]>> {
+    const CLASSNAME: usize = 0;
+    const BODY: usize = 1;
+    const PLAYERMODEL: usize = 2;
+    const G_SELF: usize = 0;
+    const G_CHAIN: usize = 1;
+    const F_CLEAR_LATER: usize = 0;
+    const F_CLEAR: usize = 1;
+    const F_WEAPON_ACTION: usize = 2;
+    const F_FINISHED_FOR: usize = 3;
+    const F_MARKER_DEAD: usize = 4;
+    const F_UNZONE: usize = 5;
+    const F_BODY_REMOVE: usize = 6;
+    /// `WEAPON_FIRST`, `WEAPON_LAST_EXTRA`, `WEAPON_REQUEST_RESETPLAYER`,
+    /// `WEAPON_REQUEST_CLEAR`.
+    const FIRST: f32 = 1.0;
+    const LAST: f32 = 39.0;
+    const RESETPLAYER: f32 = 8.0;
+    const CLEAR: f32 = 9.0;
+    let killed = args[0];
+    let portals = if Vm::truth(killed[0]) { F_CLEAR_LATER } else { F_CLEAR };
+    env.call(portals, &[ent(env.global(G_SELF))])?;
+    let mut j = FIRST;
+    while j <= LAST {
+        env.call(F_WEAPON_ACTION, &[arg(j), arg(RESETPLAYER)])?;
+        env.call(F_WEAPON_ACTION, &[arg(j), arg(CLEAR)])?;
+        let field = env.call(F_FINISHED_FOR, &[arg(j - FIRST)])?[0];
+        env.set_field_by_ofs(env.global(G_SELF), field, 0)?;
+        j += 1.0;
+    }
+    env.call_function(env.global(G_CHAIN) as usize, &[killed])?;
+    env.call(F_MARKER_DEAD, &[])?;
+    let me = env.global(G_SELF);
+    if env.field_is(me, CLASSNAME, b"disconnecting")? {
+        let model = env.field(env.field(me, BODY)?, PLAYERMODEL)?;
+        env.call(F_UNZONE, &[[model, 0, 0]])?;
+        env.call(F_BODY_REMOVE, &[])?;
+    }
+    Ok(Some([env.vm.globals[0]; 3]))
+}
