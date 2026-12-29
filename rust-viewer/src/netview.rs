@@ -52,6 +52,12 @@ const FULLBRIGHT_COLOR: u8 = 128;
 /// `CL_UpdateNetworkEntity`'s recursion limit for attachments.
 const RECURSION_LIMIT: usize = 32;
 
+/// The margin on a model's reach seen so far ([`NetModels::reach`]):
+/// other animations stretch further (an arm thrown out, a death fall).
+const REACH_MARGIN: f32 = 1.5;
+/// Units added to that reach, for small models whose pose moves a lot.
+const REACH_SLACK: f32 = 32.0;
+
 /// `cl_lerpanim_maxdelta_server` and `cl_lerpanim_maxdelta_framegroups`
 /// (both 0.1 s): the longest a frame change blends.
 const LERPANIM_MAXDELTA: f64 = 0.1;
@@ -114,6 +120,12 @@ fn bone_matrix(b: &[f32; 12]) -> Affine3A {
 
 /// `Matrix4x4_CreateFromQuakeEntity`: an entity's own place, its scale in
 /// 16ths, an alias model's pitch reversed.
+/// An entity's scale (`scale` in sixteenths), at least 1/16 so that a
+/// reach divided by it stays finite.
+fn scale_of(e: &NetEntity) -> f32 {
+    e.scale.max(1) as f32 / 16.0
+}
+
 fn local_matrix(origin: [f32; 3], angles: [f32; 3], scale: i32, alias: bool) -> Affine3A {
     let angles = if alias { angles } else { [-angles[0], angles[1], angles[2]] };
     let [f, l, u] = axes(angles).map(Vec3::from);
@@ -396,9 +408,13 @@ pub struct NetModels {
     /// in another's look), for [`NetModels::grow`].
     short: std::collections::BTreeSet<usize>,
     /// What each copy of a still model holds in the renderer's vertex
-    /// buffer, by copy number ([`StillPlaced`]). Forget it
-    /// ([`NetModels::forget_placed`]) when the renderer is built again.
+    /// buffer, by copy number ([`StillPlaced`]); emptied when the
+    /// renderer is built again ([`NetModels::renderer_rebuilt`]).
     still: HashMap<usize, StillPlaced>,
+    /// The farthest any vertex of each model went from its entity's
+    /// origin (a cube's half side) at scale 1, by model index, for
+    /// culling the models before posing them.
+    reaches: HashMap<usize, f32>,
 }
 
 /// What decides a still model's placed vertices: the model, the
@@ -449,7 +465,10 @@ impl NetModels {
     /// every copy in the default look, as [`NetModels::load`] built it:
     /// forget the looks given since, so the next frame gives them again
     /// (players dark in the default skin and no colours otherwise).
+    /// Its vertex buffer holds the models' own vertices again: the still
+    /// models are placed and uploaded again too.
     pub fn renderer_rebuilt(&mut self) {
+        self.still.clear();
         for model in self.models.iter_mut().flatten() {
             for variant in &mut model.variants {
                 variant.look = Look::default();
@@ -457,10 +476,13 @@ impl NetModels {
         }
     }
 
-    /// Forget what the copies of still models hold: the renderer was
-    /// built again, its vertex buffer back to the models' own vertices.
-    pub fn forget_placed(&mut self) {
-        self.still.clear();
+    /// How far the vertices of `e`'s model reach from its origin, at its
+    /// scale,
+    /// with a margin for poses not seen yet: [`REACH_MARGIN`] times the
+    /// largest seen plus [`REACH_SLACK`] units; infinite before it was
+    /// placed once.
+    fn reach(&self, e: &NetEntity) -> f32 {
+        self.reaches.get(&(e.model as usize)).map_or(f32::INFINITY, |r| r * scale_of(e) * REACH_MARGIN + REACH_SLACK)
     }
 
     /// Whether some model ran short of copies since the last
@@ -659,7 +681,7 @@ impl NetModels {
                 NetModel { shape, variants, skins, colored, glow: glow.into_iter().collect(), md3_tags, autosprite }
             }));
         }
-        Self { models: out, names: std::iter::once(String::new()).chain(names.iter().cloned()).collect(), palette: Colormap::load(vfs), started: HashMap::new(), painted: HashMap::new(), short: Default::default(), still: HashMap::new() }
+        Self { models: out, names: std::iter::once(String::new()).chain(names.iter().cloned()).collect(), palette: Colormap::load(vfs), started: HashMap::new(), painted: HashMap::new(), short: Default::default(), still: HashMap::new(), reaches: HashMap::new() }
     }
 
     /// The models with skins or colour masks: their index and skins, and
@@ -678,7 +700,7 @@ impl NetModels {
     /// No models: places entities without poses or alias pitch, for
     /// reports.
     pub fn none() -> Self {
-        Self { models: Vec::new(), names: Vec::new(), palette: None, started: HashMap::new(), painted: HashMap::new(), short: Default::default(), still: HashMap::new() }
+        Self { models: Vec::new(), names: Vec::new(), palette: None, started: HashMap::new(), painted: HashMap::new(), short: Default::default(), still: HashMap::new(), reaches: HashMap::new() }
     }
 
     /// Where entity `n` stands in the world ([`Self::world`], without
@@ -717,6 +739,7 @@ impl NetModels {
         map: &Map,
         armor: &HashMap<u32, f32>,
         mega: &std::collections::HashSet<u32>,
+        in_sight: &dyn Fn(Vec3, f32) -> bool,
         mut update: impl FnMut(usize, &[Vec<Vertex>]),
     ) -> (Vec<Placement>, Vec<Retexture>) {
         let entities = &state.entities;
@@ -726,9 +749,39 @@ impl NetModels {
         self.started.retain(|n, _| entities.get(n).is_some_and(|e| e.active));
         // The view entity itself only in third person (`chase`).
         let candidates: Vec<u32> = entities.iter().filter(|(n, e)| (view.chase || **n != view_entity) && drawn(e)).map(|(n, _)| *n).collect();
-        // Pose the skeletal entities drawn and the parents they hang from.
-        let mut poses: HashMap<u32, Posed> = HashMap::new();
+        // Those the camera may see (`in_sight`): each at the origin of
+        // the entity it hangs from, within the largest reach seen of
+        // their models (unknown, so seen, until placed once). The others
+        // are neither posed nor placed; their frame groups still follow
+        // their frames, so an animation shows the right time once seen.
+        let mut seen: std::collections::HashSet<u32> = std::collections::HashSet::new();
         for &n in &candidates {
+            let mut root = n;
+            let mut radius = self.reach(&entities[&n]);
+            for _ in 0..RECURSION_LIMIT {
+                match entities.get(&root).filter(|e| e.active && e.tag_entity != 0) {
+                    Some(e) => {
+                        root = e.tag_entity;
+                        radius = radius.max(entities.get(&root).map_or(f32::INFINITY, |p| self.reach(p)));
+                    }
+                    None => break,
+                }
+            }
+            let origin = state.placed(root).map_or_else(|| entities.get(&root).map_or([0.0; 3], |e| e.origin), |(o, _)| o);
+            if in_sight(Vec3::from(origin), radius) {
+                seen.insert(n);
+            } else {
+                let e = &entities[&n];
+                if let Some(Some(model)) = self.models.get(e.model as usize)
+                    && !matches!(model.shape, Shape::Static(_))
+                {
+                    self.started.entry(n).or_insert(FrameGroups::new(e.frame, time)).see(e.frame, time);
+                }
+            }
+        }
+        // Pose the skeletal entities seen and the parents they hang from.
+        let mut poses: HashMap<u32, Posed> = HashMap::new();
+        for &n in candidates.iter().filter(|n| seen.contains(n)) {
             let mut at = Some(n);
             for _ in 0..RECURSION_LIMIT {
                 let Some(k) = at else { break };
@@ -758,7 +811,7 @@ impl NetModels {
         // Glow copies used so far, by model index.
         let mut glows_used: HashMap<usize, usize> = HashMap::new();
         for (n, (index, v, slot)) in numbers.into_iter().zip(copies) {
-            if slot == usize::MAX {
+            if slot == usize::MAX || !seen.contains(&n) {
                 continue;
             }
             let e = &entities[&n];
@@ -815,6 +868,9 @@ impl NetModels {
                 hi = hi.max(Vec3::from(v.position));
             }
             update(copy, &placed);
+            let reach = (lo - origin).abs().max((hi - origin).abs()).max_element() / scale_of(e);
+            let known = self.reaches.entry(index).or_insert(0.0);
+            *known = known.max(reach);
             out.push((copy, Some((origin, lo, hi))));
             if e.alpha >= 255 {
                 // The rings, the most important one closest to the body.
@@ -1102,37 +1158,47 @@ fn drawn(e: &NetEntity) -> bool {
 /// An entity's model vertices in the world: through its matrix (see
 /// [`NetModels::world`]), lit where it stands, with its alpha.
 fn place_entity(map: &Map, parts: &[Vec<Vertex>], e: &NetEntity, m: Affine3A) -> Vec<Vec<Vertex>> {
-    let linear = Mat3::from(m.matrix3);
-    let turned: Vec<Vec<Vertex>> = parts
-        .iter()
-        .map(|p| {
-            p.iter()
-                .map(|v| Vertex {
-                    position: (linear * Vec3::from(v.position)).into(),
-                    normal: (linear * Vec3::from(v.normal)).normalize_or_zero().into(),
-                    ..*v
-                })
-                .collect()
-        })
-        .collect();
-    let origin: [f32; 3] = Vec3::from(m.translation).into();
-    let identity = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
-    let mut placed = map.place_vertices_axes(turned.iter().map(Vec::as_slice), origin, identity, origin);
-    unlit_and_alpha(&mut placed, e);
-    placed
+    let light = map.bsp.light_at(m.translation.into(), map.grid_size());
+    let shading = Shading::of_entity(e);
+    parts.iter().map(|p| p.iter().map(|v| place_vertex(v, m, light.as_ref(), shading)).collect()).collect()
 }
 
-/// The lit vertices of `e` made full bright for `EF_FULLBRIGHT`, then
-/// given its alpha.
-fn unlit_and_alpha(placed: &mut [Vec<Vertex>], e: &NetEntity) {
-    for v in placed.iter_mut().flatten() {
-        if e.effects & EF_FULLBRIGHT != 0 {
-            v.color = [FULLBRIGHT_COLOR, FULLBRIGHT_COLOR, FULLBRIGHT_COLOR, 255];
-        }
-        if e.alpha < 255 {
-            v.color[3] = e.alpha as u8;
-        }
+/// How an entity's vertices are shaded: `EF_FULLBRIGHT` and its alpha
+/// (0..=255).
+#[derive(Clone, Copy)]
+struct Shading {
+    fullbright: bool,
+    alpha: u8,
+}
+
+impl Shading {
+    fn of_entity(e: &NetEntity) -> Self {
+        Self { fullbright: e.effects & EF_FULLBRIGHT != 0, alpha: e.alpha.clamp(0, 255) as u8 }
     }
+}
+
+/// One vertex of a model in the world, in one pass (it was two, each
+/// with its own copy): turned and moved by `m`, lit as
+/// `Map::place_vertices_axes` lights (the light grid's sample at the
+/// origin, its direction against the turned normal; half grey without
+/// a grid), then made full bright for `EF_FULLBRIGHT` and given the
+/// entity's alpha.
+fn place_vertex(v: &Vertex, m: Affine3A, light: Option<&rexuiz_assets::bsp::GridLight>, shading: Shading) -> Vertex {
+    let normal = (Mat3::from(m.matrix3) * Vec3::from(v.normal)).normalize_or_zero();
+    let color = if shading.fullbright {
+        [FULLBRIGHT_COLOR, FULLBRIGHT_COLOR, FULLBRIGHT_COLOR, shading.alpha]
+    } else {
+        let lit: [f32; 3] = match light {
+            Some(l) => {
+                let d = normal.dot(Vec3::from(l.direction)).max(0.0);
+                std::array::from_fn(|k| l.ambient[k] + l.directed[k] * d)
+            }
+            None => [0.5; 3],
+        };
+        let channel = |c: f32| (c.clamp(0.0, 1.0) * 255.0) as u8;
+        [channel(lit[0]), channel(lit[1]), channel(lit[2]), shading.alpha]
+    };
+    Vertex { position: m.transform_point3(Vec3::from(v.position)).into(), normal: normal.into(), color, ..*v }
 }
 
 #[cfg(test)]
@@ -1232,7 +1298,7 @@ mod tests {
 
     #[test]
     fn sets_change_looks_only_when_a_new_look_comes() {
-        let mut models = NetModels { models: vec![None, Some(model(true, 1))], names: Vec::new(), palette: None, started: HashMap::new(), painted: HashMap::new(), short: Default::default(), still: HashMap::new() };
+        let mut models = NetModels { models: vec![None, Some(model(true, 1))], names: Vec::new(), palette: None, started: HashMap::new(), painted: HashMap::new(), short: Default::default(), still: HashMap::new(), reaches: HashMap::new() };
         let scores = vec![Score { colors: 0x11, ..Score::default() }, Score { colors: 0x22, ..Score::default() }];
         let entity = |slot: i32| NetEntity { active: true, model: 1, colormap: slot, ..NetEntity::default() };
         let entities: Entities = [(3, entity(1)), (4, entity(2)), (5, entity(1))].into_iter().collect();
@@ -1275,7 +1341,7 @@ mod tests {
             let instances = (0..v.pool).map(|_| crate::render::Instance { origin: [0.0; 3], spins: false, parts: vec![Vec::new()] }).collect();
             placed.push(crate::render::PlacedModel { parts: vec![test_part()], instances });
         }
-        let mut models = NetModels { models: vec![None, Some(m)], names: Vec::new(), palette: None, started: HashMap::new(), painted: HashMap::new(), short: Default::default(), still: HashMap::new() };
+        let mut models = NetModels { models: vec![None, Some(m)], names: Vec::new(), palette: None, started: HashMap::new(), painted: HashMap::new(), short: Default::default(), still: HashMap::new(), reaches: HashMap::new() };
         let scores = vec![Score::default()];
         // One look more than there are sets: one entity in another's look.
         let many: Entities = (0..=VARIANTS as u32).map(|n| (n + 10, NetEntity { active: true, model: 1, flags: RENDER_COLORMAPPED, colormap: n as i32, ..NetEntity::default() })).collect();
@@ -1312,7 +1378,7 @@ mod tests {
 
     #[test]
     fn attached_entities_follow_their_parent_and_its_bones() {
-        let models = NetModels { models: vec![None], names: Vec::new(), palette: None, started: HashMap::new(), painted: HashMap::new(), short: Default::default(), still: HashMap::new() };
+        let models = NetModels { models: vec![None], names: Vec::new(), palette: None, started: HashMap::new(), painted: HashMap::new(), short: Default::default(), still: HashMap::new(), reaches: HashMap::new() };
         let mut state = crate::client::ParseState::default();
         let at = |origin: [f32; 3], yaw: f32| NetEntity { active: true, origin, angles: [0.0, yaw, 0.0], ..NetEntity::default() };
         // A parent turned 90 degrees; a child 10 units ahead of it.
@@ -1354,7 +1420,7 @@ mod tests {
         let turned_over = [-1.0, 0.0, 0.0, 68.0, 0.0, 1.0, 0.0, 42.0, 0.0, 0.0, -1.0, 24.0];
         let tags = rexuiz_assets::tags::TagModel::Md3 { names: vec!["wheel_f_r".into(), "wheel_f_l".into()], frames: vec![vec![rexuiz_assets::tags::IDENTITY, turned_over]] };
         let car = NetModel { md3_tags: Some(tags), ..model(false, 1) };
-        let models = NetModels { models: vec![None, Some(car)], names: Vec::new(), palette: None, started: HashMap::new(), painted: HashMap::new(), short: Default::default(), still: HashMap::new() };
+        let models = NetModels { models: vec![None, Some(car)], names: Vec::new(), palette: None, started: HashMap::new(), painted: HashMap::new(), short: Default::default(), still: HashMap::new(), reaches: HashMap::new() };
         let mut state = crate::client::ParseState::default();
         state.entities.insert(1, NetEntity { active: true, model: 1, origin: [100.0, 0.0, 0.0], angles: [0.0, 90.0, 0.0], ..NetEntity::default() });
         state.entities.insert(2, NetEntity { active: true, tag_entity: 1, tag_index: 2, ..NetEntity::default() });
@@ -1369,14 +1435,30 @@ mod tests {
     }
 
     #[test]
+    fn a_model_reaches_unknown_until_placed_then_by_scale() {
+        let mut models = NetModels::none();
+        let e = NetEntity { model: 3, scale: 16, ..NetEntity::default() };
+        assert!(models.reach(&e).is_infinite());
+        models.reaches.insert(3, 40.0);
+        assert_eq!(models.reach(&e), 40.0 * REACH_MARGIN + REACH_SLACK);
+        // Twice as big, twice as far.
+        assert_eq!(models.reach(&NetEntity { scale: 32, ..e }), 80.0 * REACH_MARGIN + REACH_SLACK);
+    }
+
+    #[test]
     fn full_bright_entities_are_not_lit() {
-        let dark = Vertex { position: [0.0; 3], texcoord: [0.0; 2], lightmap_coord: [0.0; 2], normal: [0.0, 0.0, 1.0], color: [3, 4, 5, 255] };
-        let mut placed = vec![vec![dark]];
-        unlit_and_alpha(&mut placed, &NetEntity { alpha: 255, ..NetEntity::default() });
-        assert_eq!(placed[0][0].color, [3, 4, 5, 255]);
+        let v = Vertex { position: [1.0, 0.0, 0.0], texcoord: [0.0; 2], lightmap_coord: [0.0; 2], normal: [0.0, 0.0, 1.0], color: [3, 4, 5, 255] };
+        let light = rexuiz_assets::bsp::GridLight { ambient: [0.25; 3], directed: [0.5; 3], direction: [0.0, 0.0, 1.0] };
+        let m = Affine3A::from_translation(Vec3::new(10.0, 0.0, 0.0));
+        // Lit: ambient plus the directed light facing the normal.
+        let lit = place_vertex(&v, m, Some(&light), Shading::of_entity(&NetEntity { alpha: 255, ..NetEntity::default() }));
+        assert_eq!(lit.color, [191, 191, 191, 255]);
+        assert_eq!(lit.position, [11.0, 0.0, 0.0]);
+        // Without a light grid, half grey.
+        assert_eq!(place_vertex(&v, m, None, Shading { fullbright: false, alpha: 255 }).color, [127, 127, 127, 255]);
         // An item (`EF_FULLBRIGHT` with `EF_LOWPRECISION`), half seen.
-        unlit_and_alpha(&mut placed, &NetEntity { effects: 0x400200, alpha: 128, ..NetEntity::default() });
-        assert_eq!(placed[0][0].color, [FULLBRIGHT_COLOR, FULLBRIGHT_COLOR, FULLBRIGHT_COLOR, 128]);
+        let item = place_vertex(&v, m, Some(&light), Shading::of_entity(&NetEntity { effects: 0x400200, alpha: 128, ..NetEntity::default() }));
+        assert_eq!(item.color, [FULLBRIGHT_COLOR, FULLBRIGHT_COLOR, FULLBRIGHT_COLOR, 128]);
     }
 
     #[test]

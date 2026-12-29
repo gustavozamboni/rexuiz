@@ -3532,11 +3532,6 @@ impl App {
         match Renderer::new(gpu, &self.map, &self.models, self.quality, &mover_models) {
             Ok(mut renderer) => {
                 println!("GPU: {}, {} draw calls per frame", renderer.adapter_name(), renderer.draw_count());
-                // A new vertex buffer: the server's still models are
-                // placed and uploaded again.
-                if let Some(net) = &mut self.net {
-                    net.models.forget_placed();
-                }
                 let view_copies: Vec<usize> = self
                     .view_weapons
                     .iter()
@@ -3895,13 +3890,50 @@ impl App {
                         let s = &net.connection.joined.session;
                         s.projectiles.flying(s.state.clock.time)
                     });
+                    let aspect = renderer.aspect();
+                    // `V_CalcRefdef`: the recoil's `punchangle` is added to
+                    // the drawn view's angles only (Quake pitch is positive
+                    // downwards, ours upwards): the server's on a server
+                    // (`svc_clientdata`), the local weapons' otherwise.
+                    let punch = match &self.net {
+                        Some(net) => net.connection.joined.session.client_data.map_or([0.0; 3], |d| d.punch_angle),
+                        None => [self.arsenal.punch(), 0.0, 0.0],
+                    };
+                    let drawn = Camera {
+                        pitch: (self.camera.pitch - punch[0].to_radians()).clamp(-1.55, 1.55),
+                        yaw: self.camera.yaw + punch[1].to_radians(),
+                        ..self.camera
+                    };
+                    let view_proj = drawn.view_proj(aspect);
+                    // `dp_camera` surfaces: their camera's view, square and
+                    // 90° wide (`frustum_x` and `frustum_y` 1), as
+                    // DarkPlacesRM's `R_Water_ProcessPlanes`.
+                    let point = self.camera_point.get_or_init(|| func_camera_view(&self.map.entities));
+                    // What the camera may see, to skip posing and placing the
+                    // server's models out of sight (`R_View_UpdateEntityVisible`
+                    // culls before `R_AnimCache` too): the origin's cluster in
+                    // the camera's visible set and a cube of `radius` around
+                    // the origin in the frustum. Off without culling and on maps
+                    // with `dp_camera` screens, which show other places.
+                    let pre_cull = self.culling && point.is_none();
+                    let planes = frustum_planes(view_proj);
+                    let bsp = &self.map.bsp;
+                    let camera_cluster = bsp.cluster_at(self.camera.position.into());
+                    let in_sight = |center: Vec3, radius: f32| {
+                        !pre_cull
+                            || !radius.is_finite()
+                            || ((camera_cluster < 0 || bsp.visibility.bits.is_empty() || {
+                                let cluster = bsp.cluster_at(center.into());
+                                cluster < 0 || bsp.visibility.can_see(camera_cluster, cluster)
+                            }) && box_in_frustum(&planes, center - Vec3::splat(radius), center + Vec3::splat(radius)))
+                    };
                     let net_placed = match &mut self.net {
                         Some(net) => {
                             let s = &net.connection.joined.session;
                             let mut view = netview::View::new(s.view_entity, self.camera.position, self.camera.pitch, self.camera.yaw);
                             view.chase = self.third_person;
                             let mut upload = std::time::Duration::ZERO;
-                            let (placed, retextures) = net.models.place(&s.state, &s.scores, &view, &self.map, &s.armor_glow, &s.mega, |i, parts| {
+                            let (placed, retextures) = net.models.place(&s.state, &s.scores, &view, &self.map, &s.armor_glow, &s.mega, &in_sight, |i, parts| {
                                 let t = Instant::now();
                                 renderer.update_instance(i, parts);
                                 upload += t.elapsed();
@@ -3931,25 +3963,6 @@ impl App {
                             self.instance_bounds[i] = bounds;
                         }
                     }
-                    let aspect = renderer.aspect();
-                    // `V_CalcRefdef`: the recoil's `punchangle` is added to
-                    // the drawn view's angles only (Quake pitch is positive
-                    // downwards, ours upwards): the server's on a server
-                    // (`svc_clientdata`), the local weapons' otherwise.
-                    let punch = match &self.net {
-                        Some(net) => net.connection.joined.session.client_data.map_or([0.0; 3], |d| d.punch_angle),
-                        None => [self.arsenal.punch(), 0.0, 0.0],
-                    };
-                    let drawn = Camera {
-                        pitch: (self.camera.pitch - punch[0].to_radians()).clamp(-1.55, 1.55),
-                        yaw: self.camera.yaw + punch[1].to_radians(),
-                        ..self.camera
-                    };
-                    let view_proj = drawn.view_proj(aspect);
-                    // `dp_camera` surfaces: their camera's view, square and
-                    // 90° wide (`frustum_x` and `frustum_y` 1), as
-                    // DarkPlacesRM's `R_Water_ProcessPlanes`.
-                    let point = self.camera_point.get_or_init(|| func_camera_view(&self.map.entities));
                     // A camera that follows a brush entity rides with it:
                     // that entity's origin from the server, as the models
                     // that follow it (`misc_follow`).
