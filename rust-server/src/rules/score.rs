@@ -3,6 +3,7 @@
 
 use super::float;
 use crate::vm::{Rule, RuleCtx, RuleEnv, RuleRun, Vm};
+use rexuiz_game::quakec::bitand;
 use rexuiz_game::score::{FIELDS, TEAM_FIELDS, compare_players, status_part};
 
 /// `score_compare_players` (`server/score.qc`): which of two players
@@ -126,4 +127,86 @@ fn score_player_string(env: &mut RuleEnv, a: &[[u32; 3]]) -> anyhow::Result<Opti
     let length = f32::from_bits(env.call(F_STRLEN, &[out])?[0]);
     out = env.call(F_SUBSTRING, &[out, [0.0f32.to_bits(), 0, 0], [(length - 1.0).to_bits(), 0, 0]])?;
     Ok(Some(out))
+}
+
+/// `world_winners_clear` (`server/world.qc`): before the winners are
+/// marked, no client (`FL_CLIENT`, among the first `client_max_count`
+/// entities in use) is one (`winning` 0). Switched by
+/// `sv_rust_winners_clear`.
+pub(super) const WORLD_WINNERS_CLEAR: Rule = Rule {
+    function: "world_winners_clear",
+    cvar: "sv_rust_winners_clear",
+    code: 0xf76c999ad5f29fee,
+    parms: &[],
+    returns: 0,
+    fields: &["flags", "winning"],
+    globals: &["client_max_count"],
+    calls: &["nextent", "vm_num_for_edict"],
+    strings: &[],
+    run: RuleRun::Acts(world_winners_clear),
+};
+
+/// `void(void)`.
+fn world_winners_clear(env: &mut RuleEnv, _: &[[u32; 3]]) -> anyhow::Result<Option<[u32; 3]>> {
+    const FLAGS: usize = 0;
+    const WINNING: usize = 1;
+    const G_CLIENT_MAX_COUNT: usize = 0;
+    const F_NEXTENT: usize = 0;
+    const F_NUM_FOR_EDICT: usize = 1;
+    /// `FL_CLIENT`.
+    const FL_CLIENT: i32 = 8;
+    let mut e = 0;
+    loop {
+        e = env.call(F_NEXTENT, &[[e, 0, 0]])?[0];
+        if !Vm::truth(e) || !(f32::from_bits(env.call(F_NUM_FOR_EDICT, &[[e, 0, 0]])?[0]) <= env.global_float(G_CLIENT_MAX_COUNT)) {
+            break;
+        }
+        if bitand(env.field_float(e, FLAGS)?, FL_CLIENT) != 0.0 {
+            env.set_field_float(e, WINNING, 0.0)?;
+        }
+    }
+    Ok(Some([env.vm.globals[0]; 3]))
+}
+
+/// `damage_score_player_damage_handle` (`server/damage/score.qc`): an
+/// attacker with a score counts the damage it deals (`DAMAGE_SCORE`) to
+/// another, out of teams or to another team, unless by the Port-O-Launch
+/// (`WEAPON_PORTO`, 10). Then the chain goes on
+/// (`damage_score_player_damage_handle_next`), whose result it returns.
+/// Switched by `sv_rust_damage_handlers`.
+pub(super) const DAMAGE_SCORE_PLAYER_DAMAGE_HANDLE: Rule = Rule {
+    function: "damage_score_player_damage_handle",
+    cvar: "sv_rust_damage_handlers",
+    code: 0x0ec410f67b5db980,
+    parms: &[1, 1, 1, 1, 3, 3],
+    returns: 1,
+    fields: &["scorekeeper", "team"],
+    globals: &["team_teams", "self", "DAMAGE_SCORE", "damage_score_player_damage_handle_next"],
+    calls: &["score_player_add"],
+    strings: &[],
+    run: RuleRun::Acts(damage_score_player_damage_handle),
+};
+
+/// `float(entity inflictor, entity attacker, float _damage, float
+/// deathtype, vector hitloc, vector force)`.
+fn damage_score_player_damage_handle(env: &mut RuleEnv, args: &[[u32; 3]]) -> anyhow::Result<Option<[u32; 3]>> {
+    const SCOREKEEPER: usize = 0;
+    const TEAM: usize = 1;
+    const G_TEAMS: usize = 0;
+    const G_SELF: usize = 1;
+    const G_DAMAGE_SCORE: usize = 2;
+    const G_NEXT: usize = 3;
+    const F_SCORE_PLAYER_ADD: usize = 0;
+    /// `WEAPON_PORTO`.
+    const PORTO: f32 = 10.0;
+    let attacker = args[1][0];
+    let me = env.global(G_SELF);
+    if env.field_true(attacker, SCOREKEEPER)?
+        && (!env.global_true(G_TEAMS) || env.field_float(attacker, TEAM)? != env.field_float(me, TEAM)?)
+        && attacker != me
+        && f32::from_bits(args[3][0]) != PORTO
+    {
+        env.call(F_SCORE_PLAYER_ADD, &[[attacker, 0, 0], [env.global(G_DAMAGE_SCORE), 0, 0], args[2]])?;
+    }
+    Ok(Some(env.call_function(env.global(G_NEXT) as usize, args)?))
 }

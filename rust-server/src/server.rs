@@ -2057,12 +2057,18 @@ mod real {
     /// Two servers at the same game, one with every rule in QuakeC
     /// (`sv_rust_rules 0`), the other with the Rust rules: `aggressor`
     /// with 4 bots and `settings`.
+    /// Settings that begin with `map NAME;` play on that map, the others
+    /// on `aggressor`.
     fn lockstep_pair(settings: &str) -> (Server, Server) {
+        let (map, settings) = match settings.strip_prefix("map ").and_then(|rest| rest.split_once(';')) {
+            Some((map, rest)) => (map.trim(), rest.trim()),
+            None => ("aggressor", settings),
+        };
         let start = |rules: &str| {
             let mut server = Server::new(game_files(), 8).unwrap();
             server.engine.console.add_text(&format!("bot_join_empty 1; bot_number 4; {settings}; sv_rust_rules {rules}"));
             server.run_console();
-            server.spawn("aggressor").unwrap();
+            server.spawn(map).unwrap();
             server
         };
         (start("0"), start("1"))
@@ -2121,6 +2127,10 @@ mod real {
             // ammunition limited.
             ("g_weapon_stay 2; g_pickup_weapons_max 2", 1800, false),
             ("g_weapon_stay 1; g_powerup_addition 1; g_pickup_weapon_ammo_limit 1", 1800, false),
+            // Bleach has strength (its frame, its damage, its shot
+            // sound, its countdown), back after 3 s, lasting 10 s,
+            // dropped at death.
+            ("map bleach; g_powerup_strength 1; g_pickup_respawntime_powerup 3; g_balance_powerup_strength_time 10; g_powerup_strength_droppable 1", 3600, false),
             // Bots of low skill (firing at far targets by chance) in a
             // side view; then from the top.
             ("skill 0; g_sideview 1", 900, false),
@@ -2138,6 +2148,7 @@ mod real {
             // one speed only.
             ("g_walljump 1; g_doublejump 1; g_pogostick 0", 1800, false),
             ("g_cpmdoublejump 1; g_jumpvelocity_nodecrease 1", 900, false),
+            ("g_nofriction_cpm_hacks 1; g_score_damage 1", 900, false),
             ("g_jumpvelocity_nodecrease 1; g_jumpvelocity_noincrease 1", 900, false),
             // A player's frame: steps of 8 ms, walking along slopes, the
             // view lowered under ceilings, CPMA's frictionless landing
@@ -2214,8 +2225,38 @@ mod real {
             // `g_balance_*_premove`), and no one asks for a weapon by its
             // key (`weapon_switch`, a person's impulse; bots switch with
             // `weapon_switch_force`): the rare cases fire, touch, shoot,
-            // steer, detonate, move and switch each of them.
+            // steer, detonate, move and switch each of them. No client
+            // receives the entities here, so nothing asks how a viewer
+            // sees them (the `*_customize` functions): the rare cases
+            // call those for each kind of viewer.
             let unused = [
+                "player_info_customize",
+                "player_body_base_customize",
+                "player_body_torso_customize",
+                "weapon_model_customize",
+                // `aggressor` has no powerups and bleach has only strength
+                // and speed; no match is reset: the rare cases call the
+                // others.
+                "item_reset",
+                // Only Jailbreak picks a camera for its clients.
+                "spectator_camera_adjust",
+                "spectator_camera_unadjust",
+                "powerup_akimbo_player_effects",
+                "powerup_invincible_damage_mods_set",
+                "powerup_invincible_player_effects",
+                "powerup_invisibility_player_alpha_mod",
+                "powerup_invisibility_player_effects",
+                "player_body_customize",
+                "player_info_spec_customize",
+                "weapon_model_exterior_customize",
+                // Bots have no latency and the person has no ping: no one
+                // is taken back. Only the buffs put entities on the
+                // antilag chain.
+                "antilag_takeback",
+                "antilag_restore",
+                "antilag_add",
+                "antilag_remove",
+                "antilag_lerp",
                 "player_calc_rot_regen",
                 "physics_check_water_jump",
                 "physics_check_ladder_surface",
@@ -2327,6 +2368,14 @@ mod real {
         /// entity owns (`ROCKET | 4`, player 4's rocket or grenade; not
         /// `.lastrocket`, which a respawn clears).
         const ROCKET: u32 = 1 << 27;
+        /// Through `.entcs` (`ENTCS | 2`, player 2's info entity for the
+        /// clients).
+        const ENTCS: u32 = 1 << 26;
+        /// The newest chat bubble the entity owns (`BUBBLE | 2`).
+        const BUBBLE: u32 = 1 << 25;
+        /// Through `.body` a second time, after `BODY` (`BODY | BODY2 |
+        /// 2`, the body's body: the base model the others see).
+        const BODY2: u32 = 1 << 24;
         /// A field's value: a float, from the time on (`At`), or raw bits
         /// (an entity, a string).
         enum V {
@@ -2391,6 +2440,12 @@ mod real {
             /// The program's function of this name with `self` this
             /// entity, each argument a vector (a float its first slot).
             Args(&'static str, u32, &'static [[f32; 3]]),
+            /// As `Args`, then the program's string constant of this text
+            /// as the last argument.
+            StrArgs(&'static str, u32, &'static [[f32; 3]], &'static str),
+            /// As `Args`, the program's function of the second name its
+            /// first argument (a callback).
+            FnArgs(&'static str, u32, &'static str, &'static [[f32; 3]]),
             /// A shot: the function called with `self` the second entity,
             /// its eye (origin and `view_ofs`) twice (the start, the
             /// visual start), the direction to the third entity's origin,
@@ -2417,6 +2472,11 @@ mod real {
         let weapon_number = (weapon_bits as u32).trailing_zeros() as f32 + 1.0;
         let constant = |text: &[u8]| quakec.vm.progs.constant_string(text).unwrap();
         let (dropped, target) = (constant(b"droppedweapon"), constant(b"dmg_inflictor"));
+        // Player 2's own owner and physics profile, put back after the
+        // cases that change them.
+        let owner2 = quakec.vm.field_int(2, field("owner")) as u32;
+        let physic2 = quakec.vm.field_int(2, field("player_physic")) as u32;
+        let abilities = ["g_dodging", "g_walljump", "g_doublejump", "g_climb"].map(|name| quakec.vm.float(quakec.vm.progs.global(name).unwrap().ofs as usize));
         // Each case: what it sets up (entity, field, value), then the call.
         let cases: Vec<(&str, Vec<(u32, &str, V)>, Call)> = vec![
             ("inflictor shown", vec![(1, "dmg_inflictor", V::Raw(5)), (5, "classname", V::Raw(inflictor_name))], Call::Damage([1, 3, 3], 10.0, 1.0)),
@@ -2482,6 +2542,38 @@ mod real {
             // brought back to life first: its damage handler too.
             ("touched, its team", vec![(0, "g_pickup_weapons_max", V::F(0.0)), (0, "trace_fraction", V::F(1.0)), (heal2, "team", V::F(77.0)), (heal3, "team", V::F(77.0)), (1, "deadflag", V::F(0.0)), (1, "event_damage", V::Fn("player_damage")), (1, "health", V::F(10.0)), (heal2, "solid", V::F(1.0)), (heal2, "spawnshieldtime", V::F(1.0)), (heal2, "owner", V::Raw(0))], Call::Touch(heal2, 1)),
             ("touched, dropped", vec![(heal3, "classname", V::Raw(dropped)), (heal3, "solid", V::F(1.0)), (heal3, "owner", V::Raw(0)), (1, "health", V::F(10.0))], Call::Touch(heal3, 1)),
+            // An item's life (`item_show`, `item_respawn`, the schedules,
+            // `item_reset`): shown, hidden, waiting as a ghost or not, a
+            // powerup's glow, bright items; back; due again with or
+            // without a countdown, never, at once; reset by team and
+            // state, still or not.
+            ("item shown", vec![(heal2, "effects", V::F(2592.0 + 1.0)), (heal2, "strength_finished", V::F(0.0)), (heal2, "invincible_finished", V::F(0.0))], Call::EntArgs("item_show", heal2, &[[1.0, 0.0, 0.0]])),
+            ("item hidden", vec![], Call::EntArgs("item_show", heal2, &[[-1.0, 0.0, 0.0]])),
+            ("item waiting", vec![(0, "g_ghost_items", V::F(0.0))], Call::EntArgs("item_show", heal2, &[[0.0, 0.0, 0.0]])),
+            ("item waiting as a ghost", vec![(0, "g_ghost_items", V::F(0.25))], Call::EntArgs("item_show", heal2, &[[0.0, 0.0, 0.0]])),
+            ("item shown, strength", vec![(heal2, "strength_finished", V::F(30.0))], Call::EntArgs("item_show", heal2, &[[1.0, 0.0, 0.0]])),
+            ("item shown, a shield", vec![(heal2, "strength_finished", V::F(0.0)), (heal2, "invincible_finished", V::F(30.0))], Call::EntArgs("item_show", heal2, &[[0.5, 0.0, 0.0]])),
+            ("item shown bright", vec![(heal2, "invincible_finished", V::F(0.0)), (0, "g_fullbrightitems", V::F(1.0)), (0, "g_ghost_items", V::F(0.0))], Call::EntArgs("item_show", heal2, &[[1.0, 0.0, 0.0]])),
+            ("item back", vec![(0, "g_fullbrightitems", V::F(0.0)), (heal2, "items", V::F(0.0))], Call::OnSelf("item_respawn", heal2)),
+            ("item back, strength", vec![(heal2, "items", V::F(4194304.0))], Call::OnSelf("item_respawn", heal2)),
+            ("item back, a shield", vec![(heal2, "items", V::F(16384.0))], Call::OnSelf("item_respawn", heal2)),
+            ("item due", vec![(heal2, "items", V::F(0.0)), (heal2, "respawntime", V::F(15.0)), (heal2, "respawntimejitter", V::F(2.0)), (heal2, "flags", V::F(0.0))], Call::EntArgs("item_schedule_respawn", heal2, &[])),
+            ("item due, a powerup", vec![(heal2, "flags", V::F(16384.0)), (heal2, "count", V::F(5.0))], Call::EntArgs("item_schedule_respawn", heal2, &[])),
+            ("item due, a powerup soon", vec![(heal2, "respawntime", V::F(4.0)), (heal2, "respawntimejitter", V::F(0.0))], Call::EntArgs("item_schedule_respawn", heal2, &[])),
+            ("item due in 10", vec![], Call::EntArgs("item_schedule_respawn_in", heal2, &[[10.0, 0.0, 0.0]])),
+            ("item due in 9", vec![], Call::EntArgs("item_schedule_respawn_in", heal2, &[[9.0, 0.0, 0.0]])),
+            ("item never back", vec![(heal2, "respawntime", V::F(-1.0))], Call::EntArgs("item_schedule_respawn", heal2, &[])),
+            ("item back at once", vec![(heal2, "respawntime", V::F(0.0))], Call::EntArgs("item_schedule_respawn", heal2, &[])),
+            ("item first due", vec![(heal2, "respawntime", V::F(20.0)), (heal2, "respawntimejitter", V::F(1.0)), (0, "map_starttime", V::At(5.0))], Call::EntArgs("item_schedule_initial_respawn", heal2, &[])),
+            ("item first due, started", vec![(0, "map_starttime", V::At(-5.0))], Call::EntArgs("item_schedule_initial_respawn", heal2, &[])),
+            ("item reset", vec![(heal2, "flags", V::F(0.0)), (heal2, "team", V::F(0.0)), (heal2, "state", V::F(0.0)), (heal2, "nextthink", V::At(3.0))], Call::OnSelf("item_reset", heal2)),
+            ("item reset, taken", vec![(heal2, "state", V::F(1.0))], Call::OnSelf("item_reset", heal2)),
+            ("item reset, a team's", vec![(heal2, "team", V::F(5.0)), (heal2, "state", V::F(0.0))], Call::OnSelf("item_reset", heal2)),
+            ("item reset, a team's taken", vec![(heal2, "state", V::F(1.0))], Call::OnSelf("item_reset", heal2)),
+            ("item reset, moving", vec![(heal2, "team", V::F(0.0)), (heal2, "state", V::F(0.0)), (heal2, "movetype", V::F(6.0)), (heal2, "spawnorigin_x", V::Plus(heal2, 3.0))], Call::OnSelf("item_reset", heal2)),
+            ("item reset, a powerup", vec![(heal2, "flags", V::F(16384.0)), (0, "entity_per_player_entities", V::F(0.0))], Call::OnSelf("item_reset", heal2)),
+            ("item reset, a powerup each", vec![(0, "entity_per_player_entities", V::F(1.0))], Call::OnSelf("item_reset", heal2)),
+            ("item reset, done", vec![(0, "entity_per_player_entities", V::F(0.0)), (heal2, "flags", V::F(0.0)), (heal2, "movetype", V::F(0.0))], Call::OnSelf("item_reset", heal2)),
             ("touched, the weapon stays", vec![(0, "trace_fraction", V::F(1.0)), (0, "g_weapon_stay", V::F(1.0)), (1, "weapons", V::F(1.0)), (1, "health", V::F(10.0)), (weapon, "solid", V::F(1.0)), (weapon, "owner", V::Raw(0)), (weapon, "spawnshieldtime", V::F(1.0))], Call::Touch(weapon, 1)),
             ("no drop, kept", vec![(0, "trace_fraction", V::F(0.5)), (0, "trace_dpstartcontents", V::F(128.0)), (heal4, "targetname", V::Raw(target))], Call::Touch(heal4, 1)),
             ("no drop", vec![(0, "trace_fraction", V::F(0.5)), (0, "trace_dpstartcontents", V::F(128.0)), (heal4, "targetname", V::Raw(0))], Call::Touch(heal4, 1)),
@@ -2645,6 +2737,558 @@ mod real {
             ("no jump held", vec![(0, "physics_waterlevel", V::F(0.0)), (0, "physics_movetype", V::F(3.0)), (0, "physics_flags", V::F(512.0)), (0, "sv_pogostick", V::F(0.0))], Call::OnSelf("physics_player_jump", 2)),
             ("ladder surface", vec![(0, "physics_deadflag", V::F(0.0)), (0, "physics_ladder_normal_x", V::F(1.0))], Call::OnSelf("physics_check_ladder_surface", 2)),
             ("ladder surface dead", vec![(0, "physics_deadflag", V::F(1.0)), (0, "physics_ladder_normal_y", V::F(-1.0))], Call::OnSelf("physics_check_ladder_surface", 2)),
+            // Pushes (`push_touch`, player 2 walking into player 3):
+            // sideways, hurting, landing on top, the wrong way, a
+            // factor of 0 on what can't be hurt, two triggers.
+            (
+                "push sideways",
+                vec![(0, "g_push_damage", V::F(0.0)), (2, "pushfactor", V::F(1.0)), (3, "pushfactor", V::F(1.5)), (2, "velocity_x", V::F(400.0)), (2, "velocity_y", V::F(30.0)), (3, "velocity_x", V::F(50.0)), (0, "trace_plane_normal_x", V::F(-1.0)), (0, "trace_plane_normal_y", V::F(0.0)), (0, "trace_plane_normal_z", V::F(0.0))],
+                Call::TouchBy("push_touch", 2, 3),
+            ),
+            (
+                "push hurting",
+                vec![(0, "g_push_damage", V::F(10.0)), (0, "g_push_damage_speed", V::F(100.0)), (3, "spawnshieldtime", V::F(0.0)), (3, "health", V::F(150.0)), (2, "pushfactor", V::F(1.0)), (3, "pushfactor", V::F(0.8)), (2, "velocity_x", V::F(500.0)), (2, "velocity_y", V::F(-20.0)), (3, "velocity_x", V::F(0.0)), (0, "trace_plane_normal_x", V::F(-0.8)), (0, "trace_plane_normal_y", V::F(0.6)), (0, "trace_plane_normal_z", V::F(0.0))],
+                Call::TouchBy("push_touch", 2, 3),
+            ),
+            (
+                "push trampling",
+                vec![(0, "g_push_trampledamage", V::F(5.0)), (0, "g_push_trampledamage_speed", V::F(200.0)), (3, "spawnshieldtime", V::F(0.0)), (3, "health", V::F(150.0)), (2, "pushfactor", V::F(1.0)), (3, "pushfactor", V::F(1.0)), (2, "velocity_x", V::F(100.0)), (2, "velocity_y", V::F(0.0)), (2, "velocity_z", V::F(-700.0)), (3, "velocity_z", V::F(0.0)), (0, "trace_plane_normal_x", V::F(0.0)), (0, "trace_plane_normal_y", V::F(0.0)), (0, "trace_plane_normal_z", V::F(1.0))],
+                Call::TouchBy("push_touch", 2, 3),
+            ),
+            (
+                "push trampling softly",
+                vec![(0, "g_push_trampledamage", V::F(5.0)), (0, "g_push_trampledamage_speed", V::F(2000.0)), (2, "pushfactor", V::F(1.0)), (3, "pushfactor", V::F(1.0)), (2, "velocity_x", V::F(100.0)), (2, "velocity_z", V::F(-300.0)), (0, "trace_plane_normal_x", V::F(0.0)), (0, "trace_plane_normal_y", V::F(0.0)), (0, "trace_plane_normal_z", V::F(1.0))],
+                Call::TouchBy("push_touch", 2, 3),
+            ),
+            (
+                "push the wrong way",
+                vec![(0, "g_push_damage", V::F(0.0)), (2, "pushfactor", V::F(1.0)), (3, "pushfactor", V::F(1.0)), (2, "velocity_x", V::F(400.0)), (0, "trace_plane_normal_x", V::F(1.0)), (0, "trace_plane_normal_y", V::F(0.0)), (0, "trace_plane_normal_z", V::F(0.0))],
+                Call::TouchBy("push_touch", 2, 3),
+            ),
+            (
+                "push outrun",
+                vec![(0, "g_push_damage", V::F(0.0)), (2, "pushfactor", V::F(0.5)), (3, "pushfactor", V::F(0.5)), (2, "velocity_x", V::F(100.0)), (3, "velocity_x", V::F(900.0)), (0, "trace_plane_normal_x", V::F(-1.0)), (0, "trace_plane_normal_y", V::F(0.0)), (0, "trace_plane_normal_z", V::F(0.0))],
+                Call::TouchBy("push_touch", 2, 3),
+            ),
+            (
+                "push without factor",
+                vec![(0, "g_push_damage", V::F(0.0)), (2, "pushfactor", V::F(0.0)), (3, "pushfactor", V::F(1.0)), (3, "takedamage", V::F(0.0)), (2, "velocity_x", V::F(400.0)), (0, "trace_plane_normal_x", V::F(-1.0))],
+                Call::TouchBy("push_touch", 2, 3),
+            ),
+            (
+                "push without factor, hurt",
+                vec![(0, "g_push_damage", V::F(10.0)), (0, "g_push_damage_speed", V::F(100.0)), (2, "pushfactor", V::F(1.0)), (3, "pushfactor", V::F(0.0)), (3, "takedamage", V::F(2.0)), (3, "spawnshieldtime", V::F(0.0)), (3, "health", V::F(150.0)), (2, "velocity_x", V::F(400.0)), (0, "trace_plane_normal_x", V::F(-1.0))],
+                Call::TouchBy("push_touch", 2, 3),
+            ),
+            (
+                "push between triggers, at once",
+                vec![(0, "g_push_damage", V::F(0.0)), (2, "pushfactor", V::F(1.0)), (3, "pushfactor", V::F(1.0)), (2, "solid", V::F(1.0)), (3, "solid", V::F(1.0)), (2, "velocity_x", V::F(400.0)), (0, "trace_plane_normal_x", V::F(-1.0))],
+                Call::TouchBy("push_touch", 2, 3),
+            ),
+            (
+                "push with a factor above 1",
+                vec![(0, "g_push_damage", V::F(0.0)), (2, "solid", V::F(3.0)), (3, "solid", V::F(3.0)), (2, "pushfactor", V::F(0.25)), (3, "pushfactor", V::F(1.0)), (2, "velocity_x", V::F(400.0)), (2, "velocity_y", V::F(0.0)), (3, "velocity_x", V::F(0.0)), (0, "trace_plane_normal_x", V::F(-1.0)), (0, "trace_plane_normal_y", V::F(0.0)), (0, "trace_plane_normal_z", V::F(0.0))],
+                Call::TouchBy("push_touch", 2, 3),
+            ),
+            (
+                "push from a trigger, at once",
+                vec![(0, "g_push_damage", V::F(0.0)), (2, "pushfactor", V::F(1.0)), (3, "pushfactor", V::F(1.0)), (2, "solid", V::F(1.0)), (3, "solid", V::F(3.0)), (2, "velocity_x", V::F(400.0)), (0, "trace_plane_normal_x", V::F(-1.0)), (0, "trace_plane_normal_y", V::F(0.0)), (0, "trace_plane_normal_z", V::F(0.0))],
+                Call::TouchBy("push_touch", 2, 3),
+            ),
+            (
+                "push of what can't be hurt, at once",
+                vec![(0, "g_push_damage", V::F(10.0)), (0, "g_push_damage_speed", V::F(100.0)), (2, "solid", V::F(3.0)), (3, "solid", V::F(3.0)), (2, "pushfactor", V::F(1.0)), (3, "pushfactor", V::F(1.0)), (3, "takedamage", V::F(0.0)), (2, "velocity_x", V::F(500.0)), (2, "velocity_y", V::F(0.0)), (3, "velocity_x", V::F(0.0)), (0, "trace_plane_normal_x", V::F(-1.0)), (0, "trace_plane_normal_y", V::F(0.0)), (0, "trace_plane_normal_z", V::F(0.0))],
+                Call::TouchBy("push_touch", 2, 3),
+            ),
+            ("push, player 3 hurt again", vec![(0, "g_push_damage", V::F(0.0)), (3, "takedamage", V::F(2.0)), (2, "velocity_x", V::F(100.0)), (0, "trace_plane_normal_x", V::F(-1.0))], Call::TouchBy("push_touch", 2, 3)),
+            ("push of nothing", vec![(2, "solid", V::F(3.0)), (3, "solid", V::F(3.0)), (2, "velocity_x", V::F(400.0))], Call::TouchBy("push_touch", 2, 0)),
+            (
+                "push by an owned pusher, at once",
+                vec![(0, "g_push_damage", V::F(10.0)), (0, "g_push_damage_speed", V::F(100.0)), (3, "spawnshieldtime", V::F(0.0)), (3, "health", V::F(150.0)), (2, "owner", V::Ent(4)), (2, "pushfactor", V::F(1.0)), (3, "pushfactor", V::F(1.0)), (2, "velocity_x", V::F(600.0)), (0, "trace_plane_normal_x", V::F(-1.0)), (0, "trace_plane_normal_y", V::F(0.0)), (0, "trace_plane_normal_z", V::F(0.0))],
+                Call::TouchBy("push_touch", 2, 3),
+            ),
+            ("push owner back", vec![(2, "owner", V::Raw(owner2))], Call::Args("math_boxes_overlap", 2, &[[0.0; 3], [1.0; 3], [2.0; 3], [3.0; 3]])),
+            // What a move hits (`physics_impact`): nothing, player 3
+            // (both touches), skimming, an item, a touch that changes the
+            // speed (a pusher hurting).
+            ("impact on nothing", vec![(0, "trace_ent", V::Raw(0)), (0, "physics_velocity_x", V::F(300.0))], Call::OnSelf("physics_impact", 2)),
+            (
+                "impact on player 3",
+                vec![(0, "g_push_damage", V::F(0.0)), (0, "trace_ent", V::Ent(3)), (0, "trace_fraction", V::F(0.25)), (0, "physics_skimming", V::F(0.0)), (0, "physics_velocity_x", V::F(350.0)), (0, "physics_velocity_y", V::F(10.0)), (0, "physics_velocity_z", V::F(0.0)), (0, "trace_plane_normal_x", V::F(-1.0)), (0, "trace_plane_normal_y", V::F(0.0)), (0, "trace_plane_normal_z", V::F(0.0)), (0, "trace_dphitcontents", V::F(1.0)), (0, "trace_dpstartcontents", V::F(1.0)), (0, "trace_dphitq3surfaceflags", V::F(16.0))],
+                Call::OnSelf("physics_impact", 2),
+            ),
+            (
+                "impact skimming",
+                vec![(0, "g_push_damage", V::F(0.0)), (0, "trace_ent", V::Ent(3)), (0, "physics_skimming", V::F(0.5)), (0, "physics_velocity_x", V::F(200.0)), (0, "trace_plane_normal_x", V::F(-0.6)), (0, "trace_plane_normal_y", V::F(0.0)), (0, "trace_plane_normal_z", V::F(0.8))],
+                Call::OnSelf("physics_impact", 2),
+            ),
+            (
+                "impact hurting",
+                vec![(0, "g_push_damage", V::F(10.0)), (0, "g_push_damage_speed", V::F(100.0)), (3, "spawnshieldtime", V::F(0.0)), (3, "health", V::F(150.0)), (0, "trace_ent", V::Ent(3)), (0, "physics_skimming", V::F(0.0)), (0, "physics_velocity_x", V::F(-500.0)), (0, "physics_velocity_y", V::F(0.0)), (0, "physics_velocity_z", V::F(0.0)), (0, "trace_plane_normal_x", V::F(1.0)), (0, "trace_plane_normal_y", V::F(0.0)), (0, "trace_plane_normal_z", V::F(0.0))],
+                Call::OnSelf("physics_impact", 2),
+            ),
+            ("impact on an item", vec![(0, "trace_ent", V::Raw(heal2)), (0, "physics_velocity_x", V::F(100.0)), (2, "health", V::F(50.0))], Call::OnSelf("physics_impact", 2)),
+            ("impact without touch, at once", vec![(2, "touch", V::Raw(0)), (0, "trace_ent", V::Ent(4)), (0, "physics_velocity_x", V::F(100.0))], Call::OnSelf("physics_impact", 2)),
+            ("impact touch back", vec![(2, "touch", V::Copy(3))], Call::Args("math_boxes_overlap", 2, &[[0.0; 3], [1.0; 3], [1.0; 3], [3.0; 3]])),
+            // A rocket hit: its touch explodes it, whose traces change
+            // the trace's globals, put back after.
+            ("physics_impact, a rocket fired, at once", vec![(4, "ammo_rockets", V::F(100.0)), (4, "items", V::F(0.0))], Call::OnSelf("weapon_rocketlauncher_attack", 4)),
+            (
+                "physics_impact, on the rocket",
+                vec![(0, "trace_ent", V::Ent(ROCKET | 4)), (0, "trace_fraction", V::F(0.3)), (0, "physics_skimming", V::F(0.0)), (0, "physics_velocity_x", V::F(300.0)), (0, "physics_velocity_y", V::F(0.0)), (0, "physics_velocity_z", V::F(0.0)), (0, "trace_plane_normal_x", V::F(-1.0)), (0, "trace_plane_normal_y", V::F(0.0)), (0, "trace_plane_normal_z", V::F(0.0)), (2, "spawnshieldtime", V::F(0.0))],
+                Call::OnSelf("physics_impact", 2),
+            ),
+            // Boxes (`math_boxes_overlap`): apart, touching, inside,
+            // apart on z only, a NaN corner.
+            ("boxes apart", vec![], Call::Args("math_boxes_overlap", 2, &[[0.0; 3], [1.0; 3], [2.0; 3], [3.0; 3]])),
+            ("boxes touching", vec![], Call::Args("math_boxes_overlap", 2, &[[0.0; 3], [1.0; 3], [1.0; 3], [3.0; 3]])),
+            ("boxes touching the other way", vec![], Call::Args("math_boxes_overlap", 2, &[[2.0; 3], [3.0; 3], [0.0; 3], [2.0; 3]])),
+            ("boxes inside", vec![], Call::Args("math_boxes_overlap", 2, &[[-5.0; 3], [5.0; 3], [-1.0; 3], [1.0; 3]])),
+            ("boxes apart on z", vec![], Call::Args("math_boxes_overlap", 2, &[[0.0; 3], [4.0, 4.0, 1.0], [1.0, 1.0, 2.0], [3.0; 3]])),
+            ("boxes apart on y", vec![], Call::Args("math_boxes_overlap", 2, &[[0.0, 5.0, 0.0], [4.0, 6.0, 4.0], [1.0; 3], [3.0; 3]])),
+            ("boxes with a NaN", vec![], Call::Args("math_boxes_overlap", 2, &[[0.0; 3], [f32::NAN, 4.0, 4.0], [1.0; 3], [3.0; 3]])),
+            // In the air (`physics_is_flying`): on the ground, slick,
+            // in water, flying.
+            ("is flying on the ground", vec![(3, "flags", V::F(520.0)), (3, "waterlevel", V::F(0.0))], Call::Args("physics_is_flying", 2, &[[E3, 0.0, 0.0]])),
+            ("is flying on slick", vec![(3, "flags", V::F(524296.0)), (3, "waterlevel", V::F(0.0))], Call::Args("physics_is_flying", 2, &[[E3, 0.0, 0.0]])),
+            ("is flying in water", vec![(3, "flags", V::F(8.0)), (3, "waterlevel", V::F(2.0))], Call::Args("physics_is_flying", 2, &[[E3, 0.0, 0.0]])),
+            ("is flying", vec![(3, "flags", V::F(8.0)), (3, "waterlevel", V::F(0.0))], Call::Args("physics_is_flying", 2, &[[E3, 0.0, 0.0]])),
+            // A physics profile's abilities (`physics_abilities_start`
+            // and `_end`): player 2's profile an item with abilities for
+            // a while (its moves then use them), then its own again.
+            (
+                "abilities start, at once",
+                vec![(2, "player_physic", V::Raw(heal3)), (heal3, "abilities", V::F(7.0)), (0, "g_dodging", V::F(0.0)), (0, "g_walljump", V::F(0.0)), (0, "g_doublejump", V::F(0.0)), (0, "g_climb", V::F(1.0)), (0, "physics_abilities_saved", V::F(0.0))],
+                Call::OnSelf("physics_abilities_start", 2),
+            ),
+            ("abilities end", vec![], Call::OnSelf("physics_abilities_end", 2)),
+            ("abilities end again", vec![(0, "g_climb", V::F(0.0))], Call::OnSelf("physics_abilities_end", 2)),
+            ("abilities none", vec![(heal3, "abilities", V::F(0.0)), (0, "g_dodging", V::F(1.0))], Call::OnSelf("physics_abilities_start", 2)),
+            ("abilities of a dodger", vec![(heal3, "abilities", V::F(2.0))], Call::OnSelf("physics_abilities_start", 2)),
+            (
+                "abilities profile back",
+                vec![(2, "player_physic", V::Raw(physic2)), (0, "physics_abilities_saved", V::F(0.0)), (0, "g_dodging", V::F(abilities[0])), (0, "g_walljump", V::F(abilities[1])), (0, "g_doublejump", V::F(abilities[2])), (0, "g_climb", V::F(abilities[3]))],
+                Call::OnSelf("physics_abilities_end", 2),
+            ),
+            // A player's info entity (`player_info_think`): unchanged,
+            // each part changed in turn, the health within the rounding.
+            ("player info unchanged", vec![], Call::OnSelf("player_info_think", ENTCS | 2)),
+            (
+                "player info all changed",
+                vec![(ENTCS | 2, "SendFlags", V::F(0.0)), (ENTCS | 2, "enemy", V::Raw(0)), (ENTCS | 2, "origin_x", V::F(12345.0)), (ENTCS | 2, "angles_y", V::F(77.0)), (ENTCS | 2, "view_ofs_z", V::F(-3.0)), (ENTCS | 2, "health", V::F(3.5))],
+                Call::OnSelf("player_info_think", ENTCS | 2),
+            ),
+            ("player info y", vec![(ENTCS | 2, "SendFlags", V::F(0.0)), (ENTCS | 2, "origin_y", V::F(-999.0))], Call::OnSelf("player_info_think", ENTCS | 2)),
+            ("player info z", vec![(ENTCS | 2, "SendFlags", V::F(0.0)), (ENTCS | 2, "origin_z", V::F(999.0))], Call::OnSelf("player_info_think", ENTCS | 2)),
+            ("player info yaw", vec![(ENTCS | 2, "SendFlags", V::F(32.0)), (ENTCS | 2, "angles_y", V::Plus(2, 1.0))], Call::OnSelf("player_info_think", ENTCS | 2)),
+            ("player info top", vec![(ENTCS | 2, "SendFlags", V::F(0.0)), (ENTCS | 2, "view_ofs_z", V::F(1.0))], Call::OnSelf("player_info_think", ENTCS | 2)),
+            ("player info armour", vec![(ENTCS | 2, "SendFlags", V::F(0.0)), (2, "armorvalue", V::F(25.0)), (ENTCS | 2, "armorvalue", V::F(26.0))], Call::OnSelf("player_info_think", ENTCS | 2)),
+            // The info follows the body the others see, which takes the
+            // player's health and armour in `player_post_think`.
+            ("player info, body synced, at once", vec![(2, "health", V::F(80.0)), (2, "armorvalue", V::F(25.0))], Call::OnSelf("player_post_think", 2)),
+            ("player info armour rounded", vec![(ENTCS | 2, "SendFlags", V::F(0.0)), (ENTCS | 2, "health", V::F(80.0)), (ENTCS | 2, "armorvalue", V::F(25.75))], Call::OnSelf("player_info_think", ENTCS | 2)),
+            ("player info, body synced again, at once", vec![(2, "health", V::F(80.0)), (2, "armorvalue", V::F(25.0))], Call::OnSelf("player_post_think", 2)),
+            ("player info health rounded", vec![(ENTCS | 2, "SendFlags", V::F(0.0)), (ENTCS | 2, "health", V::F(80.5)), (ENTCS | 2, "armorvalue", V::F(25.0))], Call::OnSelf("player_info_think", ENTCS | 2)),
+            // The chat bubble (`chat_bubble_think`): typing, shown or
+            // hidden already, stopped; removed once its player changed
+            // bodies or left.
+            // A bubble of its own first: an earlier case may have
+            // replaced the body the last one followed.
+            ("chat bubble made", vec![], Call::OnSelf("chat_bubble_spawn", 2)),
+            ("chat bubble typing", vec![(2, "buttonchat", V::F(1.0)), (BUBBLE | 2, "effects", V::F(16.0 + 4194304.0))], Call::OnSelf("chat_bubble_think", BUBBLE | 2)),
+            ("chat bubble shown", vec![(2, "buttonchat", V::F(1.0)), (BUBBLE | 2, "effects", V::F(4194304.0)), (2, "maxs_z", V::F(40.0))], Call::OnSelf("chat_bubble_think", BUBBLE | 2)),
+            ("chat bubble of an observer typing, at once", vec![(2, "classname", V::Str("observer")), (2, "buttonchat", V::F(1.0)), (BUBBLE | 2, "effects", V::F(4194304.0))], Call::OnSelf("chat_bubble_think", BUBBLE | 2)),
+            ("chat bubble of a player again", vec![(2, "classname", V::Str("player")), (2, "buttonchat", V::F(1.0)), (BUBBLE | 2, "effects", V::F(4194304.0))], Call::OnSelf("chat_bubble_think", BUBBLE | 2)),
+            ("chat bubble stopped", vec![(2, "buttonchat", V::F(0.0)), (BUBBLE | 2, "effects", V::F(4194304.0))], Call::OnSelf("chat_bubble_think", BUBBLE | 2)),
+            ("chat bubble hidden", vec![(2, "buttonchat", V::F(0.0)), (BUBBLE | 2, "effects", V::F(16.0))], Call::OnSelf("chat_bubble_think", BUBBLE | 2)),
+            ("chat bubble of another body, at once", vec![(BUBBLE | 3, "tag_entity", V::Raw(0))], Call::OnSelf("chat_bubble_think", BUBBLE | 3)),
+            ("chat bubble of a player gone", vec![(BUBBLE | 2, "playerid", V::F(-1.0))], Call::OnSelf("chat_bubble_think", BUBBLE | 2)),
+            // Burning (`fire_is_burning`, `fire_apply_effect`).
+            ("fire burning", vec![(3, "fire_endtime", V::At(5.0)), (3, "effects", V::F(0.0))], Call::Args("fire_apply_effect", 2, &[[E3, 0.0, 0.0]])),
+            ("fire burnt out", vec![(3, "fire_endtime", V::At(-1.0)), (3, "effects", V::F(1024.0 + 8.0))], Call::Args("fire_apply_effect", 2, &[[E3, 0.0, 0.0]])),
+            ("fire ends now", vec![(3, "fire_endtime", V::At(0.0)), (3, "effects", V::F(1024.0))], Call::Args("fire_is_burning", 2, &[[E3, 0.0, 0.0]])),
+            ("fire is burning", vec![(3, "fire_endtime", V::At(0.5))], Call::Args("fire_is_burning", 2, &[[E3, 0.0, 0.0]])),
+            // The melee buttons (`weapon_melee_player_think`).
+            (
+                "melee by the hook button",
+                vec![(0, "g_balance_melee", V::F(1.0)), (0, "g_balance_melee_button_reload", V::F(0.0)), (0, "g_balance_melee_allow_crouched", V::F(1.0)), (0, "g_balance_melee_button_hook", V::F(1.0)), (0, "g_balance_melee_button_use", V::F(0.0)), (2, "button6", V::F(1.0)), (2, "buttonuse", V::F(0.0))],
+                Call::OnSelf("weapon_melee_player_think", 2),
+            ),
+            (
+                "melee by the use button",
+                vec![(0, "g_balance_melee_button_hook", V::F(0.0)), (0, "g_balance_melee_button_use", V::F(1.0)), (2, "button6", V::F(0.0)), (2, "buttonuse", V::F(1.0))],
+                Call::OnSelf("weapon_melee_player_think", 2),
+            ),
+            (
+                "melee by a button not set",
+                vec![(0, "g_balance_melee_button_hook", V::F(0.0)), (0, "g_balance_melee_button_use", V::F(1.0)), (2, "button6", V::F(1.0)), (2, "buttonuse", V::F(0.0))],
+                Call::OnSelf("weapon_melee_player_think", 2),
+            ),
+            (
+                "melee without buttons",
+                vec![(0, "g_balance_melee_button_hook", V::F(1.0)), (0, "g_balance_melee_button_use", V::F(1.0)), (2, "button6", V::F(0.0)), (2, "buttonuse", V::F(0.0))],
+                Call::OnSelf("weapon_melee_player_think", 2),
+            ),
+            // The chain's next first (here clearing the winners).
+            (
+                "melee, the next first",
+                vec![(0, "weapon_melee_player_think_next", V::Fn("world_winners_clear")), (3, "winning", V::F(1.0)), (2, "button6", V::F(0.0)), (2, "buttonuse", V::F(0.0))],
+                Call::OnSelf("weapon_melee_player_think", 2),
+            ),
+            ("melee, not by reload", vec![(0, "g_balance_melee_button_hook", V::F(1.0)), (2, "button6", V::F(1.0)), (0, "g_balance_melee_button_reload", V::F(0.0))], Call::OnSelf("weapon_melee_player_think", 2)),
+            ("melee, its next back", vec![(0, "weapon_melee_player_think_next", V::Fn("stdproc_nothing")), (0, "g_balance_melee", V::F(0.0)), (2, "button6", V::F(0.0))], Call::OnSelf("weapon_melee_player_think", 2)),
+            // No winners (`world_winners_clear`).
+            ("winners cleared", vec![(2, "winning", V::F(1.0)), (3, "winning", V::F(1.0)), (4, "winning", V::F(2.0))], Call::OnSelf("world_winners_clear", 2)),
+            // Slots without a client stay as they are; the last slot
+            // counts.
+            ("winners, empty slots", vec![(6, "winning", V::F(1.0)), (8, "winning", V::F(1.0)), (8, "flags", V::F(8.0))], Call::OnSelf("world_winners_clear", 2)),
+            ("winners, empty slots back", vec![(6, "winning", V::F(0.0)), (8, "winning", V::F(0.0)), (8, "flags", V::F(0.0))], Call::OnSelf("world_winners_clear", 2)),
+            // A player's frame end (`player_post_think`): its body
+            // following, the keys held each way, none, and nothing in
+            // the intermission.
+            (
+                "post think forward, right, jump, attack",
+                vec![(2, "movement_x", V::F(300.0)), (2, "movement_y", V::F(200.0)), (2, "button2", V::F(1.0)), (2, "button5", V::F(0.0)), (2, "button0", V::F(1.0)), (2, "button3", V::F(0.0)), (2, "effects", V::F(8.0)), (2, "armorvalue", V::F(33.0))],
+                Call::OnSelf("player_post_think", 2),
+            ),
+            (
+                "post think back, left, crouch, second attack",
+                vec![(2, "movement_x", V::F(-300.0)), (2, "movement_y", V::F(-200.0)), (2, "button2", V::F(0.0)), (2, "button5", V::F(1.0)), (2, "button0", V::F(0.0)), (2, "button3", V::F(1.0))],
+                Call::OnSelf("player_post_think", 2),
+            ),
+            ("post think no keys", vec![(2, "movement_x", V::F(0.0)), (2, "movement_y", V::F(0.0)), (2, "button2", V::F(0.0)), (2, "button5", V::F(0.0)), (2, "button0", V::F(0.0)), (2, "button3", V::F(0.0)), (2, "pressedkeys", V::F(255.0))], Call::OnSelf("player_post_think", 2)),
+            ("post think in the intermission, at once", vec![(0, "map_intermission_running", V::F(1.0)), (2, "movement_x", V::F(300.0)), (2, "pressedkeys", V::F(0.0))], Call::OnSelf("player_post_think", 2)),
+            ("post think after the intermission", vec![(0, "map_intermission_running", V::F(0.0))], Call::OnSelf("player_post_think", 2)),
+            // A frame's end (`EndFrame`): player 4 (a person) hit, hit
+            // by typing, then spectating player 2 who is hit.
+            ("frame end, a hit", vec![(0, "msg_entity", V::Raw(0)), (4, "hitsound", V::F(1.0)), (4, "typehitsound", V::F(0.0)), (2, "hitsound", V::F(1.0))], Call::OnSelf("EndFrame", 2)),
+            ("frame end, a typing hit", vec![(4, "hitsound", V::F(1.0)), (4, "typehitsound", V::F(1.0))], Call::OnSelf("EndFrame", 2)),
+            ("frame end, spectating a hit, at once", vec![(4, "clientcamera", V::Ent(2)), (2, "hitsound", V::F(1.0)), (2, "typehitsound", V::F(0.0))], Call::OnSelf("EndFrame", 3)),
+            ("frame end, spectating a typing hit, at once", vec![(4, "clientcamera", V::Ent(2)), (2, "typehitsound", V::F(1.0))], Call::OnSelf("EndFrame", 3)),
+            ("frame end, spectating no hit", vec![(4, "clientcamera", V::Ent(2)), (2, "hitsound", V::F(0.0)), (4, "hitsound", V::F(1.0))], Call::OnSelf("EndFrame", 3)),
+            ("frame end, own camera again", vec![(4, "clientcamera", V::Ent(4))], Call::OnSelf("EndFrame", 3)),
+            // A frame's start (`StartFrame`) again, and with player 2's
+            // think due.
+            ("frame start again", vec![], Call::OnSelf("StartFrame", 3)),
+            ("frame start with a think due", vec![(2, "nextthink", V::At(-0.01))], Call::OnSelf("StartFrame", 3)),
+            // Entities the QuakeC moves (`VM_MOVETYPE_QCWALK`) think at
+            // the frame's start: due now, later, without a think.
+            ("frame start, a walker due now", vec![(ENTCS | 3, "movetype", V::F(128.0)), (ENTCS | 3, "think", V::Fn("stdproc_nothing")), (ENTCS | 3, "nextthink", V::At(0.0))], Call::OnSelf("StartFrame", 3)),
+            ("frame start, a walker due", vec![(ENTCS | 3, "nextthink", V::At(-0.5))], Call::OnSelf("StartFrame", 3)),
+            ("frame start, a walker later", vec![(ENTCS | 3, "nextthink", V::At(1.0))], Call::OnSelf("StartFrame", 3)),
+            ("frame start, a walker without think", vec![(ENTCS | 3, "think", V::Raw(0)), (ENTCS | 3, "nextthink", V::At(-0.5))], Call::OnSelf("StartFrame", 3)),
+            ("frame start, walking over", vec![(ENTCS | 3, "movetype", V::Copy(ENTCS | 4)), (ENTCS | 3, "think", V::Fn("player_info_think")), (ENTCS | 3, "nextthink", V::At(0.0))], Call::OnSelf("StartFrame", 3)),
+            // The creatures' frame (`world_creature_frame`): water,
+            // a gasp and a splash, drowning, lava, slime, plain water,
+            // out of it, falls alive and dead, noclip.
+            (
+                "creatures, into water",
+                vec![(3, "waterlevel", V::F(1.0)), (3, "watertype", V::F(-3.0)), (3, "flags", V::F(520.0)), (3, "air_finished", V::At(5.0)), (3, "nextstep", V::At(-1.0)), (3, "velocity_x", V::F(300.0)), (3, "velocity_y", V::F(0.0))],
+                Call::OnSelf("world_creature_frame", 2),
+            ),
+            (
+                "creatures, drowning",
+                vec![(3, "waterlevel", V::F(3.0)), (3, "watertype", V::F(-3.0)), (3, "flags", V::F(536.0)), (3, "air_finished", V::At(-1.0)), (3, "deadflag", V::F(0.0)), (3, "pain_finished", V::At(-1.0)), (3, "health", V::F(150.0)), (3, "spawnshieldtime", V::F(0.0))],
+                Call::OnSelf("world_creature_frame", 2),
+            ),
+            (
+                "creatures, drowning shielded",
+                vec![(3, "waterlevel", V::F(3.0)), (3, "watertype", V::F(-3.0)), (3, "flags", V::F(536.0)), (3, "air_finished", V::At(-1.0)), (3, "deadflag", V::F(0.0)), (3, "pain_finished", V::At(-1.0)), (3, "health", V::F(150.0)), (3, "spawnshieldtime", V::At(5.0))],
+                Call::OnSelf("world_creature_frame", 2),
+            ),
+            (
+                "creatures, under water with air",
+                vec![(3, "waterlevel", V::F(3.0)), (3, "watertype", V::F(-3.0)), (3, "flags", V::F(536.0)), (3, "air_finished", V::At(5.0)), (3, "dmgtime", V::At(-1.0))],
+                Call::OnSelf("world_creature_frame", 2),
+            ),
+            (
+                "creatures, in lava",
+                vec![(0, "g_lava_damage_factor", V::F(10.0)), (0, "g_lava_fire_factor", V::F(5.0)), (0, "g_lava_fire_time", V::F(2.0)), (3, "waterlevel", V::F(2.0)), (3, "watertype", V::F(-5.0)), (3, "flags", V::F(536.0)), (3, "dmgtime", V::At(-1.0)), (3, "watersound_finished", V::At(-1.0)), (3, "health", V::F(150.0)), (3, "spawnshieldtime", V::F(0.0))],
+                Call::OnSelf("world_creature_frame", 2),
+            ),
+            (
+                "creatures, in lava, sound done",
+                vec![(3, "waterlevel", V::F(1.0)), (3, "watertype", V::F(-5.0)), (3, "flags", V::F(536.0)), (3, "dmgtime", V::At(-1.0)), (3, "watersound_finished", V::At(1.0)), (3, "health", V::F(150.0))],
+                Call::OnSelf("world_creature_frame", 2),
+            ),
+            (
+                "creatures, in slime",
+                vec![(3, "waterlevel", V::F(2.0)), (3, "watertype", V::F(-4.0)), (3, "flags", V::F(536.0)), (3, "dmgtime", V::At(-1.0)), (3, "watersound_finished", V::At(-1.0)), (3, "health", V::F(150.0)), (3, "spawnshieldtime", V::F(0.0))],
+                Call::OnSelf("world_creature_frame", 2),
+            ),
+            ("creatures, out of water", vec![(3, "waterlevel", V::F(0.0)), (3, "flags", V::F(536.0)), (3, "dmgtime", V::At(3.0))], Call::OnSelf("world_creature_frame", 2)),
+            (
+                "creatures, a fall",
+                vec![(0, "g_balance_falldamage_minspeed", V::F(300.0)), (0, "g_balance_falldamage_factor", V::F(0.1)), (0, "g_balance_falldamage_maxdamage", V::F(40.0)), (3, "oldvelocity_z", V::F(-1000.0)), (3, "velocity_z", V::F(0.0)), (3, "health", V::F(150.0)), (3, "spawnshieldtime", V::F(0.0))],
+                Call::OnSelf("world_creature_frame", 2),
+            ),
+            (
+                "creatures, a long fall",
+                vec![(0, "g_balance_falldamage_minspeed", V::F(300.0)), (0, "g_balance_falldamage_factor", V::F(0.1)), (0, "g_balance_falldamage_maxdamage", V::F(20.0)), (3, "oldvelocity_z", V::F(-2000.0)), (3, "velocity_z", V::F(0.0)), (3, "health", V::F(150.0))],
+                Call::OnSelf("world_creature_frame", 2),
+            ),
+            ("creatures, a fall without damage", vec![(0, "g_balance_falldamage_minspeed", V::F(300.0)), (0, "g_balance_falldamage_factor", V::F(0.0)), (3, "oldvelocity_z", V::F(-1000.0)), (3, "velocity_z", V::F(0.0)), (3, "health", V::F(150.0)), (3, "spawnshieldtime", V::F(0.0)), (3, "pain_finished", V::At(-1.0))], Call::OnSelf("world_creature_frame", 2)),
+            ("creatures, a small fall", vec![(0, "g_balance_falldamage_minspeed", V::F(300.0)), (3, "oldvelocity_z", V::F(-200.0)), (3, "velocity_z", V::F(0.0))], Call::OnSelf("world_creature_frame", 2)),
+            (
+                "creatures, a dead fall, at once",
+                vec![(0, "g_balance_falldamage_deadminspeed", V::F(100.0)), (0, "g_balance_falldamage_factor", V::F(0.1)), (3, "deadflag", V::F(1.0)), (3, "oldvelocity_z", V::F(-1000.0)), (3, "velocity_z", V::F(0.0)), (3, "health", V::F(150.0))],
+                Call::OnSelf("world_creature_frame", 2),
+            ),
+            (
+                "creatures, drowning dead, at once",
+                vec![(3, "deadflag", V::F(1.0)), (3, "waterlevel", V::F(3.0)), (3, "watertype", V::F(-3.0)), (3, "flags", V::F(536.0)), (3, "air_finished", V::At(-1.0)), (3, "pain_finished", V::At(-1.0)), (3, "health", V::F(150.0)), (3, "oldvelocity_z", V::F(0.0)), (3, "velocity_z", V::F(0.0))],
+                Call::OnSelf("world_creature_frame", 2),
+            ),
+            ("creatures, alive again", vec![(3, "deadflag", V::F(0.0))], Call::OnSelf("world_creature_frame", 2)),
+            ("creatures, noclip, at once", vec![(3, "movetype", V::F(8.0)), (3, "waterlevel", V::F(1.0)), (3, "flags", V::F(520.0)), (3, "oldvelocity_z", V::F(-1000.0))], Call::OnSelf("world_creature_frame", 2)),
+            ("creatures, noclip over", vec![(3, "movetype", V::Copy(4))], Call::OnSelf("world_creature_frame", 2)),
+            // What each viewer sees (the `*_customize` functions, `self`
+            // the entity, `other` the viewer): the info entity of an
+            // enemy, a teammate, itself, a spectator's, a dead player's,
+            // without enemy names; the body, torso and gun the same ways.
+            // A body and a gun of its own first for player 2: earlier
+            // cases ("alpha of a spectator") remove the ones it had.
+            ("body made again", vec![], Call::Args("player_body_spawn", 2, &[[0.0, 0.0, 0.0]])),
+            ("gun made again", vec![], Call::OnSelf("weapon_model_spawn", 2)),
+            ("customize info, an enemy", vec![(0, "g_showenemynames", V::F(1.0)), (0, "team_teams", V::F(0.0)), (ENTCS | 2, "effects", V::F(512.0))], Call::TouchBy("player_info_customize", ENTCS | 2, 3)),
+            ("customize info, an enemy shown as its body", vec![(0, "g_showenemynames", V::F(1.0)), (ENTCS | 2, "enemy", V::Ent(BODY | BODY2 | 3))], Call::TouchBy("player_info_customize", ENTCS | 2, 3)),
+            ("customize info, no enemy names", vec![(0, "g_showenemynames", V::F(0.0))], Call::TouchBy("player_info_customize", ENTCS | 2, 3)),
+            ("customize info, a teammate, at once", vec![(0, "team_teams", V::F(2.0)), (2, "team", V::F(5.0)), (3, "team", V::F(5.0)), (ENTCS | 2, "effects", V::F(0.0))], Call::TouchBy("player_info_customize", ENTCS | 2, 3)),
+            ("customize info, another team, at once", vec![(0, "team_teams", V::F(2.0)), (0, "g_showenemynames", V::F(1.0)), (2, "team", V::F(5.0)), (3, "team", V::F(14.0))], Call::TouchBy("player_info_customize", ENTCS | 2, 3)),
+            ("customize info, teams off", vec![(ENTCS | 2, "enemy", V::Raw(0)), (0, "team_teams", V::F(0.0)), (2, "team", V::Copy(4)), (3, "team", V::Copy(4))], Call::TouchBy("player_info_customize", ENTCS | 2, 3)),
+            ("customize info, itself", vec![], Call::TouchBy("player_info_customize", ENTCS | 2, 2)),
+            ("customize info, a spectator, at once", vec![(4, "clientcamera", V::Ent(2))], Call::TouchBy("player_info_customize", ENTCS | 2, 4)),
+            ("customize info, dead, at once", vec![(4, "clientcamera", V::Ent(4)), (2, "deadflag", V::F(1.0))], Call::TouchBy("player_info_customize", ENTCS | 2, 3)),
+            ("customize info, respawning, at once", vec![(2, "deadflag", V::F(4.0))], Call::TouchBy("player_info_customize", ENTCS | 2, 3)),
+            ("customize info, alive again", vec![(2, "deadflag", V::F(0.0))], Call::TouchBy("player_info_customize", ENTCS | 2, 3)),
+            ("customize body, an enemy", vec![(BODY | BODY2 | 2, "exteriormodeltoclient", V::Ent(3)), (BODY | BODY2 | 2, "effects", V::F(8192.0))], Call::TouchBy("player_body_base_customize", BODY | BODY2 | 2, 3)),
+            ("customize body, itself", vec![], Call::TouchBy("player_body_base_customize", BODY | BODY2 | 2, 2)),
+            ("customize body, a spectator, at once", vec![(4, "clientcamera", V::Ent(2))], Call::TouchBy("player_body_base_customize", BODY | BODY2 | 2, 4)),
+            ("customize body, no spectator", vec![(4, "clientcamera", V::Ent(4))], Call::TouchBy("player_body_base_customize", BODY | BODY2 | 2, 4)),
+            ("customize torso, an enemy", vec![(BODY | BODY2 | 2, "effects", V::F(8192.0))], Call::TouchBy("player_body_torso_customize", BODY | BODY2 | 2, 3)),
+            ("customize torso, itself", vec![], Call::TouchBy("player_body_torso_customize", BODY | BODY2 | 2, 2)),
+            ("customize gun, its player", vec![(WEAPON | 2, "viewmodelforclient", V::Raw(0))], Call::TouchBy("weapon_model_customize", WEAPON | 2, 2)),
+            ("customize gun, another", vec![], Call::TouchBy("weapon_model_customize", WEAPON | 2, 3)),
+            ("customize gun, a spectator, at once", vec![(4, "clientcamera", V::Ent(2))], Call::TouchBy("weapon_model_customize", WEAPON | 2, 4)),
+            ("customize gun, its player spectating, at once", vec![(4, "clientcamera", V::Ent(4)), (2, "clientcamera", V::Ent(3))], Call::TouchBy("weapon_model_customize", WEAPON | 2, 3)),
+            ("customize gun, its player back", vec![(2, "clientcamera", V::Ent(2))], Call::TouchBy("weapon_model_customize", WEAPON | 2, 2)),
+            ("customize model, itself", vec![(BODY | 2, "tag_entity", V::Ent(BODY | BODY2 | 2)), (3, "cvar_cl_playerdetailreduction", V::F(0.0))], Call::TouchBy("player_body_customize", BODY | 2, 2)),
+            ("customize model, an enemy", vec![(BODY | 2, "modelindex_lod0", V::F(3.0)), (BODY | 2, "modelindex_lod1", V::F(4.0)), (BODY | 2, "modelindex_lod2", V::F(5.0))], Call::TouchBy("player_body_customize", BODY | 2, 3)),
+            ("customize model, not attached", vec![(BODY | 2, "tag_entity", V::Raw(0)), (BODY | 2, "effects", V::F(8192.0))], Call::TouchBy("player_body_customize", BODY | 2, 3)),
+            ("customize model, its guns", vec![(BODY | 2, "weaponentity", V::Ent(WEAPON | 2)), (BODY | 2, "exteriorweaponentity", V::Ent(EXTERIOR | 2)), (BODY | 2, "alpha", V::F(0.5))], Call::TouchBy("player_body_customize", BODY | 2, 3)),
+            ("customize model, a gun", vec![(BODY | 2, "exteriorweaponentity", V::Raw(0)), (WEAPON | 2, "alpha", V::F(0.25))], Call::TouchBy("player_body_customize", BODY | 2, 3)),
+            ("customize model, lowest detail", vec![(3, "cvar_cl_playerdetailreduction", V::F(-2.0))], Call::TouchBy("player_body_customize", BODY | 2, 3)),
+            ("customize model, below lowest", vec![(3, "cvar_cl_playerdetailreduction", V::F(-3.0))], Call::TouchBy("player_body_customize", BODY | 2, 3)),
+            ("customize model, middle detail", vec![(3, "cvar_cl_playerdetailreduction", V::F(-1.0))], Call::TouchBy("player_body_customize", BODY | 2, 3)),
+            ("customize model, between", vec![(3, "cvar_cl_playerdetailreduction", V::F(-1.5))], Call::TouchBy("player_body_customize", BODY | 2, 3)),
+            ("customize model, high detail", vec![(3, "cvar_cl_playerdetailreduction", V::F(-0.5))], Call::TouchBy("player_body_customize", BODY | 2, 3)),
+            ("customize model, far", vec![(3, "cvar_cl_playerdetailreduction", V::F(1.0)), (0, "sv_loddistance1", V::F(1.0)), (0, "sv_loddistance2", V::F(100000.0))], Call::TouchBy("player_body_customize", BODY | 2, 3)),
+            ("customize model, farthest", vec![(0, "sv_loddistance2", V::F(2.0))], Call::TouchBy("player_body_customize", BODY | 2, 3)),
+            ("customize model, near", vec![(0, "sv_loddistance1", V::F(100000.0)), (0, "sv_loddistance2", V::F(200000.0))], Call::TouchBy("player_body_customize", BODY | 2, 3)),
+            ("customize model, at 100", vec![(3, "cvar_cl_playerdetailreduction", V::F(0.001)), (0, "sv_loddistance1", V::F(0.0)), (0, "sv_loddistance2", V::F(1000.0))], Call::TouchBy("player_body_customize", BODY | 2, 3)),
+            ("customize model, distance back", vec![(3, "cvar_cl_playerdetailreduction", V::F(0.0)), (0, "sv_loddistance1", V::F(1000.0)), (0, "sv_loddistance2", V::F(2000.0))], Call::TouchBy("player_body_customize", BODY | 2, 3)),
+            ("customize spectators, a spectator", vec![(4, "client_flags", V::F(128.0)), (4, "clientcamera", V::Ent(2))], Call::TouchBy("player_info_spec_customize", ENTCS | 2, 4)),
+            ("customize spectators, not asked", vec![(4, "client_flags", V::F(1.0))], Call::TouchBy("player_info_spec_customize", ENTCS | 2, 4)),
+            ("customize spectators, another", vec![(4, "client_flags", V::F(129.0)), (4, "clientcamera", V::Ent(3))], Call::TouchBy("player_info_spec_customize", ENTCS | 2, 4)),
+            ("customize spectators, not playing, at once", vec![(4, "clientcamera", V::Ent(2)), (2, "classname", V::Str("observer"))], Call::TouchBy("player_info_spec_customize", ENTCS | 2, 4)),
+            ("customize spectators, back", vec![(2, "classname", V::Str("player")), (4, "client_flags", V::F(0.0)), (4, "clientcamera", V::Ent(4))], Call::TouchBy("player_info_spec_customize", ENTCS | 2, 4)),
+            // Players barely seen (the alpha chain giving `min` of its
+            // arguments, a tiny alpha) and unseen (`stdproc_false`): the
+            // chain kept in invisibility's unused next, then put back.
+            (
+                "customize info, barely seen",
+                vec![(0, "powerup_invisibility_player_alpha_mod_next", V::Global("plugin_chain_player_alpha_mod")), (0, "plugin_chain_player_alpha_mod", V::Fn("min")), (0, "g_showenemynames", V::F(1.0)), (0, "team_teams", V::F(0.0)), (ENTCS | 2, "enemy", V::Ent(BODY | BODY2 | 2))],
+                Call::TouchBy("player_info_customize", ENTCS | 2, 3),
+            ),
+            ("customize info, barely seen, another body", vec![(ENTCS | 2, "enemy", V::Raw(0))], Call::TouchBy("player_info_customize", ENTCS | 2, 3)),
+            ("customize body, unseen", vec![(0, "plugin_chain_player_alpha_mod", V::Fn("stdproc_false"))], Call::TouchBy("player_body_base_customize", BODY | BODY2 | 2, 3)),
+            ("customize torso, unseen", vec![], Call::TouchBy("player_body_torso_customize", BODY | BODY2 | 2, 3)),
+            ("customize model, unseen", vec![], Call::TouchBy("player_body_customize", BODY | 2, 3)),
+            ("customize exterior gun, unseen", vec![], Call::TouchBy("weapon_model_exterior_customize", EXTERIOR | 2, 3)),
+            ("customize, seen again", vec![(0, "plugin_chain_player_alpha_mod", V::Global("powerup_invisibility_player_alpha_mod_next"))], Call::TouchBy("player_body_base_customize", BODY | BODY2 | 2, 3)),
+            ("customize exterior gun, an enemy", vec![(EXTERIOR | 2, "alpha", V::F(0.0))], Call::TouchBy("weapon_model_exterior_customize", EXTERIOR | 2, 3)),
+            ("customize exterior gun, itself", vec![], Call::TouchBy("weapon_model_exterior_customize", EXTERIOR | 2, 2)),
+            // Lag compensation: a person's shot (player 4, a `ping` in
+            // milliseconds, at most 0.4 s) takes the others back, then
+            // puts them back; a bot's (no latency) and the world's take
+            // no one back.
+            ("antilag, a person shoots", vec![(4, "ping", V::F(100.0)), (4, "dphitcontentsmask", V::F(3.0))], Call::EntArgs("antilag_begin", 4, &[])),
+            ("antilag, the shot over", vec![], Call::OnSelf("antilag_end", 4)),
+            ("antilag, a slow person shoots", vec![(4, "ping", V::F(900.0))], Call::EntArgs("antilag_begin", 4, &[])),
+            ("antilag, the slow shot over", vec![], Call::OnSelf("antilag_end", 4)),
+            ("antilag, a following person shoots", vec![(4, "ping", V::F(50.0)), (4, "movetype", V::F(12.0)), (4, "antilag_saved_origin_x", V::F(12345.0))], Call::EntArgs("antilag_begin", 4, &[])),
+            ("antilag, the following shot over", vec![], Call::OnSelf("antilag_end", 4)),
+            ("antilag, not following", vec![(4, "movetype", V::Copy(3))], Call::EntArgs("antilag_begin", 4, &[])),
+            ("antilag, over again", vec![(3, "movetype", V::F(12.0))], Call::OnSelf("antilag_end", 4)),
+            // A client's view angles sent to the person watching it, or
+            // to itself; cameras picked for clients and dropped (by
+            // Jailbreak's picker: a player of the other team looks
+            // through player 2) and a picker dropped that is not the
+            // current one; a hit stopping friction, of the moving player
+            // or another, already stopped or not, the stop bounded; the
+            // damage score, out of teams, to a teammate or not, to
+            // itself, by the Port-O-Launch, by an attacker without score.
+            ("view angles, watched", vec![(4, "clientcamera", V::Raw(3))], Call::Args("client_view_angles_set", 3, &[[E3, 0.0, 0.0], [10.0, 90.0, -5.0]])),
+            ("view angles, its own", vec![(4, "clientcamera", V::Raw(4))], Call::Args("client_view_angles_set", 4, &[[E4, 0.0, 0.0], [-30.0, 180.0, 0.0]])),
+            ("view angles, of a bot unwatched", vec![], Call::Args("client_view_angles_set", 2, &[[E2, 0.0, 0.0], [0.0, 45.0, 0.0]])),
+            ("cameras picked", vec![(0, "jb_camera_view", V::Raw(2)), (2, "team", V::F(5.0)), (3, "team", V::F(14.0)), (4, "classname", V::Str("spectator")), (4, "clientcamera", V::Raw(3)), (4, "enemy", V::Raw(3))], Call::FnArgs("spectator_camera_adjust", 4, "jb_camera_view_adjust", &[])),
+            ("cameras dropped, another picker", vec![], Call::FnArgs("spectator_camera_unadjust", 4, "world_winners_clear", &[[E3, 0.0, 0.0]])),
+            ("cameras dropped", vec![], Call::FnArgs("spectator_camera_unadjust", 4, "jb_camera_view_adjust", &[[E2, 0.0, 0.0]])),
+            ("cameras back", vec![(4, "classname", V::Str("player")), (2, "team", V::Copy(4)), (3, "team", V::Copy(4)), (3, "clientcamera", V::Raw(3)), (4, "clientcamera", V::Raw(4)), (2, "clientcamera", V::Raw(2)), (0, "jb_camera_view", V::Raw(0))], Call::FnArgs("spectator_camera_unadjust", 4, "jb_camera_view_adjust", &[[E2, 0.0, 0.0]])),
+            ("friction stopped, another", vec![(0, "physics_player_damage_handle_next", V::Fn("stdproc_false")), (0, "physics_current_player", V::Raw(2)), (3, "physics_nofriction_time", V::F(0.0))], Call::Args("physics_player_damage_handle", 3, &[[E2, 0.0, 0.0], [E2, 0.0, 0.0], [50.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 0.0], [0.0, 0.0, 0.0]])),
+            ("friction stopped, already", vec![(3, "physics_nofriction_time", V::F(0.3))], Call::Args("physics_player_damage_handle", 3, &[[E2, 0.0, 0.0], [E2, 0.0, 0.0], [50.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 0.0], [0.0, 0.0, 0.0]])),
+            ("friction stopped, little", vec![(3, "physics_nofriction_time", V::F(0.0))], Call::Args("physics_player_damage_handle", 3, &[[E2, 0.0, 0.0], [E2, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 0.0], [0.0, 0.0, 0.0]])),
+            ("friction stopped, the moving one", vec![(0, "physics_current_player", V::Raw(3)), (0, "physics_nofriction", V::F(0.0))], Call::Args("physics_player_damage_handle", 3, &[[E2, 0.0, 0.0], [E2, 0.0, 0.0], [500.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 0.0], [0.0, 0.0, 0.0]])),
+            ("friction stopped, the moving one already", vec![(0, "physics_nofriction", V::F(0.1))], Call::Args("physics_player_damage_handle", 3, &[[E2, 0.0, 0.0], [E2, 0.0, 0.0], [70.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 0.0], [0.0, 0.0, 0.0]])),
+            ("friction stopped, its next", vec![(0, "physics_nofriction", V::F(0.0)), (0, "physics_current_player", V::Raw(0)), (0, "physics_player_damage_handle_next", V::Fn("max"))], Call::Args("physics_player_damage_handle", 3, &[[E2, 0.0, 0.0], [E2, 0.0, 0.0], [70.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 0.0], [0.0, 0.0, 0.0]])),
+            ("damage score", vec![(0, "damage_score_player_damage_handle_next", V::Fn("stdproc_false")), (0, "team_teams", V::F(0.0)), (0, "DAMAGE_SCORE", V::F(1.0))], Call::Args("damage_score_player_damage_handle", 3, &[[E2, 0.0, 0.0], [E2, 0.0, 0.0], [25.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 0.0], [0.0, 0.0, 0.0]])),
+            ("damage score, a teammate", vec![(0, "team_teams", V::F(2.0)), (2, "team", V::F(5.0)), (3, "team", V::F(5.0))], Call::Args("damage_score_player_damage_handle", 3, &[[E2, 0.0, 0.0], [E2, 0.0, 0.0], [25.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 0.0], [0.0, 0.0, 0.0]])),
+            ("damage score, another team", vec![(3, "team", V::F(14.0))], Call::Args("damage_score_player_damage_handle", 3, &[[E2, 0.0, 0.0], [E2, 0.0, 0.0], [30.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 0.0], [0.0, 0.0, 0.0]])),
+            ("damage score, itself", vec![(0, "team_teams", V::F(0.0)), (2, "team", V::Copy(4)), (3, "team", V::Copy(4))], Call::Args("damage_score_player_damage_handle", 3, &[[E3, 0.0, 0.0], [E3, 0.0, 0.0], [30.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 0.0], [0.0, 0.0, 0.0]])),
+            ("damage score, by the Port-O-Launch", vec![], Call::Args("damage_score_player_damage_handle", 3, &[[E2, 0.0, 0.0], [E2, 0.0, 0.0], [30.0, 0.0, 0.0], [10.0, 0.0, 0.0], [0.0, 0.0, 0.0], [0.0, 0.0, 0.0]])),
+            ("damage score, no scorekeeper", vec![], Call::Args("damage_score_player_damage_handle", 3, &[[0.0, 0.0, 0.0], [0.0, 0.0, 0.0], [30.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 0.0], [0.0, 0.0, 0.0]])),
+            ("damage score, its next", vec![(0, "damage_score_player_damage_handle_next", V::Fn("max"))], Call::Args("damage_score_player_damage_handle", 3, &[[E2, 0.0, 0.0], [E2, 0.0, 0.0], [30.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 0.0], [0.0, 0.0, 0.0]])),
+            ("antilag, an observer is not taken back", vec![(3, "classname", V::Str("observer")), (3, "antilag_saved_origin_z", V::F(999.0)), (4, "ping", V::F(100.0))], Call::EntArgs("antilag_begin", 4, &[])),
+            ("antilag, the observer's shot over", vec![], Call::OnSelf("antilag_end", 4)),
+            ("antilag, a player again", vec![(3, "classname", V::Str("player"))], Call::OnSelf("antilag_end", 4)),
+            ("antilag, a bot shoots", vec![(3, "movetype", V::Copy(2)), (2, "dphitcontentsmask", V::F(1.0))], Call::EntArgs("antilag_begin", 2, &[])),
+            ("antilag, the bot's shot over", vec![], Call::OnSelf("antilag_end", 2)),
+            ("antilag, the world shoots", vec![], Call::Args("antilag_begin", 2, &[[0.0, 0.0, 0.0]])),
+            ("antilag, the world's shot over", vec![(0, "antilag_lag", V::F(0.25))], Call::OnSelf("antilag_end", 2)),
+            ("antilag, an entity on the chain", vec![(0, "antilag_lag", V::F(0.0))], Call::EntArgs("antilag_add", ENTCS | 2, &[])),
+            ("antilag, a second on the chain", vec![], Call::EntArgs("antilag_add", ENTCS | 3, &[])),
+            ("antilag, the chain shot", vec![(4, "ping", V::F(200.0)), (4, "movetype", V::Copy(2)), (ENTCS | 2, "antilag_saved_origin_x", V::F(12345.0)), (ENTCS | 3, "antilag_saved_origin_y", V::F(-12345.0))], Call::EntArgs("antilag_begin", 4, &[])),
+            ("antilag, the chain shot over", vec![], Call::OnSelf("antilag_end", 4)),
+            ("antilag, one off the chain's end", vec![], Call::EntArgs("antilag_remove", ENTCS | 2, &[])),
+            ("antilag, one not on the chain", vec![], Call::EntArgs("antilag_remove", ENTCS | 4, &[])),
+            ("antilag, the chain's first off", vec![(ENTCS | 2, "antilag_chain", V::Raw(0))], Call::EntArgs("antilag_remove", ENTCS | 3, &[])),
+            ("antilag, off an empty chain", vec![], Call::EntArgs("antilag_remove", ENTCS | 3, &[])),
+            ("antilag, three on the chain, at once", vec![], Call::EntArgs("antilag_add", ENTCS | 2, &[])),
+            ("antilag, three on the chain, again, at once", vec![], Call::EntArgs("antilag_add", ENTCS | 3, &[])),
+            ("antilag, three on the chain", vec![], Call::EntArgs("antilag_add", ENTCS | 4, &[])),
+            ("antilag, the middle off", vec![], Call::EntArgs("antilag_remove", ENTCS | 3, &[])),
+            ("antilag, the chain emptied, at once", vec![], Call::EntArgs("antilag_remove", ENTCS | 4, &[])),
+            ("antilag, the chain emptied", vec![], Call::EntArgs("antilag_remove", ENTCS | 2, &[])),
+            ("antilag, one taken back", vec![], Call::EntArgs("antilag_takeback", 3, &[[1.0, 0.0, 0.0]])),
+            ("antilag, one put back", vec![], Call::EntArgs("antilag_restore", 3, &[])),
+            ("antilag, a point between", vec![], Call::Args("antilag_lerp", 2, &[[1.0, 0.0, 0.0], [1.0, 2.0, 3.0], [2.0, 0.0, 0.0], [10.0, 20.0, -30.0], [1.25, 0.0, 0.0]])),
+            ("antilag, a point beyond", vec![], Call::Args("antilag_lerp", 2, &[[1.0, 0.0, 0.0], [1.0, 2.0, 3.0], [2.0, 0.0, 0.0], [10.0, 20.0, -30.0], [3.5, 0.0, 0.0]])),
+            // Powerups: each one's frame (`powerup_*_player_effects`, the
+            // chain's next a function doing nothing), held, worn off (a
+            // person told), given, fading, faded, a person's countdown;
+            // the damage and force factors, the speed factors, the
+            // invisible alpha, the drops at death.
+            ("powerup invincible, held", vec![(0, "powerup_invincible_player_effects_next", V::Fn("stdproc_nothing")), (2, "items", V::F(16384.0)), (2, "invincible_finished", V::At(10.0)), (2, "effects", V::F(0.0))], Call::OnSelf("powerup_invincible_player_effects", 2)),
+            ("powerup invincible, worn off", vec![(2, "invincible_finished", V::At(-0.5))], Call::OnSelf("powerup_invincible_player_effects", 2)),
+            ("powerup invincible, fading", vec![], Call::OnSelf("powerup_invincible_player_effects", 2)),
+            ("powerup invincible, faded", vec![(2, "invincible_finished", V::At(-2.0))], Call::OnSelf("powerup_invincible_player_effects", 2)),
+            ("powerup invincible, given", vec![(2, "items", V::F(1.0)), (2, "invincible_finished", V::At(5.0))], Call::OnSelf("powerup_invincible_player_effects", 2)),
+            ("powerup invincible, none", vec![(2, "items", V::F(0.0)), (2, "invincible_finished", V::F(0.0))], Call::OnSelf("powerup_invincible_player_effects", 2)),
+            ("powerup invincible, a person's countdown", vec![(4, "items", V::F(16384.0 + 1.0)), (4, "invincible_finished", V::At(3.005)), (4, "effects", V::F(0.0))], Call::OnSelf("powerup_invincible_player_effects", 4)),
+            ("powerup invincible, a person's countdown at 5", vec![(4, "invincible_finished", V::At(5.005))], Call::OnSelf("powerup_invincible_player_effects", 4)),
+            ("powerup invincible, a person's early countdown", vec![(4, "invincible_finished", V::At(7.005))], Call::OnSelf("powerup_invincible_player_effects", 4)),
+            ("powerup invincible, a person's within a second", vec![(4, "invincible_finished", V::At(3.5))], Call::OnSelf("powerup_invincible_player_effects", 4)),
+            ("powerup invincible, a person's worn off", vec![(4, "invincible_finished", V::At(-0.5))], Call::OnSelf("powerup_invincible_player_effects", 4)),
+            ("powerup invincible, a person's given", vec![(4, "items", V::F(1.0)), (4, "invincible_finished", V::At(5.0))], Call::OnSelf("powerup_invincible_player_effects", 4)),
+            ("powerup invincible, a person's over", vec![(4, "items", V::F(0.0)), (4, "invincible_finished", V::F(0.0))], Call::OnSelf("powerup_invincible_player_effects", 4)),
+            ("powerup strength, held", vec![(0, "powerup_strength_player_effects_next", V::Fn("stdproc_nothing")), (2, "items", V::F(4194304.0)), (2, "strength_finished", V::At(10.0)), (2, "effects", V::F(0.0))], Call::OnSelf("powerup_strength_player_effects", 2)),
+            ("powerup strength, worn off", vec![(2, "strength_finished", V::At(-0.5))], Call::OnSelf("powerup_strength_player_effects", 2)),
+            ("powerup strength, fading", vec![], Call::OnSelf("powerup_strength_player_effects", 2)),
+            ("powerup strength, faded", vec![(2, "strength_finished", V::At(-2.0))], Call::OnSelf("powerup_strength_player_effects", 2)),
+            ("powerup strength, given", vec![(2, "items", V::F(1.0)), (2, "strength_finished", V::At(5.0))], Call::OnSelf("powerup_strength_player_effects", 2)),
+            ("powerup strength, none", vec![(2, "items", V::F(0.0)), (2, "strength_finished", V::F(0.0))], Call::OnSelf("powerup_strength_player_effects", 2)),
+            ("powerup strength, a person's countdown", vec![(4, "items", V::F(4194304.0 + 1.0)), (4, "strength_finished", V::At(3.005)), (4, "effects", V::F(0.0))], Call::OnSelf("powerup_strength_player_effects", 4)),
+            ("powerup strength, a person's early countdown", vec![(4, "strength_finished", V::At(7.005))], Call::OnSelf("powerup_strength_player_effects", 4)),
+            ("powerup strength, a person's within a second", vec![(4, "strength_finished", V::At(3.5))], Call::OnSelf("powerup_strength_player_effects", 4)),
+            ("powerup strength, a person's worn off", vec![(4, "strength_finished", V::At(-0.5))], Call::OnSelf("powerup_strength_player_effects", 4)),
+            ("powerup strength, a person's given", vec![(4, "items", V::F(1.0)), (4, "strength_finished", V::At(5.0))], Call::OnSelf("powerup_strength_player_effects", 4)),
+            ("powerup strength, a person's over", vec![(4, "items", V::F(0.0)), (4, "strength_finished", V::F(0.0))], Call::OnSelf("powerup_strength_player_effects", 4)),
+            ("powerup akimbo, held", vec![(0, "powerup_akimbo_player_effects_next", V::Fn("stdproc_nothing")), (2, "items", V::F(64.0)), (2, "akimbo_finished", V::At(10.0)), (2, "effects", V::F(0.0))], Call::OnSelf("powerup_akimbo_player_effects", 2)),
+            ("powerup akimbo, worn off", vec![(2, "akimbo_finished", V::At(-0.5))], Call::OnSelf("powerup_akimbo_player_effects", 2)),
+            ("powerup akimbo, fading", vec![], Call::OnSelf("powerup_akimbo_player_effects", 2)),
+            ("powerup akimbo, faded", vec![(2, "akimbo_finished", V::At(-2.0))], Call::OnSelf("powerup_akimbo_player_effects", 2)),
+            ("powerup akimbo, given", vec![(2, "items", V::F(1.0)), (2, "akimbo_finished", V::At(5.0))], Call::OnSelf("powerup_akimbo_player_effects", 2)),
+            ("powerup akimbo, none", vec![(2, "items", V::F(0.0)), (2, "akimbo_finished", V::F(0.0))], Call::OnSelf("powerup_akimbo_player_effects", 2)),
+            ("powerup akimbo, a person's countdown", vec![(4, "items", V::F(64.0 + 1.0)), (4, "akimbo_finished", V::At(3.005)), (4, "effects", V::F(0.0))], Call::OnSelf("powerup_akimbo_player_effects", 4)),
+            ("powerup akimbo, a person's early countdown", vec![(4, "akimbo_finished", V::At(7.005))], Call::OnSelf("powerup_akimbo_player_effects", 4)),
+            ("powerup akimbo, a person's within a second", vec![(4, "akimbo_finished", V::At(3.5))], Call::OnSelf("powerup_akimbo_player_effects", 4)),
+            ("powerup akimbo, a person's worn off", vec![(4, "akimbo_finished", V::At(-0.5))], Call::OnSelf("powerup_akimbo_player_effects", 4)),
+            ("powerup akimbo, a person's given", vec![(4, "items", V::F(1.0)), (4, "akimbo_finished", V::At(5.0))], Call::OnSelf("powerup_akimbo_player_effects", 4)),
+            ("powerup akimbo, a person's over", vec![(4, "items", V::F(0.0)), (4, "akimbo_finished", V::F(0.0))], Call::OnSelf("powerup_akimbo_player_effects", 4)),
+            ("powerup speed, held", vec![(0, "powerup_speed_player_effects_next", V::Fn("stdproc_nothing")), (2, "items", V::F(1048576.0)), (2, "speed_finished", V::At(10.0)), (2, "effects", V::F(0.0))], Call::OnSelf("powerup_speed_player_effects", 2)),
+            ("powerup speed, worn off", vec![(2, "speed_finished", V::At(-0.5))], Call::OnSelf("powerup_speed_player_effects", 2)),
+            ("powerup speed, fading", vec![], Call::OnSelf("powerup_speed_player_effects", 2)),
+            ("powerup speed, faded", vec![(2, "speed_finished", V::At(-2.0))], Call::OnSelf("powerup_speed_player_effects", 2)),
+            ("powerup speed, given", vec![(2, "items", V::F(1.0)), (2, "speed_finished", V::At(5.0))], Call::OnSelf("powerup_speed_player_effects", 2)),
+            ("powerup speed, none", vec![(2, "items", V::F(0.0)), (2, "speed_finished", V::F(0.0))], Call::OnSelf("powerup_speed_player_effects", 2)),
+            ("powerup speed, a person's countdown", vec![(4, "items", V::F(1048576.0 + 1.0)), (4, "speed_finished", V::At(3.005)), (4, "effects", V::F(0.0))], Call::OnSelf("powerup_speed_player_effects", 4)),
+            ("powerup speed, a person's early countdown", vec![(4, "speed_finished", V::At(7.005))], Call::OnSelf("powerup_speed_player_effects", 4)),
+            ("powerup speed, a person's within a second", vec![(4, "speed_finished", V::At(3.5))], Call::OnSelf("powerup_speed_player_effects", 4)),
+            ("powerup speed, a person's worn off", vec![(4, "speed_finished", V::At(-0.5))], Call::OnSelf("powerup_speed_player_effects", 4)),
+            ("powerup speed, a person's given", vec![(4, "items", V::F(1.0)), (4, "speed_finished", V::At(5.0))], Call::OnSelf("powerup_speed_player_effects", 4)),
+            ("powerup speed, a person's over", vec![(4, "items", V::F(0.0)), (4, "speed_finished", V::F(0.0))], Call::OnSelf("powerup_speed_player_effects", 4)),
+            ("powerup invisibility, held", vec![(0, "powerup_invisibility_player_effects_next", V::Fn("stdproc_nothing")), (2, "items", V::F(524288.0)), (2, "invisibility_finished", V::At(10.0)), (2, "effects", V::F(0.0))], Call::OnSelf("powerup_invisibility_player_effects", 2)),
+            ("powerup invisibility, worn off", vec![(2, "invisibility_finished", V::At(-0.5))], Call::OnSelf("powerup_invisibility_player_effects", 2)),
+            ("powerup invisibility, fading", vec![], Call::OnSelf("powerup_invisibility_player_effects", 2)),
+            ("powerup invisibility, faded", vec![(2, "invisibility_finished", V::At(-2.0))], Call::OnSelf("powerup_invisibility_player_effects", 2)),
+            ("powerup invisibility, given", vec![(2, "items", V::F(1.0)), (2, "invisibility_finished", V::At(5.0))], Call::OnSelf("powerup_invisibility_player_effects", 2)),
+            ("powerup invisibility, none", vec![(2, "items", V::F(0.0)), (2, "invisibility_finished", V::F(0.0))], Call::OnSelf("powerup_invisibility_player_effects", 2)),
+            ("powerup invisibility, a person's countdown", vec![(4, "items", V::F(524288.0 + 1.0)), (4, "invisibility_finished", V::At(3.005)), (4, "effects", V::F(0.0))], Call::OnSelf("powerup_invisibility_player_effects", 4)),
+            ("powerup invisibility, a person's early countdown", vec![(4, "invisibility_finished", V::At(7.005))], Call::OnSelf("powerup_invisibility_player_effects", 4)),
+            ("powerup invisibility, a person's within a second", vec![(4, "invisibility_finished", V::At(3.5))], Call::OnSelf("powerup_invisibility_player_effects", 4)),
+            ("powerup invisibility, a person's worn off", vec![(4, "invisibility_finished", V::At(-0.5))], Call::OnSelf("powerup_invisibility_player_effects", 4)),
+            ("powerup invisibility, a person's given", vec![(4, "items", V::F(1.0)), (4, "invisibility_finished", V::At(5.0))], Call::OnSelf("powerup_invisibility_player_effects", 4)),
+            ("powerup invisibility, a person's over", vec![(4, "items", V::F(0.0)), (4, "invisibility_finished", V::F(0.0))], Call::OnSelf("powerup_invisibility_player_effects", 4)),
+            ("powerup shield, damage", vec![(0, "powerup_invincible_damage_mods_set_next", V::Fn("stdproc_nothing")), (0, "plugin_chain_damage_mod", V::F(1.0)), (0, "g_balance_powerup_invincible_takedamage", V::F(0.33)), (0, "g_balance_powerup_invincible_takehurtdamage", V::F(0.25)), (2, "items", V::F(16384.0))], Call::Args("powerup_invincible_damage_mods_set", 2, &[[E2, 0.0, 0.0], [E3, 0.0, 0.0], [10001.0, 0.0, 0.0]])),
+            ("powerup shield, a hurt trigger", vec![(0, "plugin_chain_damage_mod", V::F(1.0))], Call::Args("powerup_invincible_damage_mods_set", 2, &[[E2, 0.0, 0.0], [E3, 0.0, 0.0], [10003.0, 0.0, 0.0]])),
+            ("powerup shield, slime", vec![(0, "plugin_chain_damage_mod", V::F(1.0))], Call::Args("powerup_invincible_damage_mods_set", 2, &[[E2, 0.0, 0.0], [E3, 0.0, 0.0], [10005.0, 0.0, 0.0]])),
+            ("powerup shield, lava", vec![(0, "plugin_chain_damage_mod", V::F(1.0))], Call::Args("powerup_invincible_damage_mods_set", 2, &[[E2, 0.0, 0.0], [E3, 0.0, 0.0], [10004.0, 0.0, 0.0]])),
+            ("powerup shield, none", vec![(0, "plugin_chain_damage_mod", V::F(0.5)), (2, "items", V::F(1.0))], Call::Args("powerup_invincible_damage_mods_set", 2, &[[E2, 0.0, 0.0], [E3, 0.0, 0.0], [10004.0, 0.0, 0.0]])),
+            ("powerup strength, damage", vec![(0, "powerup_strength_damage_mods_set_next", V::Fn("stdproc_nothing")), (0, "plugin_chain_damage_mod", V::F(1.0)), (0, "plugin_chain_damage_mod_force", V::F(1.0)), (0, "g_balance_powerup_strength_damage", V::F(3.0)), (0, "g_balance_powerup_strength_force", V::F(2.0)), (0, "g_balance_powerup_strength_selfdamage", V::F(1.5)), (0, "g_balance_powerup_strength_selfforce", V::F(1.25)), (3, "items", V::F(4194304.0))], Call::Args("powerup_strength_damage_mods_set", 2, &[[E2, 0.0, 0.0], [E3, 0.0, 0.0], [10001.0, 0.0, 0.0]])),
+            ("powerup strength, on itself", vec![(0, "plugin_chain_damage_mod", V::F(1.0)), (0, "plugin_chain_damage_mod_force", V::F(1.0))], Call::Args("powerup_strength_damage_mods_set", 2, &[[E3, 0.0, 0.0], [E3, 0.0, 0.0], [10001.0, 0.0, 0.0]])),
+            ("powerup strength, none", vec![(0, "plugin_chain_damage_mod", V::F(0.5)), (0, "plugin_chain_damage_mod_force", V::F(0.75)), (3, "items", V::F(1.0))], Call::Args("powerup_strength_damage_mods_set", 2, &[[E2, 0.0, 0.0], [E3, 0.0, 0.0], [10001.0, 0.0, 0.0]])),
+            ("powerup strength, a shot", vec![(0, "powerup_strength_weapon_setup_shotdir_hanlde_next", V::Fn("stdproc_true")), (2, "items", V::F(4194304.0))], Call::StrArgs("powerup_strength_weapon_setup_shotdir_hanlde", 2, &[[E2, 0.0, 0.0], [1.0, 2.0, 3.0]], "weapons/rocket_fire.wav")),
+            ("powerup strength, a silent shot", vec![], Call::StrArgs("powerup_strength_weapon_setup_shotdir_hanlde", 2, &[[E2, 0.0, 0.0], [1.0, 2.0, 3.0]], "")),
+            ("powerup strength, a shot without", vec![(0, "powerup_strength_weapon_setup_shotdir_hanlde_next", V::Fn("stdproc_false")), (2, "items", V::F(0.0))], Call::StrArgs("powerup_strength_weapon_setup_shotdir_hanlde", 2, &[[E2, 0.0, 0.0], [1.0, 2.0, 3.0]], "weapons/rocket_fire.wav")),
+            ("powerup speed, rate", vec![(0, "powerup_speed_weapon_rate_factor_next", V::Fn("stdproc_true")), (2, "speed_finished", V::At(3.0))], Call::OnSelf("powerup_speed_weapon_rate_factor", 2)),
+            ("powerup speed, top speed", vec![(0, "powerup_speed_physics_max_speed_mod_next", V::Fn("stdproc_true"))], Call::OnSelf("powerup_speed_max_speed_mod", 2)),
+            ("powerup speed, rate over", vec![(2, "speed_finished", V::At(-1.0))], Call::OnSelf("powerup_speed_weapon_rate_factor", 2)),
+            ("powerup speed, top speed over", vec![], Call::OnSelf("powerup_speed_max_speed_mod", 2)),
+            ("powerup invisibility, seen", vec![(0, "powerup_invisibility_player_alpha_mod_next", V::Fn("max")), (0, "g_powerup_invisibility_full_distance", V::F(0.0)), (2, "invisibility_finished", V::At(3.0))], Call::Args("powerup_invisibility_player_alpha_mod", 2, &[[E2, 0.0, 0.0], [E3, 0.0, 0.0], [0.8, 0.0, 0.0]])),
+            ("powerup invisibility, far", vec![(0, "g_powerup_invisibility_full_distance", V::F(1.0))], Call::Args("powerup_invisibility_player_alpha_mod", 2, &[[E2, 0.0, 0.0], [E3, 0.0, 0.0], [0.8, 0.0, 0.0]])),
+            ("powerup invisibility, near", vec![(0, "g_powerup_invisibility_full_distance", V::F(1.0e9))], Call::Args("powerup_invisibility_player_alpha_mod", 2, &[[E2, 0.0, 0.0], [E3, 0.0, 0.0], [0.8, 0.0, 0.0]])),
+            ("powerup invisibility, over", vec![(2, "invisibility_finished", V::At(-1.0))], Call::Args("powerup_invisibility_player_alpha_mod", 2, &[[E2, 0.0, 0.0], [E3, 0.0, 0.0], [0.8, 0.0, 0.0]])),
+            (
+                "powerup drops at death",
+                vec![(0, "powerup_player_clear_next", V::Fn("stdproc_nothing")), (0, "g_powerup_strength_droppable", V::F(1.0)), (0, "g_powerup_shield_droppable", V::F(1.0)), (0, "g_powerup_invisibility_droppable", V::F(1.0)), (0, "g_powerup_speed_droppable", V::F(1.0)), (0, "g_powerup_akimbo_droppable", V::F(1.0)), (3, "strength_finished", V::At(10.0)), (3, "invincible_finished", V::At(-1.0)), (3, "invisibility_finished", V::At(4.0)), (3, "speed_finished", V::At(2.0)), (3, "akimbo_finished", V::At(6.0))],
+                Call::Args("powerup_player_clear", 3, &[[1.0, 0.0, 0.0]]),
+            ),
+            ("powerup drops, not droppable", vec![(0, "g_powerup_strength_droppable", V::F(0.0)), (0, "g_powerup_speed_droppable", V::F(0.0)), (3, "strength_finished", V::At(10.0)), (3, "speed_finished", V::At(2.0)), (3, "akimbo_finished", V::At(6.0))], Call::Args("powerup_player_clear", 3, &[[1.0, 0.0, 0.0]])),
+            ("powerup clear, alive", vec![(3, "strength_finished", V::At(10.0)), (3, "invisibility_finished", V::At(4.0))], Call::Args("powerup_player_clear", 3, &[[0.0, 0.0, 0.0]])),
+            // A player's sizes and eyes (`physics_set_sizes`,
+            // `physics_set_view_offsets`), new or the same, `self`
+            // crouched or not, with or without its physics entity; its
+            // move forgotten; teleports marked, for the moving player
+            // or another, with friction hacks or not, without a time.
+            ("sizes, new", vec![(2, "crouch", V::F(0.0))], Call::Args("physics_set_sizes", 3, &[[E3, 0.0, 0.0], [-16.0, -16.0, -24.0], [16.0, 16.0, 45.0], [-16.0, -16.0, -24.0], [16.0, 16.0, 25.0]])),
+            ("sizes, the same", vec![(3, "crouch", V::F(1.0))], Call::Args("physics_set_sizes", 3, &[[E3, 0.0, 0.0], [-16.0, -16.0, -24.0], [16.0, 16.0, 45.0], [-16.0, -16.0, -24.0], [16.0, 16.0, 25.0]])),
+            ("sizes, crouched maxs", vec![], Call::Args("physics_set_sizes", 3, &[[E3, 0.0, 0.0], [-16.0, -16.0, -24.0], [16.0, 16.0, 45.0], [-16.0, -16.0, -24.0], [16.0, 16.0, 20.0]])),
+            ("sizes, crouched mins", vec![], Call::Args("physics_set_sizes", 3, &[[E3, 0.0, 0.0], [-16.0, -16.0, -24.0], [16.0, 16.0, 45.0], [-15.0, -16.0, -24.0], [16.0, 16.0, 20.0]])),
+            ("sizes, standing maxs", vec![], Call::Args("physics_set_sizes", 3, &[[E3, 0.0, 0.0], [-16.0, -16.0, -24.0], [16.0, 16.0, 44.0], [-15.0, -16.0, -24.0], [16.0, 16.0, 20.0]])),
+            ("sizes, of another, self crouched", vec![(2, "crouch", V::F(1.0)), (3, "crouch", V::F(0.0))], Call::Args("physics_set_sizes", 2, &[[E3, 0.0, 0.0], [-16.0, -16.0, -24.0], [16.0, 16.0, 45.0], [-16.0, -16.0, -24.0], [16.0, 16.0, 25.0]])),
+            ("sizes, no physics entity", vec![(3, "player_physic", V::Raw(0))], Call::Args("physics_set_sizes", 3, &[[E3, 0.0, 0.0], [-16.0, -16.0, -24.0], [16.0, 16.0, 46.0], [-16.0, -16.0, -24.0], [16.0, 16.0, 25.0]])),
+            ("eyes, new", vec![(2, "crouch", V::F(0.0))], Call::Args("physics_set_view_offsets", 3, &[[E3, 0.0, 0.0], [0.0, 0.0, 35.0], [0.0, 0.0, 15.0]])),
+            ("eyes, the same", vec![], Call::Args("physics_set_view_offsets", 3, &[[E3, 0.0, 0.0], [0.0, 0.0, 35.0], [0.0, 0.0, 15.0]])),
+            ("eyes, crouched", vec![(2, "crouch", V::F(1.0))], Call::Args("physics_set_view_offsets", 2, &[[E3, 0.0, 0.0], [0.0, 0.0, 35.0], [0.0, 0.0, 14.0]])),
+            ("eyes, standing", vec![(2, "crouch", V::F(0.0))], Call::Args("physics_set_view_offsets", 2, &[[E3, 0.0, 0.0], [0.0, 0.0, 36.0], [0.0, 0.0, 14.0]])),
+            ("move forgotten", vec![(3, "waterlevel", V::F(2.0)), (3, "teleport_time", V::F(5.0)), (3, "physics_nofriction_time", V::F(1.0)), (3, "cpmdoublejump", V::F(1.0)), (3, "last_dodging_time", V::F(3.0))], Call::Args("physics_clear", 2, &[[E3, 0.0, 0.0]])),
+            ("teleport marked, another", vec![(0, "physics_current_player", V::Raw(2)), (0, "g_nofriction_cpm_hacks", V::F(0.0))], Call::Args("physics_mark_as_teleported", 2, &[[E3, 0.0, 0.0], [0.5, 0.0, 0.0]])),
+            ("teleport marked, another, friction hacks", vec![(0, "g_nofriction_cpm_hacks", V::F(1.0))], Call::Args("physics_mark_as_teleported", 2, &[[E3, 0.0, 0.0], [0.25, 0.0, 0.0]])),
+            ("teleport marked, the moving one", vec![(0, "physics_current_player", V::Raw(3)), (0, "g_nofriction_cpm_hacks", V::F(0.0))], Call::Args("physics_mark_as_teleported", 2, &[[E3, 0.0, 0.0], [0.5, 0.0, 0.0]])),
+            ("teleport marked, the moving one, friction hacks", vec![(0, "g_nofriction_cpm_hacks", V::F(1.0))], Call::Args("physics_mark_as_teleported", 2, &[[E3, 0.0, 0.0], [0.75, 0.0, 0.0]])),
+            ("teleport marked, no time", vec![(0, "physics_current_player", V::Raw(0)), (3, "teleport_time", V::F(0.0))], Call::Args("physics_mark_as_teleported", 2, &[[E3, 0.0, 0.0], [0.0, 0.0, 0.0]])),
+            ("teleport marked, no physics entity", vec![(3, "player_physic", V::Raw(0)), (0, "g_nofriction_cpm_hacks", V::F(0.0))], Call::Args("physics_mark_as_teleported", 2, &[[E3, 0.0, 0.0], [0.5, 0.0, 0.0]])),
+            ("antilag, no time between", vec![], Call::Args("antilag_lerp", 2, &[[2.0, 0.0, 0.0], [1.0, 2.0, 3.0], [2.0, 0.0, 0.0], [10.0, 20.0, -30.0], [3.0, 0.0, 0.0]])),
             // Around a move: an observer's top speed
             // (`physics_max_speed_mod`, sent to its client when it
             // changes); the triggers met over a long way
@@ -3731,8 +4375,10 @@ mod real {
             ("effects, a flame put out", vec![(2, "effects", V::F(1024.0))], Call::OnSelf("player_effects", 2)),
             ("effects, strength", vec![
                 // The strength's hook, which a map without the item does not
-                // install, put first.
-                (0, "powerup_strength_player_effects_next", V::Global("plugin_chain_player_effects")),
+                // install, alone in the chain: earlier cases may have
+                // installed it already, and chaining it to the chain then
+                // would loop.
+                (0, "powerup_strength_player_effects_next", V::Fn("stdproc_nothing")),
                 (0, "plugin_chain_player_effects", V::Fn("powerup_strength_player_effects")),
                 (2, "items", V::Plus(2, 4194304.0)), (2, "strength_finished", V::At(5.0))], Call::OnSelf("player_effects", 2)),
             ("effects, a rocket trail", vec![(2, "modelflags", V::F(1.0))], Call::OnSelf("player_effects", 2)),
@@ -3790,7 +4436,7 @@ mod real {
         let wanted = |what: &str, call: &Call| {
             let Some(only) = &only else { return true };
             let function = match call {
-                Call::OnSelf(name, _) | Call::Args(name, ..) | Call::TouchBy(name, ..) | Call::EntArgs(name, ..) => Some(*name),
+                Call::OnSelf(name, _) | Call::Args(name, ..) | Call::StrArgs(name, ..) | Call::FnArgs(name, ..) | Call::TouchBy(name, ..) | Call::EntArgs(name, ..) => Some(*name),
                 Call::RailAt(..) => Some("bullet_railgun"),
                 Call::MoveTo(..) => Some("setorigin"),
                 Call::Thinkf(..) => Some("weapon_thinkf"),
@@ -3819,23 +4465,30 @@ mod real {
             for (side, server) in [&mut quakec, &mut rust].into_iter().enumerate() {
                 let now = server.vm.float(time);
                 let resolve = |server: &Server, e: u32| {
-                    let mut entity = e & !(BODY | WEAPON | GHOST | EXTERIOR | ROCKET);
+                    let mut entity = e & !(BODY | WEAPON | GHOST | EXTERIOR | ROCKET | ENTCS | BUBBLE | BODY2);
                     if e & ROCKET != 0 {
                         let rocket = (1..2048u32)
                             .rev()
                             .find(|&n| !server.engine.is_free(n) && server.vm.field_int(n, field("owner")) as u32 == entity && server.vm.field_float(n, field("projectiledeathtype")) != 0.0);
                         entity = rocket.unwrap_or_else(|| panic!("{what}: no projectile of {entity}"));
                     }
-                    for (bit, through) in [(GHOST, "akimbo_ghost"), (BODY, "body"), (WEAPON, "weaponentity"), (EXTERIOR, "exteriorweaponentity")] {
+                    if e & BUBBLE != 0 {
+                        let think = server.vm.progs.function("chat_bubble_think").unwrap() as i32;
+                        let bubble = (1..2048u32)
+                            .rev()
+                            .find(|&n| !server.engine.is_free(n) && server.vm.field_int(n, field("owner")) as u32 == entity && server.vm.field_int(n, field("think")) == think);
+                        entity = bubble.unwrap_or_else(|| panic!("{what}: no chat bubble of {entity}"));
+                    }
+                    for (bit, through) in [(GHOST, "akimbo_ghost"), (BODY, "body"), (BODY2, "body"), (WEAPON, "weaponentity"), (EXTERIOR, "exteriorweaponentity"), (ENTCS, "entcs")] {
                         if e & bit != 0 {
                             entity = server.vm.field_int(entity, field(through)) as u32;
                             assert!(
                                 entity != 0,
                                 "{what}: no {through} on {}: {:?}, health {}, deadflag {}",
-                                e & !(BODY | WEAPON | GHOST | EXTERIOR | ROCKET),
-                                String::from_utf8_lossy(server.vm.string(server.vm.field_int(e & !(BODY | WEAPON | GHOST | EXTERIOR | ROCKET), field("classname")))),
-                                server.vm.field_float(e & !(BODY | WEAPON | GHOST | EXTERIOR | ROCKET), field("health")),
-                                server.vm.field_float(e & !(BODY | WEAPON | GHOST | EXTERIOR | ROCKET), field("deadflag")),
+                                e & !(BODY | WEAPON | GHOST | EXTERIOR | ROCKET | ENTCS | BUBBLE | BODY2),
+                                String::from_utf8_lossy(server.vm.string(server.vm.field_int(e & !(BODY | WEAPON | GHOST | EXTERIOR | ROCKET | ENTCS | BUBBLE | BODY2), field("classname")))),
+                                server.vm.field_float(e & !(BODY | WEAPON | GHOST | EXTERIOR | ROCKET | ENTCS | BUBBLE | BODY2), field("health")),
+                                server.vm.field_float(e & !(BODY | WEAPON | GHOST | EXTERIOR | ROCKET | ENTCS | BUBBLE | BODY2), field("deadflag")),
                             );
                         }
                     }
@@ -3916,6 +4569,17 @@ mod real {
                     Call::ShouldAttack(_, e) => (should_attack, vec![[e, 0, 0]]),
                     Call::OnSelf(name, _) | Call::TouchBy(name, ..) => (server.vm.progs.function(name).unwrap_or_else(|| panic!("no function {name}")), vec![]),
                     Call::Args(name, _, args) => (server.vm.progs.function(name).unwrap_or_else(|| panic!("no function {name}")), args.iter().map(|v| v.map(f32::to_bits)).collect()),
+                    Call::FnArgs(name, _, callback, args) => {
+                        let callback = server.vm.progs.function(callback).unwrap_or_else(|| panic!("no function {callback}")) as u32;
+                        let args: Vec<[u32; 3]> = std::iter::once([callback, 0, 0]).chain(args.iter().map(|v| v.map(f32::to_bits))).collect();
+                        (server.vm.progs.function(name).unwrap_or_else(|| panic!("no function {name}")), args)
+                    }
+                    Call::StrArgs(name, _, args, text) => {
+                        let mut args: Vec<[u32; 3]> = args.iter().map(|v| v.map(f32::to_bits)).collect();
+                        let text = server.vm.progs.constant_string(text.as_bytes()).unwrap_or_else(|| panic!("no string {text:?}"));
+                        args.push([text, 0, 0]);
+                        (server.vm.progs.function(name).unwrap_or_else(|| panic!("no function {name}")), args)
+                    }
                     Call::Shoot(name, e, target, rest) | Call::ShootHead(name, e, target, rest) => {
                         let head = matches!(call, Call::ShootHead(..));
                         let (e, target) = (resolve(server, e), resolve(server, target));
@@ -3958,7 +4622,7 @@ mod real {
                 };
                 let (previous, previous_other) = (server.vm.globals[self_], server.vm.globals[other]);
                 match call {
-                    Call::WeaponFrame(e) | Call::AimDir(e, ..) | Call::Aim(e, _) | Call::ShouldAttack(e, _) | Call::OnSelf(_, e) | Call::Args(_, e, _) | Call::Shoot(_, e, ..) | Call::ShootHead(_, e, ..) | Call::Thinkf(e, ..) | Call::RailAt(e, ..) | Call::EntArgs(_, e, ..) | Call::MoveTo(e, ..) => server.vm.globals[self_] = resolve(server, e),
+                    Call::WeaponFrame(e) | Call::AimDir(e, ..) | Call::Aim(e, _) | Call::ShouldAttack(e, _) | Call::OnSelf(_, e) | Call::Args(_, e, _) | Call::StrArgs(_, e, ..) | Call::FnArgs(_, e, ..) | Call::Shoot(_, e, ..) | Call::ShootHead(_, e, ..) | Call::Thinkf(e, ..) | Call::RailAt(e, ..) | Call::EntArgs(_, e, ..) | Call::MoveTo(e, ..) => server.vm.globals[self_] = resolve(server, e),
                     Call::Touch(item, player) => {
                         server.vm.globals[self_] = item;
                         server.vm.globals[other] = player;

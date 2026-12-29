@@ -26,6 +26,7 @@
 //! `frame` (the hooks around a move, the triggers it meets).
 
 mod anim;
+mod antilag;
 mod bots;
 mod buffs;
 mod damage;
@@ -34,6 +35,7 @@ mod health;
 mod items;
 mod physics;
 mod player;
+mod powerup;
 mod score;
 mod weapons;
 
@@ -89,6 +91,65 @@ pub static RULES: &[Rule] = &[
     physics::PHYSICS_PLAYER_JUMP,
     physics::PHYSICS_CHECK_WATER_JUMP,
     physics::PHYSICS_CHECK_LADDER_SURFACE,
+    physics::PHYSICS_IMPACT,
+    physics::PUSH_TOUCH,
+    physics::MATH_BOXES_OVERLAP,
+    physics::PHYSICS_IS_FLYING,
+    physics::PHYSICS_ABILITIES_START,
+    physics::PHYSICS_ABILITIES_END,
+    player::PLAYER_INFO_THINK,
+    player::CHAT_BUBBLE_THINK,
+    player::FIRE_IS_BURNING,
+    player::FIRE_APPLY_EFFECT,
+    player::WEAPON_MELEE_PLAYER_THINK,
+    score::WORLD_WINNERS_CLEAR,
+    player::PLAYER_POST_THINK_BODY,
+    frame::END_FRAME,
+    frame::START_FRAME,
+    frame::WORLD_CREATURE_FRAME,
+    player::PLAYER_INFO_CUSTOMIZE,
+    player::PLAYER_BODY_BASE_CUSTOMIZE,
+    player::PLAYER_BODY_TORSO_CUSTOMIZE,
+    player::WEAPON_MODEL_CUSTOMIZE,
+    player::PLAYER_BODY_CUSTOMIZE,
+    player::PLAYER_INFO_SPEC_CUSTOMIZE,
+    player::WEAPON_MODEL_EXTERIOR_CUSTOMIZE,
+    antilag::ANTILAG_BEGIN,
+    antilag::ANTILAG_END,
+    antilag::ANTILAG_TAKEBACK,
+    antilag::ANTILAG_RESTORE,
+    antilag::ANTILAG_ADD,
+    antilag::ANTILAG_REMOVE,
+    antilag::ANTILAG_LERP,
+    powerup::POWERUP_COUNTDOWN,
+    powerup::POWERUP_INVINCIBLE_PLAYER_EFFECTS,
+    powerup::POWERUP_STRENGTH_PLAYER_EFFECTS,
+    powerup::POWERUP_AKIMBO_PLAYER_EFFECTS,
+    powerup::POWERUP_SPEED_PLAYER_EFFECTS,
+    powerup::POWERUP_INVISIBILITY_PLAYER_EFFECTS,
+    powerup::POWERUP_INVINCIBLE_DAMAGE_MODS_SET,
+    powerup::POWERUP_STRENGTH_DAMAGE_MODS_SET,
+    powerup::POWERUP_STRENGTH_SHOT,
+    powerup::POWERUP_SPEED_RATE_FACTOR,
+    powerup::POWERUP_SPEED_MAX_SPEED_MOD,
+    powerup::POWERUP_INVISIBILITY_ALPHA_MOD,
+    powerup::POWERUP_DROP,
+    powerup::POWERUP_PLAYER_CLEAR,
+    items::ITEM_SHOW,
+    items::ITEM_RESPAWN,
+    items::ITEM_SCHEDULE_RESPAWN_IN,
+    items::ITEM_SCHEDULE_RESPAWN,
+    items::ITEM_SCHEDULE_INITIAL_RESPAWN,
+    items::ITEM_RESET,
+    physics::PHYSICS_SET_SIZES,
+    physics::PHYSICS_SET_VIEW_OFFSETS,
+    physics::PHYSICS_CLEAR,
+    physics::PHYSICS_MARK_AS_TELEPORTED,
+    player::CLIENT_VIEW_ANGLES_SET,
+    player::SPECTATOR_CAMERA_ADJUST,
+    player::SPECTATOR_CAMERA_UNADJUST,
+    physics::PHYSICS_PLAYER_DAMAGE_HANDLE,
+    score::DAMAGE_SCORE_PLAYER_DAMAGE_HANDLE,
     frame::PHYSICS_TRIGGERS,
     frame::PHYSICS_FRAME_END_HOOK,
     frame::PHYSICS_FRAME_BEGIN_HOOK,

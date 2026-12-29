@@ -1516,3 +1516,385 @@ fn physics_player_pre(env: &mut RuleEnv, _: &[[u32; 3]]) -> anyhow::Result<Optio
     env.set_global(G_CURRENT_PLAYER, 0);
     Ok(Some([env.vm.globals[0]; 3]))
 }
+
+/// `EndFrame` (`world_frame_end`, `server/world.qc`): at the end of
+/// each frame, each real client (`FL_CLIENT`, `clienttype` 1, among the
+/// first `client_max_count` entities in use) hears its hit sound of the
+/// frame: the one of the player it watches when spectating; the typing
+/// hit (`misc/typehit.wav`) first, else the client's hit effect
+/// (`NET_TE_CSQC_HIT`). Then every client's are cleared, and the
+/// players' places recorded for the antilag (`antilag_record`, at the
+/// next frame's time). `self` is left past the last client, as the
+/// QuakeC's loop leaves it. Switched by `sv_rust_frame_end`.
+pub(super) const END_FRAME: Rule = Rule {
+    function: "EndFrame",
+    cvar: "sv_rust_frame_end",
+    code: 0x0bba1c68553a1cfb,
+    parms: &[],
+    returns: 0,
+    fields: &["flags", "clientcamera", "typehitsound", "hitsound"],
+    globals: &["self", "client_max_count", "msg_entity", "MSG_ONE", "SVC_TEMPENTITY", "time", "frametime"],
+    calls: &["nextent", "vm_num_for_edict", "clienttype", "sound_play2", "vm_WriteByte", "antilag_record"],
+    strings: &["misc/typehit.wav"],
+    run: RuleRun::Acts(end_frame),
+};
+
+/// `void(void)`.
+fn end_frame(env: &mut RuleEnv, _: &[[u32; 3]]) -> anyhow::Result<Option<[u32; 3]>> {
+    const FLAGS: usize = 0;
+    const CLIENTCAMERA: usize = 1;
+    const TYPEHITSOUND: usize = 2;
+    const HITSOUND: usize = 3;
+    const G_SELF: usize = 0;
+    const G_CLIENT_MAX_COUNT: usize = 1;
+    const G_MSG_ENTITY: usize = 2;
+    const G_MSG_ONE: usize = 3;
+    const G_SVC_TEMPENTITY: usize = 4;
+    const G_TIME: usize = 5;
+    const G_FRAMETIME: usize = 6;
+    const F_NEXTENT: usize = 0;
+    const F_NUM_FOR_EDICT: usize = 1;
+    const F_CLIENTTYPE: usize = 2;
+    const F_SOUND_PLAY2: usize = 3;
+    const F_WRITEBYTE: usize = 4;
+    const F_ANTILAG_RECORD: usize = 5;
+    const S_TYPEHIT: usize = 0;
+    /// `FL_CLIENT`, `CLIENTTYPE_REAL`, `NET_TE_CSQC_HIT`.
+    const FL_CLIENT: i32 = 8;
+    const CLIENTTYPE_REAL: f32 = 1.0;
+    const TE_CSQC_HIT: f32 = 118.0;
+    // `for (self = world; (self = nextent(self)) && num_for_edict(self)
+    // <= client_max_count; )`, `self` the global all along.
+    let next_client = |env: &mut RuleEnv| -> anyhow::Result<bool> {
+        let e = env.call(F_NEXTENT, &[ent(env.global(G_SELF))])?[0];
+        env.set_global(G_SELF, e);
+        Ok(Vm::truth(e) && f32::from_bits(env.call(F_NUM_FOR_EDICT, &[ent(e)])?[0]) <= env.global_float(G_CLIENT_MAX_COUNT))
+    };
+    env.set_global(G_SELF, 0);
+    while next_client(env)? {
+        let me = env.global(G_SELF);
+        if bitand(env.field_float(me, FLAGS)?, FL_CLIENT) == 0.0 || f32::from_bits(env.call(F_CLIENTTYPE, &[ent(me)])?[0]) != CLIENTTYPE_REAL {
+            continue;
+        }
+        let camera = env.field(me, CLIENTCAMERA)?;
+        // A spectator hears the player it watches.
+        let heard = if camera != me { camera } else { me };
+        if env.field_true(heard, TYPEHITSOUND)? {
+            env.call(F_SOUND_PLAY2, &[ent(me), env.string(S_TYPEHIT)])?;
+        } else if env.field_true(heard, HITSOUND)? {
+            env.set_global(G_MSG_ENTITY, me);
+            env.call(F_WRITEBYTE, &[arg(env.global_float(G_MSG_ONE)), arg(env.global_float(G_SVC_TEMPENTITY))])?;
+            env.call(F_WRITEBYTE, &[arg(env.global_float(G_MSG_ONE)), arg(TE_CSQC_HIT)])?;
+        }
+    }
+    env.set_global(G_SELF, 0);
+    while next_client(env)? {
+        let me = env.global(G_SELF);
+        if bitand(env.field_float(me, FLAGS)?, FL_CLIENT) != 0.0 {
+            env.set_field_float(me, HITSOUND, 0.0)?;
+            env.set_field_float(me, TYPEHITSOUND, 0.0)?;
+        }
+    }
+    let at = env.global_float(G_TIME) + env.global_float(G_FRAMETIME);
+    env.call(F_ANTILAG_RECORD, &[arg(at)])?;
+    Ok(Some([env.vm.globals[0]; 3]))
+}
+
+/// `StartFrame` (`world_frame_start`, `server/world.qc`): at the start
+/// of each frame, the extended responses, the slow motion and the
+/// projectiles' checks are updated; each entity moving by the QuakeC
+/// (`VM_MOVETYPE_QCWALK`) whose think is due runs it (`nextthink`
+/// cleared first, `self` the entity, put back after); then, unless the
+/// server redirects its players elsewhere (`world_redirection_think`),
+/// the entities waiting for their setup, `sys_ticrate`, the creatures'
+/// frame, the game's rules, the plugins' frame start and the bots.
+/// Switched by `sv_rust_frame_start`.
+pub(super) const START_FRAME: Rule = Rule {
+    function: "StartFrame",
+    cvar: "sv_rust_frame_start",
+    code: 0xc3292718d1eaf073,
+    parms: &[],
+    returns: 0,
+    fields: &["movetype", "think", "nextthink"],
+    globals: &["self", "time", "sys_ticrate"],
+    calls: &[
+        "extresponse_update",
+        "slowmo_update",
+        "projectile_check",
+        "findfloat",
+        "world_redirection_think",
+        "entity_initialize_run",
+        "cvar",
+        "world_creature_frame",
+        "world_check_rules",
+        "plugin_chain_world_frame_start",
+        "bot_serverframe",
+    ],
+    strings: &["sys_ticrate"],
+    run: RuleRun::Acts(start_frame),
+};
+
+/// `void(void)`.
+fn start_frame(env: &mut RuleEnv, _: &[[u32; 3]]) -> anyhow::Result<Option<[u32; 3]>> {
+    const MOVETYPE: usize = 0;
+    const THINK: usize = 1;
+    const NEXTTHINK: usize = 2;
+    const G_SELF: usize = 0;
+    const G_TIME: usize = 1;
+    const G_TICRATE: usize = 2;
+    const F_EXTRESPONSE: usize = 0;
+    const F_SLOWMO: usize = 1;
+    const F_PROJECTILE_CHECK: usize = 2;
+    const F_FINDFLOAT: usize = 3;
+    const F_REDIRECTION: usize = 4;
+    const F_INITIALIZE: usize = 5;
+    const F_CVAR: usize = 6;
+    const F_CREATURES: usize = 7;
+    const F_RULES: usize = 8;
+    const F_PLUGINS: usize = 9;
+    const F_BOTS: usize = 10;
+    const S_TICRATE: usize = 0;
+    /// `VM_MOVETYPE_QCWALK`.
+    const QCWALK: f32 = 128.0;
+    let done = Ok(Some([env.vm.globals[0]; 3]));
+    env.call(F_EXTRESPONSE, &[])?;
+    env.call(F_SLOWMO, &[])?;
+    env.call(F_PROJECTILE_CHECK, &[])?;
+    let oldself = env.global(G_SELF);
+    let movetype = env.field_ofs(MOVETYPE);
+    let mut e = 0;
+    loop {
+        e = env.call(F_FINDFLOAT, &[ent(e), [movetype, 0, 0], arg(QCWALK)])?[0];
+        if !Vm::truth(e) {
+            break;
+        }
+        if Vm::truth(env.field(e, THINK)?) && env.field_true(e, NEXTTHINK)? && env.field_float(e, NEXTTHINK)? <= env.global_float(G_TIME) {
+            env.set_global(G_SELF, e);
+            env.set_field_float(e, NEXTTHINK, 0.0)?;
+            let think = env.field(env.global(G_SELF), THINK)?;
+            env.call_function(think as usize, &[])?;
+        }
+    }
+    env.set_global(G_SELF, oldself);
+    if Vm::truth(env.call(F_REDIRECTION, &[])?[0]) {
+        return done;
+    }
+    env.call(F_INITIALIZE, &[])?;
+    let ticrate = env.call(F_CVAR, &[env.string(S_TICRATE)])?[0];
+    env.set_global(G_TICRATE, ticrate);
+    env.call(F_CREATURES, &[])?;
+    env.call(F_RULES, &[])?;
+    env.call(F_PLUGINS, &[])?;
+    env.call(F_BOTS, &[])?;
+    done
+}
+
+/// `world_creature_frame` (`server/world.qc`): each frame, every
+/// creature (`iscreature`) not in noclip:
+/// - in water: marked `FLAG_INWATER` (its water damage due at once);
+///   not under: a gasp when its air ran low (under 9 s left), its air
+///   back to 12 s, a splash (`misc/outwater.wav`) when it moves through
+///   shallow water above 220 units/s (at most every 1.5 s); under, out
+///   of air and alive: drowning (5, `DEATH_DROWN`, every 0.5 s); every
+///   0.1 s, lava (`g_lava_damage_factor` and fire by `g_lava_fire_*`
+///   per water level) or slime (2 per level) hurts, with its sound at
+///   most every 0.5 s;
+/// - out of water: the mark cleared and its air back to 12 s;
+/// - then falling damage from the speed lost since the last frame:
+///   less `g_balance_falldamage_minspeed` (`_deadminspeed` for the
+///   dead) times `g_balance_falldamage_factor`, at most
+///   `g_balance_falldamage_maxdamage` for the living (`DEATH_FALL`).
+///
+/// `self` is each creature in turn, put back after. Switched by
+/// `sv_rust_creature_frame`.
+pub(super) const WORLD_CREATURE_FRAME: Rule = Rule {
+    function: "world_creature_frame",
+    cvar: "sv_rust_creature_frame",
+    code: 0x63ff4d0084279c28,
+    parms: &[],
+    returns: 0,
+    fields: &[
+        "iscreature",
+        "movetype",
+        "waterlevel",
+        "flags",
+        "air_finished",
+        "playersound_gasp",
+        "nextstep",
+        "velocity",
+        "dmgtime",
+        "watertype",
+        "watersound_finished",
+        "origin",
+        "oldvelocity",
+        "deadflag",
+        "pain_finished",
+    ],
+    globals: &[
+        "self",
+        "time",
+        "g_lava_damage_factor",
+        "DEATH_LAVA",
+        "g_lava_fire_factor",
+        "g_lava_fire_time",
+        "DEATH_SLIME",
+        "DEATH_DROWN",
+        "g_balance_falldamage_deadminspeed",
+        "g_balance_falldamage_factor",
+        "g_balance_falldamage_minspeed",
+        "g_balance_falldamage_maxdamage",
+        "DEATH_FALL",
+    ],
+    calls: &["findfloat", "sound_random_by_str", "vm_sound", "damage", "fire_add_damage"],
+    strings: &["misc/outwater.wav", "player/lava.wav", "player/slime.wav"],
+    run: RuleRun::Acts(world_creature_frame),
+};
+
+/// `void(void)`.
+fn world_creature_frame(env: &mut RuleEnv, _: &[[u32; 3]]) -> anyhow::Result<Option<[u32; 3]>> {
+    const ISCREATURE: usize = 0;
+    const MOVETYPE: usize = 1;
+    const WATERLEVEL: usize = 2;
+    const FLAGS: usize = 3;
+    const AIR_FINISHED: usize = 4;
+    const PLAYERSOUND_GASP: usize = 5;
+    const NEXTSTEP: usize = 6;
+    const VELOCITY: usize = 7;
+    const DMGTIME: usize = 8;
+    const WATERTYPE: usize = 9;
+    const WATERSOUND_FINISHED: usize = 10;
+    const ORIGIN: usize = 11;
+    const OLDVELOCITY: usize = 12;
+    const DEADFLAG: usize = 13;
+    const PAIN_FINISHED: usize = 14;
+    const G_SELF: usize = 0;
+    const G_TIME: usize = 1;
+    const G_LAVA_DAMAGE: usize = 2;
+    const G_DEATH_LAVA: usize = 3;
+    const G_LAVA_FIRE: usize = 4;
+    const G_LAVA_FIRE_TIME: usize = 5;
+    const G_DEATH_SLIME: usize = 6;
+    const G_DEATH_DROWN: usize = 7;
+    const G_FALL_DEADMINSPEED: usize = 8;
+    const G_FALL_FACTOR: usize = 9;
+    const G_FALL_MINSPEED: usize = 10;
+    const G_FALL_MAXDAMAGE: usize = 11;
+    const G_DEATH_FALL: usize = 12;
+    const F_FINDFLOAT: usize = 0;
+    const F_SOUND_RANDOM: usize = 1;
+    const F_SOUND: usize = 2;
+    const F_DAMAGE: usize = 3;
+    const F_FIRE_ADD_DAMAGE: usize = 4;
+    const S_OUTWATER: usize = 0;
+    const S_LAVA: usize = 1;
+    const S_SLIME: usize = 2;
+    /// `VM_MOVETYPE_NOCLIP`, `FLAG_INWATER`, `VM_WATERLEVEL_SUBMERGED`,
+    /// `CONTENT_LAVA`, `CONTENT_SLIME`; `VOL_BASE * 0.25` as folded.
+    const NOCLIP: f32 = 8.0;
+    const FLAG_INWATER: i32 = 16;
+    const SUBMERGED: f32 = 3.0;
+    const CONTENT_LAVA: f32 = -5.0;
+    const CONTENT_SLIME: f32 = -4.0;
+    const VOL_SPLASH: f32 = 0.175;
+    let oldself = env.global(G_SELF);
+    let iscreature = env.field_ofs(ISCREATURE);
+    let next = |env: &mut RuleEnv, e: u32| -> anyhow::Result<u32> { Ok(env.call(F_FINDFLOAT, &[ent(e), [iscreature, 0, 0], arg(1.0)])?[0]) };
+    let world = [0u32; 3];
+    let zero = [0u32; 3];
+    let first = next(env, 0)?;
+    env.set_global(G_SELF, first);
+    // `self` read from the global each time, as the QuakeC does.
+    let me = |env: &RuleEnv| env.global(G_SELF);
+    let time = |env: &RuleEnv| env.global_float(G_TIME);
+    let hurt = |env: &mut RuleEnv, amount: f32, death: usize| -> anyhow::Result<()> {
+        let s = me(env);
+        let origin = env.field_vector(s, ORIGIN)?;
+        env.call(F_DAMAGE, &[ent(s), world, world, arg(amount), arg(env.global_float(death)), origin, zero])?;
+        Ok(())
+    };
+    while Vm::truth(me(env)) {
+        if env.field_float(me(env), MOVETYPE)? != NOCLIP {
+            if env.field_true(me(env), WATERLEVEL)? {
+                if bitand(env.field_float(me(env), FLAGS)?, FLAG_INWATER) == 0.0 {
+                    let flags = bitor(env.field_float(me(env), FLAGS)?, FLAG_INWATER);
+                    env.set_field_float(me(env), FLAGS, flags)?;
+                    env.set_field_float(me(env), DMGTIME, time(env) - 0.1)?;
+                }
+                if env.field_float(me(env), WATERLEVEL)? != SUBMERGED {
+                    if env.field_float(me(env), AIR_FINISHED)? < time(env) + 9.0 {
+                        let gasp = env.call(F_SOUND_RANDOM, &[[env.field(me(env), PLAYERSOUND_GASP)?, 0, 0]])?[0];
+                        env.call(F_SOUND, &[ent(me(env)), arg(CHAN_PLAYER), [gasp, 0, 0], arg(VOL_BASE), arg(ATTN_NORM)])?;
+                        env.set_field_float(me(env), NEXTSTEP, time(env) + 1.5)?;
+                    }
+                    env.set_field_float(me(env), AIR_FINISHED, time(env) + 12.0)?;
+                    if env.field_float(me(env), NEXTSTEP)? < time(env)
+                        && env.field_float(me(env), WATERLEVEL)? < SUBMERGED
+                        && vlen(env.field_vec(me(env), VELOCITY)?) > 220.0
+                    {
+                        env.set_field_float(me(env), NEXTSTEP, time(env) + 1.5)?;
+                        env.call(F_SOUND, &[ent(me(env)), arg(CHAN_PLAYER), env.string(S_OUTWATER), arg(VOL_SPLASH), arg(ATTN_NORM)])?;
+                    }
+                } else if env.field_float(me(env), AIR_FINISHED)? < time(env)
+                    && !env.field_true(me(env), DEADFLAG)?
+                    && env.field_float(me(env), PAIN_FINISHED)? < time(env)
+                {
+                    hurt(env, 5.0, G_DEATH_DROWN)?;
+                    env.set_field_float(me(env), PAIN_FINISHED, time(env) + 0.5)?;
+                }
+                if env.field_float(me(env), DMGTIME)? < time(env) {
+                    let dmgtime = env.field_float(me(env), DMGTIME)? + 0.1;
+                    env.set_field_float(me(env), DMGTIME, dmgtime)?;
+                    let watertype = env.field_float(me(env), WATERTYPE)?;
+                    let sound = if watertype == CONTENT_LAVA {
+                        Some(S_LAVA)
+                    } else if watertype == CONTENT_SLIME {
+                        Some(S_SLIME)
+                    } else {
+                        None
+                    };
+                    if let Some(sound) = sound {
+                        if env.field_float(me(env), WATERSOUND_FINISHED)? < time(env) {
+                            env.set_field_float(me(env), WATERSOUND_FINISHED, time(env) + 0.5)?;
+                            env.call(F_SOUND, &[ent(me(env)), arg(CHAN_PLAYER), env.string(sound), arg(VOL_BASE), arg(ATTN_NORM)])?;
+                        }
+                        if sound == S_LAVA {
+                            let amount = env.global_float(G_LAVA_DAMAGE) * env.field_float(me(env), WATERLEVEL)?;
+                            hurt(env, amount, G_DEATH_LAVA)?;
+                            let fire = env.global_float(G_LAVA_FIRE) * env.field_float(me(env), WATERLEVEL)?;
+                            let s = me(env);
+                            env.call(F_FIRE_ADD_DAMAGE, &[ent(s), world, arg(fire), arg(env.global_float(G_LAVA_FIRE_TIME)), arg(env.global_float(G_DEATH_LAVA))])?;
+                        } else {
+                            let amount = 2.0 * env.field_float(me(env), WATERLEVEL)?;
+                            hurt(env, amount, G_DEATH_SLIME)?;
+                        }
+                    }
+                }
+            } else {
+                if bitand(env.field_float(me(env), FLAGS)?, FLAG_INWATER) != 0.0 {
+                    let flags = bitand(env.field_float(me(env), FLAGS)?, !FLAG_INWATER);
+                    env.set_field_float(me(env), FLAGS, flags)?;
+                    env.set_field_float(me(env), DMGTIME, 0.0)?;
+                }
+                env.set_field_float(me(env), AIR_FINISHED, time(env) + 12.0)?;
+            }
+            // Falling damage: the speed lost since the last frame.
+            let lost = vlen(env.field_vec(me(env), OLDVELOCITY)?) - vlen(env.field_vec(me(env), VELOCITY)?);
+            if lost > 0.0 {
+                let dm = if env.field_true(me(env), DEADFLAG)? {
+                    (lost - env.global_float(G_FALL_DEADMINSPEED)) * env.global_float(G_FALL_FACTOR)
+                } else {
+                    min(&[(lost - env.global_float(G_FALL_MINSPEED)) * env.global_float(G_FALL_FACTOR), env.global_float(G_FALL_MAXDAMAGE)])
+                };
+                if dm > 0.0 {
+                    hurt(env, dm, G_DEATH_FALL)?;
+                }
+            }
+            let v = env.field_vector(me(env), VELOCITY)?;
+            env.set_field_vec(me(env), OLDVELOCITY, v.map(f32::from_bits))?;
+        }
+        let e = next(env, me(env))?;
+        env.set_global(G_SELF, e);
+    }
+    env.set_global(G_SELF, oldself);
+    Ok(Some([env.vm.globals[0]; 3]))
+}

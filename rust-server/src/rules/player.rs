@@ -1362,6 +1362,706 @@ fn player_respawn_countdown(env: &mut RuleEnv, _: &[[u32; 3]]) -> anyhow::Result
     Ok(Some([env.vm.globals[0]; 3]))
 }
 
+/// `player_post_think` (`server/player.qc`): at the end of a player's
+/// frame its body's body (the model the others see) takes the player's
+/// place, angles, effects, health, armour and size; then, out of the
+/// intermission, the keys it holds (`pressedkeys`: forward 1, backward
+/// 2, left 4, right 8, jump 16, crouch 32, attack 64, second attack
+/// 128) from its movement and buttons. Switched by `sv_rust_post_think`
+/// with `PlayerPostThink`.
+pub(super) const PLAYER_POST_THINK_BODY: Rule = Rule {
+    function: "player_post_think",
+    cvar: "sv_rust_post_think",
+    code: 0x80164e4c26750016,
+    parms: &[],
+    returns: 0,
+    fields: &["body", "origin", "angles", "effects", "health", "armorvalue", "mins", "maxs", "pressedkeys", "movement", "movement_y", "button2", "button5", "button0", "button3"],
+    globals: &["self", "map_intermission_running"],
+    calls: &["setorigin", "setsize"],
+    strings: &[],
+    run: RuleRun::Acts(player_post_think_body),
+};
+
+/// `void()`.
+fn player_post_think_body(env: &mut RuleEnv, _: &[[u32; 3]]) -> anyhow::Result<Option<[u32; 3]>> {
+    const BODY: usize = 0;
+    const ORIGIN: usize = 1;
+    const ANGLES: usize = 2;
+    const EFFECTS: usize = 3;
+    const HEALTH: usize = 4;
+    const ARMORVALUE: usize = 5;
+    const MINS: usize = 6;
+    const MAXS: usize = 7;
+    const PRESSEDKEYS: usize = 8;
+    const MOVEMENT: usize = 9;
+    const MOVEMENT_Y: usize = 10;
+    const G_SELF: usize = 0;
+    const G_INTERMISSION: usize = 1;
+    const F_SETORIGIN: usize = 0;
+    const F_SETSIZE: usize = 1;
+    /// `BUTTON_JUMP`, `BUTTON_CROUCH`, `BUTTON_ATCK`, `BUTTON_ATCK2`
+    /// (their fields' places) and their keys.
+    const BUTTONS: [(usize, i32); 4] = [(11, 16), (12, 32), (13, 64), (14, 128)];
+    let done = Ok(Some([env.vm.globals[0]; 3]));
+    let me = env.global(G_SELF);
+    let bb = env.field(env.field(me, BODY)?, BODY)?;
+    if Vm::truth(bb) {
+        env.call(F_SETORIGIN, &[ent(bb), env.field_vector(me, ORIGIN)?])?;
+        let angles = env.field_vector(me, ANGLES)?;
+        env.set_field_vec(bb, ANGLES, angles.map(f32::from_bits))?;
+        for k in [EFFECTS, HEALTH, ARMORVALUE] {
+            env.set_field(bb, k, env.field(me, k)?)?;
+        }
+        env.call(F_SETSIZE, &[ent(bb), env.field_vector(me, MINS)?, env.field_vector(me, MAXS)?])?;
+    }
+    if env.global_true(G_INTERMISSION) {
+        return done;
+    }
+    let mut keys = 0.0;
+    env.set_field_float(me, PRESSEDKEYS, keys)?;
+    let (x, y) = (env.field_float(me, MOVEMENT)?, env.field_float(me, MOVEMENT_Y)?);
+    if x > 0.0 {
+        keys = bitor(keys, 1);
+    } else if x < 0.0 {
+        keys = bitor(keys, 2);
+    }
+    if y > 0.0 {
+        keys = bitor(keys, 8);
+    } else if y < 0.0 {
+        keys = bitor(keys, 4);
+    }
+    for (button, key) in BUTTONS {
+        if env.field_true(me, button)? {
+            keys = bitor(keys, key);
+        }
+    }
+    env.set_field_float(me, PRESSEDKEYS, keys)?;
+    done
+}
+
+/// `player_info_customize` (`server/player/info.qc`): whether viewer
+/// `other` gets a player's info entity (its name over the head): not
+/// for a player really dead or not playing, nor for itself or its
+/// spectators; a teammate's always, bright (`VM_EF_FULLBRIGHT`); an
+/// enemy's only with `g_showenemynames`, not when its body is the one
+/// shown (`enemy`) and the viewer barely sees it (`player_alpha` below
+/// 0.25), bright when seen through walls
+/// (`plugin_chain_PlayerVisibleThroughWallFor`). Switched by
+/// `sv_rust_customize`.
+pub(super) const PLAYER_INFO_CUSTOMIZE: Rule = Rule {
+    function: "player_info_customize",
+    cvar: "sv_rust_customize",
+    code: 0x43fc2b2558b22ada,
+    parms: &[],
+    returns: 1,
+    fields: &["owner", "deadflag", "classname", "clientcamera", "team", "effects", "body", "enemy"],
+    globals: &["self", "other", "DEAD_RESPAWNING", "team_teams", "g_showenemynames"],
+    calls: &["player_alpha", "plugin_chain_PlayerVisibleThroughWallFor"],
+    strings: &[],
+    run: RuleRun::Acts(player_info_customize),
+};
+
+/// `float(void)`.
+fn player_info_customize(env: &mut RuleEnv, _: &[[u32; 3]]) -> anyhow::Result<Option<[u32; 3]>> {
+    const OWNER: usize = 0;
+    const DEADFLAG: usize = 1;
+    const CLASSNAME: usize = 2;
+    const CLIENTCAMERA: usize = 3;
+    const TEAM: usize = 4;
+    const EFFECTS: usize = 5;
+    const BODY: usize = 6;
+    const ENEMY: usize = 7;
+    const G_SELF: usize = 0;
+    const G_OTHER: usize = 1;
+    const G_DEAD_RESPAWNING: usize = 2;
+    const G_TEAM_TEAMS: usize = 3;
+    const G_SHOWENEMYNAMES: usize = 4;
+    const F_ALPHA: usize = 0;
+    const F_THROUGH_WALL: usize = 1;
+    /// `VM_EF_FULLBRIGHT`.
+    const FULLBRIGHT: i32 = 512;
+    let (me, other) = (env.global(G_SELF), env.global(G_OTHER));
+    let o = env.field(me, OWNER)?;
+    let deadflag = env.field_float(o, DEADFLAG)?;
+    if deadflag > 0.0 && deadflag <= env.global_float(G_DEAD_RESPAWNING) {
+        return Ok(float(0.0));
+    }
+    if !env.field_is(o, CLASSNAME, b"player")? {
+        return Ok(float(0.0));
+    }
+    if env.field(other, CLIENTCAMERA)? == o {
+        return Ok(float(0.0));
+    }
+    let teams = env.global_float(G_TEAM_TEAMS);
+    if teams != 0.0 && env.field_float(o, TEAM)? == env.field_float(other, TEAM)? {
+        let effects = bitor(env.field_float(me, EFFECTS)?, FULLBRIGHT);
+        env.set_field_float(me, EFFECTS, effects)?;
+        return Ok(float(1.0));
+    }
+    if !env.global_true(G_SHOWENEMYNAMES) {
+        return Ok(float(0.0));
+    }
+    if env.field(env.field(o, BODY)?, BODY)? == env.field(me, ENEMY)? && f32::from_bits(env.call(F_ALPHA, &[ent(o), ent(other)])?[0]) < 0.25 {
+        return Ok(float(0.0));
+    }
+    let through = Vm::truth(env.call(F_THROUGH_WALL, &[ent(o), ent(other)])?[0]);
+    let me = env.global(G_SELF);
+    let effects = env.field_float(me, EFFECTS)?;
+    env.set_field_float(me, EFFECTS, if through { bitor(effects, FULLBRIGHT) } else { bitand(effects, !FULLBRIGHT) })?;
+    Ok(float(1.0))
+}
+
+/// `player_body_base_customize` (`server/player/body.qc`): a player's
+/// body as viewer `other` sees it: as visible as `player_alpha` says
+/// (none below 0), never to the player itself, drawn as the exterior
+/// model to its spectators (`exteriormodeltoclient`), over walls
+/// (`VM_EF_NODEPTHTEST`) when seen through them. Switched by
+/// `sv_rust_customize`.
+pub(super) const PLAYER_BODY_BASE_CUSTOMIZE: Rule = Rule {
+    function: "player_body_base_customize",
+    cvar: "sv_rust_customize",
+    code: 0xaf6c7060664cf6c3,
+    parms: &[],
+    returns: 1,
+    fields: &["alpha", "owner", "clientcamera", "exteriormodeltoclient", "effects"],
+    globals: &["self", "other"],
+    calls: &["player_alpha", "plugin_chain_PlayerVisibleThroughWallFor"],
+    strings: &[],
+    run: RuleRun::Acts(player_body_base_customize),
+};
+
+/// `float(void)`.
+fn player_body_base_customize(env: &mut RuleEnv, _: &[[u32; 3]]) -> anyhow::Result<Option<[u32; 3]>> {
+    const ALPHA: usize = 0;
+    const OWNER: usize = 1;
+    const CLIENTCAMERA: usize = 2;
+    const EXTERIORMODELTOCLIENT: usize = 3;
+    const EFFECTS: usize = 4;
+    const G_SELF: usize = 0;
+    const G_OTHER: usize = 1;
+    const F_ALPHA: usize = 0;
+    const F_THROUGH_WALL: usize = 1;
+    /// `VM_EF_NODEPTHTEST`.
+    const NODEPTHTEST: i32 = 8192;
+    let me = env.global(G_SELF);
+    let a = env.call(F_ALPHA, &[ent(env.field(me, OWNER)?), ent(env.global(G_OTHER))])?[0];
+    env.set_field(me, ALPHA, a)?;
+    let me = env.global(G_SELF);
+    let other = env.global(G_OTHER);
+    if env.field_float(me, ALPHA)? < 0.0 || env.field(me, OWNER)? == other {
+        return Ok(float(0.0));
+    }
+    let owner = env.field(me, OWNER)?;
+    let shown = if env.field(other, CLIENTCAMERA)? == owner && other != owner { other } else { 0 };
+    env.set_field(me, EXTERIORMODELTOCLIENT, shown)?;
+    let through = Vm::truth(env.call(F_THROUGH_WALL, &[ent(env.field(me, OWNER)?), ent(env.global(G_OTHER))])?[0]);
+    let me = env.global(G_SELF);
+    let effects = env.field_float(me, EFFECTS)?;
+    env.set_field_float(me, EFFECTS, if through { bitor(effects, NODEPTHTEST) } else { bitand(effects, !NODEPTHTEST) })?;
+    Ok(float(1.0))
+}
+
+/// `player_body_torso_customize` (`server/player/body.qc`): a body's
+/// torso as viewer `other` sees it: as visible as `player_alpha` says
+/// (none below 0), over walls (`VM_EF_NODEPTHTEST`) when seen through
+/// them. Switched by `sv_rust_customize`.
+pub(super) const PLAYER_BODY_TORSO_CUSTOMIZE: Rule = Rule {
+    function: "player_body_torso_customize",
+    cvar: "sv_rust_customize",
+    code: 0x074b38f518d21a9b,
+    parms: &[],
+    returns: 1,
+    fields: &["alpha", "owner", "effects"],
+    globals: &["self", "other"],
+    calls: &["player_alpha", "plugin_chain_PlayerVisibleThroughWallFor"],
+    strings: &[],
+    run: RuleRun::Acts(player_body_torso_customize),
+};
+
+/// `float(void)`.
+fn player_body_torso_customize(env: &mut RuleEnv, _: &[[u32; 3]]) -> anyhow::Result<Option<[u32; 3]>> {
+    const ALPHA: usize = 0;
+    const OWNER: usize = 1;
+    const EFFECTS: usize = 2;
+    const G_SELF: usize = 0;
+    const G_OTHER: usize = 1;
+    const F_ALPHA: usize = 0;
+    const F_THROUGH_WALL: usize = 1;
+    /// `VM_EF_NODEPTHTEST`.
+    const NODEPTHTEST: i32 = 8192;
+    let me = env.global(G_SELF);
+    let o = env.field(me, OWNER)?;
+    let a = env.call(F_ALPHA, &[ent(o), ent(env.global(G_OTHER))])?[0];
+    env.set_field(me, ALPHA, a)?;
+    if env.field_float(env.global(G_SELF), ALPHA)? < 0.0 {
+        return Ok(float(0.0));
+    }
+    let through = Vm::truth(env.call(F_THROUGH_WALL, &[ent(o), ent(env.global(G_OTHER))])?[0]);
+    let me = env.global(G_SELF);
+    let effects = env.field_float(me, EFFECTS)?;
+    env.set_field_float(me, EFFECTS, if through { bitor(effects, NODEPTHTEST) } else { bitand(effects, !NODEPTHTEST) })?;
+    Ok(float(1.0))
+}
+
+/// `weapon_model_customize` (`server/weapon/model.qc`): a first-person
+/// gun is drawn for its player (the akimbo ghost's owner), or for viewer
+/// `other` when it spectates that player; hidden from everyone while
+/// that player itself spectates someone. Switched by
+/// `sv_rust_customize`.
+pub(super) const WEAPON_MODEL_CUSTOMIZE: Rule = Rule {
+    function: "weapon_model_customize",
+    cvar: "sv_rust_customize",
+    code: 0x39facd49dfb9a7f1,
+    parms: &[],
+    returns: 1,
+    fields: &["viewmodelforclient", "owner", "clientcamera"],
+    globals: &["self", "other"],
+    calls: &["akimbo_owner"],
+    strings: &[],
+    run: RuleRun::Acts(weapon_model_customize),
+};
+
+/// `float(void)`.
+fn weapon_model_customize(env: &mut RuleEnv, _: &[[u32; 3]]) -> anyhow::Result<Option<[u32; 3]>> {
+    const VIEWMODELFORCLIENT: usize = 0;
+    const OWNER: usize = 1;
+    const CLIENTCAMERA: usize = 2;
+    const G_SELF: usize = 0;
+    const G_OTHER: usize = 1;
+    const F_AKIMBO_OWNER: usize = 0;
+    let me = env.global(G_SELF);
+    let v = env.call(F_AKIMBO_OWNER, &[ent(env.field(me, OWNER)?)])?[0];
+    env.set_field(me, VIEWMODELFORCLIENT, v)?;
+    let (me, other) = (env.global(G_SELF), env.global(G_OTHER));
+    let v = env.field(me, VIEWMODELFORCLIENT)?;
+    if env.field(other, CLIENTCAMERA)? == v && other != v {
+        env.set_field(me, VIEWMODELFORCLIENT, other)?;
+        return Ok(float(1.0));
+    }
+    if env.field(v, CLIENTCAMERA)? != v {
+        return Ok(float(0.0));
+    }
+    Ok(float(1.0))
+}
+
+/// `player_body_customize` (`server/player/body.qc`): a player's
+/// visible model as viewer `other` sees it: as visible as `player_alpha`
+/// says (none below 0), attached to the player itself for its own view
+/// and to its body for the others (when attached), over walls
+/// (`VM_EF_NODEPTHTEST`) when seen through them, its guns as visible as
+/// it, and its level of detail chosen by the viewer's
+/// `cl_playerdetailreduction` (-2 or below the lowest, -1 the middle, 0
+/// or below the highest; above 0, the distance plus 100 times it, past
+/// `sv_loddistance2` the lowest, past `sv_loddistance1` the middle).
+/// Switched by `sv_rust_customize`.
+pub(super) const PLAYER_BODY_CUSTOMIZE: Rule = Rule {
+    function: "player_body_customize",
+    cvar: "sv_rust_customize",
+    code: 0x10cf1a7d02467ed0,
+    parms: &[],
+    returns: 1,
+    fields: &[
+        "owner",
+        "alpha",
+        "tag_entity",
+        "body",
+        "effects",
+        "weaponentity",
+        "exteriorweaponentity",
+        "cvar_cl_playerdetailreduction",
+        "modelindex",
+        "modelindex_lod0",
+        "modelindex_lod1",
+        "modelindex_lod2",
+        "origin",
+    ],
+    globals: &["self", "other", "sv_loddistance1", "sv_loddistance2"],
+    calls: &["player_alpha", "plugin_chain_PlayerVisibleThroughWallFor", "vlen"],
+    strings: &[],
+    run: RuleRun::Acts(player_body_customize),
+};
+
+/// `float(void)`.
+fn player_body_customize(env: &mut RuleEnv, _: &[[u32; 3]]) -> anyhow::Result<Option<[u32; 3]>> {
+    const OWNER: usize = 0;
+    const ALPHA: usize = 1;
+    const TAG_ENTITY: usize = 2;
+    const BODY: usize = 3;
+    const EFFECTS: usize = 4;
+    const WEAPONENTITY: usize = 5;
+    const EXTERIORWEAPONENTITY: usize = 6;
+    const REDUCTION: usize = 7;
+    const MODELINDEX: usize = 8;
+    const LOD0: usize = 9;
+    const LOD1: usize = 10;
+    const LOD2: usize = 11;
+    const ORIGIN: usize = 12;
+    const G_SELF: usize = 0;
+    const G_OTHER: usize = 1;
+    const G_LODDISTANCE1: usize = 2;
+    const G_LODDISTANCE2: usize = 3;
+    const F_ALPHA: usize = 0;
+    const F_THROUGH_WALL: usize = 1;
+    const F_VLEN: usize = 2;
+    /// `VM_EF_NODEPTHTEST`.
+    const NODEPTHTEST: i32 = 8192;
+    let me = env.global(G_SELF);
+    let o = env.field(me, OWNER)?;
+    let a = env.call(F_ALPHA, &[ent(o), ent(env.global(G_OTHER))])?[0];
+    env.set_field(me, ALPHA, a)?;
+    let me = env.global(G_SELF);
+    if env.field_float(me, ALPHA)? < 0.0 {
+        return Ok(float(0.0));
+    }
+    if Vm::truth(env.field(me, TAG_ENTITY)?) {
+        let other = env.global(G_OTHER);
+        let to = if other == env.field(me, OWNER)? { other } else { env.field(me, BODY)? };
+        env.set_field(me, TAG_ENTITY, to)?;
+    }
+    let through = Vm::truth(env.call(F_THROUGH_WALL, &[ent(o), ent(env.global(G_OTHER))])?[0]);
+    let me = env.global(G_SELF);
+    let effects = env.field_float(me, EFFECTS)?;
+    env.set_field_float(me, EFFECTS, if through { bitor(effects, NODEPTHTEST) } else { bitand(effects, !NODEPTHTEST) })?;
+    let weapon = env.field(me, WEAPONENTITY)?;
+    if Vm::truth(weapon) {
+        let a = env.field(me, ALPHA)?;
+        env.set_field(weapon, ALPHA, a)?;
+        let exterior = env.field(me, EXTERIORWEAPONENTITY)?;
+        if Vm::truth(exterior) {
+            let a = env.field(me, ALPHA)?;
+            env.set_field(exterior, ALPHA, a)?;
+        }
+    }
+    let other = env.global(G_OTHER);
+    let reduction = env.field_float(other, REDUCTION)?;
+    let lod = if reduction <= 0.0 {
+        if reduction <= -2.0 {
+            LOD2
+        } else if reduction <= -1.0 {
+            LOD1
+        } else {
+            LOD0
+        }
+    } else {
+        let d = sub(env.field_vec(o, ORIGIN)?, env.field_vec(other, ORIGIN)?);
+        let len = f32::from_bits(env.call(F_VLEN, &[vec3(d)])?[0]);
+        let far = (len + 100.0) * env.field_float(env.global(G_OTHER), REDUCTION)?;
+        if far > env.global_float(G_LODDISTANCE2) {
+            LOD2
+        } else if far > env.global_float(G_LODDISTANCE1) {
+            LOD1
+        } else {
+            LOD0
+        }
+    };
+    let me = env.global(G_SELF);
+    let index = env.field(me, lod)?;
+    env.set_field(me, MODELINDEX, index)?;
+    Ok(float(1.0))
+}
+
+/// `player_info_spec_customize` (`server/player/info.qc`): the info
+/// entity's part for spectators goes, for a playing player, to the
+/// viewers that spectate it and asked to see who spectates
+/// (`CLIENT_FLAG_RM_SHOWSPEC` in `client_flags`). Switched by
+/// `sv_rust_customize`.
+pub(super) const PLAYER_INFO_SPEC_CUSTOMIZE: Rule = Rule {
+    function: "player_info_spec_customize",
+    cvar: "sv_rust_customize",
+    code: 0x13a0436f5f88c6fb,
+    parms: &[],
+    returns: 1,
+    fields: &["owner", "classname", "client_flags", "clientcamera"],
+    globals: &["self", "other"],
+    calls: &[],
+    strings: &[],
+    run: RuleRun::Acts(player_info_spec_customize),
+};
+
+/// `float(void)`.
+fn player_info_spec_customize(env: &mut RuleEnv, _: &[[u32; 3]]) -> anyhow::Result<Option<[u32; 3]>> {
+    const OWNER: usize = 0;
+    const CLASSNAME: usize = 1;
+    const CLIENT_FLAGS: usize = 2;
+    const CLIENTCAMERA: usize = 3;
+    const G_SELF: usize = 0;
+    const G_OTHER: usize = 1;
+    /// `CLIENT_FLAG_RM_SHOWSPEC`.
+    const SHOWSPEC: i32 = 128;
+    let (me, other) = (env.global(G_SELF), env.global(G_OTHER));
+    let o = env.field(me, OWNER)?;
+    if !env.field_is(o, CLASSNAME, b"player")? {
+        return Ok(float(0.0));
+    }
+    let shown = bitand(env.field_float(other, CLIENT_FLAGS)?, SHOWSPEC) != 0.0 && env.field(other, CLIENTCAMERA)? == o;
+    Ok(float(if shown { 1.0 } else { 0.0 }))
+}
+
+/// `weapon_model_exterior_customize` (`server/weapon/model.qc`): a gun
+/// in a player's hands as viewer `other` sees it: as visible as
+/// `player_alpha` says, not at all at 0 or below. Switched by
+/// `sv_rust_customize`.
+pub(super) const WEAPON_MODEL_EXTERIOR_CUSTOMIZE: Rule = Rule {
+    function: "weapon_model_exterior_customize",
+    cvar: "sv_rust_customize",
+    code: 0x1e0a38986852c00a,
+    parms: &[],
+    returns: 1,
+    fields: &["alpha", "owner"],
+    globals: &["self", "other"],
+    calls: &["player_alpha"],
+    strings: &[],
+    run: RuleRun::Acts(weapon_model_exterior_customize),
+};
+
+/// `float(void)`.
+fn weapon_model_exterior_customize(env: &mut RuleEnv, _: &[[u32; 3]]) -> anyhow::Result<Option<[u32; 3]>> {
+    const ALPHA: usize = 0;
+    const OWNER: usize = 1;
+    const G_SELF: usize = 0;
+    const G_OTHER: usize = 1;
+    const F_ALPHA: usize = 0;
+    let me = env.global(G_SELF);
+    let a = env.call(F_ALPHA, &[ent(env.field(me, OWNER)?), ent(env.global(G_OTHER))])?[0];
+    env.set_field(me, ALPHA, a)?;
+    let shown = env.field_float(env.global(G_SELF), ALPHA)? > 0.0;
+    Ok(float(if shown { 1.0 } else { 0.0 }))
+}
+
+/// `player_info_think` (`server/player/info.qc`): each frame, a
+/// player's info entity (sent to the clients for their radar and team
+/// overlays) follows its player (`player_entity` of its owner, the body
+/// of its body when it has one): which entity it shows (`SendFlags` 1),
+/// its x and y (2), its height and yaw (4), its top (`maxs_z` as
+/// `view_ofs_z`, 8), its health and armour (16, sent when either
+/// differs from the info's, rounded down). Switched by
+/// `sv_rust_player_info`.
+pub(super) const PLAYER_INFO_THINK: Rule = Rule {
+    function: "player_info_think",
+    cvar: "sv_rust_player_info",
+    code: 0x0d192f4e965f1a3c,
+    parms: &[],
+    returns: 0,
+    fields: &[
+        "nextthink", "owner", "body", "enemy", "SendFlags", "origin", "origin_x", "origin_y", "origin_z", "angles_y", "maxs_z", "view_ofs_z", "health", "armorvalue",
+    ],
+    globals: &["self", "time"],
+    calls: &["player_entity"],
+    strings: &[],
+    run: RuleRun::Acts(player_info_think),
+};
+
+/// `void(void)`.
+fn player_info_think(env: &mut RuleEnv, _: &[[u32; 3]]) -> anyhow::Result<Option<[u32; 3]>> {
+    const NEXTTHINK: usize = 0;
+    const OWNER: usize = 1;
+    const BODY: usize = 2;
+    const ENEMY: usize = 3;
+    const SENDFLAGS: usize = 4;
+    const ORIGIN: usize = 5;
+    const ORIGIN_X: usize = 6;
+    const ORIGIN_Y: usize = 7;
+    const ORIGIN_Z: usize = 8;
+    const ANGLES_Y: usize = 9;
+    const MAXS_Z: usize = 10;
+    const VIEW_OFS_Z: usize = 11;
+    const HEALTH: usize = 12;
+    const ARMORVALUE: usize = 13;
+    const G_SELF: usize = 0;
+    const G_TIME: usize = 1;
+    const F_PLAYER_ENTITY: usize = 0;
+    let me = env.global(G_SELF);
+    env.set_field(me, NEXTTHINK, env.global(G_TIME))?;
+    let mut o = env.call(F_PLAYER_ENTITY, &[ent(env.field(me, OWNER)?)])?[0];
+    if Vm::truth(env.field(o, BODY)?) {
+        o = env.field(env.field(o, BODY)?, BODY)?;
+    }
+    let send = |env: &mut RuleEnv, bit: i32| -> anyhow::Result<()> {
+        let flags = bitor(env.field_float(me, SENDFLAGS)?, bit);
+        env.set_field_float(me, SENDFLAGS, flags)
+    };
+    if env.field(me, ENEMY)? != o {
+        env.set_field(me, ENEMY, o)?;
+        send(env, 1)?;
+    }
+    // The owner's origin as it is now, its bits.
+    let v = env.field_vector(o, ORIGIN)?;
+    let f = f32::from_bits;
+    if f(v[0]) != env.field_float(me, ORIGIN_X)? || f(v[1]) != env.field_float(me, ORIGIN_Y)? {
+        env.set_field(me, ORIGIN_X, v[0])?;
+        env.set_field(me, ORIGIN_Y, v[1])?;
+        send(env, 2)?;
+    }
+    if f(v[2]) != env.field_float(me, ORIGIN_Z)? || env.field_float(o, ANGLES_Y)? != env.field_float(me, ANGLES_Y)? {
+        env.set_field(me, ANGLES_Y, env.field(o, ANGLES_Y)?)?;
+        env.set_field(me, ORIGIN_Z, v[2])?;
+        send(env, 4)?;
+    }
+    if env.field_float(o, MAXS_Z)? != env.field_float(me, VIEW_OFS_Z)? {
+        env.set_field(me, VIEW_OFS_Z, env.field(o, MAXS_Z)?)?;
+        send(env, 8)?;
+    }
+    if env.field_float(o, HEALTH)? != env.field_float(me, HEALTH)?.floor() || env.field_float(o, ARMORVALUE)? != env.field_float(me, ARMORVALUE)?.floor() {
+        env.set_field(me, HEALTH, env.field(o, HEALTH)?)?;
+        env.set_field(me, ARMORVALUE, env.field(o, ARMORVALUE)?)?;
+        send(env, 16)?;
+    }
+    Ok(Some([env.vm.globals[0]; 3]))
+}
+
+/// `chat_bubble_think` (`server/chat.qc`): each frame, the bubble shown
+/// over a player typing (`BUTTON_CHAT`) is removed once its player left
+/// (another `playerid`) or changed bodies; above the player's head
+/// (15 units over its `maxs_z`) while it types as a player, hidden
+/// (`VM_EF_NODRAW`) otherwise. Switched by `sv_rust_chat_bubble`.
+pub(super) const CHAT_BUBBLE_THINK: Rule = Rule {
+    function: "chat_bubble_think",
+    cvar: "sv_rust_chat_bubble",
+    code: 0x3fd80d6a20c2ea32,
+    parms: &[],
+    returns: 0,
+    fields: &["owner", "playerid", "body", "tag_entity", "buttonchat", "classname", "maxs_z", "effects", "nextthink"],
+    globals: &["self", "time"],
+    calls: &["remove", "setorigin"],
+    strings: &[],
+    run: RuleRun::Acts(chat_bubble_think),
+};
+
+/// `void(void)`.
+fn chat_bubble_think(env: &mut RuleEnv, _: &[[u32; 3]]) -> anyhow::Result<Option<[u32; 3]>> {
+    const OWNER: usize = 0;
+    const PLAYERID: usize = 1;
+    const BODY: usize = 2;
+    const TAG_ENTITY: usize = 3;
+    const BUTTONCHAT: usize = 4;
+    const CLASSNAME: usize = 5;
+    const MAXS_Z: usize = 6;
+    const EFFECTS: usize = 7;
+    const NEXTTHINK: usize = 8;
+    const G_SELF: usize = 0;
+    const G_TIME: usize = 1;
+    const F_REMOVE: usize = 0;
+    const F_SETORIGIN: usize = 1;
+    /// `VM_EF_NODRAW`.
+    const NODRAW: i32 = 16;
+    let done = Ok(Some([env.vm.globals[0]; 3]));
+    let me = env.global(G_SELF);
+    let o = env.field(me, OWNER)?;
+    if env.field_float(o, PLAYERID)? != env.field_float(me, PLAYERID)? || env.field(o, BODY)? != env.field(me, TAG_ENTITY)? {
+        env.call(F_REMOVE, &[ent(me)])?;
+        return done;
+    }
+    if env.field_float(o, BUTTONCHAT)? != 0.0 && env.field_is(o, CLASSNAME, b"player")? {
+        // `'0 0 15' + o.maxs_z * '0 0 1'`, as computed.
+        let m = env.field_float(o, MAXS_Z)?;
+        env.call(F_SETORIGIN, &[ent(me), vec3([0.0 + m * 0.0, 0.0 + m * 0.0, 15.0 + m * 1.0])])?;
+        let effects = env.field_float(me, EFFECTS)?;
+        if bitand(effects, NODRAW) != 0.0 {
+            env.set_field_float(me, EFFECTS, bitand(effects, !NODRAW))?;
+        }
+    } else {
+        let effects = env.field_float(me, EFFECTS)?;
+        if bitand(effects, NODRAW) == 0.0 {
+            env.set_field_float(me, EFFECTS, bitor(effects, NODRAW))?;
+        }
+    }
+    env.set_field(me, NEXTTHINK, env.global(G_TIME))?;
+    done
+}
+
+/// `fire_is_burning` (`server/fire.qc`): 1 while `e` burns (`time`
+/// before its `fire_endtime`), else 0. Switched by
+/// `sv_rust_fire_effect`.
+pub(super) const FIRE_IS_BURNING: Rule = Rule {
+    function: "fire_is_burning",
+    cvar: "sv_rust_fire_effect",
+    code: 0x65ac21ad6f13767a,
+    parms: &[1],
+    returns: 1,
+    fields: &["fire_endtime"],
+    globals: &["time"],
+    calls: &[],
+    strings: &[],
+    run: RuleRun::Acts(fire_is_burning),
+};
+
+/// `float(entity e)`.
+fn fire_is_burning(env: &mut RuleEnv, args: &[[u32; 3]]) -> anyhow::Result<Option<[u32; 3]>> {
+    const FIRE_ENDTIME: usize = 0;
+    const G_TIME: usize = 0;
+    let burning = env.global_float(G_TIME) < env.field_float(args[0][0], FIRE_ENDTIME)?;
+    Ok(float(if burning { 1.0 } else { 0.0 }))
+}
+
+/// `fire_apply_effect` (`server/fire.qc`): flames on `e`
+/// (`VM_EF_FLAME`) while it burns, none after. Switched by
+/// `sv_rust_fire_effect`.
+pub(super) const FIRE_APPLY_EFFECT: Rule = Rule {
+    function: "fire_apply_effect",
+    cvar: "sv_rust_fire_effect",
+    code: 0xaec7cc05ae9cd545,
+    parms: &[1],
+    returns: 0,
+    fields: &["effects"],
+    globals: &[],
+    calls: &["fire_is_burning"],
+    strings: &[],
+    run: RuleRun::Acts(fire_apply_effect),
+};
+
+/// `void(entity e)`.
+fn fire_apply_effect(env: &mut RuleEnv, args: &[[u32; 3]]) -> anyhow::Result<Option<[u32; 3]>> {
+    const EFFECTS: usize = 0;
+    const F_IS_BURNING: usize = 0;
+    /// `VM_EF_FLAME`.
+    const FLAME: i32 = 1024;
+    let e = args[0][0];
+    let burning = Vm::truth(env.call(F_IS_BURNING, &[ent(e)])?[0]);
+    let effects = env.field_float(e, EFFECTS)?;
+    env.set_field_float(e, EFFECTS, if burning { bitor(effects, FLAME) } else { bitand(effects, !FLAME) })?;
+    Ok(Some([env.vm.globals[0]; 3]))
+}
+
+/// `weapon_melee_player_think` (`server/weapon/melee.qc`): after the
+/// player's think this hooks (`weapon_melee_player_think_next`), a melee
+/// attack is tried with the hook button (`g_balance_melee_button_hook`)
+/// or the use button (`g_balance_melee_button_use`) when one is allowed
+/// now (`weapon_melee_possible(FALSE)`). Switched by
+/// `sv_rust_melee_think`.
+pub(super) const WEAPON_MELEE_PLAYER_THINK: Rule = Rule {
+    function: "weapon_melee_player_think",
+    cvar: "sv_rust_melee_think",
+    code: 0xe3a90d3071516be3,
+    parms: &[],
+    returns: 0,
+    fields: &["button6", "buttonuse"],
+    globals: &["self", "weapon_melee_player_think_next", "g_balance_melee_button_hook", "g_balance_melee_button_use"],
+    calls: &["weapon_melee_possible", "weapon_melee_attack_check"],
+    strings: &[],
+    run: RuleRun::Acts(weapon_melee_player_think),
+};
+
+/// `void(void)`.
+fn weapon_melee_player_think(env: &mut RuleEnv, _: &[[u32; 3]]) -> anyhow::Result<Option<[u32; 3]>> {
+    const BUTTON_HOOK: usize = 0;
+    const BUTTON_USE: usize = 1;
+    const G_SELF: usize = 0;
+    const G_NEXT: usize = 1;
+    const G_BUTTON_HOOK: usize = 2;
+    const G_BUTTON_USE: usize = 3;
+    const F_POSSIBLE: usize = 0;
+    const F_ATTACK_CHECK: usize = 1;
+    env.call_function(env.global(G_NEXT) as usize, &[])?;
+    let me = env.global(G_SELF);
+    // `&&` and `||` on floats: true when not 0 (a NaN too).
+    let pressed = (env.global_float(G_BUTTON_HOOK) != 0.0 && env.field_float(me, BUTTON_HOOK)? != 0.0)
+        || (env.global_float(G_BUTTON_USE) != 0.0 && env.field_float(me, BUTTON_USE)? != 0.0);
+    if pressed && Vm::truth(env.call(F_POSSIBLE, &[arg(0.0)])?[0]) {
+        env.call(F_ATTACK_CHECK, &[])?;
+    }
+    Ok(Some([env.vm.globals[0]; 3]))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1370,4 +2070,173 @@ mod tests {
     fn the_fade_constant_is_fteqccs() {
         assert_eq!(INV_330.to_bits(), 0x3b46980c);
     }
+}
+
+/// `FL_CLIENT`: an entity a client plays.
+const FL_CLIENT_FLAG: i32 = 8;
+
+/// `for (cl = world; (cl = nextent(cl)) && num_for_edict(cl) <=
+/// client_max_count; )` with `FL_CLIENT` (`CLIENT_FOR_EACH`): the next
+/// client after `e`, 0 at the end. `flags` is the rule's field key,
+/// `nextent` and `vm_num_for_edict` its calls, `client_max_count` its
+/// global.
+fn next_client(env: &mut RuleEnv, mut e: u32, flags: usize, (f_nextent, f_num): (usize, usize), g_max: usize) -> anyhow::Result<u32> {
+    loop {
+        e = env.call(f_nextent, &[ent(e)])?[0];
+        // `!(a <= b)` keeps the QuakeC's end on a NaN count.
+        if !Vm::truth(e) || !(f32::from_bits(env.call(f_num, &[ent(e)])?[0]) <= env.global_float(g_max)) {
+            return Ok(0);
+        }
+        if bitand(env.field_float(e, flags)?, FL_CLIENT_FLAG) != 0.0 {
+            return Ok(e);
+        }
+    }
+}
+
+/// `client_view_angles_set` (`server/client.qc`): client `cl` looks at
+/// angles `a` (`v_angle`), and each real client seeing through it
+/// (itself, or a spectator whose `clientcamera` it is) is told so
+/// (`SVC_SETANGLE`, three angles). Switched by `sv_rust_spectator_camera`.
+pub(super) const CLIENT_VIEW_ANGLES_SET: Rule = Rule {
+    function: "client_view_angles_set",
+    cvar: "sv_rust_spectator_camera",
+    code: 0x8b3554cfad029c52,
+    parms: &[1, 3],
+    returns: 0,
+    fields: &["v_angle", "flags", "clientcamera"],
+    globals: &["client_max_count", "msg_entity"],
+    calls: &["nextent", "vm_num_for_edict", "clienttype", "vm_WriteByte", "vm_WriteAngle"],
+    strings: &[],
+    run: RuleRun::Acts(client_view_angles_set),
+};
+
+/// `void(entity cl, vector a)`.
+fn client_view_angles_set(env: &mut RuleEnv, args: &[[u32; 3]]) -> anyhow::Result<Option<[u32; 3]>> {
+    const V_ANGLE: usize = 0;
+    const FLAGS: usize = 1;
+    const CLIENTCAMERA: usize = 2;
+    const G_MAX: usize = 0;
+    const G_MSG_ENTITY: usize = 1;
+    const F_NEXTENT: usize = 0;
+    const F_NUM: usize = 1;
+    const F_CLIENTTYPE: usize = 2;
+    const F_WRITEBYTE: usize = 3;
+    const F_WRITEANGLE: usize = 4;
+    /// `MSG_ONE`, `SVC_SETANGLE`, `CLIENTTYPE_REAL`, folded constants.
+    const MSG_ONE: f32 = 1.0;
+    const SVC_SETANGLE: f32 = 10.0;
+    const CLIENTTYPE_REAL: f32 = 1.0;
+    let (cl, a) = (args[0][0], args[1]);
+    env.set_field_vec(cl, V_ANGLE, a.map(f32::from_bits))?;
+    let mut e = 0;
+    loop {
+        e = next_client(env, e, FLAGS, (F_NEXTENT, F_NUM), G_MAX)?;
+        if e == 0 {
+            break;
+        }
+        if f32::from_bits(env.call(F_CLIENTTYPE, &[ent(e)])?[0]) != CLIENTTYPE_REAL || env.field(e, CLIENTCAMERA)? != cl {
+            continue;
+        }
+        env.set_global(G_MSG_ENTITY, e);
+        env.call(F_WRITEBYTE, &[arg(MSG_ONE), arg(SVC_SETANGLE)])?;
+        for angle in a {
+            env.call(F_WRITEANGLE, &[arg(MSG_ONE), [angle, 0, 0]])?;
+        }
+    }
+    Ok(Some([env.vm.globals[0]; 3]))
+}
+
+/// `spectator_camera_adjust` (`server/spectator.qc`): `adjust_func`
+/// becomes the camera picker (`spectator_camera_adjust_func`); each
+/// client looks through the camera it picks for it (for a spectator,
+/// for the one it watches), when it picks one. Switched by
+/// `sv_rust_spectator_camera`.
+pub(super) const SPECTATOR_CAMERA_ADJUST: Rule = Rule {
+    function: "spectator_camera_adjust",
+    cvar: "sv_rust_spectator_camera",
+    code: 0xcbc50fec9b196096,
+    parms: &[1],
+    returns: 0,
+    fields: &["flags", "classname", "clientcamera", "clientdataent"],
+    globals: &["spectator_camera_adjust_func", "client_max_count"],
+    calls: &["nextent", "vm_num_for_edict"],
+    strings: &["spectator"],
+    run: RuleRun::Acts(spectator_camera_adjust),
+};
+
+/// `void(entity(entity e) adjust_func)`.
+fn spectator_camera_adjust(env: &mut RuleEnv, args: &[[u32; 3]]) -> anyhow::Result<Option<[u32; 3]>> {
+    const FLAGS: usize = 0;
+    const CLASSNAME: usize = 1;
+    const CLIENTCAMERA: usize = 2;
+    const CLIENTDATAENT: usize = 3;
+    const G_ADJUST: usize = 0;
+    const G_MAX: usize = 1;
+    const F_NEXTENT: usize = 0;
+    const F_NUM: usize = 1;
+    let adjust = args[0][0];
+    env.set_global(G_ADJUST, adjust);
+    let mut cl = 0;
+    loop {
+        cl = next_client(env, cl, FLAGS, (F_NEXTENT, F_NUM), G_MAX)?;
+        if cl == 0 {
+            break;
+        }
+        let of = if env.field_is(cl, CLASSNAME, b"spectator")? { env.field(cl, CLIENTCAMERA)? } else { cl };
+        let camera = env.call_function(adjust as usize, &[ent(of)])?[0];
+        if Vm::truth(camera) {
+            env.set_field(cl, CLIENTDATAENT, camera)?;
+            env.set_field(cl, CLIENTCAMERA, camera)?;
+        }
+    }
+    Ok(Some([env.vm.globals[0]; 3]))
+}
+
+/// `spectator_camera_unadjust` (`server/spectator.qc`): the camera
+/// picker `adjust_func` is dropped when it is the current one; each
+/// client looking through `camera` looks again through its own eyes (a
+/// spectator through the player it watches, its `enemy`). Switched by
+/// `sv_rust_spectator_camera`.
+pub(super) const SPECTATOR_CAMERA_UNADJUST: Rule = Rule {
+    function: "spectator_camera_unadjust",
+    cvar: "sv_rust_spectator_camera",
+    code: 0xc9f67b2ac8d3ba80,
+    parms: &[1, 1],
+    returns: 0,
+    fields: &["flags", "clientcamera", "classname", "clientdataent", "enemy"],
+    globals: &["spectator_camera_adjust_func", "client_max_count"],
+    calls: &["nextent", "vm_num_for_edict"],
+    strings: &["spectator"],
+    run: RuleRun::Acts(spectator_camera_unadjust),
+};
+
+/// `void(entity(entity e) adjust_func, entity camera)`.
+fn spectator_camera_unadjust(env: &mut RuleEnv, args: &[[u32; 3]]) -> anyhow::Result<Option<[u32; 3]>> {
+    const FLAGS: usize = 0;
+    const CLIENTCAMERA: usize = 1;
+    const CLASSNAME: usize = 2;
+    const CLIENTDATAENT: usize = 3;
+    const ENEMY: usize = 4;
+    const G_ADJUST: usize = 0;
+    const G_MAX: usize = 1;
+    const F_NEXTENT: usize = 0;
+    const F_NUM: usize = 1;
+    let (adjust, camera) = (args[0][0], args[1][0]);
+    if env.global(G_ADJUST) == adjust {
+        env.set_global(G_ADJUST, 0);
+    }
+    let mut cl = 0;
+    loop {
+        cl = next_client(env, cl, FLAGS, (F_NEXTENT, F_NUM), G_MAX)?;
+        if cl == 0 {
+            break;
+        }
+        if env.field(cl, CLIENTCAMERA)? != camera {
+            continue;
+        }
+        let eyes = if env.field_is(cl, CLASSNAME, b"spectator")? { env.field(cl, ENEMY)? } else { cl };
+        env.set_field(cl, CLIENTDATAENT, eyes)?;
+        env.set_field(cl, CLIENTCAMERA, eyes)?;
+    }
+    Ok(Some([env.vm.globals[0]; 3]))
 }

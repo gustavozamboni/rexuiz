@@ -1174,3 +1174,556 @@ fn physics_check_ladder_surface(env: &mut RuleEnv, _: &[[u32; 3]]) -> anyhow::Re
     env.set_global_vec(G_LADDER_NORMAL, [0.0; 3]);
     Ok(float(0.0))
 }
+
+/// `physics_impact` (`client-server/physics.qc`): what `self`'s move hit
+/// (`trace_ent`) is touched. `self` takes `physics_velocity` and its own
+/// `touch` runs first (`other` the entity hit); then the entity's
+/// `touch` runs with `other` the mover, seeing the mover's speed before
+/// the clip while skimming (`physics_skimming_velocity`), the trace's
+/// contents and surface flags cleared and its normal turned towards the
+/// mover. A speed the touch changed becomes the move's own (and its
+/// skimming speed). `other`, `trace_ent`, `trace_fraction` and
+/// `trace_plane_normal` are put back for the move; `self` after the
+/// first touch too. Switched by `sv_rust_physics_impact`.
+pub(super) const PHYSICS_IMPACT: Rule = Rule {
+    function: "physics_impact",
+    cvar: "sv_rust_physics_impact",
+    code: 0x4043d2035f3184f2,
+    parms: &[],
+    returns: 0,
+    fields: &["velocity", "touch"],
+    globals: &[
+        "self",
+        "other",
+        "trace_ent",
+        "trace_fraction",
+        "trace_plane_normal",
+        "physics_velocity",
+        "physics_skimming",
+        "physics_skimming_velocity",
+        "trace_dpstartcontents",
+        "trace_dphitcontents",
+        "trace_dphitq3surfaceflags",
+    ],
+    calls: &[],
+    strings: &[],
+    run: RuleRun::Acts(physics_impact),
+};
+
+/// `void(void)`.
+fn physics_impact(env: &mut RuleEnv, _: &[[u32; 3]]) -> anyhow::Result<Option<[u32; 3]>> {
+    const VELOCITY: usize = 0;
+    const TOUCH: usize = 1;
+    const G_SELF: usize = 0;
+    const G_OTHER: usize = 1;
+    const G_TRACE_ENT: usize = 2;
+    const G_TRACE_FRACTION: usize = 3;
+    const G_TRACE_PLANE_NORMAL: usize = 4;
+    const G_VELOCITY: usize = 5;
+    const G_SKIMMING: usize = 6;
+    const G_SKIMMING_VELOCITY: usize = 7;
+    const G_STARTCONTENTS: usize = 8;
+    const G_HITCONTENTS: usize = 9;
+    const G_Q3SURFACEFLAGS: usize = 10;
+    let done = Ok(Some([env.vm.globals[0]; 3]));
+    if !Vm::truth(env.global(G_TRACE_ENT)) {
+        return done;
+    }
+    env.set_field_vec(env.global(G_SELF), VELOCITY, env.global_vec(G_VELOCITY))?;
+    let touch = env.field(env.global(G_SELF), TOUCH)?;
+    if Vm::truth(touch) {
+        let (oldother, oldself) = (env.global(G_OTHER), env.global(G_SELF));
+        env.set_global(G_OTHER, env.global(G_TRACE_ENT));
+        env.call_function(touch as usize, &[])?;
+        env.set_global(G_OTHER, oldother);
+        env.set_global(G_SELF, oldself);
+    }
+    // The touch may have traced: `trace_ent` as it left it.
+    if !Vm::truth(env.field(env.global(G_TRACE_ENT), TOUCH)?) {
+        return done;
+    }
+    let oldself = env.global(G_SELF);
+    let oldtrace_ent = env.global(G_TRACE_ENT);
+    let oldtrace_fraction = env.global(G_TRACE_FRACTION);
+    let oldother = env.global(G_OTHER);
+    let old_normal = env.global_vec(G_TRACE_PLANE_NORMAL);
+    let velocity = if env.global_float(G_SKIMMING) > 0.0 { G_SKIMMING_VELOCITY } else { G_VELOCITY };
+    env.set_field_vec(oldself, VELOCITY, env.global_vec(velocity))?;
+    env.set_global(G_SELF, oldtrace_ent);
+    env.set_global_float(G_STARTCONTENTS, 0.0);
+    env.set_global_float(G_HITCONTENTS, 0.0);
+    env.set_global_float(G_Q3SURFACEFLAGS, 0.0);
+    // `-v` compiles to `'0 0 0' - v`: a 0 stays +0.
+    env.set_global_vec(G_TRACE_PLANE_NORMAL, old_normal.map(|c| 0.0 - c));
+    env.set_global(G_OTHER, oldself);
+    let touch = env.field(env.global(G_SELF), TOUCH)?;
+    env.call_function(touch as usize, &[])?;
+    env.set_global(G_SELF, oldself);
+    let after = env.field_vec(oldself, VELOCITY)?;
+    if env.global_vec(G_VELOCITY) != after {
+        env.set_global_vec(G_VELOCITY, after);
+        env.set_global_vec(G_SKIMMING_VELOCITY, after);
+    }
+    env.set_global(G_OTHER, oldother);
+    env.set_global_vec(G_TRACE_PLANE_NORMAL, old_normal);
+    env.set_global(G_TRACE_ENT, oldtrace_ent);
+    env.set_global(G_TRACE_FRACTION, oldtrace_fraction);
+    done
+}
+
+/// `push_touch` (`server/push.qc`): a pusher (`self`, a player or a
+/// solid entity moving into `other`) shoves what it touches. Its speed
+/// is scaled by `other.pushfactor` over twice its own (at most 1) less
+/// what `other` already moves away along it; nothing happens when
+/// neither moves towards the other through the plane hit, when both are
+/// triggers, or when the factor is 0 and `other` cannot be hurt.
+/// Landing on top (`trace_plane_normal` straight up) only pushes down
+/// and uses `g_push_trampledamage*`, otherwise `g_push_damage*`: above
+/// the damage speed (divided by the unclamped factor) and with damage
+/// set, `other` takes damage in proportion (`DEATH_FALL`, by the
+/// pusher's owner when a player owns it) instead of the push. Switched
+/// by `sv_rust_push_touch`.
+pub(super) const PUSH_TOUCH: Rule = Rule {
+    function: "push_touch",
+    cvar: "sv_rust_push_touch",
+    code: 0x2a464796b431788a,
+    parms: &[],
+    returns: 0,
+    fields: &["pushfactor", "takedamage", "solid", "velocity", "owner", "classname", "origin"],
+    globals: &[
+        "self",
+        "other",
+        "trace_plane_normal",
+        "g_push_trampledamage",
+        "g_push_trampledamage_speed",
+        "g_push_damage",
+        "g_push_damage_speed",
+    ],
+    calls: &["damage"],
+    strings: &[],
+    run: RuleRun::Acts(push_touch),
+};
+
+/// `void(void)`.
+fn push_touch(env: &mut RuleEnv, _: &[[u32; 3]]) -> anyhow::Result<Option<[u32; 3]>> {
+    const PUSHFACTOR: usize = 0;
+    const TAKEDAMAGE: usize = 1;
+    const SOLID: usize = 2;
+    const VELOCITY: usize = 3;
+    const OWNER: usize = 4;
+    const CLASSNAME: usize = 5;
+    const ORIGIN: usize = 6;
+    const G_SELF: usize = 0;
+    const G_OTHER: usize = 1;
+    const G_NORMAL: usize = 2;
+    const G_TRAMPLEDAMAGE: usize = 3;
+    const G_TRAMPLEDAMAGE_SPEED: usize = 4;
+    const G_DAMAGE: usize = 5;
+    const G_DAMAGE_SPEED: usize = 6;
+    const F_DAMAGE: usize = 0;
+    /// `VM_SOLID_TRIGGER`, `DEATH_FALL`.
+    const SOLID_TRIGGER: f32 = 1.0;
+    const DEATH_FALL: f32 = 10000.0;
+    let done = Ok(Some([env.vm.globals[0]; 3]));
+    let (me, other) = (env.global(G_SELF), env.global(G_OTHER));
+    if !Vm::truth(other) {
+        return done;
+    }
+    let pushfactor_nomin = env.field_float(other, PUSHFACTOR)? * qdiv(0.5, env.field_float(me, PUSHFACTOR)?);
+    let pushfactor = min(&[1.0, pushfactor_nomin]);
+    if !(pushfactor > 0.0) && !env.field_true(other, TAKEDAMAGE)? {
+        return done;
+    }
+    if env.field_float(me, SOLID)? == SOLID_TRIGGER && env.field_float(other, SOLID)? == SOLID_TRIGGER {
+        return done;
+    }
+    let normal = env.global_vec(G_NORMAL);
+    let velocity_norm = normalize(env.field_vec(me, VELOCITY)?);
+    if dot(velocity_norm, normal) >= 0.0 {
+        return done;
+    }
+    let along = max(&[0.0, dot(velocity_norm, env.field_vec(other, VELOCITY)?)]);
+    let mut push_velocity = sub(scale(env.field_vec(me, VELOCITY)?, pushfactor), scale(velocity_norm, along));
+    if dot(normalize(push_velocity), normal) >= 0.0 {
+        return done;
+    }
+    let (damage, damage_speed) = if normal == [0.0, 0.0, 1.0] {
+        push_velocity[0] = 0.0;
+        push_velocity[1] = 0.0;
+        (env.global_float(G_TRAMPLEDAMAGE), env.global_float(G_TRAMPLEDAMAGE_SPEED))
+    } else {
+        (env.global_float(G_DAMAGE), env.global_float(G_DAMAGE_SPEED))
+    };
+    let push_speed = vlen(push_velocity);
+    if push_speed > damage_speed && damage > 0.0 && env.field_true(other, TAKEDAMAGE)? {
+        let owner = env.field(me, OWNER)?;
+        let attacker = if env.field_is(owner, CLASSNAME, b"player")? { owner } else { me };
+        let amount = damage * qdiv(push_speed, qdiv(damage_speed, pushfactor_nomin));
+        let origin = env.field_vector(other, ORIGIN)?;
+        env.call(F_DAMAGE, &[ent(other), ent(me), ent(attacker), arg(amount), arg(DEATH_FALL), origin, vec3(push_velocity)])?;
+    } else {
+        let v = add(env.field_vec(other, VELOCITY)?, push_velocity);
+        env.set_field_vec(other, VELOCITY, v)?;
+    }
+    done
+}
+
+/// `math_boxes_overlap` (`client-server/math.qc`): whether the box from
+/// `m1` to `m2` meets the one from `m3` to `m4` (touching counts), 1 or
+/// 0. Switched by `sv_rust_boxes_overlap`.
+pub(super) const MATH_BOXES_OVERLAP: Rule = Rule {
+    function: "math_boxes_overlap",
+    cvar: "sv_rust_boxes_overlap",
+    code: 0x84fd8be973d55389,
+    parms: &[3, 3, 3, 3],
+    returns: 1,
+    fields: &[],
+    globals: &[],
+    calls: &[],
+    strings: &[],
+    run: RuleRun::Acts(math_boxes_overlap),
+};
+
+/// `float(vector m1, vector m2, vector m3, vector m4)`.
+fn math_boxes_overlap(_: &mut RuleEnv, args: &[[u32; 3]]) -> anyhow::Result<Option<[u32; 3]>> {
+    let [m1, m2, m3, m4] = [0, 1, 2, 3].map(|k| args[k].map(f32::from_bits));
+    let hit = (0..3).all(|i| m2[i] >= m3[i] && m1[i] <= m4[i]);
+    Ok(float(if hit { 1.0 } else { 0.0 }))
+}
+
+/// `physics_is_flying` (`server/physics.qc`): 1 when `e` is neither on
+/// the ground nor on a slick floor (`FLAG_ONGROUND_OR_SLICK`) nor in
+/// water, else 0. Switched by `sv_rust_physics_is_flying`.
+pub(super) const PHYSICS_IS_FLYING: Rule = Rule {
+    function: "physics_is_flying",
+    cvar: "sv_rust_physics_is_flying",
+    code: 0xda5d7099be85f84f,
+    parms: &[1],
+    returns: 1,
+    fields: &["flags", "waterlevel"],
+    globals: &["FLAG_ONGROUND_OR_SLICK"],
+    calls: &[],
+    strings: &[],
+    run: RuleRun::Acts(physics_is_flying),
+};
+
+/// `float(entity e)`.
+fn physics_is_flying(env: &mut RuleEnv, args: &[[u32; 3]]) -> anyhow::Result<Option<[u32; 3]>> {
+    const FLAGS: usize = 0;
+    const WATERLEVEL: usize = 1;
+    const G_ONGROUND_OR_SLICK: usize = 0;
+    let e = args[0][0];
+    if bitand(env.field_float(e, FLAGS)?, env.global_float(G_ONGROUND_OR_SLICK) as i32) != 0.0 {
+        return Ok(float(0.0));
+    }
+    if env.field_true(e, WATERLEVEL)? {
+        return Ok(float(0.0));
+    }
+    Ok(float(1.0))
+}
+
+/// `physics_abilities_start` (`server/physics.qc`): a player whose
+/// physics profile (`self.player_physic`) has `abilities` gets them for
+/// its move: `g_dodging` from bit 2, `g_walljump` from bit 1,
+/// `g_doublejump` and (as in the QuakeC) `g_climb` from bit 4, the
+/// settings saved for `physics_abilities_end`. Switched by
+/// `sv_rust_physics_abilities`.
+pub(super) const PHYSICS_ABILITIES_START: Rule = Rule {
+    function: "physics_abilities_start",
+    cvar: "sv_rust_physics_abilities",
+    code: 0xe34eb8e353363716,
+    parms: &[],
+    returns: 0,
+    fields: &["player_physic", "abilities"],
+    globals: &[
+        "self",
+        "g_dodging",
+        "g_walljump",
+        "g_doublejump",
+        "g_climb",
+        "physics_abilities_dodging_save",
+        "physics_abilities_walljump_save",
+        "physics_abilities_doublejump_save",
+        "physics_abilities_climb_save",
+        "physics_abilities_saved",
+    ],
+    calls: &[],
+    strings: &[],
+    run: RuleRun::Acts(physics_abilities_start),
+};
+
+/// The settings [`PHYSICS_ABILITIES_START`] and [`PHYSICS_ABILITIES_END`]
+/// swap, by their place in `globals`, then each one's save.
+const ABILITY_SETTINGS: [(usize, usize); 4] = [(1, 5), (2, 6), (3, 7), (4, 8)];
+
+/// `void(void)`.
+fn physics_abilities_start(env: &mut RuleEnv, _: &[[u32; 3]]) -> anyhow::Result<Option<[u32; 3]>> {
+    const PLAYER_PHYSIC: usize = 0;
+    const ABILITIES: usize = 1;
+    const G_SELF: usize = 0;
+    const G_SAVED: usize = 9;
+    /// `PHYSICS_ABILITY_WALLJUMP`, `_DODGING`, `_DOUBLEJUMP` (also read
+    /// for climbing).
+    const BITS: [i32; 4] = [2, 1, 4, 4];
+    let profile = env.field(env.global(G_SELF), PLAYER_PHYSIC)?;
+    let a = env.field_float(profile, ABILITIES)?;
+    if a != 0.0 {
+        for ((setting, save), bit) in ABILITY_SETTINGS.into_iter().zip(BITS) {
+            env.set_global(save, env.global(setting));
+            env.set_global_float(setting, bitand(a, bit));
+        }
+        env.set_global_float(G_SAVED, 1.0);
+    }
+    Ok(Some([env.vm.globals[0]; 3]))
+}
+
+/// `physics_abilities_end` (`server/physics.qc`): the settings
+/// [`PHYSICS_ABILITIES_START`] changed put back. Switched by
+/// `sv_rust_physics_abilities`.
+pub(super) const PHYSICS_ABILITIES_END: Rule = Rule {
+    function: "physics_abilities_end",
+    cvar: "sv_rust_physics_abilities",
+    code: 0x073a2f77f1dae259,
+    parms: &[],
+    returns: 0,
+    fields: &[],
+    globals: PHYSICS_ABILITIES_START.globals,
+    calls: &[],
+    strings: &[],
+    run: RuleRun::Acts(physics_abilities_end),
+};
+
+/// `void(void)`.
+fn physics_abilities_end(env: &mut RuleEnv, _: &[[u32; 3]]) -> anyhow::Result<Option<[u32; 3]>> {
+    const G_SAVED: usize = 9;
+    if env.global_float(G_SAVED) != 0.0 {
+        env.set_global_float(G_SAVED, 0.0);
+        for (setting, save) in ABILITY_SETTINGS {
+            env.set_global(setting, env.global(save));
+        }
+    }
+    Ok(Some([env.vm.globals[0]; 3]))
+}
+
+/// `NE_V`: whether two vectors differ in a component, as floats (a NaN
+/// always differs, -0 equals 0).
+fn vectors_differ(a: [f32; 3], b: [f32; 3]) -> bool {
+    a[0] != b[0] || a[1] != b[1] || a[2] != b[2]
+}
+
+/// `physics_set_sizes` (`server/physics.qc`): player `pl`'s box
+/// standing and crouched; a change is sent with its physics
+/// (`player_physic.SendFlags` bit 2); `pl` takes the box of the crouch
+/// of `self` (as in the QuakeC, not `pl`'s). Switched by
+/// `sv_rust_physics_sizes`.
+pub(super) const PHYSICS_SET_SIZES: Rule = Rule {
+    function: "physics_set_sizes",
+    cvar: "sv_rust_physics_sizes",
+    code: 0xc4e39c32264ccce0,
+    parms: &[1, 3, 3, 3, 3],
+    returns: 0,
+    fields: &["stand_mins", "crouch_mins", "stand_maxs", "crouch_maxs", "player_physic", "SendFlags", "crouch"],
+    globals: &["self"],
+    calls: &["setsize"],
+    strings: &[],
+    run: RuleRun::Acts(physics_set_sizes),
+};
+
+/// `void(entity pl, vector _stand_mins, vector _stand_maxs, vector
+/// _crouch_mins, vector _crouch_maxs)`.
+fn physics_set_sizes(env: &mut RuleEnv, args: &[[u32; 3]]) -> anyhow::Result<Option<[u32; 3]>> {
+    const STAND_MINS: usize = 0;
+    const CROUCH_MINS: usize = 1;
+    const STAND_MAXS: usize = 2;
+    const CROUCH_MAXS: usize = 3;
+    const PLAYER_PHYSIC: usize = 4;
+    const SENDFLAGS: usize = 5;
+    const CROUCH: usize = 6;
+    const G_SELF: usize = 0;
+    const F_SETSIZE: usize = 0;
+    let pl = args[0][0];
+    let v = |a: [u32; 3]| a.map(f32::from_bits);
+    // (field, new value), in the QuakeC's order of comparison.
+    let sizes = [(STAND_MINS, args[1]), (CROUCH_MINS, args[3]), (STAND_MAXS, args[2]), (CROUCH_MAXS, args[4])];
+    let mut changed = false;
+    for (field, new) in sizes {
+        if vectors_differ(env.field_vec(pl, field)?, v(new)) {
+            changed = true;
+            break;
+        }
+    }
+    if changed {
+        for (field, new) in sizes {
+            env.set_field_vec(pl, field, v(new))?;
+        }
+        physics_send(env, pl, (PLAYER_PHYSIC, SENDFLAGS), 2)?;
+    }
+    let (mins, maxs) = if env.field_true(env.global(G_SELF), CROUCH)? { (CROUCH_MINS, CROUCH_MAXS) } else { (STAND_MINS, STAND_MAXS) };
+    let (mins, maxs) = (env.field_vector(pl, mins)?, env.field_vector(pl, maxs)?);
+    env.call(F_SETSIZE, &[ent(pl), mins, maxs])?;
+    Ok(Some([env.vm.globals[0]; 3]))
+}
+
+/// `pl.player_physic.SendFlags |= bits`, when `pl` has one.
+fn physics_send(env: &mut RuleEnv, pl: u32, (player_physic, sendflags): (usize, usize), bits: i32) -> anyhow::Result<()> {
+    let physic = env.field(pl, player_physic)?;
+    if Vm::truth(physic) {
+        let flags = bitor(env.field_float(physic, sendflags)?, bits);
+        env.set_field_float(physic, sendflags, flags)?;
+    }
+    Ok(())
+}
+
+/// `physics_set_view_offsets` (`server/physics.qc`): player `pl`'s eye
+/// standing and crouched, a change sent as `physics_set_sizes` does;
+/// `pl.view_ofs` the one of `self`'s crouch. Switched by
+/// `sv_rust_physics_sizes`.
+pub(super) const PHYSICS_SET_VIEW_OFFSETS: Rule = Rule {
+    function: "physics_set_view_offsets",
+    cvar: "sv_rust_physics_sizes",
+    code: 0xeb6a6c44a518b904,
+    parms: &[1, 3, 3],
+    returns: 0,
+    fields: &["stand_view_ofs", "crouch_view_ofs", "player_physic", "SendFlags", "crouch", "view_ofs"],
+    globals: &["self"],
+    calls: &[],
+    strings: &[],
+    run: RuleRun::Acts(physics_set_view_offsets),
+};
+
+/// `void(entity pl, vector _stand_view_ofs, vector _crouch_view_ofs)`.
+fn physics_set_view_offsets(env: &mut RuleEnv, args: &[[u32; 3]]) -> anyhow::Result<Option<[u32; 3]>> {
+    const STAND: usize = 0;
+    const CROUCH_VIEW: usize = 1;
+    const PLAYER_PHYSIC: usize = 2;
+    const SENDFLAGS: usize = 3;
+    const CROUCH: usize = 4;
+    const VIEW_OFS: usize = 5;
+    const G_SELF: usize = 0;
+    let pl = args[0][0];
+    let v = |a: [u32; 3]| a.map(f32::from_bits);
+    if vectors_differ(env.field_vec(pl, STAND)?, v(args[1])) || vectors_differ(env.field_vec(pl, CROUCH_VIEW)?, v(args[2])) {
+        env.set_field_vec(pl, STAND, v(args[1]))?;
+        env.set_field_vec(pl, CROUCH_VIEW, v(args[2]))?;
+        physics_send(env, pl, (PLAYER_PHYSIC, SENDFLAGS), 2)?;
+    }
+    let from = if env.field_true(env.global(G_SELF), CROUCH)? { CROUCH_VIEW } else { STAND };
+    let eye = env.field_vec(pl, from)?;
+    env.set_field_vec(pl, VIEW_OFS, eye)?;
+    Ok(Some([env.vm.globals[0]; 3]))
+}
+
+/// `physics_clear` (`server/physics.qc`): player `pl`'s water level,
+/// teleport and friction times, CPMA double jump and last dodge
+/// forgotten. Switched by `sv_rust_physics_sizes`.
+pub(super) const PHYSICS_CLEAR: Rule = Rule {
+    function: "physics_clear",
+    cvar: "sv_rust_physics_sizes",
+    code: 0x036e732444c9de46,
+    parms: &[1],
+    returns: 0,
+    fields: &["waterlevel", "teleport_time", "physics_nofriction_time", "cpmdoublejump", "last_dodging_time"],
+    globals: &[],
+    calls: &[],
+    strings: &[],
+    run: RuleRun::Acts(physics_clear),
+};
+
+/// `void(entity pl)`.
+fn physics_clear(env: &mut RuleEnv, args: &[[u32; 3]]) -> anyhow::Result<Option<[u32; 3]>> {
+    for field in 0..5 {
+        env.set_field_float(args[0][0], field, 0.0)?;
+    }
+    Ok(Some([env.vm.globals[0]; 3]))
+}
+
+/// `physics_mark_as_teleported` (`server/physics.qc`): player `pl`'s
+/// teleport sent with its physics (`SendFlags` bit 4096); the player
+/// moving now (`physics_current_player`) starts its frame from there;
+/// with a time `tptime`, friction stops that long
+/// (`g_nofriction_cpm_hacks`) or the teleport counts that long, for the
+/// moving player in the move's globals, for another in its fields.
+/// Switched by `sv_rust_physics_sizes`.
+pub(super) const PHYSICS_MARK_AS_TELEPORTED: Rule = Rule {
+    function: "physics_mark_as_teleported",
+    cvar: "sv_rust_physics_sizes",
+    code: 0x73162de10e66d5b1,
+    parms: &[1, 1],
+    returns: 0,
+    fields: &["player_physic", "SendFlags", "origin", "physics_nofriction_time", "teleport_time"],
+    globals: &["physics_current_player", "physics_frame_begin_origin", "g_nofriction_cpm_hacks", "physics_nofriction", "physics_teleport_time", "time"],
+    calls: &[],
+    strings: &[],
+    run: RuleRun::Acts(physics_mark_as_teleported),
+};
+
+/// `void(entity pl, float tptime)`.
+fn physics_mark_as_teleported(env: &mut RuleEnv, args: &[[u32; 3]]) -> anyhow::Result<Option<[u32; 3]>> {
+    const PLAYER_PHYSIC: usize = 0;
+    const SENDFLAGS: usize = 1;
+    const ORIGIN: usize = 2;
+    const NOFRICTION_TIME: usize = 3;
+    const TELEPORT_TIME: usize = 4;
+    const G_CURRENT: usize = 0;
+    const G_BEGIN_ORIGIN: usize = 1;
+    const G_CPM_HACKS: usize = 2;
+    const G_NOFRICTION: usize = 3;
+    const G_TELEPORT_TIME: usize = 4;
+    const G_TIME: usize = 5;
+    let (pl, tptime) = (args[0][0], args[1][0]);
+    physics_send(env, pl, (PLAYER_PHYSIC, SENDFLAGS), 4096)?;
+    let current = env.global(G_CURRENT) == pl;
+    if current {
+        let origin = env.field_vec(pl, ORIGIN)?;
+        env.set_global_vec(G_BEGIN_ORIGIN, origin);
+    }
+    if Vm::truth(tptime) {
+        let hacks = env.global_true(G_CPM_HACKS);
+        match (current, hacks) {
+            (true, true) => env.set_global(G_NOFRICTION, tptime),
+            (true, false) => env.set_global(G_TELEPORT_TIME, tptime),
+            (false, true) => env.set_field(pl, NOFRICTION_TIME, tptime)?,
+            (false, false) => env.set_field_float(pl, TELEPORT_TIME, env.global_float(G_TIME) + f32::from_bits(tptime))?,
+        }
+    }
+    Ok(Some([env.vm.globals[0]; 3]))
+}
+
+/// `physics_player_damage_handle` (`server/physics.qc`): a hit stops
+/// the player's friction a moment (`_damage` × 0.002 s, from 0.05 to
+/// 0.2), unless it is already stopped: for the moving player
+/// (`physics_current_player`) in the move's global, for another in its
+/// field. Then the chain goes on (`physics_player_damage_handle_next`),
+/// whose result it returns. Switched by `sv_rust_damage_handlers`.
+pub(super) const PHYSICS_PLAYER_DAMAGE_HANDLE: Rule = Rule {
+    function: "physics_player_damage_handle",
+    cvar: "sv_rust_damage_handlers",
+    code: 0xd885a32a07510e59,
+    parms: &[1, 1, 1, 1, 3, 3],
+    returns: 1,
+    fields: &["physics_nofriction_time"],
+    globals: &["physics_current_player", "self", "physics_nofriction", "physics_player_damage_handle_next"],
+    calls: &[],
+    strings: &[],
+    run: RuleRun::Acts(physics_player_damage_handle),
+};
+
+/// `float(entity inflictor, entity attacker, float _damage, float
+/// deathtype, vector hitloc, vector force)`.
+fn physics_player_damage_handle(env: &mut RuleEnv, args: &[[u32; 3]]) -> anyhow::Result<Option<[u32; 3]>> {
+    const NOFRICTION_TIME: usize = 0;
+    const G_CURRENT: usize = 0;
+    const G_SELF: usize = 1;
+    const G_NOFRICTION: usize = 2;
+    const G_NEXT: usize = 3;
+    let stop = rexuiz_game::quakec::bound(0.05, f32::from_bits(args[2][0]) * 0.002, 0.2);
+    let me = env.global(G_SELF);
+    if env.global(G_CURRENT) == me {
+        if !env.global_true(G_NOFRICTION) {
+            env.set_global_float(G_NOFRICTION, stop);
+        }
+    } else if !env.field_true(me, NOFRICTION_TIME)? {
+        env.set_field_float(me, NOFRICTION_TIME, stop)?;
+    }
+    Ok(Some(env.call_function(env.global(G_NEXT) as usize, args)?))
+}

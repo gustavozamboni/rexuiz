@@ -698,3 +698,334 @@ fn item_touch(env: &mut RuleEnv, _: &[[u32; 3]]) -> anyhow::Result<Option<[u32; 
     env.call(F_SCHEDULE_RESPAWN, &[ent(chosen)])?;
     done(env)
 }
+
+/// `ITEM_RESPAWN_TICKS`: seconds of countdown before a powerup comes
+/// back.
+const ITEM_RESPAWN_TICKS: f32 = 10.0;
+/// `FLAG_POWERUP` in `flags`.
+const FLAG_POWERUP: i32 = 16384;
+
+/// `item_show` (`server/item.qc`): item `e` shown (`mode` above 0: its
+/// model, touchable), hidden (below 0: no model, fully transparent),
+/// or waiting to respawn (0: a ghost at `g_ghost_items` alpha when
+/// set, else no model); never shielded from spawning on; powerups
+/// (`strength_finished` or `invincible_finished` set) glowing, and every
+/// item bright with `g_fullbrightitems`; then linked again (`setorigin`).
+pub(super) const ITEM_SHOW: Rule = Rule {
+    function: "item_show",
+    cvar: "sv_rust_item_respawn",
+    code: 0x96ffe1c03ef6f14b,
+    parms: &[1, 1],
+    returns: 0,
+    fields: &["effects", "model", "mdl", "solid", "alpha", "spawnshieldtime", "strength_finished", "invincible_finished", "origin"],
+    globals: &["g_ghost_items", "g_fullbrightitems"],
+    calls: &["setorigin"],
+    strings: &[],
+    run: RuleRun::Acts(item_show),
+};
+
+/// `void(entity e, float mode)`.
+fn item_show(env: &mut RuleEnv, args: &[[u32; 3]]) -> anyhow::Result<Option<[u32; 3]>> {
+    const EFFECTS: usize = 0;
+    const MODEL: usize = 1;
+    const MDL: usize = 2;
+    const SOLID: usize = 3;
+    const ALPHA: usize = 4;
+    const SPAWNSHIELDTIME: usize = 5;
+    const STRENGTH_FINISHED: usize = 6;
+    const INVINCIBLE_FINISHED: usize = 7;
+    const ORIGIN: usize = 8;
+    const G_GHOST_ITEMS: usize = 0;
+    const G_FULLBRIGHTITEMS: usize = 1;
+    const F_SETORIGIN: usize = 0;
+    /// The effects an item's show sets again: `VM_EF_ADDITIVE |
+    /// VM_EF_FULLBRIGHT | VM_EF_STARDUST`.
+    const SHOWN: i32 = 2592;
+    /// A powerup's glow: `VM_EF_ADDITIVE | VM_EF_FULLBRIGHT`.
+    const GLOW: i32 = 544;
+    /// `VM_EF_FULLBRIGHT`.
+    const FULLBRIGHT: i32 = 512;
+    /// `VM_SOLID_NOT`, `VM_SOLID_TRIGGER`.
+    const SOLID_NOT: f32 = 0.0;
+    const SOLID_TRIGGER: f32 = 1.0;
+    let (e, mode) = (args[0][0], f32::from_bits(args[1][0]));
+    let effects = bitand(env.field_float(e, EFFECTS)?, !SHOWN);
+    env.set_field_float(e, EFFECTS, effects)?;
+    let mdl = env.field(e, MDL)?;
+    // (model, solid, alpha): the null string is 0.
+    let (model, solid, alpha) = if mode > 0.0 {
+        (mdl, SOLID_TRIGGER, 0)
+    } else if mode < 0.0 {
+        (0, SOLID_NOT, (-1.0f32).to_bits())
+    } else if env.global_true(G_GHOST_ITEMS) {
+        (mdl, SOLID_NOT, env.global(G_GHOST_ITEMS))
+    } else {
+        (0, SOLID_NOT, 0)
+    };
+    env.set_field(e, MODEL, model)?;
+    env.set_field_float(e, SOLID, solid)?;
+    env.set_field(e, ALPHA, alpha)?;
+    env.set_field_float(e, SPAWNSHIELDTIME, 1.0)?;
+    if env.field_true(e, STRENGTH_FINISHED)? || env.field_true(e, INVINCIBLE_FINISHED)? {
+        let effects = bitor(env.field_float(e, EFFECTS)?, GLOW);
+        env.set_field_float(e, EFFECTS, effects)?;
+    }
+    if env.global_true(G_FULLBRIGHTITEMS) {
+        let effects = bitor(env.field_float(e, EFFECTS)?, FULLBRIGHT);
+        env.set_field_float(e, EFFECTS, effects)?;
+    }
+    let origin = env.field_vector(e, ORIGIN)?;
+    env.call(F_SETORIGIN, &[ent(e), origin])?;
+    Ok(Some([env.vm.globals[0]; 3]))
+}
+
+/// `item_respawn` (`server/item.qc`): item `self` back (`item_show`
+/// 1), with strength's, the shield's or every other item's respawn
+/// sound, linked again and its respawn particles at its middle.
+pub(super) const ITEM_RESPAWN: Rule = Rule {
+    function: "item_respawn",
+    cvar: "sv_rust_item_respawn",
+    code: 0x92ff251ac0a63b3b,
+    parms: &[],
+    returns: 0,
+    fields: &["items", "origin", "mins", "maxs"],
+    globals: &["self"],
+    calls: &["item_show", "vm_sound", "setorigin", "particleeffectnum", "pointparticles"],
+    strings: &["misc/strength_respawn.wav", "misc/shield_respawn.wav", "misc/itemrespawn.wav", "item_respawn"],
+    run: RuleRun::Acts(item_respawn),
+};
+
+/// `void(void)`.
+fn item_respawn(env: &mut RuleEnv, _: &[[u32; 3]]) -> anyhow::Result<Option<[u32; 3]>> {
+    const ITEMS: usize = 0;
+    const ORIGIN: usize = 1;
+    const MINS: usize = 2;
+    const MAXS: usize = 3;
+    const G_SELF: usize = 0;
+    const F_SHOW: usize = 0;
+    const F_SOUND: usize = 1;
+    const F_SETORIGIN: usize = 2;
+    const F_EFFECTNUM: usize = 3;
+    const F_POINTPARTICLES: usize = 4;
+    const S_STRENGTH: usize = 0;
+    const S_SHIELD: usize = 1;
+    const S_ITEM: usize = 2;
+    const S_PARTICLES: usize = 3;
+    /// `CHAN_TRIGGER`; `ITEM_STRENGTH`, `ITEM_INVINCIBLE`.
+    const CHAN_TRIGGER: f32 = 3.0;
+    const STRENGTH: f32 = 4194304.0;
+    const INVINCIBLE: f32 = 16384.0;
+    let me = env.global(G_SELF);
+    env.call(F_SHOW, &[ent(me), arg(1.0)])?;
+    let me = env.global(G_SELF);
+    let items = env.field_float(me, ITEMS)?;
+    let sound = env.string(if items == STRENGTH {
+        S_STRENGTH
+    } else if items == INVINCIBLE {
+        S_SHIELD
+    } else {
+        S_ITEM
+    });
+    env.call(F_SOUND, &[ent(me), arg(CHAN_TRIGGER), sound, arg(VOL_BASE), arg(ATTN_NORM)])?;
+    let me = env.global(G_SELF);
+    let origin = env.field_vector(me, ORIGIN)?;
+    env.call(F_SETORIGIN, &[ent(me), origin])?;
+    let name = env.string(S_PARTICLES);
+    let effect = env.call(F_EFFECTNUM, &[name])?;
+    let me = env.global(G_SELF);
+    let (o, mins, maxs) = (env.field_vec(me, ORIGIN)?, env.field_vec(me, MINS)?, env.field_vec(me, MAXS)?);
+    let middle = std::array::from_fn(|k| o[k] + 0.5 * (mins[k] + maxs[k]));
+    env.call(F_POINTPARTICLES, &[[effect[0], 0, 0], middle.map(f32::to_bits), [0; 3], arg(1.0)])?;
+    Ok(Some([env.vm.globals[0]; 3]))
+}
+
+/// `item_schedule_respawn_in` (`server/item.qc`): item `e` respawns in
+/// `t` seconds: a powerup due in 10 or more counts the last 10 down
+/// (`item_respawn_countdown`, from `count` 0), the others just respawn
+/// (`item_respawn`).
+pub(super) const ITEM_SCHEDULE_RESPAWN_IN: Rule = Rule {
+    function: "item_schedule_respawn_in",
+    cvar: "sv_rust_item_respawn",
+    code: 0x70703f914bd1d43b,
+    parms: &[1, 1],
+    returns: 0,
+    fields: &["flags", "think", "nextthink", "count"],
+    globals: &["time"],
+    calls: &["max", "item_respawn_countdown", "item_respawn"],
+    strings: &[],
+    run: RuleRun::Acts(item_schedule_respawn_in),
+};
+
+/// `void(entity e, float t)`.
+fn item_schedule_respawn_in(env: &mut RuleEnv, args: &[[u32; 3]]) -> anyhow::Result<Option<[u32; 3]>> {
+    const FLAGS: usize = 0;
+    const THINK: usize = 1;
+    const NEXTTHINK: usize = 2;
+    const COUNT: usize = 3;
+    const G_TIME: usize = 0;
+    const F_MAX: usize = 0;
+    const F_COUNTDOWN: usize = 1;
+    const F_RESPAWN: usize = 2;
+    let (e, t) = (args[0][0], f32::from_bits(args[1][0]));
+    if bitand(env.field_float(e, FLAGS)?, FLAG_POWERUP) != 0.0 && t >= ITEM_RESPAWN_TICKS {
+        let countdown = env.function(F_COUNTDOWN);
+        env.set_field(e, THINK, countdown)?;
+        let wait = f32::from_bits(env.call(F_MAX, &[arg(0.0), arg(t - ITEM_RESPAWN_TICKS)])?[0]);
+        env.set_field_float(e, NEXTTHINK, env.global_float(G_TIME) + wait)?;
+        env.set_field_float(e, COUNT, 0.0)?;
+    } else {
+        let respawn = env.function(F_RESPAWN);
+        env.set_field(e, THINK, respawn)?;
+        env.set_field_float(e, NEXTTHINK, env.global_float(G_TIME) + t)?;
+    }
+    Ok(Some([env.vm.globals[0]; 3]))
+}
+
+/// `ITEM_RESPAWNTIME(e)`: `e.respawntime + random_2() *
+/// e.respawntimejitter`, the time read before the random draw.
+fn respawn_time(env: &mut RuleEnv, e: u32, (respawntime, jitter): (usize, usize), f_random: usize) -> anyhow::Result<f32> {
+    let t = env.field_float(e, respawntime)?;
+    let r = f32::from_bits(env.call(f_random, &[])?[0]);
+    Ok(t + r * env.field_float(e, jitter)?)
+}
+
+/// `item_schedule_respawn` (`server/item.qc`): item `e`, taken, never
+/// comes back with a negative `respawntime` (hidden), at once with none
+/// (shown), else waits hidden (`item_show` 0) its respawn time plus
+/// jitter (`item_schedule_respawn_in`).
+pub(super) const ITEM_SCHEDULE_RESPAWN: Rule = Rule {
+    function: "item_schedule_respawn",
+    cvar: "sv_rust_item_respawn",
+    code: 0xba5368344bdd831e,
+    parms: &[1],
+    returns: 0,
+    fields: &["respawntime", "respawntimejitter"],
+    globals: &[],
+    calls: &["item_show", "random_2", "item_schedule_respawn_in"],
+    strings: &[],
+    run: RuleRun::Acts(item_schedule_respawn),
+};
+
+/// `void(entity e)`.
+fn item_schedule_respawn(env: &mut RuleEnv, args: &[[u32; 3]]) -> anyhow::Result<Option<[u32; 3]>> {
+    const RESPAWNTIME: usize = 0;
+    const JITTER: usize = 1;
+    const F_SHOW: usize = 0;
+    const F_RANDOM: usize = 1;
+    const F_IN: usize = 2;
+    let e = args[0][0];
+    let respawntime = env.field_float(e, RESPAWNTIME)?;
+    if respawntime < 0.0 {
+        env.call(F_SHOW, &[ent(e), arg(-1.0)])?;
+    } else if respawntime == 0.0 {
+        env.call(F_SHOW, &[ent(e), arg(1.0)])?;
+    } else {
+        env.call(F_SHOW, &[ent(e), arg(0.0)])?;
+        let t = respawn_time(env, e, (RESPAWNTIME, JITTER), F_RANDOM)?;
+        env.call(F_IN, &[ent(e), arg(t)])?;
+    }
+    Ok(Some([env.vm.globals[0]; 3]))
+}
+
+/// `item_schedule_initial_respawn` (`server/item.qc`): a powerup first
+/// appears its respawn time (plus jitter) after the match starts
+/// (`map_starttime`), hidden until then.
+pub(super) const ITEM_SCHEDULE_INITIAL_RESPAWN: Rule = Rule {
+    function: "item_schedule_initial_respawn",
+    cvar: "sv_rust_item_respawn",
+    code: 0x64d9f527caf988fb,
+    parms: &[1],
+    returns: 0,
+    fields: &["respawntime", "respawntimejitter"],
+    globals: &["map_starttime", "time"],
+    calls: &["item_show", "max", "random_2", "item_schedule_respawn_in"],
+    strings: &[],
+    run: RuleRun::Acts(item_schedule_initial_respawn),
+};
+
+/// `void(entity e)`.
+fn item_schedule_initial_respawn(env: &mut RuleEnv, args: &[[u32; 3]]) -> anyhow::Result<Option<[u32; 3]>> {
+    const RESPAWNTIME: usize = 0;
+    const JITTER: usize = 1;
+    const G_MAP_STARTTIME: usize = 0;
+    const G_TIME: usize = 1;
+    const F_SHOW: usize = 0;
+    const F_MAX: usize = 1;
+    const F_RANDOM: usize = 2;
+    const F_IN: usize = 3;
+    let e = args[0][0];
+    env.call(F_SHOW, &[ent(e), arg(0.0)])?;
+    let start = env.global_float(G_MAP_STARTTIME) - env.global_float(G_TIME);
+    let wait = f32::from_bits(env.call(F_MAX, &[arg(0.0), arg(start)])?[0]);
+    let t = respawn_time(env, e, (RESPAWNTIME, JITTER), F_RANDOM)?;
+    env.call(F_IN, &[ent(e), arg(wait + t)])?;
+    Ok(Some([env.vm.globals[0]; 3]))
+}
+
+/// `item_reset` (`server/item.qc`): at a match's reset, item `self`'s
+/// waypoint goes (`marker_Kill`); it shows as its team and state say
+/// (a team's: hidden when its `state` is set, else shown; the others:
+/// shown unless `state`), back at its place (where it lies for a still
+/// item, its `spawnorigin` for the others), no think; a powerup waits
+/// its first respawn (`item_schedule_initial_respawn`) unless each
+/// player has their own items (`entity_per_player_entities`).
+pub(super) const ITEM_RESET: Rule = Rule {
+    function: "item_reset",
+    cvar: "sv_rust_item_respawn",
+    code: 0x250e5d4919dbe4c4,
+    parms: &[],
+    returns: 0,
+    fields: &["waypointsprite_attached", "team", "state", "movetype", "origin", "spawnorigin", "think", "nextthink", "flags"],
+    globals: &["self", "entity_per_player_entities"],
+    calls: &["marker_Kill", "item_show", "setorigin", "item_schedule_initial_respawn", "stdproc_nothing"],
+    strings: &[],
+    run: RuleRun::Acts(item_reset),
+};
+
+/// `void(void)`.
+fn item_reset(env: &mut RuleEnv, _: &[[u32; 3]]) -> anyhow::Result<Option<[u32; 3]>> {
+    const SPRITE: usize = 0;
+    const TEAM: usize = 1;
+    const STATE: usize = 2;
+    const MOVETYPE: usize = 3;
+    const ORIGIN: usize = 4;
+    const SPAWNORIGIN: usize = 5;
+    const THINK: usize = 6;
+    const NEXTTHINK: usize = 7;
+    const FLAGS: usize = 8;
+    const G_SELF: usize = 0;
+    const G_PER_PLAYER: usize = 1;
+    const F_KILL: usize = 0;
+    const F_SHOW: usize = 1;
+    const F_SETORIGIN: usize = 2;
+    const F_INITIAL: usize = 3;
+    const F_NOTHING: usize = 4;
+    /// `VM_MOVETYPE_NONE`.
+    const MOVETYPE_NONE: f32 = 0.0;
+    let me = env.global(G_SELF);
+    let sprite = env.field(me, SPRITE)?;
+    if Vm::truth(sprite) {
+        env.call(F_KILL, &[ent(sprite)])?;
+    }
+    let me = env.global(G_SELF);
+    let mode = if env.field_true(me, TEAM)? {
+        if env.field_true(me, STATE)? { -1.0 } else { 1.0 }
+    } else if env.field_true(me, STATE)? {
+        0.0
+    } else {
+        1.0
+    };
+    env.call(F_SHOW, &[ent(me), arg(mode)])?;
+    let me = env.global(G_SELF);
+    let place = if env.field_float(me, MOVETYPE)? == MOVETYPE_NONE { ORIGIN } else { SPAWNORIGIN };
+    let to = env.field_vector(me, place)?;
+    env.call(F_SETORIGIN, &[ent(me), to])?;
+    let me = env.global(G_SELF);
+    let nothing = env.function(F_NOTHING);
+    env.set_field(me, THINK, nothing)?;
+    env.set_field_float(me, NEXTTHINK, 0.0)?;
+    if bitand(env.field_float(me, FLAGS)?, FLAG_POWERUP) != 0.0 && !env.global_true(G_PER_PLAYER) {
+        env.call(F_INITIAL, &[ent(me)])?;
+    }
+    Ok(Some([env.vm.globals[0]; 3]))
+}

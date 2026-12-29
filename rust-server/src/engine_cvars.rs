@@ -516,7 +516,39 @@ pub const ENGINE_CVARS: &[(&str, &str, bool, bool)] = &[
     // `weapon_throwable`, `sv_rust_weapon_carried` for `weapon_carried`,
     // `sv_rust_weapon_shotorg` for `weapon_shotorg_adjust`,
     // `weapon_shotorg_adjustfromclient` and `weapon_attach_to_shotorg`,
-    // `sv_rust_weapon_cycle` for `weaypon_cycle_get` and `weapon_best`.
+    // `sv_rust_weapon_cycle` for `weaypon_cycle_get` and `weapon_best`,
+    // `sv_rust_physics_impact` for `physics_impact`, `sv_rust_push_touch`
+    // for `push_touch`, `sv_rust_boxes_overlap` for `math_boxes_overlap`,
+    // `sv_rust_physics_is_flying` for `physics_is_flying`,
+    // `sv_rust_physics_abilities` for `physics_abilities_start` and
+    // `physics_abilities_end`, `sv_rust_player_info` for
+    // `player_info_think`, `sv_rust_chat_bubble` for `chat_bubble_think`,
+    // `sv_rust_fire_effect` for `fire_is_burning` and
+    // `fire_apply_effect`, `sv_rust_melee_think` for
+    // `weapon_melee_player_think`, `sv_rust_winners_clear` for
+    // `world_winners_clear`, `sv_rust_frame_start` for `StartFrame`,
+    // `sv_rust_creature_frame` for `world_creature_frame`,
+    // `sv_rust_customize` for `player_info_customize`,
+    // `player_body_base_customize`, `player_body_torso_customize` and
+    // `weapon_model_customize`, `player_body_customize`,
+    // `player_info_spec_customize` and `weapon_model_exterior_customize`,
+    // `sv_rust_antilag` for `antilag_begin`, `antilag_end`,
+    // `antilag_takeback`, `antilag_restore`, `antilag_add`,
+    // `antilag_remove` and `antilag_lerp`,
+    // `sv_rust_powerups` for the powerups' frames, countdown, damage,
+    // speed and alpha factors, drops and clearing (`server/powerup.qc`),
+    // `sv_rust_item_respawn` for `item_show`, `item_respawn`,
+    // `item_schedule_respawn`, `item_schedule_respawn_in`,
+    // `item_schedule_initial_respawn` and `item_reset`,
+    // `sv_rust_spectator_camera` for `client_view_angles_set`,
+    // `spectator_camera_adjust` and `spectator_camera_unadjust`,
+    // `sv_rust_damage_handlers` for `physics_player_damage_handle` and
+    // `damage_score_player_damage_handle`,
+    // `sv_rust_physics_sizes` for `physics_set_sizes`,
+    // `physics_set_view_offsets`, `physics_clear` and
+    // `physics_mark_as_teleported`,
+    // `sv_rust_frame_end` for `EndFrame` (`sv_rust_post_think` also
+    // switches `player_post_think`).
     ("sv_rust_rules", "1", false, false),
     ("sv_rust_rot_regen", "1", false, false),
     ("sv_rust_teams", "1", false, false),
@@ -609,6 +641,26 @@ pub const ENGINE_CVARS: &[(&str, &str, bool, bool)] = &[
     ("sv_rust_weapon_carried", "1", false, false),
     ("sv_rust_weapon_shotorg", "1", false, false),
     ("sv_rust_weapon_cycle", "1", false, false),
+    ("sv_rust_physics_impact", "1", false, false),
+    ("sv_rust_push_touch", "1", false, false),
+    ("sv_rust_boxes_overlap", "1", false, false),
+    ("sv_rust_physics_is_flying", "1", false, false),
+    ("sv_rust_physics_abilities", "1", false, false),
+    ("sv_rust_player_info", "1", false, false),
+    ("sv_rust_chat_bubble", "1", false, false),
+    ("sv_rust_fire_effect", "1", false, false),
+    ("sv_rust_melee_think", "1", false, false),
+    ("sv_rust_winners_clear", "1", false, false),
+    ("sv_rust_frame_start", "1", false, false),
+    ("sv_rust_frame_end", "1", false, false),
+    ("sv_rust_creature_frame", "1", false, false),
+    ("sv_rust_customize", "1", false, false),
+    ("sv_rust_antilag", "1", false, false),
+    ("sv_rust_powerups", "1", false, false),
+    ("sv_rust_item_respawn", "1", false, false),
+    ("sv_rust_physics_sizes", "1", false, false),
+    ("sv_rust_spectator_camera", "1", false, false),
+    ("sv_rust_damage_handlers", "1", false, false),
     // Not the engine's: `rexuiz-rs` clients may download the map's packs
     // over the game connection (`Engine::start_download`); 0 turns it off.
     ("sv_rust_packdownloads", "1", false, false),
