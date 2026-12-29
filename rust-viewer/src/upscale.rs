@@ -11,7 +11,9 @@
 //! FXAA (Timothy Lottes' "FXAA 3.11" console form): along the local edge
 //! direction from the four diagonal neighbours' luma, two or four taps
 //! averaged, the wider blend kept unless it leaves the neighbours' luma
-//! range.
+//! range. Pixels whose neighbours' luma range is below the quality
+//! form's edge threshold are left alone, as FXAA 3.11 does: most of the
+//! screen, which spares four taps there.
 //!
 //! Motion and damage blur (`r_motionblur`, `r_damageblur`, DarkPlaces'
 //! ghost texture in `R_BlendView`) are drawn here too: the last frame's
@@ -80,6 +82,13 @@ fn fs_fxaa(in: Out) -> @location(0) vec4<f32> {
     let m = luma(centre);
     let low = min(m, min(min(nw, ne), min(sw, se)));
     let high = max(m, max(max(nw, ne), max(sw, se)));
+    // FXAA 3.11's early exit (FXAA_QUALITY_EDGE_THRESHOLD 1/8,
+    // FXAA_QUALITY_EDGE_THRESHOLD_MIN 1/32): a pixel whose neighbours
+    // barely differ is no edge and stays as it is, sparing the four
+    // taps along the edge on most of the screen.
+    if high - low < max(1.0 / 32.0, high * (1.0 / 8.0)) {
+        return vec4<f32>(centre, 1.0);
+    }
     var dir = vec2<f32>(-((nw + ne) - (sw + se)), (nw + sw) - (ne + se));
     // FXAA_REDUCE_MUL 1/8, FXAA_REDUCE_MIN 1/128, FXAA_SPAN_MAX 8.
     let reduce = max((nw + ne + sw + se) * (0.25 / 8.0), 1.0 / 128.0);
