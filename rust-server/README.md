@@ -312,12 +312,26 @@ checked for its own function only.
     (`player_info_health_armor_update`, `player_info_spec_update`) and a
     team colour's number and colour code (`team_index`,
     `team_color_code`). Default `1`; `0` leaves them to the QuakeC.
+  - `sv_rust_score_helpers`: the score helpers of `server/score.qc`:
+    a player's and a team's score fields added to and set
+    (`score_player_add`, `score_player_set`, `score_touch`,
+    `score_team_add_to`, `score_team_add`, `score_player_team_add`), a
+    frag counted (`score_give_frag`) and a player's score keeper found
+    (`score_keeper_get`). Default `1`; `0` leaves them to the QuakeC.
+  - `sv_rust_sound`: the sound helpers of `server/sound.qc`: a sample
+    sent at a point or on an entity (`sound_to_at`, `sound_to`,
+    `sound_at`), stopped (`sound_stop_to`, `sound_stop`), played to one
+    player, a team or all (`sound_play2`, `sound_play2team`,
+    `sound_play2all`), kept from repeating (`sound_spam`) and picked at
+    random (`sound_random`); a player's sounds played and stopped for
+    each client (`player_sound`, `player_sound_stop`,
+    `server/player/sound.qc`). Default `1`; `0` leaves them to the QuakeC.
   - `sv_rust_player_setup`: a player put at its spawn point
     (`client_put_to_spot`, `server/client.qc`), its move set up
     (`player_physics_setup`), its colours and team (`player_set_colors`,
     `player_set_team`) and the obituary prints
-    (`player_obituary_print_all`, `player_obituary_print_center`), in
-    `server/player.qc`. Default `1`; `0` leaves them to the QuakeC.
+    (`player_obituary_print_all`, `player_obituary_print_center`) and a player made an observer
+    (`player_to_spec`), in `server/player.qc`. Default `1`; `0` leaves them to the QuakeC.
   - `sv_rust_effects`: the casings a gun throws (`casing_spawn`,
     `server/casing.qc`) and gib splashes (`violence_gib_splash_at`,
     `violence_gib_splash`, `server/violence.qc`), the same messages byte

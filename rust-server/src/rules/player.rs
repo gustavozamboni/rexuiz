@@ -2769,3 +2769,96 @@ pub(super) const PLAYER_OBITUARY_PRINT_CENTER: Rule = Rule {
         Ok(Some([env.vm.globals[0]; 3]))
     }),
 };
+
+/// `player_to_spec` (`server/player.qc`): `player` made an observer, if
+/// it plays (or spectates with a team of 0 or more), outside campaigns
+/// and unless a mode forbids spectators (`plugin_forbid_specatators`):
+/// as `self`, its state cleared (`player_clear(FALSE)`) and its body
+/// removed, its class "observer", warned with `spectator_block` that it
+/// will be kicked after `g_maxplayers_spectator_blocktime` seconds, put
+/// back in the world (`PutClientInServer`) with its voice set up; then,
+/// `self` restored, the spectator note updated, the teams audited in
+/// team games, and its leaving handled (`player_leave`). Switched by
+/// `sv_rust_player_setup`.
+pub(super) const PLAYER_TO_SPEC: Rule = Rule {
+    function: "player_to_spec",
+    cvar: "sv_rust_player_setup",
+    code: 0x2809ff20cfc3f286,
+    parms: &[1],
+    returns: 0,
+    fields: &["classname", "team"],
+    globals: &["self", "g_campaign", "spectator_block", "g_maxplayers_spectator_blocktime", "team_teams"],
+    calls: &[
+        "plugin_forbid_specatators",
+        "player_clear",
+        "player_body_remove",
+        "vm_ftos",
+        "vm_strcat",
+        "vm_sprint",
+        "PutClientInServer",
+        "voip_setup",
+        "spectator_note_update",
+        "team_balance_audit",
+        "player_leave",
+    ],
+    strings: &[
+        "player",
+        "spectator",
+        "observer",
+        "^7You have to become a player within the next ",
+        " seconds, otherwise you will be kicked, because spectators aren't allowed at this time!\n",
+    ],
+    run: RuleRun::Acts(player_to_spec),
+};
+
+/// `void(entity player)`.
+fn player_to_spec(env: &mut RuleEnv, args: &[[u32; 3]]) -> anyhow::Result<Option<[u32; 3]>> {
+    const CLASSNAME: usize = 0;
+    const TEAM: usize = 1;
+    const G_SELF: usize = 0;
+    const G_CAMPAIGN: usize = 1;
+    const G_BLOCK: usize = 2;
+    const G_BLOCKTIME: usize = 3;
+    const G_TEAMS: usize = 4;
+    const F_FORBID: usize = 0;
+    const F_CLEAR: usize = 1;
+    const F_BODY_REMOVE: usize = 2;
+    const F_FTOS: usize = 3;
+    const F_STRCAT: usize = 4;
+    const F_SPRINT: usize = 5;
+    const F_PUT: usize = 6;
+    const F_VOIP: usize = 7;
+    const F_NOTE: usize = 8;
+    const F_AUDIT: usize = 9;
+    const F_LEAVE: usize = 10;
+    const S_OBSERVER: usize = 2;
+    const S_WARN1: usize = 3;
+    const S_WARN2: usize = 4;
+    let player = args[0][0];
+    let playing = env.field_is(player, CLASSNAME, b"player")?
+        || (env.field_is(player, CLASSNAME, b"spectator")? && env.field_float(player, TEAM)? >= 0.0);
+    if !playing || env.global_true(G_CAMPAIGN) || Vm::truth(env.call(F_FORBID, &[])?[0]) {
+        return Ok(Some([env.vm.globals[0]; 3]));
+    }
+    let oldself = env.global(G_SELF);
+    env.set_global(G_SELF, player);
+    env.call(F_CLEAR, &[arg(0.0)])?;
+    env.call(F_BODY_REMOVE, &[])?;
+    let observer = env.string(S_OBSERVER)[0];
+    env.set_field(player, CLASSNAME, observer)?;
+    if env.global_true(G_BLOCK) {
+        let secs = env.call(F_FTOS, &[arg(env.global_float(G_BLOCKTIME))])?;
+        let text = env.call(F_STRCAT, &[env.string(S_WARN1), secs, env.string(S_WARN2)])?;
+        env.call(F_SPRINT, &[ent(player), text])?;
+    }
+    env.call(F_PUT, &[])?;
+    let me = env.global(G_SELF);
+    env.call(F_VOIP, &[ent(me)])?;
+    env.set_global(G_SELF, oldself);
+    env.call(F_NOTE, &[])?;
+    if env.global_true(G_TEAMS) {
+        env.call(F_AUDIT, &[arg(0.0)])?;
+    }
+    env.call(F_LEAVE, &[])?;
+    Ok(Some([env.vm.globals[0]; 3]))
+}

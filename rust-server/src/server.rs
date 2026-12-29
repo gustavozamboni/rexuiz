@@ -2238,6 +2238,14 @@ mod real {
                 // and speed; no match is reset: the rare cases call the
                 // others.
                 "item_reset",
+                // Not in the games (no one turns spectator, no sound sent
+                // to a point or a player there): the rare cases cover them.
+                "player_to_spec",
+                "sound_at",
+                "sound_play2",
+                "sound_play2team",
+                "sound_to",
+                "sound_to_at",
                 // Only with a real spectator, which the games lack.
                 "player_info_spec_update",
                 "player_real_customize",
@@ -2449,6 +2457,9 @@ mod real {
             /// As `Args`, then the program's string constant of this text
             /// as the last argument.
             StrArgs(&'static str, u32, &'static [[f32; 3]], &'static str),
+            /// A function called with a constant string put at the
+            /// given place among the other arguments.
+            StrAt(&'static str, u32, &'static [[f32; 3]], usize, &'static str),
             /// As `Args`, the program's function of the second name its
             /// first argument (a callback).
             FnArgs(&'static str, u32, &'static str, &'static [[f32; 3]]),
@@ -3320,6 +3331,12 @@ mod real {
             ("regen, close", vec![], Call::Args("player_calc_regen", 2, &[[99.8, 0.0, 0.0], [100.0, 0.0, 0.0], [0.1, 0.0, 0.0], [0.05, 0.0, 0.0]])),
             ("regen, below", vec![], Call::Args("player_calc_regen", 2, &[[37.3, 0.0, 0.0], [100.0, 0.0, 0.0], [0.1, 0.0, 0.0], [0.05, 0.0, 0.0]])),
             ("regen, past it", vec![], Call::Args("player_calc_regen", 2, &[[37.3, 0.0, 0.0], [100.0, 0.0, 0.0], [30.0, 0.0, 0.0], [0.5, 0.0, 0.0]])),
+            // Edges: just above the stable value, and between a half
+            // and a quarter from it.
+            ("regen, just above", vec![], Call::Args("player_calc_regen", 2, &[[100.5, 0.0, 0.0], [100.0, 0.0, 0.0], [0.1, 0.0, 0.0], [0.05, 0.0, 0.0]])),
+            ("regen, a third off", vec![], Call::Args("player_calc_regen", 2, &[[99.6, 0.0, 0.0], [100.0, 0.0, 0.0], [0.1, 0.0, 0.0], [0.05, 0.0, 0.0]])),
+            ("rot, just below", vec![], Call::Args("player_calc_rot", 2, &[[99.5, 0.0, 0.0], [100.0, 0.0, 0.0], [0.1, 0.0, 0.0], [0.05, 0.0, 0.0]])),
+            ("rot, a third off", vec![], Call::Args("player_calc_rot", 2, &[[100.4, 0.0, 0.0], [100.0, 0.0, 0.0], [0.1, 0.0, 0.0], [0.05, 0.0, 0.0]])),
             ("rot, below", vec![], Call::Args("player_calc_rot", 2, &[[80.0, 0.0, 0.0], [100.0, 0.0, 0.0], [0.1, 0.0, 0.0], [0.05, 0.0, 0.0]])),
             ("rot, close", vec![], Call::Args("player_calc_rot", 2, &[[100.2, 0.0, 0.0], [100.0, 0.0, 0.0], [0.1, 0.0, 0.0], [0.05, 0.0, 0.0]])),
             ("rot, above", vec![], Call::Args("player_calc_rot", 2, &[[173.9, 0.0, 0.0], [100.0, 0.0, 0.0], [0.1, 0.0, 0.0], [0.05, 0.0, 0.0]])),
@@ -3353,7 +3370,7 @@ mod real {
             ("move set up, side view", vec![(0, "g_sideview", V::F(1.0))], Call::Args("player_physics_setup", 3, &[[E3, 0.0, 0.0]])),
             ("colours in teams", vec![(0, "team_teams", V::F(2.0))], Call::Args("player_set_colors", 3, &[[E3, 0.0, 0.0], [58.0, 0.0, 0.0]])),
             ("colours alone", vec![(0, "team_teams", V::F(0.0))], Call::Args("player_set_colors", 3, &[[E3, 0.0, 0.0], [58.0, 0.0, 0.0]])),
-            ("colours, one team", vec![(0, "team_teams", V::F(1.0))], Call::Args("player_set_colors", 3, &[[E3, 0.0, 0.0], [255.0, 0.0, 0.0]])),
+            ("colours, one team", vec![(0, "team_teams", V::F(1.0))], Call::Args("player_set_colors", 3, &[[E3, 0.0, 0.0], [58.0, 0.0, 0.0]])),
             ("team set, told", vec![(0, "team_teams", V::F(2.0))], Call::Args("player_set_team", 3, &[[E3, 0.0, 0.0], [2.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 0.0]])),
             ("team set, untold", vec![], Call::Args("player_set_team", 3, &[[E3, 0.0, 0.0], [1.0, 0.0, 0.0], [2.0, 0.0, 0.0], [1.0, 0.0, 0.0]])),
             ("team set, the same", vec![], Call::Args("player_set_team", 3, &[[E3, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 0.0]])),
@@ -3363,6 +3380,58 @@ mod real {
             ("obituary as notifications", vec![(0, "g_player_obituary", V::F(1.0)), (0, "sv_notification_type", V::F(1.0))], Call::StrArgs("player_obituary_print_all", 3, &[], "{1}^7 has changed from {2} to {3}")),
             ("obituary in the middle", vec![(0, "sv_notification_type", V::F(0.0))], Call::StrArgs("player_obituary_print_center", 3, &[[E4, 0.0, 0.0]], "{1}^7 has changed from {2} to {3}")),
             ("obituary in the middle, as notifications", vec![(0, "sv_notification_type", V::F(1.0))], Call::StrArgs("player_obituary_print_center", 3, &[[E4, 0.0, 0.0]], "{1}^7 has changed from {2} to {3}")),
+            // Player 4 made an observer: not in campaigns, not twice,
+            // warned with spectator_block, teams audited; then back.
+            ("to spec, campaign", vec![(0, "g_campaign", V::F(1.0))], Call::Args("player_to_spec", 3, &[[E4, 0.0, 0.0]])),
+            ("to spec, warned", vec![(0, "g_campaign", V::F(0.0)), (0, "spectator_block", V::F(1.0)), (0, "g_maxplayers_spectator_blocktime", V::F(15.0)), (0, "team_teams", V::F(2.0))], Call::Args("player_to_spec", 3, &[[E4, 0.0, 0.0]])),
+            ("to spec, already", vec![(0, "spectator_block", V::F(0.0)), (0, "team_teams", V::F(0.0))], Call::Args("player_to_spec", 3, &[[E4, 0.0, 0.0]])),
+            ("to spec, back", vec![(4, "classname", V::Str("player"))], Call::OnSelf("PutClientInServer", 4)),
+            ("to spec, quiet", vec![], Call::Args("player_to_spec", 3, &[[E4, 0.0, 0.0]])),
+            ("to spec, back again", vec![(4, "classname", V::Str("player"))], Call::OnSelf("PutClientInServer", 4)),
+            ("to spec, a spectator of team 0", vec![(4, "classname", V::Str("spectator")), (4, "team", V::F(0.0))], Call::Args("player_to_spec", 3, &[[E4, 0.0, 0.0]])),
+            ("to spec, back from team 0", vec![(4, "classname", V::Str("player"))], Call::OnSelf("PutClientInServer", 4)),
+            // Sounds: a full one and a quieter, nearer one at a point, on
+            // an entity, to all at a point, to one player, a team and
+            // all, a touch's twice in a frame, stopped, and samples
+            // picked at random.
+            ("sound to at, full", vec![], Call::StrAt("sound_to_at", 2, &[[0.0; 3], [E2, 0.0, 0.0], [1.0, 2.0, 3.0], [3.0; 3], [1.0; 3], [1.0; 3]], 4, "misc/null.wav")),
+            ("sound to at, quieter", vec![], Call::StrAt("sound_to_at", 2, &[[2.0; 3], [E3, 0.0, 0.0], [-1.5, 2.25, 300.0], [1.0; 3], [0.5; 3], [0.3; 3]], 4, "misc/null.wav")),
+            ("sound to an entity", vec![], Call::StrAt("sound_to", 2, &[[0.0; 3], [E2, 0.0, 0.0], [2.0; 3], [0.7; 3], [0.0; 3]], 3, "misc/null.wav")),
+            ("sound at a point", vec![], Call::StrAt("sound_at", 2, &[[E2, 0.0, 0.0], [5.0, 6.0, 7.0], [1.0; 3], [1.0; 3], [1.0; 3]], 3, "misc/null.wav")),
+            ("sound to one", vec![], Call::StrArgs("sound_play2", 2, &[[E2, 0.0, 0.0]], "misc/null.wav")),
+            ("sound to a team", vec![(2, "team", V::F(5.0)), (3, "team", V::F(5.0))], Call::StrArgs("sound_play2team", 2, &[[5.0; 3]], "misc/null.wav")),
+            ("sound to all", vec![], Call::StrArgs("sound_play2all", 2, &[], "misc/null.wav")),
+            ("sound spam, once", vec![(2, "announcetime", V::F(0.0))], Call::StrAt("sound_spam", 2, &[[E2, 0.0, 0.0], [4.0; 3], [1.0; 3], [1.0; 3]], 2, "misc/null.wav")),
+            ("sound spam, twice", vec![], Call::StrAt("sound_spam", 2, &[[E2, 0.0, 0.0], [4.0; 3], [1.0; 3], [1.0; 3]], 2, "misc/null.wav")),
+            ("sound stopped", vec![], Call::Args("sound_stop", 2, &[[E2, 0.0, 0.0], [3.0; 3]])),
+            ("player sound", vec![], Call::StrAt("player_sound", 2, &[[E2, 0.0, 0.0], [4.0; 3], [1.0; 3], [1.0; 3]], 2, "misc/null.wav")),
+            ("player sound, a spectator's", vec![(3, "clientcamera", V::Ent(2))], Call::StrAt("player_sound", 2, &[[E2, 0.0, 0.0], [4.0; 3], [0.5; 3], [0.5; 3]], 2, "misc/null.wav")),
+            ("player sound stopped", vec![(3, "clientcamera", V::Ent(3))], Call::Args("player_sound_stop", 2, &[[E2, 0.0, 0.0], [4.0; 3]])),
+            ("sound random, none", vec![], Call::StrAt("sound_random", 2, &[[3.0; 3]], 0, "")),
+            ("sound random, one", vec![], Call::StrAt("sound_random", 2, &[[0.0; 3]], 0, "misc/hitground")),
+            ("sound random, of three", vec![], Call::StrAt("sound_random", 2, &[[3.0; 3]], 0, "misc/hitground")),
+            // Scores: added to a wrong field, once the map is over, by
+            // nothing, set; teams wrong and unknown; a suicide, a team
+            // kill, a kill, independent players; a keeper lost and found.
+            ("score add, a wrong field", vec![], Call::Args("score_player_add", 3, &[[E3, 0.0, 0.0], [25.0; 3], [1.0; 3]])),
+            ("score add, the map over", vec![(0, "map_finished", V::F(1.0))], Call::Args("score_player_add", 3, &[[E3, 0.0, 0.0], [1.0; 3], [1.0; 3]])),
+            ("score add", vec![(0, "map_finished", V::F(0.0))], Call::Args("score_player_add", 3, &[[E3, 0.0, 0.0], [1.0; 3], [2.0; 3]])),
+            ("score add, nothing", vec![], Call::Args("score_player_add", 3, &[[E3, 0.0, 0.0], [2.0; 3], [0.0; 3]])),
+            ("score set", vec![], Call::Args("score_player_set", 3, &[[E3, 0.0, 0.0], [3.0; 3], [7.0; 3]])),
+            ("score set, a wrong field", vec![], Call::Args("score_player_set", 3, &[[E3, 0.0, 0.0], [-1.0; 3], [7.0; 3]])),
+            ("score touched", vec![(3, "team", V::F(5.0))], Call::Args("score_touch", 3, &[[E3, 0.0, 0.0]])),
+            ("score team, invalid", vec![], Call::Args("score_team_add_to", 3, &[[0.0; 3], [1.0; 3], [1.0; 3]])),
+            ("score team, unknown", vec![], Call::Args("score_team_add_to", 3, &[[5.0; 3], [1.0; 3], [1.0; 3]])),
+            ("score team, a player's", vec![], Call::Args("score_team_add", 3, &[[E3, 0.0, 0.0], [1.0; 3], [1.0; 3]])),
+            ("score both", vec![], Call::Args("score_player_team_add", 3, &[[E3, 0.0, 0.0], [1.0; 3], [1.0; 3], [3.0; 3]])),
+            ("score frag, a suicide", vec![], Call::Args("score_give_frag", 3, &[[E3, 0.0, 0.0], [E3, 0.0, 0.0], [-1.0; 3]])),
+            ("score frag, a team kill", vec![], Call::Args("score_give_frag", 3, &[[E3, 0.0, 0.0], [E2, 0.0, 0.0], [-1.0; 3]])),
+            ("score frag, a kill", vec![], Call::Args("score_give_frag", 3, &[[E3, 0.0, 0.0], [E2, 0.0, 0.0], [1.0; 3]])),
+            ("score frag, independent", vec![(0, "player_independent", V::F(1.0))], Call::Args("score_give_frag", 3, &[[E3, 0.0, 0.0], [E2, 0.0, 0.0], [1.0; 3]])),
+            ("score frag, the map over", vec![(0, "player_independent", V::F(0.0)), (0, "map_finished", V::F(1.0))], Call::Args("score_give_frag", 3, &[[E3, 0.0, 0.0], [E2, 0.0, 0.0], [1.0; 3]])),
+            ("score keeper lost", vec![(0, "map_finished", V::F(0.0)), (3, "scorekeeper", V::F(0.0))], Call::Args("score_keeper_get", 3, &[[E3, 0.0, 0.0]])),
+            ("score keeper kept", vec![], Call::Args("score_keeper_get", 3, &[[E3, 0.0, 0.0]])),
+            ("score team back", vec![(3, "team", V::Copy(4))], Call::Args("score_touch", 3, &[[E3, 0.0, 0.0]])),
             ("set up back", vec![(0, "g_playerclip_collisions", V::F(1.0)), (0, "sv_notification_type", V::F(0.0)), (0, "team_teams", V::F(0.0)), (0, "g_sideview", V::F(0.0)), (3, "team", V::Copy(4))], Call::Args("player_physics_setup", 3, &[[E3, 0.0, 0.0]])),
             // Effects broadcast as temporary entities: a casing above
             // `g_casings` (none) or thrown with its angles from the gun's
@@ -4536,7 +4605,7 @@ mod real {
         let wanted = |what: &str, call: &Call| {
             let Some(only) = &only else { return true };
             let function = match call {
-                Call::OnSelf(name, _) | Call::Args(name, ..) | Call::StrArgs(name, ..) | Call::FnArgs(name, ..) | Call::TouchBy(name, ..) | Call::EntArgs(name, ..) => Some(*name),
+                Call::OnSelf(name, _) | Call::Args(name, ..) | Call::StrArgs(name, ..) | Call::StrAt(name, ..) | Call::FnArgs(name, ..) | Call::TouchBy(name, ..) | Call::EntArgs(name, ..) => Some(*name),
                 Call::RailAt(..) => Some("bullet_railgun"),
                 Call::MoveTo(..) => Some("setorigin"),
                 Call::Thinkf(..) => Some("weapon_thinkf"),
@@ -4672,6 +4741,12 @@ mod real {
                     Call::FnArgs(name, _, callback, args) => {
                         let callback = server.vm.progs.function(callback).unwrap_or_else(|| panic!("no function {callback}")) as u32;
                         let args: Vec<[u32; 3]> = std::iter::once([callback, 0, 0]).chain(args.iter().map(|v| v.map(f32::to_bits))).collect();
+                        (server.vm.progs.function(name).unwrap_or_else(|| panic!("no function {name}")), args)
+                    }
+                    Call::StrAt(name, _, args, at, text) => {
+                        let mut args: Vec<[u32; 3]> = args.iter().map(|v| v.map(f32::to_bits)).collect();
+                        let text = server.vm.progs.constant_string(text.as_bytes()).unwrap_or_else(|| panic!("no string {text:?}"));
+                        args.insert(at, [text, 0, 0]);
                         (server.vm.progs.function(name).unwrap_or_else(|| panic!("no function {name}")), args)
                     }
                     Call::StrArgs(name, _, args, text) => {

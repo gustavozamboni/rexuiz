@@ -335,7 +335,18 @@ impl Progs {
     /// string where the compiler kept it (gmqcc stores `"\n"` at the end
     /// of `"…!\n"`), as the first global holding it says. `None` when no
     /// constant has that text.
+    ///
+    /// `""` is the empty constant the compiler gave the code (gmqcc keeps
+    /// one apart from the table's leading zero byte), as the first global
+    /// holding a zero byte of its own says (not another string's tail);
+    /// offset 0 only when none does.
     pub fn string_constant_value(&self, text: &[u8]) -> Option<u32> {
+        if text.is_empty() {
+            // Its own zero byte after another string's: not the tail of one.
+            let alone = |v: u32| v != 0 && self.strings.get(v as usize) == Some(&0) && self.strings.get(v as usize - 1) == Some(&0);
+            let empty = self.initial_globals.iter().copied().find(|&v| alone(v));
+            return empty.or(Some(0));
+        }
         self.constant_string(text).or_else(|| {
             let len = self.strings.len();
             self.initial_globals.iter().copied().find(|&v| {

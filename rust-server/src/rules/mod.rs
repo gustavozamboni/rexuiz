@@ -28,6 +28,7 @@
 mod anim;
 mod antilag;
 mod effects;
+mod sound;
 mod bots;
 mod buffs;
 mod damage;
@@ -170,6 +171,27 @@ pub static RULES: &[Rule] = &[
     player::PLAYER_SET_TEAM,
     player::PLAYER_OBITUARY_PRINT_ALL,
     player::PLAYER_OBITUARY_PRINT_CENTER,
+    player::PLAYER_TO_SPEC,
+    sound::SOUND_TO_AT,
+    sound::SOUND_TO,
+    sound::SOUND_AT,
+    sound::SOUND_STOP_TO,
+    sound::SOUND_STOP,
+    sound::SOUND_PLAY2,
+    sound::SOUND_SPAM,
+    sound::SOUND_PLAY2TEAM,
+    sound::SOUND_PLAY2ALL,
+    sound::SOUND_RANDOM,
+    sound::PLAYER_SOUND,
+    sound::PLAYER_SOUND_STOP,
+    score::SCORE_PLAYER_ADD,
+    score::SCORE_PLAYER_SET,
+    score::SCORE_TOUCH,
+    score::SCORE_TEAM_ADD_TO,
+    score::SCORE_TEAM_ADD,
+    score::SCORE_PLAYER_TEAM_ADD,
+    score::SCORE_GIVE_FRAG,
+    score::SCORE_KEEPER_GET,
     frame::PHYSICS_TRIGGERS,
     frame::PHYSICS_FRAME_END_HOOK,
     frame::PHYSICS_FRAME_BEGIN_HOOK,

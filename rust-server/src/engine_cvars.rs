@@ -545,9 +545,16 @@ pub const ENGINE_CVARS: &[(&str, &str, bool, bool)] = &[
     // `player_calc_rot`, `player_real_customize`, `player_entity`,
     // `player_info_health_armor_update`, `player_info_spec_update`,
     // `team_index` and `team_color_code`,
+    // `sv_rust_score_helpers` for the score helpers of `server/score.qc`
+    // (`score_player_add`, `score_player_set`, `score_touch`, the team
+    // adds, `score_give_frag`, `score_keeper_get`),
+    // `sv_rust_sound` for the sound helpers of `server/sound.qc`
+    // (`sound_to_at` to `sound_random`) and `player_sound`,
+    // `player_sound_stop`,
     // `sv_rust_player_setup` for `client_put_to_spot`,
     // `player_physics_setup`, `player_set_colors`, `player_set_team`,
-    // `player_obituary_print_all` and `player_obituary_print_center`,
+    // `player_obituary_print_all`, `player_obituary_print_center` and
+    // `player_to_spec`,
     // `sv_rust_effects` for `casing_spawn`, `violence_gib_splash_at` and
     // `violence_gib_splash`,
     // `sv_rust_spectator_camera` for `client_view_angles_set`,
@@ -675,6 +682,8 @@ pub const ENGINE_CVARS: &[(&str, &str, bool, bool)] = &[
     ("sv_rust_effects", "1", false, false),
     ("sv_rust_player_helpers", "1", false, false),
     ("sv_rust_player_setup", "1", false, false),
+    ("sv_rust_sound", "1", false, false),
+    ("sv_rust_score_helpers", "1", false, false),
     // Not the engine's: `rexuiz-rs` clients may download the map's packs
     // over the game connection (`Engine::start_download`); 0 turns it off.
     ("sv_rust_packdownloads", "1", false, false),
