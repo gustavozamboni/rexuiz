@@ -1,7 +1,7 @@
 //! The player physics shared by the server and the client QuakeC
 //! (`client-server/physics.qc`), as the server runs it.
 
-use super::{arg, ent, float, vec3};
+use super::{arg, ent, float, qdiv, vec3};
 use crate::vm::{Rule, RuleEnv, RuleRun, Vm};
 use rexuiz_assets::math::normalize;
 use rexuiz_game::quakec::{add, bitand, bitor, dot, max, min, scale, sub, vlen};
@@ -298,7 +298,7 @@ fn physics_accelerate(env: &mut RuleEnv, args: &[[u32; 3]]) -> anyhow::Result<Op
     // `&&` on floats: `NaN` is true, either zero false.
     if sidefric < 0.0 && across != 0.0 {
         let f = 1.0 + frametime * wishspeed * sidefric;
-        let fmin = (savespeed - vel_straight * vel_straight) / dot(vel_perpend, vel_perpend);
+        let fmin = qdiv(savespeed - vel_straight * vel_straight, dot(vel_perpend, vel_perpend));
         vel_perpend = if fmin <= 0.0 { scale(vel_perpend, f) } else { scale(vel_perpend, min(&[1.0, max(&[fmin, f])])) };
     } else {
         vel_perpend = scale(vel_perpend, 1.0 - frametime * wishspeed * sidefric);
@@ -363,7 +363,7 @@ fn physics_air_accelerate(env: &mut RuleEnv, args: &[[u32; 3]]) -> anyhow::Resul
         wishspeed = min(&[wishspeed, curspeed + env.global_float(G_AIRFORWARDACCEL) * maxspeed * frametime]);
     } else {
         let topspeed = env.global_float(G_TOPSPEED);
-        let f = max(&[0.0, (topspeed - curspeed) / (topspeed - maxspeed)]);
+        let f = max(&[0.0, qdiv(topspeed - curspeed, topspeed - maxspeed)]);
         wishspeed = max(&[curspeed, maxspeed]) + env.global_float(G_ACCEL) * f * maxspeed * frametime;
     }
     let wishvel = scale(wishdir, wishspeed);
@@ -997,8 +997,8 @@ fn physics_player_jump(env: &mut RuleEnv, _: &[[u32; 3]]) -> anyhow::Result<Opti
                 let v = velocity(env);
                 let mut v = sub(v, scale(scale(plane, dot(v, plane)), env.global_float(G_WJ_REFLECTION)));
                 let (force, xy) = (env.global_float(G_WJ_FORCE), env.global_float(G_WJ_XY_FACTOR));
-                v[0] = (v[0] + plane[0] * force) / xy;
-                v[1] = (v[1] + plane[1] * force) / xy;
+                v[0] = qdiv(v[0] + plane[0] * force, xy);
+                v[1] = qdiv(v[1] + plane[1] * force, xy);
                 v[2] = env.global_float(G_JUMPVELOCITY) * env.global_float(G_WJ_Z_FACTOR);
                 if env.global_true(G_CROUCH) {
                     v[2] *= -1.0;

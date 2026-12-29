@@ -462,7 +462,61 @@ pub const ENGINE_CVARS: &[(&str, &str, bool, bool)] = &[
     // `weapon_ammo_check_secondary`, `sv_rust_weapon_prepareattack` for
     // `weapon_prepareattack`, `sv_rust_weapon_shotdir` for
     // `weapon_setup_shotdir`, `sv_rust_weapon_model_think` for
-    // `weapon_model_think`.
+    // `weapon_model_think`, `sv_rust_weapon_model_exterior` for
+    // `weapon_model_exterior_think`, `sv_rust_bullet` for `bullet`,
+    // `sv_rust_projectile_setup` for `projectile_setup`, `sv_rust_bullet_hit`
+    // for `bullet_hit`, `sv_rust_bullet_leave_solid` for `bullet_leave_solid`
+    // and `bullet_leave_solid_think`, `sv_rust_projectile` for `projectile`,
+    // `sv_rust_projectile_no_impact` for `projectile_no_impact_check`,
+    // `sv_rust_bullet_touch` for `bullet_touch`, `sv_rust_weapon_shotgun_attack`
+    // for `weapon_shotgun_attack`, `sv_rust_bullet_begin` for `bullet_begin` and
+    // `bullet_end`, `sv_rust_weapon_uzi_attack` for `weapon_uzi_attack`,
+    // `sv_rust_weapon_laser_attack` for `weapon_laser_attack`,
+    // `sv_rust_laser_projectile` for `laser_projectile`,
+    // `sv_rust_projectile_explode` for `projectile_touch_explode` and
+    // `projectile_explode`, `sv_rust_weapon_rocketlauncher_attack` for
+    // `weapon_rocketlauncher_attack`, `sv_rust_weapon_rocketlauncher_touch` for
+    // `weapon_rocketlauncher_touch`, `_explode`, `_unregister` and `_damage`,
+    // `sv_rust_weapon_rocketlauncher_think` for `weapon_rocketlauncher_think`,
+    // `_remote_explode` and `_rocket_steerto`,
+    // `sv_rust_weapon_grenadelauncher_attack` for
+    // `weapon_grenadelauncher_attack`, `_attack2` and `projectile_think2use`,
+    // `sv_rust_weapon_grenadelauncher_touch` for `weapon_grenadelauncher_touch1`,
+    // `_touch2`, `_explode` and `_damage`, `sv_rust_weapon_electro_attack` for
+    // `weapon_electro_attack` and `_attack2`, `sv_rust_weapon_electro_combo` for
+    // `weapon_electro_combo_prepare`, `_trigger_combo`, `_explode`,
+    // `_explode_combo`, `_touch`, `_touch_explode` and `_damage`,
+    // `sv_rust_weapon_hagar_attack` for `weapon_hagar_attack` and `_attack2`,
+    // `sv_rust_weapon_hagar_touch` for `weapon_hagar_touch2`, `_touch_stick`
+    // and `_sticked_think`, `sv_rust_bullet_railgun` for `bullet_railgun` and
+    // `bullet_exponential_falloff`, `sv_rust_weapon_nex_attack` for
+    // `weapon_nex_attack`, `sv_rust_weapon_crylink_attack` for
+    // `weapon_crylink_attack`, `_attack2` and `_velocity_change`,
+    // `sv_rust_weapon_crylink_touch` for `weapon_crylink_touch`,
+    // `_projectile_link_explode` and `_projectile_link_remove`,
+    // `sv_rust_projectile_update` for `projectile_update`, `_angles`,
+    // `_with_type`, `_next_frame`, `_think` and `_after_teleport`,
+    // `sv_rust_weapon_setup_projectile_velocity` for
+    // `weapon_setup_projectile_velocity` and
+    // `weapon_calculate_projectile_velocity`, `sv_rust_weapon_score` for
+    // `weapon_score_fires` and `weapon_score_hits`, `sv_rust_weapon_think`
+    // for the think request of `weapon_laser`, `weapon_shotgun`,
+    // `weapon_uzi`, `weapon_grenadelauncher`, `weapon_electro`,
+    // `weapon_crylink`, `weapon_nex`, `weapon_hagar` and
+    // `weapon_rocketlauncher` (their other requests stay in the QuakeC),
+    // `sv_rust_projectile_check` for `projectile_check`,
+    // `sv_rust_projectile_premove` for `projectile_premove`,
+    // `sv_rust_weapon_ready` for `weapon_ready`,
+    // `sv_rust_weapon_rate_factor` for `weapon_rate_factor` and
+    // `weapon_rate_factor_for`, `sv_rust_weapon_switch` for
+    // `weapon_switch` and `weapon_switch_force`, `sv_rust_weapon_shake`
+    // for `weapon_shake`, `sv_rust_projectile_stick` for
+    // `projectile_stick`, `sv_rust_weapon_setup` for `weapon_setup`,
+    // `weapon_clear` and `weapon_give`, `sv_rust_weapon_throwable` for
+    // `weapon_throwable`, `sv_rust_weapon_carried` for `weapon_carried`,
+    // `sv_rust_weapon_shotorg` for `weapon_shotorg_adjust`,
+    // `weapon_shotorg_adjustfromclient` and `weapon_attach_to_shotorg`,
+    // `sv_rust_weapon_cycle` for `weaypon_cycle_get` and `weapon_best`.
     ("sv_rust_rules", "1", false, false),
     ("sv_rust_rot_regen", "1", false, false),
     ("sv_rust_teams", "1", false, false),
@@ -512,6 +566,49 @@ pub const ENGINE_CVARS: &[(&str, &str, bool, bool)] = &[
     ("sv_rust_weapon_prepareattack", "1", false, false),
     ("sv_rust_weapon_shotdir", "1", false, false),
     ("sv_rust_weapon_model_think", "1", false, false),
+    ("sv_rust_weapon_model_exterior", "1", false, false),
+    ("sv_rust_bullet", "1", false, false),
+    ("sv_rust_projectile_setup", "1", false, false),
+    ("sv_rust_bullet_hit", "1", false, false),
+    ("sv_rust_bullet_leave_solid", "1", false, false),
+    ("sv_rust_projectile", "1", false, false),
+    ("sv_rust_projectile_no_impact", "1", false, false),
+    ("sv_rust_bullet_touch", "1", false, false),
+    ("sv_rust_weapon_shotgun_attack", "1", false, false),
+    ("sv_rust_bullet_begin", "1", false, false),
+    ("sv_rust_weapon_uzi_attack", "1", false, false),
+    ("sv_rust_weapon_laser_attack", "1", false, false),
+    ("sv_rust_laser_projectile", "1", false, false),
+    ("sv_rust_projectile_explode", "1", false, false),
+    ("sv_rust_weapon_rocketlauncher_attack", "1", false, false),
+    ("sv_rust_weapon_rocketlauncher_touch", "1", false, false),
+    ("sv_rust_weapon_rocketlauncher_think", "1", false, false),
+    ("sv_rust_weapon_grenadelauncher_attack", "1", false, false),
+    ("sv_rust_weapon_grenadelauncher_touch", "1", false, false),
+    ("sv_rust_weapon_electro_attack", "1", false, false),
+    ("sv_rust_weapon_electro_combo", "1", false, false),
+    ("sv_rust_weapon_hagar_attack", "1", false, false),
+    ("sv_rust_weapon_hagar_touch", "1", false, false),
+    ("sv_rust_bullet_railgun", "1", false, false),
+    ("sv_rust_weapon_nex_attack", "1", false, false),
+    ("sv_rust_weapon_crylink_attack", "1", false, false),
+    ("sv_rust_weapon_crylink_touch", "1", false, false),
+    ("sv_rust_projectile_update", "1", false, false),
+    ("sv_rust_weapon_setup_projectile_velocity", "1", false, false),
+    ("sv_rust_weapon_score", "1", false, false),
+    ("sv_rust_weapon_think", "1", false, false),
+    ("sv_rust_projectile_check", "1", false, false),
+    ("sv_rust_projectile_premove", "1", false, false),
+    ("sv_rust_weapon_ready", "1", false, false),
+    ("sv_rust_weapon_rate_factor", "1", false, false),
+    ("sv_rust_weapon_switch", "1", false, false),
+    ("sv_rust_weapon_shake", "1", false, false),
+    ("sv_rust_projectile_stick", "1", false, false),
+    ("sv_rust_weapon_setup", "1", false, false),
+    ("sv_rust_weapon_throwable", "1", false, false),
+    ("sv_rust_weapon_carried", "1", false, false),
+    ("sv_rust_weapon_shotorg", "1", false, false),
+    ("sv_rust_weapon_cycle", "1", false, false),
     // Not the engine's: `rexuiz-rs` clients may download the map's packs
     // over the game connection (`Engine::start_download`); 0 turns it off.
     ("sv_rust_packdownloads", "1", false, false),

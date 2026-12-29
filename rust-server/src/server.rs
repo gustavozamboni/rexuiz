@@ -367,6 +367,11 @@ pub struct Engine {
     /// `sv.reliable_datagram`, `sv.signon`, and the entity update a
     /// `SendEntity` function writes.
     pub datagram: Vec<u8>,
+    /// Every broadcast that [`Engine::flush_broadcast`] gave the
+    /// clients, kept for the tests: their clients, with no connection,
+    /// get none.
+    #[cfg(test)]
+    pub broadcasts: Vec<u8>,
     pub reliable_datagram: Vec<u8>,
     pub signon: Vec<u8>,
     pub entity_message: Vec<u8>,
@@ -927,6 +932,8 @@ impl Server {
             realtime: 0.0,
             paused: false,
             datagram: Vec::new(),
+            #[cfg(test)]
+            broadcasts: Vec::new(),
             reliable_datagram: Vec::new(),
             signon: Vec::new(),
             entity_message: Vec::new(),
@@ -2064,6 +2071,16 @@ mod real {
     /// Panics, naming the first slots that differ, unless both servers'
     /// games are the same ([`game_state`]).
     fn assert_same_games(quakec: &Server, rust: &Server, globals: &[(usize, String)], what: &str) {
+        // The messages too: effects, sounds and casings leave nothing in
+        // the fields. (The test clients have no connection: a client's
+        // own message goes to the reliable datagram, a broadcast only to
+        // `broadcasts`.)
+        for (name, x, y) in [("datagram", &quakec.engine.datagram, &rust.engine.datagram), ("broadcast", &quakec.engine.broadcasts, &rust.engine.broadcasts), ("reliable datagram", &quakec.engine.reliable_datagram, &rust.engine.reliable_datagram)] {
+            if x != y {
+                let at = x.iter().zip(y.iter()).position(|(p, q)| p != q).unwrap_or(x.len().min(y.len()));
+                panic!("{what}: the {name}s differ from byte {at} (lengths {} / {}): {:?} / {:?}", x.len(), y.len(), &x[at..x.len().min(at + 24)], &y[at..y.len().min(at + 24)]);
+            }
+        }
         let (a, b) = (game_state(quakec, globals), game_state(rust, globals));
         assert_eq!(a.len(), b.len(), "{what}: entities in use differ");
         if a != b {
@@ -2176,15 +2193,66 @@ mod real {
                 eprintln!("  {}: left to QuakeC by this program", rule.function);
             }
         }
+        let mut never = Vec::new();
         for (function, n) in &calls {
             eprintln!("  {function}: {n} calls in Rust");
             // `player_calc_rot_regen` runs inside the Rust `player_regen`
             // here; its other caller, the jetpack, is not used.
             // `aggressor` has no water nor ladder: the rare cases call
             // `physics_check_water_jump` and `physics_check_ladder_surface`.
-            let unused = ["player_calc_rot_regen", "physics_check_water_jump", "physics_check_ladder_surface"];
-            assert!(*n > 0 || unused.contains(function), "{function} was never called");
+            // Bullets leave no wall in these games, nor are they
+            // projectiles (`g_antilag_bullets 1` traces them at once), nor
+            // do the bots use the machine gun: the rare cases shoot
+            // through floors, walls and bodies, fire bullet projectiles
+            // and the machine gun. The bots here never pick the crylink
+            // up nor fire most secondaries (electro balls and combos,
+            // bouncing grenades and hagar rockets), nor detonate, steer
+            // or shoot down rockets and grenades, nor have their
+            // projectiles sent again later or with another kind, and the
+            // nex has no damage falloff by default, nor does a weapon move
+            // its projectiles ahead (`projectile_premove`, a zero
+            // `g_balance_*_premove`), and no one asks for a weapon by its
+            // key (`weapon_switch`, a person's impulse; bots switch with
+            // `weapon_switch_force`): the rare cases fire, touch, shoot,
+            // steer, detonate, move and switch each of them.
+            let unused = [
+                "player_calc_rot_regen",
+                "physics_check_water_jump",
+                "physics_check_ladder_surface",
+                "bullet_leave_solid_think",
+                "bullet_touch",
+                "weapon_uzi_attack",
+                "bullet_exponential_falloff",
+                "projectile_premove",
+                "weapon_switch",
+                "projectile_think2use",
+                "projectile_update_think",
+                "projectile_update_with_type",
+                "weapon_crylink_attack",
+                "weapon_crylink_attack2",
+                "weapon_crylink_projectile_link_explode",
+                "weapon_crylink_projectile_link_remove",
+                "weapon_crylink_touch",
+                "weapon_crylink_velocity_change",
+                "weapon_electro_attack2",
+                "weapon_electro_combo_prepare",
+                "weapon_electro_damage",
+                "weapon_electro_explode_combo",
+                "weapon_electro_touch",
+                "weapon_grenadelauncher_attack2",
+                "weapon_grenadelauncher_damage",
+                "weapon_grenadelauncher_touch2",
+                "weapon_hagar_touch2",
+                "weapon_rocketlauncher_damage",
+                "weapon_rocketlauncher_remote_explode",
+                "weapon_rocketlauncher_rocket_steerto",
+            ];
+            if *n == 0 && !unused.contains(function) {
+                never.push(*function);
+            }
         }
+        never.sort();
+        assert!(never.is_empty(), "never called: {never:?}");
     }
 
     /// The `damage`, `player_damage` and `damage_radius` cases bots do
@@ -2221,8 +2289,8 @@ mod real {
         let inflictor_name = quakec.vm.progs.constant_string(b"dmg_inflictor").unwrap();
         let frames = |quakec: &mut Server, rust: &mut Server, n: usize, what: &str| {
             for frame in 0..n {
-                quakec.frame(1.0 / 60.0).unwrap();
-                rust.frame(1.0 / 60.0).unwrap();
+                quakec.frame(1.0 / 60.0).unwrap_or_else(|e| panic!("{what}, frame {frame}, QuakeC: {e:?}"));
+                rust.frame(1.0 / 60.0).unwrap_or_else(|e| panic!("{what}, frame {frame}, Rust: {e:?}"));
                 assert_same_games(quakec, rust, &globals, &format!("{what}, frame {frame}"));
             }
         };
@@ -2245,11 +2313,20 @@ mod real {
         /// sets it.
         /// Entity 2 as an argument's bits.
         const E2: f32 = f32::from_bits(2);
+        const E3: f32 = f32::from_bits(3);
+        const E4: f32 = f32::from_bits(4);
         const BODY: u32 = 1 << 31;
         const WEAPON: u32 = 1 << 30;
         /// Through `.akimbo_ghost` first (`GHOST | 2`, player 2's first
         /// akimbo ghost; `GHOST | WEAPON | 2`, its weapon).
         const GHOST: u32 = 1 << 29;
+        /// Through `.exteriorweaponentity` (`EXTERIOR | 2`, player 2's
+        /// gun as the others see it).
+        const EXTERIOR: u32 = 1 << 28;
+        /// The newest projectile (with a `projectiledeathtype`) that the
+        /// entity owns (`ROCKET | 4`, player 4's rocket or grenade; not
+        /// `.lastrocket`, which a respawn clears).
+        const ROCKET: u32 = 1 << 27;
         /// A field's value: a float, from the time on (`At`), or raw bits
         /// (an entity, a string).
         enum V {
@@ -2299,9 +2376,30 @@ mod real {
             /// The program's function of this name, without arguments,
             /// with `self` this entity.
             OnSelf(&'static str, u32),
+            /// A touch function, `self` the first entity, `other` the
+            /// second (both named as a case's own).
+            TouchBy(&'static str, u32, u32),
+            /// A rail (`bullet_railgun`) from the first entity's eye to
+            /// the second's origin, then the other arguments.
+            RailAt(u32, u32, &'static [[f32; 3]]),
+            /// A function given the entity (as `self` too) first, then the
+            /// other arguments.
+            EntArgs(&'static str, u32, &'static [[f32; 3]]),
+            /// The first entity moved (`setorigin`) to the second's
+            /// origin plus an offset.
+            MoveTo(u32, u32, [f32; 3]),
             /// The program's function of this name with `self` this
             /// entity, each argument a vector (a float its first slot).
             Args(&'static str, u32, &'static [[f32; 3]]),
+            /// A shot: the function called with `self` the second entity,
+            /// its eye (origin and `view_ofs`) twice (the start, the
+            /// visual start), the direction to the third entity's origin,
+            /// then the arguments.
+            Shoot(&'static str, u32, u32, &'static [[f32; 3]]),
+            /// [`Call::Shoot`] at the third entity's eye (its head) instead
+            /// of its origin, from 40 units before it on the line from the
+            /// shooter's eye (so that no wall is in between).
+            ShootHead(&'static str, u32, u32, &'static [[f32; 3]]),
             /// `weapon_thinkf(fr, t, func)` with `self` this entity,
             /// `func` the program's function of this name.
             Thinkf(u32, f32, f32, &'static str),
@@ -2899,6 +2997,620 @@ mod real {
             ("shot direction, without the akimbo hook, offset gun", vec![(2, "health", V::F(150.0)), (2, "deadflag", V::F(0.0)), (0, "g_recoil_extra", V::F(0.0)), (WEAPON | 2, "movedir_x", V::F(5.0)), (WEAPON | 2, "movedir_y", V::F(3.0)), (WEAPON | 2, "movedir_z", V::F(-2.0)), (2, "dphitcontentsmask", V::F(1.0))], Call::Args("weapon_setup_shotdir", 2, &[[E2, 0.0, 0.0], [0.0, 0.6, 0.8], [1.0; 3], [0.0; 3], [0.0; 3]])),
             ("shot direction, without the akimbo hook, aimed at a wall", vec![(2, "health", V::F(150.0)), (2, "deadflag", V::F(0.0)), (0, "g_recoil_extra", V::F(0.0)), (WEAPON | 2, "movedir_x", V::F(5.0)), (2, "dphitcontentsmask", V::F(0.0))], Call::Args("weapon_setup_shotdir", 2, &[[E2, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0; 3], [0.0; 3], [0.0; 3]])),
             ("shot direction, the akimbo hook back", vec![(2, "health", V::F(150.0)), (2, "deadflag", V::F(0.0)), (0, "g_recoil_extra", V::F(0.0)), (0, "plugin_chain_weapon_setup_shotdir_hanlde", V::Fn("akimbo_weapon_setup_shotdir_hanlde")), (WEAPON | 2, "movedir_x", V::F(0.0))], Call::Args("weapon_setup_shotdir", 2, &[[E2, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0; 3], [0.0; 3], [0.0; 3]])),
+            // Every weapon's projectiles (`projectile_setup`).
+            ("projectile setup, rocketlauncher attack", vec![(2, "health", V::F(150.0)), (2, "deadflag", V::F(0.0)), (2, "ammo_shells", V::F(50.0)), (2, "ammo_nails", V::F(200.0)), (2, "ammo_rockets", V::F(50.0)), (2, "ammo_cells", V::F(100.0))], Call::OnSelf("weapon_rocketlauncher_attack", 2)),
+            ("projectile setup, grenadelauncher attack", vec![], Call::OnSelf("weapon_grenadelauncher_attack", 2)),
+            ("projectile setup, grenadelauncher attack2", vec![], Call::OnSelf("weapon_grenadelauncher_attack2", 2)),
+            ("projectile setup, electro attack", vec![], Call::OnSelf("weapon_electro_attack", 2)),
+            ("projectile setup, electro attack2", vec![], Call::OnSelf("weapon_electro_attack2", 2)),
+            ("projectile setup, crylink attack", vec![], Call::OnSelf("weapon_crylink_attack", 2)),
+            ("projectile setup, crylink attack2", vec![], Call::OnSelf("weapon_crylink_attack2", 2)),
+            ("projectile setup, hagar attack", vec![], Call::OnSelf("weapon_hagar_attack", 2)),
+            ("projectile setup, hagar attack2", vec![], Call::OnSelf("weapon_hagar_attack2", 2)),
+            ("projectile setup, hlac attack", vec![], Call::OnSelf("weapon_hlac_attack", 2)),
+            ("projectile setup, hlac attack2", vec![], Call::OnSelf("weapon_hlac_attack2", 2)),
+            ("projectile setup, fireball attack1", vec![], Call::OnSelf("weapon_fireball_attack1", 2)),
+            ("projectile setup, flak attack", vec![], Call::OnSelf("weapon_flak_attack", 2)),
+            ("projectile setup, supershotgun attack2", vec![], Call::OnSelf("weapon_supershotgun_attack2", 2)),
+            ("projectile setup, pryaxe attack2", vec![], Call::OnSelf("weapon_pryaxe_attack2", 2)),
+            ("projectile setup, hook attack2", vec![], Call::OnSelf("weapon_hook_attack2", 2)),
+            ("projectile setup, shotgun attack", vec![], Call::OnSelf("weapon_shotgun_attack", 2)),
+            ("projectile setup, campingrifle attack", vec![], Call::OnSelf("weapon_campingrifle_attack", 2)),
+            ("projectile setup, the hook without gravity", vec![(2, "health", V::F(150.0)), (2, "deadflag", V::F(0.0)), (2, "ammo_rockets", V::F(50.0)), (2, "ammo_cells", V::F(100.0)), (0, "g_balance_hook_secondary_gravity", V::F(0.0))], Call::OnSelf("weapon_hook_attack2", 2)),
+            ("projectile setup, a rocket from a solid owner", vec![(2, "solid", V::F(4.0))], Call::OnSelf("weapon_rocketlauncher_attack", 2)),
+            ("projectile setup, solid again", vec![(2, "solid", V::F(3.0))], Call::OnSelf("weapon_rocketlauncher_attack", 2)),
+            ("projectile setup, a rocket against a wall", vec![(2, "health", V::F(150.0)), (2, "deadflag", V::F(0.0)), (2, "ammo_shells", V::F(50.0)), (2, "ammo_nails", V::F(200.0)), (2, "ammo_rockets", V::F(50.0)), (2, "ammo_cells", V::F(100.0)), (2, "view_ofs_z", V::F(500.0))], Call::OnSelf("weapon_rocketlauncher_attack", 2)),
+            ("projectile setup, a grenade against a wall", vec![], Call::OnSelf("weapon_grenadelauncher_attack", 2)),
+            ("projectile setup, a ghost's grenade", vec![(2, "view_ofs_z", V::F(35.0)), (0, "akimbo_supported_weapons", V::F(8388607.0)), (2, "akimbo_finished", V::At(20.0))], Call::OnSelf("akimbo_weapon_frame", 2)),
+            ("projectile setup, from a ghost", vec![], Call::OnSelf("weapon_grenadelauncher_attack2", GHOST | 2)),
+            ("projectile setup, ghost over", vec![(2, "akimbo_finished", V::F(0.0))], Call::OnSelf("akimbo_weapon_frame", 2)),
+            // The shotgun (`weapon_shotgun_attack`).
+            ("shotgun, a shot", vec![(2, "health", V::F(150.0)), (2, "deadflag", V::F(0.0)), (2, "ammo_shells", V::F(50.0)), (2, "items", V::F(0.0)), (0, "g_balance_shotgun_magazinecapacity", V::F(0.0))], Call::OnSelf("weapon_shotgun_attack", 2)),
+            ("shotgun, a magazine", vec![(0, "g_balance_shotgun_magazinecapacity", V::F(2.0)), (2, "sg_ammoclip", V::F(2.0))], Call::OnSelf("weapon_shotgun_attack", 2)),
+            ("shotgun, a magazine, last shell", vec![(2, "sg_ammoclip", V::F(1.0))], Call::OnSelf("weapon_shotgun_attack", 2)),
+            ("shotgun, a magazine, empty", vec![(2, "sg_ammoclip", V::F(0.0))], Call::OnSelf("weapon_shotgun_attack", 2)),
+            ("shotgun, a magazine, half a shell", vec![(2, "sg_ammoclip", V::F(0.5))], Call::OnSelf("weapon_shotgun_attack", 2)),
+            ("shotgun, unlimited", vec![(0, "g_balance_shotgun_magazinecapacity", V::F(0.0)), (2, "items", V::F(1.0))], Call::OnSelf("weapon_shotgun_attack", 2)),
+            ("shotgun, more pellets", vec![(2, "items", V::F(0.0)), (0, "g_balance_shotgun_primary_bullets", V::F(3.5))], Call::OnSelf("weapon_shotgun_attack", 2)),
+            ("shotgun, no pellets", vec![(0, "g_balance_shotgun_primary_bullets", V::F(0.0))], Call::OnSelf("weapon_shotgun_attack", 2)),
+            ("shotgun, costlier shells", vec![(0, "g_balance_shotgun_primary_bullets", V::F(6.0)), (0, "g_balance_shotgun_primary_ammo", V::F(2.0))], Call::OnSelf("weapon_shotgun_attack", 2)),
+            ("shotgun, back to normal", vec![(0, "g_balance_shotgun_primary_ammo", V::F(1.0))], Call::OnSelf("weapon_shotgun_attack", 2)),
+            // The machine gun (`weapon_uzi_attack`, `bullet_begin`).
+            ("machine gun, first", vec![(2, "health", V::F(150.0)), (2, "deadflag", V::F(0.0)), (2, "ammo_nails", V::F(150.0)), (2, "items", V::F(0.0)), (2, "weapon", V::F(3.0)), (2, "switchweapon", V::F(3.0)), (2, "bulletcounter", V::F(1.0)), (0, "g_balance_uzi_magazinecapacity", V::F(0.0))], Call::Args("weapon_uzi_attack", 2, &[[3.0; 3]])),
+            ("machine gun, sustained", vec![(2, "bulletcounter", V::F(4.0))], Call::Args("weapon_uzi_attack", 2, &[[3.0; 3]])),
+            ("machine gun, first, unlimited", vec![(2, "bulletcounter", V::F(1.0)), (2, "items", V::F(1.0))], Call::Args("weapon_uzi_attack", 2, &[[3.0; 3]])),
+            ("machine gun, sustained, unlimited", vec![(2, "bulletcounter", V::F(2.0))], Call::Args("weapon_uzi_attack", 2, &[[3.0; 3]])),
+            ("machine gun, a magazine", vec![(2, "items", V::F(0.0)), (0, "g_balance_uzi_magazinecapacity", V::F(30.0)), (2, "uzi_ammoclip", V::F(10.0))], Call::Args("weapon_uzi_attack", 2, &[[3.0; 3]])),
+            ("machine gun, rate factor", vec![(0, "g_balance_uzi_magazinecapacity", V::F(0.0)), (0, "g_weaponratefactor", V::F(2.0))], Call::Args("weapon_uzi_attack", 2, &[[3.0; 3]])),
+            ("machine gun, antilag bullets", vec![(0, "g_weaponratefactor", V::F(1.0)), (0, "g_antilag_bullets", V::F(5000.0)), (2, "bulletcounter", V::F(1.0))], Call::Args("weapon_uzi_attack", 2, &[[3.0; 3]])),
+            ("machine gun, antilag bullets, too slow", vec![(0, "g_antilag_bullets", V::F(1e9))], Call::Args("weapon_uzi_attack", 2, &[[3.0; 3]])),
+            ("machine gun, antilag bullets, sustained", vec![(0, "g_antilag_bullets", V::F(5000.0)), (2, "bulletcounter", V::F(3.0))], Call::Args("weapon_uzi_attack", 2, &[[3.0; 3]])),
+            ("machine gun, no antilag bullets", vec![(0, "g_antilag_bullets", V::F(0.0))], Call::Args("weapon_uzi_attack", 2, &[[3.0; 3]])),
+            ("machine gun, costlier, first", vec![(0, "g_antilag_bullets", V::F(1.0)), (0, "g_balance_uzi_first_ammo", V::F(2.0)), (0, "g_balance_uzi_sustained_ammo", V::F(3.0)), (0, "g_balance_uzi_recoil", V::F(3.0)), (2, "bulletcounter", V::F(1.0))], Call::Args("weapon_uzi_attack", 2, &[[3.0; 3]])),
+            ("machine gun, costlier, sustained", vec![(2, "bulletcounter", V::F(2.0))], Call::Args("weapon_uzi_attack", 2, &[[3.0; 3]])),
+            ("machine gun, antilag bullets back", vec![(0, "g_balance_uzi_first_ammo", V::F(1.0)), (0, "g_balance_uzi_sustained_ammo", V::F(1.0)), (0, "g_balance_uzi_recoil", V::F(0.0))], Call::Args("weapon_uzi_attack", 2, &[[3.0; 3]])),
+            // The laser (`weapon_laser_attack`, `laser_projectile`).
+            ("laser, primary", vec![(2, "health", V::F(150.0)), (2, "deadflag", V::F(0.0))], Call::Args("weapon_laser_attack", 2, &[[0.0; 3]])),
+            ("laser, secondary", vec![], Call::Args("weapon_laser_attack", 2, &[[1.0; 3]])),
+            ("laser, secondary, aimed up", vec![(0, "g_balance_laser_secondary_shotangle", V::F(30.0))], Call::Args("weapon_laser_attack", 2, &[[1.0; 3]])),
+            ("laser, primary, aimed down", vec![(0, "g_balance_laser_secondary_shotangle", V::F(0.0)), (0, "g_balance_laser_primary_shotangle", V::F(-45.0))], Call::Args("weapon_laser_attack", 2, &[[2.0; 3]])),
+            ("laser, primary again", vec![(0, "g_balance_laser_primary_shotangle", V::F(0.0))], Call::Args("weapon_laser_attack", 2, &[[0.0; 3]])),
+            ("laser, an exploding bolt", vec![], Call::Args("laser_projectile", 2, &[[0.0, 0.0, 1.0], [900.0; 3], [20.0; 3], [5.0; 3], [70.0; 3], [100.0; 3], [1.0; 3], [0.0; 3], [2.0; 3]])),
+            ("laser, a bolt, not secondary", vec![], Call::Args("laser_projectile", 2, &[[1.0, 0.0, 0.0], [1200.0; 3], [25.0; 3], [12.0; 3], [60.0; 3], [200.0; 3], [0.0; 3], [0.0; 3], [5.0; 3]])),
+            // The rocket launcher (`weapon_rocketlauncher_attack`).
+            ("rocket launcher, a rocket", vec![(2, "health", V::F(150.0)), (2, "deadflag", V::F(0.0)), (2, "ammo_rockets", V::F(50.0)), (2, "items", V::F(0.0)), (0, "g_balance_rocketlauncher_guiderate", V::F(0.0))], Call::OnSelf("weapon_rocketlauncher_attack", 2)),
+            ("rocket launcher, unlimited", vec![(2, "items", V::F(1.0))], Call::OnSelf("weapon_rocketlauncher_attack", 2)),
+            ("rocket launcher, guided", vec![(2, "items", V::F(0.0)), (0, "g_balance_rocketlauncher_guiderate", V::F(90.0))], Call::OnSelf("weapon_rocketlauncher_attack", 2)),
+            ("rocket launcher, accelerating", vec![(0, "g_balance_rocketlauncher_guiderate", V::F(0.0)), (0, "g_balance_rocketlauncher_speedaccel", V::F(500.0))], Call::OnSelf("weapon_rocketlauncher_attack", 2)),
+            ("rocket launcher, no detonation delay", vec![(0, "g_balance_rocketlauncher_speedaccel", V::F(0.0)), (0, "g_balance_rocketlauncher_guiderate", V::F(90.0)), (0, "g_balance_rocketlauncher_detonatedelay", V::F(-1.0))], Call::OnSelf("weapon_rocketlauncher_attack", 2)),
+            ("rocket launcher, detonatable at once", vec![(0, "g_balance_rocketlauncher_detonatedelay", V::F(0.0))], Call::OnSelf("weapon_rocketlauncher_attack", 2)),
+            ("rocket launcher, premoved", vec![(0, "g_balance_rocketlauncher_detonatedelay", V::F(0.2)), (0, "g_balance_rocketlauncher_premove", V::F(0.1))], Call::OnSelf("weapon_rocketlauncher_attack", 2)),
+            ("rocket launcher, faster weapons", vec![(0, "g_balance_rocketlauncher_premove", V::F(0.0)), (0, "g_weaponspeedfactor", V::F(1.5))], Call::OnSelf("weapon_rocketlauncher_attack", 2)),
+            ("rocket launcher, by a ghost", vec![(0, "g_weaponspeedfactor", V::F(1.0)), (0, "akimbo_supported_weapons", V::F(8388607.0)), (2, "akimbo_finished", V::At(20.0))], Call::OnSelf("akimbo_weapon_frame", 2)),
+            ("rocket launcher, from a ghost", vec![], Call::OnSelf("weapon_rocketlauncher_attack", GHOST | 2)),
+            ("rocket launcher, ghost over", vec![(2, "akimbo_finished", V::F(0.0))], Call::OnSelf("akimbo_weapon_frame", 2)),
+            // A rocket's every frame (`weapon_rocketlauncher_think`).
+            // Player 4, killed by the rockets before, put back in the game.
+            ("rocket launcher think, player 4 back, at once", vec![], Call::OnSelf("PutClientInServer", 4)),
+            ("rocket launcher think, fired, at once", vec![(WEAPON | 4, "movedir_x", V::F(10.0)), (WEAPON | 4, "movedir_y", V::F(5.0)), (WEAPON | 4, "movedir_z", V::F(-3.0)), (4, "ammo_rockets", V::F(50.0)), (4, "weapon", V::F(9.0)), (4, "rl_release", V::F(0.0)), (0, "g_balance_rocketlauncher_speedstart", V::F(1.0)), (0, "g_balance_rocketlauncher_speed", V::F(2.0)), (0, "g_balance_rocketlauncher_health", V::F(1000000.0)), (0, "g_balance_rocketlauncher_damageforcescale", V::F(0.0))], Call::OnSelf("weapon_rocketlauncher_attack", 4)),
+            ("rocket launcher think, accelerating, pitched, faster weapons, at once", vec![(0, "frametime", V::F(0.05)), (4, "punchangle_x", V::F(5.0)), (0, "g_balance_rocketlauncher_speed", V::F(100.0)), (0, "g_balance_rocketlauncher_speedaccel", V::F(800.0)), (0, "g_weaponspeedfactor", V::F(2.0)), (ROCKET | 4, "angles_x", V::F(20.0))], Call::OnSelf("weapon_rocketlauncher_think", ROCKET | 4)),
+            ("rocket launcher think, guided, at once", vec![(0, "g_balance_rocketlauncher_speed", V::F(2.0)), (0, "g_weaponspeedfactor", V::F(1.0)), (ROCKET | 4, "pushltime", V::At(-1.0))], Call::OnSelf("weapon_rocketlauncher_think", ROCKET | 4)),
+            ("rocket launcher think, guided again, at once", vec![(0, "g_balance_rocketlauncher_guideratedelay", V::F(0.5)), (ROCKET | 4, "pushltime", V::At(-0.25))], Call::OnSelf("weapon_rocketlauncher_think", ROCKET | 4)),
+            ("rocket launcher think, guided by a dead owner, at once", vec![(4, "deadflag", V::F(1.0))], Call::OnSelf("weapon_rocketlauncher_think", ROCKET | 4)),
+            ("rocket launcher think, released, at once", vec![(4, "deadflag", V::F(0.0)), (4, "rl_release", V::F(1.0))], Call::OnSelf("weapon_rocketlauncher_think", ROCKET | 4)),
+            ("rocket launcher think, another weapon, at once", vec![(4, "rl_release", V::F(0.0)), (4, "weapon", V::F(3.0))], Call::OnSelf("weapon_rocketlauncher_think", ROCKET | 4)),
+            ("rocket launcher think, not the last rocket, at once", vec![(4, "weapon", V::F(9.0)), (4, "lastrocket", V::Raw(0))], Call::OnSelf("weapon_rocketlauncher_think", ROCKET | 4)),
+            ("rocket launcher think, detonated later, at once", vec![(4, "lastrocket", V::Ent(ROCKET | 4)), (ROCKET | 4, "rl_detonate_later", V::F(1.0)), (ROCKET | 4, "spawnshieldtime", V::At(-0.25))], Call::OnSelf("weapon_rocketlauncher_think", ROCKET | 4)),
+            ("rocket launcher think, fired again, at once", vec![(0, "g_balance_rocketlauncher_speedaccel", V::F(0.0)), (0, "g_balance_rocketlauncher_speedstart", V::F(3.0)), (0, "g_balance_rocketlauncher_guideratedelay", V::F(0.0))], Call::OnSelf("weapon_rocketlauncher_attack", 4)),
+            ("rocket launcher think, no guide rate, at once", vec![(0, "g_balance_rocketlauncher_guiderate", V::F(0.0)), (ROCKET | 4, "pushltime", V::At(-1.0))], Call::OnSelf("weapon_rocketlauncher_think", ROCKET | 4)),
+            ("rocket launcher think, guide goal, at once", vec![(0, "g_balance_rocketlauncher_guiderate", V::F(90.0)), (0, "g_balance_rocketlauncher_guidegoal", V::F(-300.0))], Call::OnSelf("weapon_rocketlauncher_think", ROCKET | 4)),
+            ("rocket launcher think, detonated, too soon, at once", vec![(ROCKET | 4, "spawnshieldtime", V::At(1.0))], Call::OnSelf("weapon_rocketlauncher_remote_explode", ROCKET | 4)),
+            ("rocket launcher think, detonated, a dead owner, at once", vec![(ROCKET | 4, "spawnshieldtime", V::At(-1.0)), (4, "deadflag", V::F(1.0))], Call::OnSelf("weapon_rocketlauncher_remote_explode", ROCKET | 4)),
+            ("rocket launcher think, detonated, not the last rocket, at once", vec![(4, "deadflag", V::F(0.0)), (4, "lastrocket", V::Raw(0))], Call::OnSelf("weapon_rocketlauncher_remote_explode", ROCKET | 4)),
+            ("rocket launcher think, detonated, too near, at once", vec![(4, "lastrocket", V::Ent(ROCKET | 4)), (ROCKET | 4, "spawnshieldtime", V::F(-1.0))], Call::OnSelf("weapon_rocketlauncher_remote_explode", ROCKET | 4)),
+            ("rocket launcher think, shot at, at 0 health, at once", vec![(ROCKET | 4, "health", V::F(0.0))], Call::Args("weapon_rocketlauncher_damage", ROCKET | 4, &[[E3; 3], [E2; 3], [30.0; 3], [8.0; 3], [0.0; 3], [0.0; 3]])),
+            ("rocket launcher think, shot at, at once", vec![(ROCKET | 4, "health", V::F(1000000.0))], Call::Args("weapon_rocketlauncher_damage", ROCKET | 4, &[[E2; 3], [E2; 3], [10.0; 3], [8.0; 3], [0.0; 3], [0.0; 3]])),
+            ("rocket launcher think, shot at, again, at once", vec![(ROCKET | 4, "health", V::F(20.0))], Call::Args("weapon_rocketlauncher_damage", ROCKET | 4, &[[E3; 3], [E2; 3], [30.0; 3], [8.0; 3], [0.0; 3], [0.0; 3]])),
+            ("rocket launcher think, steered, near enough, at once", vec![], Call::Args("weapon_rocketlauncher_rocket_steerto", 4, &[[1.0, 0.0, 0.0], [0.8, 0.6, 0.0], [40.0; 3]])),
+            ("rocket launcher think, steered, a little, at once", vec![], Call::Args("weapon_rocketlauncher_rocket_steerto", 4, &[[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [10.0; 3]])),
+            ("rocket launcher think, steered, by steps, at once", vec![], Call::Args("weapon_rocketlauncher_rocket_steerto", 4, &[[1.0, 0.0, 0.0], [-0.6, 0.0, 0.8], [120.0; 3]])),
+            ("rocket launcher think, steered, all the way, at once", vec![], Call::Args("weapon_rocketlauncher_rocket_steerto", 4, &[[1.0, 0.0, 0.0], [-1.0, 0.0, 0.0], [180.0; 3]])),
+            ("rocket launcher think, steered, no turn, at once", vec![], Call::Args("weapon_rocketlauncher_rocket_steerto", 4, &[[0.0, 0.0, 1.0], [0.0, 1.0, 0.0], [0.0; 3]])),
+            ("rocket launcher think, fired to detonate, at once", vec![], Call::OnSelf("weapon_rocketlauncher_attack", 4)),
+            ("rocket launcher think, detonated, just in time, at once", vec![(ROCKET | 4, "health", V::F(20.0)), (ROCKET | 4, "spawnshieldtime", V::At(-0.25))], Call::OnSelf("weapon_rocketlauncher_remote_explode", ROCKET | 4)),
+            ("rocket launcher think, fired for its life, at once", vec![], Call::OnSelf("weapon_rocketlauncher_attack", 4)),
+            ("rocket launcher think, life over", vec![(0, "g_balance_rocketlauncher_guidegoal", V::F(512.0)), (0, "g_balance_rocketlauncher_guideratedelay", V::F(0.01)), (0, "g_balance_rocketlauncher_speed", V::F(850.0)), (0, "g_balance_rocketlauncher_speedstart", V::F(850.0)), (0, "g_balance_rocketlauncher_health", V::F(40.0)), (0, "g_balance_rocketlauncher_damageforcescale", V::F(4.0)), (4, "health", V::F(150.0)), (ROCKET | 4, "cnt", V::At(-0.5)), (0, "other", V::Ent(2))], Call::OnSelf("weapon_rocketlauncher_think", ROCKET | 4)),
+            // The mortar (`weapon_grenadelauncher_attack`, `_attack2`,
+            // `projectile_think2use`), by player 4, alone at its place.
+            ("grenade launcher, player 4 back, at once", vec![], Call::OnSelf("PutClientInServer", 4)),
+            ("grenade launcher, a grenade, at once", vec![(WEAPON | 4, "movedir_x", V::F(10.0)), (WEAPON | 4, "movedir_y", V::F(5.0)), (WEAPON | 4, "movedir_z", V::F(-3.0)), (4, "ammo_rockets", V::F(50.0)), (4, "items", V::F(0.0))], Call::OnSelf("weapon_grenadelauncher_attack", 4)),
+            ("grenade launcher, without the akimbo hook, true aim, at once", vec![(0, "plugin_chain_weapon_setup_shotdir_hanlde", V::Global("akimbo_weapon_setup_shotdir_hanlde_next"))], Call::OnSelf("weapon_grenadelauncher_attack", 4)),
+            ("grenade launcher, secondary, true aim, at once", vec![], Call::OnSelf("weapon_grenadelauncher_attack2", 4)),
+            ("grenade launcher, with the akimbo hook back, true aim, at once", vec![(0, "plugin_chain_weapon_setup_shotdir_hanlde", V::Fn("akimbo_weapon_setup_shotdir_hanlde"))], Call::OnSelf("weapon_grenadelauncher_attack", 4)),
+            ("grenade launcher, its fuse, other player 2, at once", vec![(0, "other", V::Ent(2))], Call::OnSelf("projectile_think2use", ROCKET | 4)),
+            ("grenade launcher, unlimited, at once", vec![(4, "items", V::F(1.0))], Call::OnSelf("weapon_grenadelauncher_attack", 4)),
+            ("grenade launcher, a magazine, at once", vec![(4, "items", V::F(0.0)), (0, "g_balance_grenadelauncher_magazinecapacity", V::F(4.0)), (4, "gl_ammoclip", V::F(3.0))], Call::OnSelf("weapon_grenadelauncher_attack", 4)),
+            ("grenade launcher, raised, at once", vec![(0, "g_balance_grenadelauncher_magazinecapacity", V::F(0.0)), (0, "g_balance_grenadelauncher_primary_up", V::F(0.3))], Call::OnSelf("weapon_grenadelauncher_attack", 4)),
+            ("grenade launcher, bouncing, at once", vec![(0, "g_balance_grenadelauncher_primary_bounce", V::F(1.0)), (0, "g_balance_grenadelauncher_primary_premove", V::F(0.05))], Call::OnSelf("weapon_grenadelauncher_attack", 4)),
+            ("grenade launcher, bouncing fuse, at once", vec![], Call::OnSelf("projectile_think2use", ROCKET | 4)),
+            ("grenade launcher, secondary, at once", vec![(0, "g_balance_grenadelauncher_primary_up", V::F(0.0)), (0, "g_balance_grenadelauncher_primary_bounce", V::F(0.0)), (0, "g_balance_grenadelauncher_primary_premove", V::F(0.0))], Call::OnSelf("weapon_grenadelauncher_attack2", 4)),
+            ("grenade launcher, secondary, unlimited, magazine, at once", vec![(4, "items", V::F(1.0)), (0, "g_balance_grenadelauncher_magazinecapacity", V::F(4.0)), (4, "gl_ammoclip", V::F(3.0))], Call::OnSelf("weapon_grenadelauncher_attack2", 4)),
+            ("grenade launcher, to touch, at once", vec![(4, "items", V::F(0.0)), (0, "g_balance_grenadelauncher_magazinecapacity", V::F(0.0))], Call::OnSelf("weapon_grenadelauncher_attack", 4)),
+            ("grenade launcher, touching its owner, at once", vec![], Call::TouchBy("weapon_grenadelauncher_touch1", ROCKET | 4, 4)),
+            ("grenade launcher, touching player 2, at once", vec![(2, "flags", V::F(8.0)), (2, "waterlevel", V::F(0.0)), (2, "health", V::F(150.0)), (2, "deadflag", V::F(0.0))], Call::TouchBy("weapon_grenadelauncher_touch1", ROCKET | 4, 2)),
+            ("grenade launcher, bouncing to touch, at once", vec![(2, "flags", V::Copy(1))], Call::OnSelf("weapon_grenadelauncher_attack2", 4)),
+            ("grenade launcher, bouncing on the world, at once", vec![], Call::TouchBy("weapon_grenadelauncher_touch2", ROCKET | 4, 0)),
+            ("grenade launcher, bouncing again, at once", vec![(0, "g_balance_grenadelauncher_secondary_bounce_lifetime", V::F(0.5))], Call::TouchBy("weapon_grenadelauncher_touch2", ROCKET | 4, 0)),
+            ("grenade launcher, bouncing on its owner, at once", vec![], Call::TouchBy("weapon_grenadelauncher_touch2", ROCKET | 4, 4)),
+            ("grenade launcher, bouncing on something hurt, at once", vec![(0, "g_balance_grenadelauncher_secondary_bounce_lifetime", V::F(0.0)), (1, "takedamage", V::F(1.0))], Call::TouchBy("weapon_grenadelauncher_touch2", ROCKET | 4, 1)),
+            ("grenade launcher, bouncing to trigger it, at once", vec![(0, "g_balance_grenadelauncher_secondary_trigger_type", V::F(1.0))], Call::TouchBy("weapon_grenadelauncher_touch2", ROCKET | 4, 1)),
+            ("grenade launcher, bouncing on player 2, at once", vec![(0, "g_balance_grenadelauncher_secondary_trigger_type", V::F(0.0)), (1, "takedamage", V::F(2.0))], Call::TouchBy("weapon_grenadelauncher_touch2", ROCKET | 4, 2)),
+            ("grenade launcher, to shoot, at once", vec![], Call::OnSelf("weapon_grenadelauncher_attack2", 4)),
+            ("grenade launcher, shot at, at once", vec![], Call::Args("weapon_grenadelauncher_damage", ROCKET | 4, &[[E3; 3], [E2; 3], [4.0; 3], [8.0; 3], [0.0; 3], [0.0; 3]])),
+            ("grenade launcher, shot down, at once", vec![], Call::Args("weapon_grenadelauncher_damage", ROCKET | 4, &[[E3; 3], [E2; 3], [40.0; 3], [8.0; 3], [0.0; 3], [0.0; 3]])),
+            ("grenade launcher, shot again, at once", vec![], Call::Args("weapon_grenadelauncher_damage", ROCKET | 4, &[[E3; 3], [E2; 3], [4.0; 3], [8.0; 3], [0.0; 3], [0.0; 3]])),
+            ("grenade launcher, a laser bolt, at once", vec![], Call::Args("weapon_laser_attack", 4, &[[0.0; 3]])),
+            ("grenade launcher, the bolt on its owner, at once", vec![], Call::TouchBy("projectile_touch_explode", ROCKET | 4, 4)),
+            ("grenade launcher, the bolt on player 2, at once", vec![], Call::TouchBy("projectile_touch_explode", ROCKET | 4, 2)),
+            ("grenade launcher, a rocket, at once", vec![(4, "ammo_rockets", V::F(50.0))], Call::OnSelf("weapon_rocketlauncher_attack", 4)),
+            ("grenade launcher, the rocket on its owner, at once", vec![], Call::TouchBy("weapon_rocketlauncher_touch", ROCKET | 4, 4)),
+            ("grenade launcher, the rocket on player 2, at once", vec![(2, "flags", V::F(8.0)), (2, "waterlevel", V::F(0.0))], Call::TouchBy("weapon_rocketlauncher_touch", ROCKET | 4, 2)),
+            ("grenade launcher, a team's laser bolt, at once", vec![(4, "team", V::F(5.0)), (4, "clipgroup", V::F(3.0))], Call::Args("weapon_laser_attack", 4, &[[1.0; 3]])),
+            ("grenade launcher, the bolt on its clip group, at once", vec![(2, "clipgroup", V::F(3.0))], Call::TouchBy("projectile_touch_explode", ROCKET | 4, 2)),
+            ("grenade launcher, the bolt on another clip group, at once", vec![(2, "clipgroup", V::F(0.0))], Call::TouchBy("projectile_touch_explode", ROCKET | 4, 2)),
+            ("grenade launcher, a team's rocket, at once", vec![], Call::OnSelf("weapon_rocketlauncher_attack", 4)),
+            ("grenade launcher, a team's grenade, at once", vec![], Call::OnSelf("weapon_grenadelauncher_attack2", 4)),
+            ("grenade launcher, a primary to fuse, at once", vec![(2, "flags", V::Copy(1)), (4, "team", V::F(0.0)), (4, "clipgroup", V::F(0.0))], Call::OnSelf("weapon_grenadelauncher_attack", 4)),
+            ("grenade launcher, secondary fuse", vec![(4, "items", V::F(0.0)), (0, "g_balance_grenadelauncher_magazinecapacity", V::F(0.0))], Call::OnSelf("projectile_think2use", ROCKET | 4)),
+            // The electro (`weapon_electro_attack`, `_attack2`), by player 4.
+            ("electro, player 4 back, at once", vec![], Call::OnSelf("PutClientInServer", 4)),
+            ("electro, a bolt, at once", vec![(WEAPON | 4, "movedir_x", V::F(10.0)), (WEAPON | 4, "movedir_y", V::F(5.0)), (WEAPON | 4, "movedir_z", V::F(-3.0)), (4, "ammo_cells", V::F(50.0)), (4, "items", V::F(0.0))], Call::OnSelf("weapon_electro_attack", 4)),
+            ("electro, without the akimbo hook, true aim, at once", vec![(0, "plugin_chain_weapon_setup_shotdir_hanlde", V::Global("akimbo_weapon_setup_shotdir_hanlde_next"))], Call::OnSelf("weapon_electro_attack", 4)),
+            ("electro, a ball, true aim, at once", vec![], Call::OnSelf("weapon_electro_attack2", 4)),
+            ("electro, with the akimbo hook back, true aim, at once", vec![(0, "plugin_chain_weapon_setup_shotdir_hanlde", V::Fn("akimbo_weapon_setup_shotdir_hanlde"))], Call::OnSelf("weapon_electro_attack", 4)),
+            ("electro, a ball, at once", vec![], Call::OnSelf("weapon_electro_attack2", 4)),
+            ("electro, unlimited, at once", vec![(4, "items", V::F(1.0))], Call::OnSelf("weapon_electro_attack", 4)),
+            ("electro, a ball, unlimited, at once", vec![], Call::OnSelf("weapon_electro_attack2", 4)),
+            ("electro, a wide ball, at once", vec![(4, "items", V::F(0.0)), (0, "g_balance_electro_secondary_spread", V::F(0.5))], Call::OnSelf("weapon_electro_attack2", 4)),
+            ("electro, a ball to bounce, at once", vec![], Call::OnSelf("weapon_electro_attack2", 4)),
+            ("electro, the ball on the world, at once", vec![], Call::TouchBy("weapon_electro_touch", ROCKET | 4, 0)),
+            ("electro, the ball on its owner, at once", vec![], Call::TouchBy("weapon_electro_touch", ROCKET | 4, 4)),
+            ("electro, the ball on player 2, at once", vec![(2, "health", V::F(150.0)), (2, "deadflag", V::F(0.0))], Call::TouchBy("weapon_electro_touch", ROCKET | 4, 2)),
+            ("electro, a ball for a combo, at once", vec![], Call::OnSelf("weapon_electro_attack2", 4)),
+            ("electro, a bolt into it, at once", vec![], Call::OnSelf("weapon_electro_attack", 4)),
+            ("electro, the bolt on player 2, at once", vec![(2, "flags", V::F(8.0)), (2, "waterlevel", V::F(0.0))], Call::TouchBy("weapon_electro_touch_explode", ROCKET | 4, 2)),
+            ("electro, a ball to shoot, at once", vec![(2, "flags", V::Copy(1))], Call::OnSelf("weapon_electro_attack2", 4)),
+            ("electro, the ball shot at, at once", vec![], Call::Args("weapon_electro_damage", ROCKET | 4, &[[E2; 3], [E2; 3], [4.0; 3], [8.0; 3], [0.0; 3], [0.0; 3]])),
+            ("electro, the ball shot down, at once", vec![], Call::Args("weapon_electro_damage", ROCKET | 4, &[[E2; 3], [E2; 3], [400.0; 3], [8.0; 3], [0.0; 3], [0.0; 3]])),
+            ("electro, a ball for a bolt, at once", vec![], Call::OnSelf("weapon_electro_attack2", 4)),
+            ("electro, the ball shot down by a bolt, at once", vec![(3, "classname", V::Str("plasma_prim"))], Call::Args("weapon_electro_damage", ROCKET | 4, &[[E3; 3], [E2; 3], [400.0; 3], [8.0; 3], [0.0; 3], [0.0; 3]])),
+            ("electro, its combo, at once", vec![(3, "classname", V::Str("player"))], Call::OnSelf("weapon_electro_explode_combo", ROCKET | 4)),
+            ("electro, a ball for a combo's, at once", vec![], Call::OnSelf("weapon_electro_attack2", 4)),
+            ("electro, the ball shot down by a combo, at once", vec![(3, "classname", V::Str("plasma_chain"))], Call::Args("weapon_electro_damage", ROCKET | 4, &[[E3; 3], [E2; 3], [400.0; 3], [8.0; 3], [0.0; 3], [0.0; 3]])),
+            ("electro, a ball, again, at once", vec![(3, "classname", V::Str("player"))], Call::OnSelf("weapon_electro_attack2", 4)),
+            ("electro, a ball blown up, at once", vec![], Call::OnSelf("weapon_electro_explode", ROCKET | 4)),
+            ("electro, a ball beside player 4, at once", vec![(0, "g_balance_electro_combo_speed", V::F(1000.0)), (0, "g_balance_electro_combo_comboradius", V::F(300.0)), (0, "g_balance_electro_primary_comboradius", V::F(300.0))], Call::OnSelf("weapon_electro_attack2", 4)),
+            ("electro, it moves there, at once", vec![], Call::MoveTo(ROCKET | 4, 4, [40.0, 0.0, 0.0])),
+            ("electro, a ball the other side, at once", vec![], Call::OnSelf("weapon_electro_attack2", 4)),
+            ("electro, it moves there too, at once", vec![], Call::MoveTo(ROCKET | 4, 4, [-40.0, 0.0, 0.0])),
+            ("electro, its combo, player 4 between, at once", vec![], Call::OnSelf("weapon_electro_explode_combo", ROCKET | 4)),
+            ("electro, a ball above player 4, at once", vec![], Call::OnSelf("weapon_electro_attack2", 4)),
+            ("electro, it moves above, at once", vec![], Call::MoveTo(ROCKET | 4, 4, [40.0, 0.0, 90.0])),
+            ("electro, a ball the other side above, at once", vec![], Call::OnSelf("weapon_electro_attack2", 4)),
+            ("electro, it moves above too, at once", vec![], Call::MoveTo(ROCKET | 4, 4, [-40.0, 0.0, 90.0])),
+            ("electro, its combo, in sight, at once", vec![], Call::OnSelf("weapon_electro_explode_combo", ROCKET | 4)),
+            ("electro, a ball above again, at once", vec![], Call::OnSelf("weapon_electro_attack2", 4)),
+            ("electro, it moves above again, at once", vec![], Call::MoveTo(ROCKET | 4, 4, [40.0, 0.0, 90.0])),
+            ("electro, a ball to blow up beside it, at once", vec![], Call::OnSelf("weapon_electro_attack2", 4)),
+            ("electro, it moves beside it, at once", vec![], Call::MoveTo(ROCKET | 4, 4, [-40.0, 0.0, 90.0])),
+            ("electro, it blows up, no combo, at once", vec![], Call::OnSelf("weapon_electro_explode", ROCKET | 4)),
+            ("electro, a ball out of sight, at once", vec![], Call::OnSelf("weapon_electro_attack2", 4)),
+            ("electro, it moves under the floor, at once", vec![], Call::MoveTo(ROCKET | 4, 4, [0.0, 0.0, -200.0])),
+            ("electro, a ball to blow up above it, at once", vec![], Call::OnSelf("weapon_electro_attack2", 4)),
+            ("electro, it moves above it, at once", vec![], Call::MoveTo(ROCKET | 4, 4, [0.0, 0.0, 60.0])),
+            ("electro, its combo, the other out of sight, at once", vec![], Call::OnSelf("weapon_electro_explode_combo", ROCKET | 4)),
+            ("electro, a bolt again", vec![(0, "g_balance_electro_secondary_spread", V::F(0.05)), (0, "g_balance_electro_combo_speed", V::F(2000.0)), (0, "g_balance_electro_combo_comboradius", V::F(0.0)), (0, "g_balance_electro_primary_comboradius", V::F(0.0))], Call::OnSelf("weapon_electro_attack", 4)),
+            // The hagar (`weapon_hagar_attack`, `_attack2`, `_touch2`,
+            // `_touch_stick`, `_sticked_think`), by player 4.
+            ("hagar, player 4 back, at once", vec![], Call::OnSelf("PutClientInServer", 4)),
+            ("hagar, a rocket, at once", vec![(WEAPON | 4, "movedir_x", V::F(10.0)), (WEAPON | 4, "movedir_y", V::F(5.0)), (WEAPON | 4, "movedir_z", V::F(-3.0)), (4, "ammo_rockets", V::F(50.0)), (4, "items", V::F(0.0))], Call::OnSelf("weapon_hagar_attack", 4)),
+            ("hagar, without the akimbo hook, true aim, at once", vec![(0, "plugin_chain_weapon_setup_shotdir_hanlde", V::Global("akimbo_weapon_setup_shotdir_hanlde_next"))], Call::OnSelf("weapon_hagar_attack", 4)),
+            ("hagar, secondary, true aim, at once", vec![], Call::OnSelf("weapon_hagar_attack2", 4)),
+            ("hagar, with the akimbo hook back, true aim, at once", vec![(0, "plugin_chain_weapon_setup_shotdir_hanlde", V::Fn("akimbo_weapon_setup_shotdir_hanlde"))], Call::OnSelf("weapon_hagar_attack", 4)),
+            ("hagar, unlimited, spread, premoved, at once", vec![(4, "items", V::F(1.0)), (0, "g_balance_hagar_primary_spread", V::F(0.1)), (0, "g_balance_hagar_primary_premove", V::F(0.05))], Call::OnSelf("weapon_hagar_attack", 4)),
+            ("hagar, a sticky one, at once", vec![(4, "items", V::F(0.0)), (0, "g_balance_hagar_primary_spread", V::F(0.0)), (0, "g_balance_hagar_primary_premove", V::F(0.0))], Call::OnSelf("weapon_hagar_attack2", 4)),
+            ("hagar, it sticks to the world, at once", vec![], Call::TouchBy("weapon_hagar_touch_stick", ROCKET | 4, 0)),
+            ("hagar, stuck, at once", vec![], Call::OnSelf("weapon_hagar_sticked_think", ROCKET | 4)),
+            ("hagar, stuck, player 2 near, at once", vec![(0, "g_balance_hagar_secondary_radius", V::F(100000.0))], Call::OnSelf("weapon_hagar_sticked_think", ROCKET | 4)),
+            ("hagar, a sticky one again, at once", vec![(0, "g_balance_hagar_secondary_radius", V::F(120.0))], Call::OnSelf("weapon_hagar_attack2", 4)),
+            ("hagar, it hits player 2, at once", vec![(2, "health", V::F(150.0)), (2, "deadflag", V::F(0.0))], Call::TouchBy("weapon_hagar_touch_stick", ROCKET | 4, 2)),
+            ("hagar, a sticky one, a long life, at once", vec![(0, "g_balance_hagar_secondary_lifetime_rand", V::F(2.0))], Call::OnSelf("weapon_hagar_attack2", 4)),
+            ("hagar, stuck, its life over, at once", vec![(ROCKET | 4, "cnt", V::At(-1.0))], Call::OnSelf("weapon_hagar_sticked_think", ROCKET | 4)),
+            ("hagar, a bouncing one, at once", vec![(0, "g_balance_hagar_secondary_lifetime_rand", V::F(0.0)), (0, "g_balance_hagar_secondary_mode", V::F(0.0))], Call::OnSelf("weapon_hagar_attack2", 4)),
+            ("hagar, it bounces, at once", vec![], Call::TouchBy("weapon_hagar_touch2", ROCKET | 4, 0)),
+            ("hagar, it bounces again, at once", vec![], Call::TouchBy("weapon_hagar_touch2", ROCKET | 4, 0)),
+            ("hagar, a bouncing one, bounced, at once", vec![], Call::OnSelf("weapon_hagar_attack2", 4)),
+            ("hagar, it hits the world again, at once", vec![(ROCKET | 4, "cnt", V::F(1.0))], Call::TouchBy("weapon_hagar_touch2", ROCKET | 4, 0)),
+            ("hagar, a bouncing one on player 2, at once", vec![], Call::OnSelf("weapon_hagar_attack2", 4)),
+            ("hagar, it hits player 2, bouncing, at once", vec![], Call::TouchBy("weapon_hagar_touch2", ROCKET | 4, 2)),
+            ("hagar, a sticky one beside player 2, at once", vec![], Call::OnSelf("weapon_hagar_attack2", 4)),
+            ("hagar, it sticks there, at once", vec![], Call::TouchBy("weapon_hagar_touch_stick", ROCKET | 4, 0)),
+            ("hagar, it moves beside, at once", vec![], Call::MoveTo(ROCKET | 4, 4, [90.0, 0.0, 0.0])),
+            ("hagar, stuck beside player 4, at once", vec![], Call::OnSelf("weapon_hagar_sticked_think", ROCKET | 4)),
+            ("hagar, it moves nearer, at once", vec![], Call::MoveTo(ROCKET | 4, 4, [30.0, 0.0, 0.0])),
+            ("hagar, stuck by a player marked a projectile, at once", vec![(4, "flags", V::F(33288.0))], Call::OnSelf("weapon_hagar_sticked_think", ROCKET | 4)),
+            ("hagar, stuck by a corpse, at once", vec![(4, "flags", V::F(520.0)), (4, "solid", V::F(5.0))], Call::OnSelf("weapon_hagar_sticked_think", ROCKET | 4)),
+            ("hagar, it moves away, at once", vec![(4, "solid", V::F(3.0))], Call::MoveTo(ROCKET | 4, 4, [0.0, 0.0, 400.0])),
+            ("hagar, stuck alone, hurt itself, no projectile flag, at once", vec![(ROCKET | 4, "takedamage", V::F(1.0)), (ROCKET | 4, "flags", V::F(0.0))], Call::OnSelf("weapon_hagar_sticked_think", ROCKET | 4)),
+            ("hagar, stuck, thinking later, at once", vec![(ROCKET | 4, "nextthink", V::At(3.0)), (ROCKET | 4, "solid", V::F(2.0))], Call::OnSelf("weapon_hagar_sticked_think", ROCKET | 4)),
+            ("hagar, back to sticky", vec![(0, "g_balance_hagar_secondary_mode", V::F(1.0))], Call::OnSelf("weapon_hagar_attack2", 4)),
+            // What every projectile shares (`projectile_update*`,
+            // `projectile_no_impact_check`, `weapon_*_projectile_velocity`).
+            ("projectile helpers, player 4 back, at once", vec![], Call::OnSelf("PutClientInServer", 4)),
+            ("projectile helpers, a rocket, moving, at once", vec![(4, "ammo_rockets", V::F(50.0)), (4, "weapon", V::F(9.0)), (4, "velocity_x", V::F(300.0)), (4, "velocity_y", V::F(-200.0)), (4, "velocity_z", V::F(50.0))], Call::OnSelf("weapon_rocketlauncher_attack", 4)),
+            ("projectile helpers, newton, at once", vec![(0, "g_projectiles_newton_style", V::F(1.0))], Call::OnSelf("weapon_rocketlauncher_attack", 4)),
+            ("projectile helpers, newton relative, at once", vec![(0, "g_projectiles_newton_style", V::F(2.0)), (0, "g_projectiles_newton_style_2_minfactor", V::F(0.7)), (0, "g_projectiles_newton_style_2_maxfactor", V::F(5.0))], Call::OnSelf("weapon_rocketlauncher_attack", 4)),
+            ("projectile helpers, newton relative, bounded, at once", vec![(0, "g_projectiles_newton_style_2_maxfactor", V::F(1.1))], Call::OnSelf("weapon_rocketlauncher_attack", 4)),
+            ("projectile helpers, newton along, at once", vec![(0, "g_projectiles_newton_style", V::F(3.0)), (0, "g_projectiles_newton_style_2_maxfactor", V::F(5.0))], Call::OnSelf("weapon_rocketlauncher_attack", 4)),
+            ("projectile helpers, newton along, bounded, at once", vec![(0, "g_projectiles_newton_style_2_minfactor", V::F(1.05))], Call::OnSelf("weapon_rocketlauncher_attack", 4)),
+            ("projectile helpers, an unknown style, faster, at once", vec![(0, "g_projectiles_newton_style", V::F(7.0)), (0, "g_weaponspeedfactor", V::F(1.5))], Call::OnSelf("weapon_rocketlauncher_attack", 4)),
+            ("projectile helpers, tossed with no gravity, at once", vec![(0, "g_projectiles_newton_style", V::F(0.0)), (0, "g_weaponspeedfactor", V::F(1.0)), (ROCKET | 4, "gravity", V::F(0.0)), (ROCKET | 4, "movetype", V::F(6.0))], Call::EntArgs("weapon_setup_projectile_velocity", ROCKET | 4, &[])),
+            ("projectile helpers, bouncing with no gravity, at once", vec![(ROCKET | 4, "gravity", V::F(0.0)), (ROCKET | 4, "movetype", V::F(10.0))], Call::EntArgs("weapon_setup_projectile_velocity", ROCKET | 4, &[])),
+            ("projectile helpers, flying with no gravity, at once", vec![(ROCKET | 4, "gravity", V::F(0.0)), (ROCKET | 4, "movetype", V::F(5.0))], Call::EntArgs("weapon_setup_projectile_velocity", ROCKET | 4, &[])),
+            ("projectile helpers, a grenade, at once", vec![], Call::OnSelf("weapon_grenadelauncher_attack2", 4)),
+            ("projectile helpers, sent again, at once", vec![(ROCKET | 4, "SendFlags", V::F(0.0))], Call::EntArgs("projectile_update", ROCKET | 4, &[])),
+            ("projectile helpers, sent again with angles, at once", vec![(ROCKET | 4, "SendFlags", V::F(0.0))], Call::EntArgs("projectile_update_angles", ROCKET | 4, &[])),
+            ("projectile helpers, sent again as a rocket, at once", vec![(ROCKET | 4, "SendFlags", V::F(0.0))], Call::EntArgs("projectile_update_with_type", ROCKET | 4, &[[5.0; 3]])),
+            ("projectile helpers, sent next frame, at once", vec![(ROCKET | 4, "SendFlags", V::F(0.0))], Call::EntArgs("projectile_update_next_frame", ROCKET | 4, &[])),
+            ("projectile helpers, sent next frame again, at once", vec![(ROCKET | 4, "SendFlags", V::F(0.0))], Call::EntArgs("projectile_update_next_frame", ROCKET | 4, &[])),
+            ("projectile helpers, sent, its think later, at once", vec![(ROCKET | 4, "SendFlags", V::F(0.0)), (ROCKET | 4, "csqcprojectile_oldnextthink", V::At(2.0))], Call::OnSelf("projectile_update_think", ROCKET | 4)),
+            ("projectile helpers, sent next frame, a third time, at once", vec![(ROCKET | 4, "SendFlags", V::F(0.0))], Call::EntArgs("projectile_update_next_frame", ROCKET | 4, &[])),
+            ("projectile helpers, sent next frame, a fourth time, at once", vec![(ROCKET | 4, "SendFlags", V::F(0.0))], Call::EntArgs("projectile_update_next_frame", ROCKET | 4, &[])),
+            ("projectile helpers, sent, no think time, at once", vec![(ROCKET | 4, "SendFlags", V::F(0.0)), (ROCKET | 4, "csqcprojectile_oldnextthink", V::F(0.0))], Call::OnSelf("projectile_update_think", ROCKET | 4)),
+            ("projectile helpers, sent next frame, a fifth time, at once", vec![(ROCKET | 4, "SendFlags", V::F(0.0))], Call::EntArgs("projectile_update_next_frame", ROCKET | 4, &[])),
+            ("projectile helpers, sent, its think due, at once", vec![(ROCKET | 4, "SendFlags", V::F(0.0)), (ROCKET | 4, "csqcprojectile_oldnextthink", V::At(-0.5))], Call::OnSelf("projectile_update_think", ROCKET | 4)),
+            ("projectile helpers, not sent, at once", vec![(ROCKET | 4, "SendFlags", V::F(0.0)), (ROCKET | 4, "SendEntity", V::F(0.0))], Call::EntArgs("projectile_update", ROCKET | 4, &[])),
+            ("projectile helpers, a sky, at once", vec![(0, "trace_dphitq3surfaceflags", V::F(16.0))], Call::TouchBy("weapon_grenadelauncher_touch2", ROCKET | 4, 0)),
+            ("projectile helpers, a wall, at once", vec![(0, "trace_dphitq3surfaceflags", V::F(0.0))], Call::TouchBy("weapon_grenadelauncher_touch2", ROCKET | 4, 0)),
+            ("projectile helpers, a wall, fast, at once", vec![(ROCKET | 4, "velocity_x", V::F(3000.0)), (0, "trace_dphitq3surfaceflags", V::F(0.0))], Call::TouchBy("weapon_grenadelauncher_touch2", ROCKET | 4, 0)),
+            ("projectile helpers, a wall, not sized, at once", vec![(ROCKET | 4, "size_x", V::F(0.0)), (ROCKET | 4, "size_y", V::F(0.0)), (ROCKET | 4, "size_z", V::F(0.0)), (0, "trace_dphitq3surfaceflags", V::F(0.0))], Call::TouchBy("weapon_grenadelauncher_touch2", ROCKET | 4, 0)),
+            ("weapon helpers, player 4 back, at once", vec![(0, "map_starttime", V::F(0.0))], Call::OnSelf("PutClientInServer", 4)),
+            ("weapon helpers, a shake, at once", vec![(0, "g_norecoil", V::F(0.0)), (0, "g_recoil_extra", V::F(0.0)), (4, "punchangle_x", V::F(1.0))], Call::Args("weapon_shake", 4, &[[3.0; 3]])),
+            ("weapon helpers, a shake, extra recoil, at once", vec![(0, "g_recoil_extra", V::F(1.0))], Call::Args("weapon_shake", 4, &[[3.0; 3]])),
+            ("weapon helpers, a shake, no recoil, at once", vec![(0, "g_recoil_extra", V::F(0.0)), (0, "g_norecoil", V::F(1.0))], Call::Args("weapon_shake", 4, &[[3.0; 3]])),
+            ("weapon helpers, the rate, at once", vec![(0, "g_norecoil", V::F(0.0))], Call::OnSelf("weapon_rate_factor", 4)),
+            ("weapon helpers, the rate, faster, at once", vec![(0, "g_weaponratefactor", V::F(2.0))], Call::OnSelf("weapon_rate_factor", 4)),
+            ("weapon helpers, the rate, a factor of 0, at once", vec![(0, "g_weaponratefactor", V::F(0.0))], Call::OnSelf("weapon_rate_factor", 4)),
+            ("weapon helpers, the rate, player 2's, at once", vec![(0, "g_weaponratefactor", V::F(0.5))], Call::EntArgs("weapon_rate_factor_for", 2, &[])),
+            ("weapon helpers, player 4 back again, at once", vec![], Call::OnSelf("PutClientInServer", 4)),
+            ("weapon helpers, a ghost, player 4 not hurt", vec![(4, "takedamage", V::F(0.0)), (0, "akimbo_supported_weapons", V::F(8388607.0)), (4, "akimbo_finished", V::At(20.0))], Call::OnSelf("akimbo_weapon_frame", 4)),
+            ("weapon helpers, the rate, by the ghost, at once", vec![(0, "g_akimbo_weaponratefactor", V::F(0.5)), (0, "g_akimbo_weaponratefactor_for", V::F(8388607.0))], Call::OnSelf("weapon_rate_factor", GHOST | 4)),
+            ("weapon helpers, the rate, player 4's, asked by player 2, at once", vec![], Call::Args("weapon_rate_factor_for", 2, &[[E4; 3]])),
+            ("weapon helpers, the ghost over", vec![(4, "akimbo_finished", V::F(0.0)), (4, "takedamage", V::F(2.0))], Call::OnSelf("akimbo_weapon_frame", 4)),
+            ("weapon helpers, switching, at once", vec![(0, "g_weaponratefactor", V::F(1.0)), (4, "switchweapon", V::F(2.0)), (4, "cnt", V::F(0.0))], Call::EntArgs("weapon_switch_force", 4, &[[3.0; 3]])),
+            ("weapon helpers, switching to the same, at once", vec![(4, "cnt", V::F(7.0))], Call::EntArgs("weapon_switch_force", 4, &[[3.0; 3]])),
+            ("weapon helpers, switching to none, at once", vec![], Call::EntArgs("weapon_switch_force", 4, &[[0.0; 3]])),
+            ("weapon helpers, switching from none, at once", vec![], Call::EntArgs("weapon_switch_force", 4, &[[5.0; 3]])),
+            ("weapon helpers, ready, at once", vec![], Call::OnSelf("weapon_ready", 4)),
+            ("weapon helpers, a rocket, at once", vec![(4, "ammo_rockets", V::F(50.0)), (4, "items", V::F(0.0))], Call::OnSelf("weapon_rocketlauncher_attack", 4)),
+            ("weapon helpers, a rocket made ready, at once", vec![], Call::OnSelf("weapon_ready", ROCKET | 4)),
+            ("weapon helpers, a rocket premoved, at once", vec![], Call::EntArgs("projectile_premove", ROCKET | 4, &[[0.1; 3]])),
+            ("weapon helpers, a rocket premoved into a wall, at once", vec![], Call::EntArgs("projectile_premove", ROCKET | 4, &[[5.0; 3]])),
+            ("weapon helpers, a rocket tossed, premoved, at once", vec![(ROCKET | 4, "movetype", V::F(6.0)), (ROCKET | 4, "gravity", V::F(0.0))], Call::EntArgs("projectile_premove", ROCKET | 4, &[[0.1; 3]])),
+            ("weapon helpers, a rocket bouncing, premoved, at once", vec![(ROCKET | 4, "movetype", V::F(10.0)), (ROCKET | 4, "gravity", V::F(0.5))], Call::EntArgs("projectile_premove", ROCKET | 4, &[[0.1; 3]])),
+            ("weapon helpers, projectiles checked, at once", vec![(ROCKET | 4, "movetype", V::F(9.0)), (ROCKET | 4, "SendFlags", V::F(0.0)), (ROCKET | 4, "csqcprojectile_oldorigin_x", V::F(0.0))], Call::Args("projectile_check", 4, &[])),
+            ("weapon helpers, projectiles checked, not moved, at once", vec![(ROCKET | 4, "SendFlags", V::F(0.0))], Call::Args("projectile_check", 4, &[])),
+            ("weapon helpers, projectiles checked, animated, at once", vec![(ROCKET | 4, "csqcprojectile_clientanimate", V::F(1.0)), (ROCKET | 4, "csqcprojectile_oldorigin_x", V::F(0.0))], Call::Args("projectile_check", 4, &[])),
+            ("weapon helpers, projectiles checked, animated, on the ground, at once", vec![(ROCKET | 4, "flags", V::F(33280.0)), (ROCKET | 4, "csqcprojectile_oldorigin_x", V::F(0.0))], Call::Args("projectile_check", 4, &[])),
+            ("weapon helpers, projectiles checked, stuck to player 2, at once", vec![(ROCKET | 4, "flags", V::F(32768.0)), (ROCKET | 4, "movetype", V::F(12.0)), (ROCKET | 4, "aiment", V::Ent(2)), (ROCKET | 4, "angles_y", V::F(33.0)), (ROCKET | 4, "csqcprojectile_oldorigin_x", V::F(0.0))], Call::Args("projectile_check", 4, &[])),
+            ("weapon helpers, projectiles checked, stuck, not turned, at once", vec![(ROCKET | 4, "SendFlags", V::F(0.0))], Call::Args("projectile_check", 4, &[])),
+            ("weapon helpers, projectiles checked, stuck to nothing, at once", vec![(ROCKET | 4, "SendFlags", V::F(0.0)), (ROCKET | 4, "aiment", V::Raw(0)), (ROCKET | 4, "csqcprojectile_oldorigin_z", V::F(-50.0))], Call::Args("projectile_check", 4, &[])),
+            ("weapon helpers, a rocket stuck to player 2, at once", vec![(ROCKET | 4, "movetype", V::F(9.0)), (ROCKET | 4, "flags", V::F(33280.0)), (ROCKET | 4, "SendFlags", V::F(0.0)), (2, "angles_x", V::F(15.0)), (2, "angles_y", V::F(-40.0))], Call::EntArgs("projectile_stick", ROCKET | 4, &[[E2; 3], [10.0, 20.0, 30.0]])),
+            ("weapon helpers, a stuck rocket stuck again, at once", vec![], Call::EntArgs("projectile_stick", ROCKET | 4, &[[0.0; 3], [1.0, 2.0, 3.0]])),
+            ("weapon helpers, a rocket stuck to the world, at once", vec![(ROCKET | 4, "movetype", V::F(9.0)), (ROCKET | 4, "SendFlags", V::F(0.0))], Call::EntArgs("projectile_stick", ROCKET | 4, &[[0.0; 3], [5.0, 6.0, 7.0]])),
+            ("weapon helpers, a rocket stuck in place stuck again, at once", vec![], Call::EntArgs("projectile_stick", ROCKET | 4, &[[E2; 3], [1.0, 2.0, 3.0]])),
+            ("weapon helpers, a rocket teleported, at once", vec![(ROCKET | 4, "movetype", V::F(9.0)), (ROCKET | 4, "SendFlags", V::F(0.0)), (ROCKET | 4, "velocity_x", V::F(300.0)), (ROCKET | 4, "velocity_z", V::F(-40.0))], Call::EntArgs("projectile_update_after_teleport", ROCKET | 4, &[])),
+            ("weapon helpers, a player teleported, at once", vec![], Call::EntArgs("projectile_update_after_teleport", 4, &[])),
+            ("weapon helpers, to the same weapon, at once", vec![(4, "weapons", V::F(1023.0)), (4, "switchweapon", V::F(1.0)), (4, "cnt", V::F(0.0))], Call::Args("weapon_switch", 4, &[[1.0; 3]])),
+            ("weapon helpers, to the shotgun, at once", vec![], Call::Args("weapon_switch", 4, &[[2.0; 3]])),
+            ("weapon helpers, to the hagar, at once", vec![], Call::Args("weapon_switch", 4, &[[8.0; 3]])),
+            ("weapon helpers, to the hagar, empty, at once", vec![(0, "g_weapon_switch_to_empty", V::F(1.0))], Call::Args("weapon_switch", 4, &[[8.0; 3]])),
+            ("weapon helpers, to the rocket launcher, empty, at once", vec![(4, "ammo_rockets", V::F(0.0))], Call::Args("weapon_switch", 4, &[[9.0; 3]])),
+            ("weapon helpers, to the rocket launcher, at once", vec![(0, "g_weapon_switch_to_empty", V::F(0.0)), (4, "switchweapon", V::F(1.0))], Call::Args("weapon_switch", 4, &[[9.0; 3]])),
+            ("weapon helpers, the shotgun set up, at once", vec![(4, "items", V::F(8191.0)), (4, "ammoclip", V::F(5.0)), (4, "ammoclipmax", V::F(9.0))], Call::Args("weapon_setup", 4, &[[2.0; 3]])),
+            ("weapon helpers, the rocket launcher set up, at once", vec![], Call::Args("weapon_setup", 4, &[[9.0; 3]])),
+            ("weapon helpers, no weapon at all, cleared, at once", vec![(4, "weapon", V::F(-1.0)), (4, "switchweapon", V::F(0.0))], Call::OnSelf("weapon_clear", 4)),
+            ("weapon helpers, cleared, switching, at once", vec![(4, "weapon", V::F(3.0)), (4, "switchweapon", V::F(3.0))], Call::OnSelf("weapon_clear", 4)),
+            ("weapon helpers, cleared, switching to none, at once", vec![(4, "weapon", V::F(3.0)), (4, "switchweapon", V::F(0.0)), (WEAPON | 4, "effects", V::F(8.0))], Call::OnSelf("weapon_clear", 4)),
+            ("weapon helpers, a rocket cleared, at once", vec![], Call::OnSelf("weapon_clear", ROCKET | 4)),
+            ("weapon helpers, given nothing, at once", vec![(0, "other", V::Ent(4))], Call::EntArgs("weapon_give", 2, &[[0.0; 3], [0.0; 3]])),
+            ("weapon helpers, the hagar given, at once", vec![(2, "weapons", V::F(1.0)), (2, "weapons_extra", V::F(0.0))], Call::EntArgs("weapon_give", 2, &[[8.0; 3], [0.0; 3]])),
+            ("weapon helpers, a nex given by a rocket, at once", vec![(0, "other", V::Ent(ROCKET | 4))], Call::EntArgs("weapon_give", 2, &[[7.0; 3], [0.0; 3]])),
+            ("weapon helpers, the shotgun carried, at once", vec![(4, "weapons", V::F(1023.0)), (4, "items", V::F(0.0)), (4, "hasweapon_complain_spam", V::F(0.0))], Call::EntArgs("weapon_carried", 4, &[[2.0; 3], [0.0; 3], [0.0; 3]])),
+            ("weapon helpers, the shotgun carried with shells, at once", vec![(4, "ammo_shells", V::F(50.0))], Call::EntArgs("weapon_carried", 4, &[[2.0; 3], [1.0; 3], [0.0; 3]])),
+            ("weapon helpers, the shotgun carried without shells, at once", vec![(4, "ammo_shells", V::F(0.0))], Call::EntArgs("weapon_carried", 4, &[[2.0; 3], [1.0; 3], [1.0; 3]])),
+            ("weapon helpers, the shotgun carried without shells, asked again, at once", vec![], Call::EntArgs("weapon_carried", 4, &[[2.0; 3], [1.0; 3], [1.0; 3]])),
+            ("weapon helpers, player 4's shotgun asked by player 2, at once", vec![(4, "ammo_shells", V::F(50.0)), (2, "ammo_shells", V::F(0.0)), (2, "items", V::F(0.0))], Call::Args("weapon_carried", 2, &[[E4; 3], [2.0; 3], [1.0; 3], [0.0; 3]])),
+            ("weapon helpers, the shotgun carried, unlimited, at once", vec![(4, "items", V::F(1.0)), (4, "hasweapon_complain_spam", V::F(0.0))], Call::EntArgs("weapon_carried", 4, &[[2.0; 3], [1.0; 3], [1.0; 3]])),
+            ("weapon helpers, the rocket launcher not carried, at once", vec![(4, "items", V::F(0.0)), (4, "weapons", V::F(1.0)), (0, "weapon_spawned_list", V::F(1023.0)), (4, "hasweapon_complain_spam", V::F(0.0))], Call::EntArgs("weapon_carried", 4, &[[9.0; 3], [0.0; 3], [1.0; 3]])),
+            ("weapon helpers, the rocket launcher not carried, spawns shown, at once", vec![(0, "g_showweaponspawns", V::F(1.0)), (4, "client_flags", V::F(2.0)), (4, "hasweapon_complain_spam", V::F(0.0))], Call::EntArgs("weapon_carried", 4, &[[9.0; 3], [0.0; 3], [1.0; 3]])),
+            ("weapon helpers, the rocket launcher not in the map, at once", vec![(0, "g_showweaponspawns", V::F(0.0)), (4, "client_flags", V::F(0.0)), (0, "weapon_spawned_list", V::F(0.0)), (0, "weapon_spawned_extra_list", V::F(0.0)), (4, "hasweapon_complain_spam", V::F(0.0))], Call::EntArgs("weapon_carried", 4, &[[9.0; 3], [0.0; 3], [1.0; 3]])),
+            ("weapon helpers, no weapon carried, at once", vec![(4, "hasweapon_complain_spam", V::F(0.0))], Call::EntArgs("weapon_carried", 4, &[[0.0; 3], [0.0; 3], [1.0; 3]])),
+            ("weapon helpers, a late weapon carried, at once", vec![(4, "weapons_extra", V::F(16777215.0))], Call::EntArgs("weapon_carried", 4, &[[30.0; 3], [0.0; 3], [0.0; 3]])),
+            ("weapon helpers, a late weapon not carried, at once", vec![(4, "weapons_extra", V::F(0.0)), (4, "hasweapon_complain_spam", V::F(0.0))], Call::EntArgs("weapon_carried", 4, &[[30.0; 3], [0.0; 3], [1.0; 3]])),
+            ("weapon helpers, the laser thrown, at once", vec![], Call::Args("weapon_throwable", 4, &[[1.0; 3]])),
+            ("weapon helpers, the laser thrown, no ammo needed, at once", vec![(0, "g_weapon_throw_noammo", V::F(1.0))], Call::Args("weapon_throwable", 4, &[[1.0; 3]])),
+            ("weapon helpers, the shotgun thrown, at once", vec![(0, "g_weapon_throw_noammo", V::F(0.0))], Call::Args("weapon_throwable", 4, &[[2.0; 3]])),
+            ("weapon helpers, a start shotgun thrown, at once", vec![(0, "player_start_weapons", V::F(3.0))], Call::Args("weapon_throwable", 4, &[[2.0; 3]])),
+            ("weapon helpers, a start shotgun thrown, unlimited, at once", vec![(0, "player_start_items", V::F(1.0))], Call::Args("weapon_throwable", 4, &[[2.0; 3]])),
+            ("weapon helpers, a start shotgun thrown, unlimited superweapons, at once", vec![(0, "player_start_items", V::F(2.0))], Call::Args("weapon_throwable", 4, &[[2.0; 3]])),
+            ("weapon helpers, no weapon thrown, at once", vec![], Call::Args("weapon_throwable", 4, &[[0.0; 3]])),
+            ("weapon helpers, a late weapon thrown, at once", vec![(0, "player_start_weapons_extra", V::F(16777215.0))], Call::Args("weapon_throwable", 4, &[[30.0; 3]])),
+            ("weapon helpers, a late weapon thrown, not at the start, at once", vec![(0, "player_start_weapons_extra", V::F(0.0)), (4, "weapons", V::F(1023.0)), (4, "weapons_extra", V::F(0.0))], Call::Args("weapon_throwable", 4, &[[30.0; 3]])),
+            ("weapon helpers, a shot origin, at once", vec![(0, "g_shootfromeye", V::F(0.0)), (0, "g_shootfromcenter", V::F(0.0)), (4, "cvar_cl_gunalign", V::F(1.0))], Call::Args("weapon_shotorg_adjust", WEAPON | 4, &[[26.0, 9.0, -16.0], [0.0; 3], [0.0; 3], [0.0; 3]])),
+            ("weapon helpers, a shot origin, left, at once", vec![(4, "cvar_cl_gunalign", V::F(2.0))], Call::Args("weapon_shotorg_adjust", WEAPON | 4, &[[26.0, 9.0, -16.0], [0.0; 3], [0.0; 3], [0.0; 3]])),
+            ("weapon helpers, a shot origin seen, at once", vec![(4, "cvar_cl_gunalign", V::F(1.0))], Call::Args("weapon_shotorg_adjust", WEAPON | 4, &[[26.0, 9.0, -16.0], [0.0; 3], [1.0; 3], [0.0; 3]])),
+            ("weapon helpers, a shot origin seen, left, at once", vec![(4, "cvar_cl_gunalign", V::F(2.0))], Call::Args("weapon_shotorg_adjust", WEAPON | 4, &[[26.0, 9.0, -16.0], [0.0; 3], [1.0; 3], [0.0; 3]])),
+            ("weapon helpers, a shot origin seen, centred, at once", vec![(4, "cvar_cl_gunalign", V::F(11.0))], Call::Args("weapon_shotorg_adjust", WEAPON | 4, &[[26.0, 9.0, -16.0], [1.0; 3], [1.0; 3], [0.0; 3]])),
+            ("weapon helpers, a shot origin seen, centred not allowed, at once", vec![(4, "cvar_cl_gunalign", V::F(3.0))], Call::Args("weapon_shotorg_adjust", WEAPON | 4, &[[26.0, 9.0, -16.0], [0.0; 3], [1.0; 3], [0.0; 3]])),
+            ("weapon helpers, a shot origin seen, left or centred, at once", vec![(4, "cvar_cl_gunalign", V::F(12.0))], Call::Args("weapon_shotorg_adjust", WEAPON | 4, &[[26.0, 9.0, -16.0], [0.0; 3], [1.0; 3], [0.0; 3]])),
+            ("weapon helpers, a shot origin seen, left not centred, at once", vec![(4, "cvar_cl_gunalign", V::F(4.0))], Call::Args("weapon_shotorg_adjust", WEAPON | 4, &[[26.0, 9.0, -16.0], [0.0; 3], [1.0; 3], [0.0; 3]])),
+            ("weapon helpers, a shot origin seen, no side, at once", vec![(4, "cvar_cl_gunalign", V::F(8.0))], Call::Args("weapon_shotorg_adjust", WEAPON | 4, &[[26.0, 9.0, -16.0], [0.0; 3], [1.0; 3], [0.0; 3]])),
+            ("weapon helpers, a shot origin seen, other side, at once", vec![(4, "cvar_cl_gunalign", V::F(15.0))], Call::Args("weapon_shotorg_adjust", WEAPON | 4, &[[26.0, 9.0, -16.0], [0.0; 3], [1.0; 3], [0.0; 3]])),
+            ("weapon helpers, a shot origin from the eye, at once", vec![(0, "g_shootfromeye", V::F(1.0))], Call::Args("weapon_shotorg_adjust", WEAPON | 4, &[[26.0, 9.0, -16.0], [0.0; 3], [0.0; 3], [0.0; 3]])),
+            ("weapon helpers, a shot origin from the eye, seen, at once", vec![], Call::Args("weapon_shotorg_adjust", WEAPON | 4, &[[26.0, 9.0, -16.0], [0.0; 3], [1.0; 3], [0.0; 3]])),
+            ("weapon helpers, a shot origin from the centre, at once", vec![(0, "g_shootfromeye", V::F(0.0)), (0, "g_shootfromcenter", V::F(1.0))], Call::Args("weapon_shotorg_adjust", WEAPON | 4, &[[26.0, 9.0, -16.0], [0.0; 3], [0.0; 3], [0.0; 3]])),
+            ("weapon helpers, a shot origin from the centre, seen, at once", vec![], Call::Args("weapon_shotorg_adjust", WEAPON | 4, &[[26.0, 9.0, -16.0], [0.0; 3], [1.0; 3], [0.0; 3]])),
+            ("weapon helpers, a ghost's shot origin, at once", vec![], Call::Args("weapon_shotorg_adjust", WEAPON | 4, &[[26.0, 9.0, -16.0], [0.0; 3], [0.0; 3], [1.0; 3]])),
+            ("weapon helpers, a mirrored ghost's shot origin, at once", vec![], Call::Args("weapon_shotorg_adjust", WEAPON | 4, &[[26.0, 9.0, -16.0], [0.0; 3], [0.0; 3], [2.0; 3]])),
+            ("weapon helpers, a centred ghost's shot origin, at once", vec![], Call::Args("weapon_shotorg_adjust", WEAPON | 4, &[[26.0, 9.0, -16.0], [0.0; 3], [0.0; 3], [3.0; 3]])),
+            ("weapon helpers, a centred ghost's shot origin, from the eye, at once", vec![(0, "g_shootfromeye", V::F(1.0))], Call::Args("weapon_shotorg_adjust", WEAPON | 4, &[[26.0, 9.0, -16.0], [0.0; 3], [0.0; 3], [3.0; 3]])),
+            ("weapon helpers, a mirrored ghost's shot origin in the middle, at once", vec![], Call::Args("weapon_shotorg_adjust", WEAPON | 4, &[[26.0, 0.0, -16.0], [0.0; 3], [0.0; 3], [2.0; 3]])),
+            ("weapon helpers, a shot origin from the client in the middle, left, at once", vec![(4, "cvar_cl_gunalign", V::F(2.0))], Call::Args("weapon_shotorg_adjustfromclient", WEAPON | 4, &[[26.0, 0.0, -16.0], [1.0; 3], [0.0; 3]])),
+            ("weapon helpers, a shot origin from the client in the middle, left not centred, at once", vec![(4, "cvar_cl_gunalign", V::F(4.0))], Call::Args("weapon_shotorg_adjustfromclient", WEAPON | 4, &[[26.0, 0.0, -16.0], [1.0; 3], [0.0; 3]])),
+            ("weapon helpers, a mirrored ghost's shot origin seen, at once", vec![], Call::Args("weapon_shotorg_adjust", WEAPON | 4, &[[26.0, 9.0, -16.0], [0.0; 3], [1.0; 3], [2.0; 3]])),
+            ("weapon helpers, a ghost's shot origin, other, at once", vec![(0, "g_shootfromeye", V::F(0.0)), (0, "g_shootfromcenter", V::F(0.0))], Call::Args("weapon_shotorg_adjust", WEAPON | 4, &[[26.0, 9.0, -16.0], [0.0; 3], [0.0; 3], [7.0; 3]])),
+            ("weapon helpers, a shot origin from the client, right, at once", vec![(4, "cvar_cl_gunalign", V::F(1.0))], Call::Args("weapon_shotorg_adjustfromclient", WEAPON | 4, &[[26.0, 0.0, -16.0], [1.0; 3], [1.0; 3]])),
+            ("weapon helpers, a shot origin from the client, left, at once", vec![(4, "cvar_cl_gunalign", V::F(2.0))], Call::Args("weapon_shotorg_adjustfromclient", WEAPON | 4, &[[26.0, 0.0, -16.0], [1.0; 3], [1.0; 3]])),
+            ("weapon helpers, a shot origin from the client, centred, at once", vec![(4, "cvar_cl_gunalign", V::F(3.0))], Call::Args("weapon_shotorg_adjustfromclient", WEAPON | 4, &[[26.0, 0.0, -16.0], [1.0; 3], [1.0; 3]])),
+            ("weapon helpers, a shot origin from the client, right not centred, at once", vec![(4, "cvar_cl_gunalign", V::F(3.0))], Call::Args("weapon_shotorg_adjustfromclient", WEAPON | 4, &[[26.0, 0.0, -16.0], [1.0; 3], [0.0; 3]])),
+            ("weapon helpers, a shot origin from the client, left or centred, at once", vec![(4, "cvar_cl_gunalign", V::F(4.0))], Call::Args("weapon_shotorg_adjustfromclient", WEAPON | 4, &[[26.0, 0.0, -16.0], [1.0; 3], [1.0; 3]])),
+            ("weapon helpers, a shot origin from the client, left not centred, at once", vec![(4, "cvar_cl_gunalign", V::F(4.0))], Call::Args("weapon_shotorg_adjustfromclient", WEAPON | 4, &[[26.0, 0.0, -16.0], [1.0; 3], [0.0; 3]])),
+            ("weapon helpers, a shot origin from the client, left with the centre bit, at once", vec![(4, "cvar_cl_gunalign", V::F(10.0))], Call::Args("weapon_shotorg_adjustfromclient", WEAPON | 4, &[[26.0, 9.0, -16.0], [1.0; 3], [1.0; 3]])),
+            ("weapon helpers, a shot origin from the client, none, at once", vec![(4, "cvar_cl_gunalign", V::F(0.0))], Call::Args("weapon_shotorg_adjustfromclient", WEAPON | 4, &[[26.0, 0.0, -16.0], [1.0; 3], [1.0; 3]])),
+            ("weapon helpers, a shot origin from the client, none not centred, at once", vec![(4, "cvar_cl_gunalign", V::F(0.0))], Call::Args("weapon_shotorg_adjustfromclient", WEAPON | 4, &[[26.0, 0.0, -16.0], [1.0; 3], [0.0; 3]])),
+            ("weapon helpers, a muzzle flash, at once", vec![(0, "sv_qcweaponanimation", V::F(0.0)), (WEAPON | 4, "oldorigin_x", V::F(0.0))], Call::Args("weapon_flash", 4, &[[1.0; 3]])),
+            ("weapon helpers, a muzzle flash ahead, at once", vec![(WEAPON | 4, "oldorigin_x", V::F(5.0))], Call::Args("weapon_flash", 4, &[[1.0; 3]])),
+            ("weapon helpers, a muzzle flash, animated by QuakeC, at once", vec![(0, "sv_qcweaponanimation", V::F(1.0)), (0, "weapon_shotorg_x", V::F(10.0)), (0, "weapon_shotdir_y", V::F(1.0))], Call::Args("weapon_flash", 4, &[[1.0; 3]])),
+            ("weapon helpers, no QuakeC animation, at once", vec![(0, "sv_qcweaponanimation", V::F(0.0)), (WEAPON | 4, "oldorigin_x", V::F(0.0)), (4, "cvar_cl_gunalign", V::F(1.0))], Call::OnSelf("weapon_ready", 4)),
+            ("weapon helpers, the next weapon, at once", vec![(4, "weapons", V::F(1023.0)), (4, "items", V::F(0.0)), (4, "ammo_shells", V::F(50.0)), (4, "ammo_nails", V::F(100.0)), (4, "ammo_rockets", V::F(50.0)), (4, "ammo_cells", V::F(100.0)), (0, "g_weapon_switch_to_empty", V::F(0.0)), (0, "weapon_spawned_list", V::F(1023.0)), (4, "switchweapon", V::F(2.0))], Call::Args("weapon_next", 4, &[[0.0; 3]])),
+            ("weapon helpers, the previous weapon, at once", vec![(4, "switchweapon", V::F(2.0))], Call::Args("weapon_previous", 4, &[[0.0; 3]])),
+            ("weapon helpers, the next weapon by impulse, at once", vec![(4, "switchweapon", V::F(5.0))], Call::Args("weapon_next", 4, &[[1.0; 3]])),
+            ("weapon helpers, the previous weapon by impulse, at once", vec![(4, "switchweapon", V::F(5.0))], Call::Args("weapon_previous", 4, &[[1.0; 3]])),
+            ("weapon helpers, the next weapon from the first, at once", vec![(4, "switchweapon", V::F(1.0))], Call::Args("weapon_next", 4, &[[0.0; 3]])),
+            ("weapon helpers, the previous weapon from the first, at once", vec![(4, "switchweapon", V::F(1.0))], Call::Args("weapon_previous", 4, &[[0.0; 3]])),
+            ("weapon helpers, the next weapon from none, at once", vec![(4, "switchweapon", V::F(0.0))], Call::Args("weapon_next", 4, &[[0.0; 3]])),
+            ("weapon helpers, the next weapon, no rockets, at once", vec![(4, "ammo_rockets", V::F(0.0)), (4, "switchweapon", V::F(8.0))], Call::Args("weapon_next", 4, &[[0.0; 3]])),
+            ("weapon helpers, the next weapon, no rockets, empty allowed, at once", vec![(0, "g_weapon_switch_to_empty", V::F(1.0)), (4, "switchweapon", V::F(8.0))], Call::Args("weapon_next", 4, &[[0.0; 3]])),
+            ("weapon helpers, the next weapon, few weapons, at once", vec![(0, "g_weapon_switch_to_empty", V::F(0.0)), (4, "weapons", V::F(3.0)), (0, "weapon_spawned_list", V::F(0.0)), (4, "switchweapon", V::F(2.0))], Call::Args("weapon_next", 4, &[[0.0; 3]])),
+            ("weapon helpers, the previous weapon, few weapons, at once", vec![(4, "switchweapon", V::F(1.0))], Call::Args("weapon_previous", 4, &[[0.0; 3]])),
+            ("weapon helpers, a weapon by impulse, at once", vec![(4, "weapons", V::F(1023.0)), (4, "items", V::F(0.0)), (4, "ammo_shells", V::F(50.0)), (4, "ammo_nails", V::F(100.0)), (4, "ammo_rockets", V::F(50.0)), (4, "ammo_cells", V::F(100.0)), (0, "g_weapon_switch_to_empty", V::F(0.0)), (0, "weapon_spawned_list", V::F(1023.0)), (4, "switchweapon", V::F(2.0)), (4, "weaponcomplainindex", V::F(0.0))], Call::Args("weapon_next_on_impulse", 4, &[[9.0; 3]])),
+            ("weapon helpers, a weapon by impulse without ammunition, at once", vec![(4, "ammo_rockets", V::F(0.0)), (4, "hasweapon_complain_spam", V::F(0.0))], Call::Args("weapon_next_on_impulse", 4, &[[9.0; 3]])),
+            ("weapon helpers, a weapon by impulse without ammunition, again, at once", vec![(4, "hasweapon_complain_spam", V::F(0.0))], Call::Args("weapon_next_on_impulse", 4, &[[9.0; 3]])),
+            ("weapon helpers, a shared impulse without ammunition, at once", vec![(4, "ammo_cells", V::F(0.0)), (4, "ammo_nails", V::F(0.0)), (4, "hasweapon_complain_spam", V::F(0.0))], Call::Args("weapon_next_on_impulse", 4, &[[3.0; 3]])),
+            ("weapon helpers, a shared impulse without ammunition, again, at once", vec![(4, "hasweapon_complain_spam", V::F(0.0))], Call::Args("weapon_next_on_impulse", 4, &[[3.0; 3]])),
+            ("weapon helpers, a weapon by impulse not held, at once", vec![(4, "weapons", V::F(1.0)), (0, "weapon_spawned_list", V::F(0.0)), (4, "hasweapon_complain_spam", V::F(0.0))], Call::Args("weapon_next_on_impulse", 4, &[[9.0; 3]])),
+            ("weapon helpers, a weapon by impulse in the map, not held, at once", vec![(0, "weapon_spawned_list", V::F(1023.0)), (4, "hasweapon_complain_spam", V::F(0.0))], Call::Args("weapon_next_on_impulse", 4, &[[9.0; 3]])),
+            ("weapon helpers, a weapon by impulse 0, at once", vec![(4, "weapons", V::F(1023.0)), (4, "hasweapon_complain_spam", V::F(0.0)), (4, "switchweapon", V::F(2.0))], Call::Args("weapon_next_on_impulse", 4, &[[0.0; 3]])),
+            ("weapon helpers, the best weapon, at once", vec![(4, "weapons", V::F(1023.0)), (4, "items", V::F(0.0)), (4, "ammo_shells", V::F(50.0)), (4, "ammo_nails", V::F(100.0)), (4, "ammo_rockets", V::F(50.0)), (4, "ammo_cells", V::F(100.0)), (0, "g_weapon_switch_to_empty", V::F(0.0)), (0, "weapon_spawned_list", V::F(1023.0))], Call::EntArgs("weapon_best", 4, &[])),
+            ("weapon helpers, the best weapon, without ammunition, at once", vec![(4, "ammo_shells", V::F(0.0)), (4, "ammo_nails", V::F(0.0)), (4, "ammo_rockets", V::F(0.0)), (4, "ammo_cells", V::F(0.0))], Call::EntArgs("weapon_best", 4, &[])),
+            ("weapon helpers, weapons back, at once", vec![(4, "weapons", V::F(1023.0)), (4, "items", V::F(0.0)), (4, "ammo_shells", V::F(50.0)), (4, "ammo_nails", V::F(100.0)), (4, "ammo_rockets", V::F(50.0)), (4, "ammo_cells", V::F(100.0)), (0, "g_weapon_switch_to_empty", V::F(0.0)), (0, "weapon_spawned_list", V::F(1023.0)), (4, "switchweapon", V::F(2.0))], Call::OnSelf("weapon_ready", 4)),
+            ("weapon helpers, a late weapon given, at once", vec![(0, "other", V::Ent(4))], Call::EntArgs("weapon_give", 2, &[[30.0; 3], [0.0; 3]])),
+            ("weapon helpers, a weapon given to an observer, at once", vec![(4, "classname", V::Str("observer"))], Call::EntArgs("weapon_give", 2, &[[6.0; 3], [0.0; 3]])),
+            ("weapon helpers, a player again, at once", vec![(4, "classname", V::Str("player"))], Call::OnSelf("weapon_ready", 4)),
+            ("weapon helpers, back to the laser, at once", vec![(0, "other", V::Raw(0)), (4, "weapon", V::F(1.0)), (4, "switchweapon", V::F(1.0))], Call::Args("weapon_setup", 4, &[[1.0; 3]])),
+            ("weapon helpers, the rocket gone", vec![(ROCKET | 4, "csqcprojectile_clientanimate", V::F(0.0))], Call::OnSelf("weapon_rocketlauncher_explode", ROCKET | 4)),
+            ("projectile helpers, player 4 still", vec![(4, "velocity_x", V::F(0.0)), (4, "velocity_y", V::F(0.0)), (4, "velocity_z", V::F(0.0))], Call::OnSelf("PutClientInServer", 4)),
+            // The weapon accuracy (`weapon_score_fires`, `weapon_score_hits`).
+            ("weapon score, player 4 back, at once", vec![], Call::OnSelf("PutClientInServer", 4)),
+            ("weapon score, rockets fired", vec![], Call::Args("weapon_score_fires", 4, &[[E4; 3], [9.0; 3], [1.0; 3]])),
+            ("weapon score, rockets fired again", vec![], Call::Args("weapon_score_fires", 4, &[[E4; 3], [9.0; 3], [3.0; 3]])),
+            ("weapon score, a rocket hit", vec![(2, "health", V::F(150.0)), (2, "deadflag", V::F(0.0))], Call::Args("weapon_score_hits", 4, &[[E4; 3], [E2; 3], [9.0; 3], [1.0; 3], [80.0; 3]])),
+            ("weapon score, a secondary hit", vec![], Call::Args("weapon_score_hits", 4, &[[E4; 3], [E2; 3], [265.0; 3], [1.0; 3], [20.0; 3]])),
+            ("weapon score, a nex hit, more damage", vec![], Call::Args("weapon_score_hits", 4, &[[E4; 3], [E2; 3], [7.0; 3], [1.0; 3], [300.0; 3]])),
+            ("weapon score, nex fired", vec![], Call::Args("weapon_score_fires", 4, &[[E4; 3], [7.0; 3], [1.0; 3]])),
+            ("weapon score, a nex hit with no shot", vec![], Call::Args("weapon_score_hits", 4, &[[E4; 3], [E2; 3], [7.0; 3], [2.0; 3], [10.0; 3]])),
+            ("weapon score, a special death", vec![], Call::Args("weapon_score_hits", 4, &[[E4; 3], [E2; 3], [10005.0; 3], [1.0; 3], [80.0; 3]])),
+            ("weapon score, an invalid weapon", vec![], Call::Args("weapon_score_hits", 4, &[[E4; 3], [E2; 3], [45.0; 3], [1.0; 3], [80.0; 3]])),
+            ("weapon score, a shot of no weapon", vec![], Call::Args("weapon_score_fires", 4, &[[E4; 3], [0.0; 3], [1.0; 3]])),
+            ("weapon score, a hit on itself", vec![], Call::Args("weapon_score_hits", 4, &[[E4; 3], [E4; 3], [9.0; 3], [1.0; 3], [80.0; 3]])),
+            ("weapon score, a hit on a dead player", vec![(2, "deadflag", V::F(1.0))], Call::Args("weapon_score_hits", 4, &[[E4; 3], [E2; 3], [9.0; 3], [1.0; 3], [80.0; 3]])),
+            ("weapon score, a hit on no creature", vec![(2, "deadflag", V::F(0.0)), (2, "iscreature", V::F(0.0))], Call::Args("weapon_score_hits", 4, &[[E4; 3], [E2; 3], [9.0; 3], [1.0; 3], [80.0; 3]])),
+            ("weapon score, a hit on a team mate", vec![(2, "iscreature", V::F(1.0)), (0, "team_teams", V::F(2.0)), (2, "team", V::F(5.0)), (4, "team", V::F(5.0))], Call::Args("weapon_score_hits", 4, &[[E4; 3], [E2; 3], [9.0; 3], [1.0; 3], [80.0; 3]])),
+            ("weapon score, a hit on another team", vec![(4, "team", V::F(14.0))], Call::Args("weapon_score_hits", 4, &[[E4; 3], [E2; 3], [9.0; 3], [1.0; 3], [80.0; 3]])),
+            ("weapon score, a hit in warmup", vec![(0, "team_teams", V::F(0.0)), (2, "team", V::F(0.0)), (4, "team", V::F(0.0)), (0, "warmup_active", V::F(1.0))], Call::Args("weapon_score_hits", 4, &[[E4; 3], [E2; 3], [9.0; 3], [1.0; 3], [80.0; 3]])),
+            ("weapon score, a shot in warmup", vec![], Call::Args("weapon_score_fires", 4, &[[E4; 3], [9.0; 3], [1.0; 3]])),
+            ("weapon score, a hit before the match", vec![(0, "warmup_active", V::F(0.0)), (0, "map_starttime", V::At(5.0))], Call::Args("weapon_score_hits", 4, &[[E4; 3], [E2; 3], [9.0; 3], [1.0; 3], [80.0; 3]])),
+            ("weapon score, a shot before the match", vec![], Call::Args("weapon_score_fires", 4, &[[E4; 3], [9.0; 3], [1.0; 3]])),
+            ("weapon score, no best weapon score", vec![(0, "map_starttime", V::F(0.0)), (0, "g_score_bestweapon", V::F(0.0))], Call::Args("weapon_score_hits", 4, &[[E4; 3], [E2; 3], [9.0; 3], [1.0; 3], [80.0; 3]])),
+            ("weapon score, no best weapon score, a shot", vec![], Call::Args("weapon_score_fires", 4, &[[E4; 3], [9.0; 3], [1.0; 3]])),
+            ("weapon score, best weapon score back", vec![(0, "g_score_bestweapon", V::F(1.0))], Call::Args("weapon_score_fires", 4, &[[E4; 3], [9.0; 3], [1.0; 3]])),
+            // Each weapon's think (`weapon_laser` ... `weapon_rocketlauncher`,
+            // request 2), by player 4 with every weapon.
+            ("weapon think, player 4 back", vec![(0, "map_starttime", V::F(0.0)), (4, "ammo_cells", V::F(100.0)), (4, "ammo_rockets", V::F(100.0)), (4, "ammo_shells", V::F(100.0)), (4, "ammo_nails", V::F(100.0)), (4, "items", V::F(0.0))], Call::OnSelf("PutClientInServer", 4)),
+            ("weapon think, player 4 armed, at once", vec![(4, "ammo_cells", V::F(100.0)), (4, "ammo_rockets", V::F(100.0)), (4, "ammo_shells", V::F(100.0)), (4, "ammo_nails", V::F(100.0)), (4, "items", V::F(0.0))], Call::OnSelf("weapon_ready", 4)),
+            ("weapon think, laser, at once", vec![(4, "weapon", V::F(1.0)), (4, "switchweapon", V::F(1.0)), (4, "button0", V::F(1.0)), (4, "button3", V::F(0.0))], Call::Args("weapon_laser", 4, &[[2.0; 3]])),
+            ("weapon think, laser, let go", vec![(4, "button0", V::F(0.0)), (4, "button3", V::F(0.0))], Call::Args("weapon_laser", 4, &[[2.0; 3]])),
+            ("weapon think, laser, secondary, at once", vec![(4, "button0", V::F(0.0)), (4, "button3", V::F(1.0)), (0, "g_balance_laser_secondary", V::F(1.0)), (0, "g_balance_laser_secondary_speed", V::F(5000.0)), (0, "g_balance_laser_secondary_shotangle", V::F(10.0))], Call::Args("weapon_laser", 4, &[[2.0; 3]])),
+            ("weapon think, laser, secondary, let go", vec![(4, "button0", V::F(0.0)), (4, "button3", V::F(0.0))], Call::Args("weapon_laser", 4, &[[2.0; 3]])),
+            ("weapon think, laser, secondary off, at once", vec![(0, "g_balance_laser_secondary", V::F(0.0)), (4, "cnt", V::F(2.0)), (4, "button3", V::F(1.0)), (4, "button0", V::F(0.0))], Call::Args("weapon_laser", 4, &[[2.0; 3]])),
+            ("weapon think, laser, secondary off, let go", vec![(4, "button0", V::F(0.0)), (4, "button3", V::F(0.0))], Call::Args("weapon_laser", 4, &[[2.0; 3]])),
+            ("weapon think, another request, at once", vec![(4, "weapon", V::F(1.0)), (4, "switchweapon", V::F(1.0)), (4, "button0", V::F(0.0)), (4, "button3", V::F(0.0)), (0, "g_balance_laser_secondary", V::F(1.0))], Call::Args("weapon_laser", 4, &[[5.0; 3]])),
+            ("weapon think, another request, let go", vec![(4, "button0", V::F(0.0)), (4, "button3", V::F(0.0))], Call::Args("weapon_laser", 4, &[[5.0; 3]])),
+            ("weapon think, shotgun, at once", vec![(4, "weapon", V::F(2.0)), (4, "switchweapon", V::F(2.0)), (4, "button0", V::F(1.0)), (4, "button3", V::F(0.0))], Call::Args("weapon_shotgun", 4, &[[2.0; 3]])),
+            ("weapon think, shotgun, let go", vec![(4, "button0", V::F(0.0)), (4, "button3", V::F(0.0))], Call::Args("weapon_shotgun", 4, &[[2.0; 3]])),
+            ("weapon think, shotgun, secondary, at once", vec![(4, "button0", V::F(0.0)), (4, "button3", V::F(1.0))], Call::Args("weapon_shotgun", 4, &[[2.0; 3]])),
+            ("weapon think, shotgun, secondary, let go", vec![(4, "button0", V::F(0.0)), (4, "button3", V::F(0.0))], Call::Args("weapon_shotgun", 4, &[[2.0; 3]])),
+            ("weapon think, shotgun, a magazine, at once", vec![(4, "button0", V::F(1.0)), (4, "button3", V::F(0.0)), (0, "g_balance_shotgun_magazinecapacity", V::F(4.0)), (4, "sg_ammoclip", V::F(3.0))], Call::Args("weapon_shotgun", 4, &[[2.0; 3]])),
+            ("weapon think, shotgun, a magazine, let go", vec![(4, "button0", V::F(0.0)), (4, "button3", V::F(0.0))], Call::Args("weapon_shotgun", 4, &[[2.0; 3]])),
+            ("weapon think, shotgun, an empty magazine, at once", vec![(4, "sg_ammoclip", V::F(0.0)), (4, "button0", V::F(1.0)), (4, "button3", V::F(0.0))], Call::Args("weapon_shotgun", 4, &[[2.0; 3]])),
+            ("weapon think, shotgun, an empty magazine, let go", vec![(4, "button0", V::F(0.0)), (4, "button3", V::F(0.0))], Call::Args("weapon_shotgun", 4, &[[2.0; 3]])),
+            ("weapon think, shotgun, a magazine to reload, at once", vec![(4, "button0", V::F(0.0)), (4, "button3", V::F(0.0)), (4, "sg_ammoclip", V::F(-1.0))], Call::Args("weapon_shotgun", 4, &[[2.0; 3]])),
+            ("weapon think, shotgun, a magazine to reload, let go", vec![(4, "button0", V::F(0.0)), (4, "button3", V::F(0.0))], Call::Args("weapon_shotgun", 4, &[[2.0; 3]])),
+            ("weapon think, shotgun, an empty magazine, no button, at once", vec![(4, "sg_ammoclip", V::F(0.0)), (4, "button0", V::F(0.0)), (4, "button3", V::F(0.0))], Call::Args("weapon_shotgun", 4, &[[2.0; 3]])),
+            ("weapon think, shotgun, an empty magazine, no button, let go", vec![(4, "button0", V::F(0.0)), (4, "button3", V::F(0.0))], Call::Args("weapon_shotgun", 4, &[[2.0; 3]])),
+            ("weapon think, shotgun, buttons swapped, at once", vec![(0, "g_balance_shotgun_magazinecapacity", V::F(0.0)), (4, "button0", V::F(0.0)), (4, "button3", V::F(1.0)), (0, "sg_buttonatck1", V::Field("button3")), (0, "sg_buttonatck2", V::Field("button0"))], Call::Args("weapon_shotgun", 4, &[[2.0; 3]])),
+            ("weapon think, shotgun, buttons swapped, let go", vec![(4, "button0", V::F(0.0)), (4, "button3", V::F(0.0))], Call::Args("weapon_shotgun", 4, &[[2.0; 3]])),
+            ("weapon think, uzi, at once", vec![(4, "bulletcounter", V::F(5.0)), (4, "ammo_nails", V::F(100.0)), (0, "uzi_buttonatck1", V::Field("button0")), (0, "uzi_buttonatck2", V::Field("button3")), (0, "sg_buttonatck1", V::Field("button0")), (0, "sg_buttonatck2", V::Field("button3")), (4, "weapon", V::F(3.0)), (4, "switchweapon", V::F(3.0)), (4, "button0", V::F(1.0)), (4, "button3", V::F(0.0))], Call::Args("weapon_uzi", 4, &[[2.0; 3]])),
+            ("weapon think, uzi, let go", vec![(4, "button0", V::F(0.0)), (4, "button3", V::F(0.0))], Call::Args("weapon_uzi", 4, &[[2.0; 3]])),
+            ("weapon think, uzi, first shots, at once", vec![(4, "button0", V::F(0.0)), (4, "button3", V::F(1.0))], Call::Args("weapon_uzi", 4, &[[2.0; 3]])),
+            ("weapon think, uzi, first shots, let go", vec![(4, "button0", V::F(0.0)), (4, "button3", V::F(0.0))], Call::Args("weapon_uzi", 4, &[[2.0; 3]])),
+            ("weapon think, uzi, a magazine, at once", vec![(4, "button0", V::F(1.0)), (4, "button3", V::F(0.0)), (0, "g_balance_uzi_magazinecapacity", V::F(30.0)), (4, "uzi_ammoclip", V::F(0.0))], Call::Args("weapon_uzi", 4, &[[2.0; 3]])),
+            ("weapon think, uzi, a magazine, let go", vec![(4, "button0", V::F(0.0)), (4, "button3", V::F(0.0))], Call::Args("weapon_uzi", 4, &[[2.0; 3]])),
+            ("weapon think, uzi, a magazine, rounds left, at once", vec![(4, "uzi_ammoclip", V::F(10.0)), (4, "button0", V::F(1.0)), (4, "button3", V::F(0.0))], Call::Args("weapon_uzi", 4, &[[2.0; 3]])),
+            ("weapon think, uzi, a magazine, rounds left, let go", vec![(4, "button0", V::F(0.0)), (4, "button3", V::F(0.0))], Call::Args("weapon_uzi", 4, &[[2.0; 3]])),
+            ("weapon think, grenade launcher, at once", vec![(0, "g_balance_uzi_magazinecapacity", V::F(0.0)), (4, "weapon", V::F(4.0)), (4, "switchweapon", V::F(4.0)), (4, "button0", V::F(1.0)), (4, "button3", V::F(0.0))], Call::Args("weapon_grenadelauncher", 4, &[[2.0; 3]])),
+            ("weapon think, grenade launcher, let go", vec![(4, "button0", V::F(0.0)), (4, "button3", V::F(0.0))], Call::Args("weapon_grenadelauncher", 4, &[[2.0; 3]])),
+            ("weapon think, grenade launcher, secondary, at once", vec![(4, "button0", V::F(0.0)), (4, "button3", V::F(1.0))], Call::Args("weapon_grenadelauncher", 4, &[[2.0; 3]])),
+            ("weapon think, grenade launcher, secondary, let go", vec![(4, "button0", V::F(0.0)), (4, "button3", V::F(0.0))], Call::Args("weapon_grenadelauncher", 4, &[[2.0; 3]])),
+            ("weapon think, grenade launcher, a magazine, at once", vec![(0, "g_balance_grenadelauncher_magazinecapacity", V::F(4.0)), (4, "gl_ammoclip", V::F(-1.0)), (4, "button0", V::F(0.0)), (4, "button3", V::F(1.0))], Call::Args("weapon_grenadelauncher", 4, &[[2.0; 3]])),
+            ("weapon think, grenade launcher, a magazine, let go", vec![(4, "button0", V::F(0.0)), (4, "button3", V::F(0.0))], Call::Args("weapon_grenadelauncher", 4, &[[2.0; 3]])),
+            ("weapon think, electro, at once", vec![(0, "g_balance_grenadelauncher_magazinecapacity", V::F(0.0)), (4, "weapon", V::F(5.0)), (4, "switchweapon", V::F(5.0)), (4, "button0", V::F(1.0)), (4, "button3", V::F(0.0))], Call::Args("weapon_electro", 4, &[[2.0; 3]])),
+            ("weapon think, electro, let go", vec![(4, "button0", V::F(0.0)), (4, "button3", V::F(0.0))], Call::Args("weapon_electro", 4, &[[2.0; 3]])),
+            ("weapon think, electro, balls, at once", vec![(4, "button0", V::F(0.0)), (4, "button3", V::F(1.0))], Call::Args("weapon_electro", 4, &[[2.0; 3]])),
+            ("weapon think, electro, balls, let go", vec![(4, "button0", V::F(0.0)), (4, "button3", V::F(0.0))], Call::Args("weapon_electro", 4, &[[2.0; 3]])),
+            ("weapon think, electro, balls too soon, at once", vec![(4, "electro_secondarytime", V::At(5.0)), (4, "button0", V::F(0.0)), (4, "button3", V::F(1.0))], Call::Args("weapon_electro", 4, &[[2.0; 3]])),
+            ("weapon think, electro, balls too soon, let go", vec![(4, "button0", V::F(0.0)), (4, "button3", V::F(0.0))], Call::Args("weapon_electro", 4, &[[2.0; 3]])),
+            ("weapon think, crylink, at once", vec![(4, "electro_secondarytime", V::F(0.0)), (4, "weapon", V::F(6.0)), (4, "switchweapon", V::F(6.0)), (4, "button0", V::F(1.0)), (4, "button3", V::F(0.0))], Call::Args("weapon_crylink", 4, &[[2.0; 3]])),
+            ("weapon think, crylink, let go", vec![(4, "button0", V::F(0.0)), (4, "button3", V::F(0.0))], Call::Args("weapon_crylink", 4, &[[2.0; 3]])),
+            ("weapon think, crylink, secondary, at once", vec![(4, "button0", V::F(0.0)), (4, "button3", V::F(1.0))], Call::Args("weapon_crylink", 4, &[[2.0; 3]])),
+            ("weapon think, crylink, secondary, let go", vec![(4, "button0", V::F(0.0)), (4, "button3", V::F(0.0))], Call::Args("weapon_crylink", 4, &[[2.0; 3]])),
+            ("weapon think, nex, at once", vec![(4, "weapon", V::F(7.0)), (4, "switchweapon", V::F(7.0)), (4, "button0", V::F(1.0)), (4, "button3", V::F(0.0))], Call::Args("weapon_nex", 4, &[[2.0; 3]])),
+            ("weapon think, nex, let go", vec![(4, "button0", V::F(0.0)), (4, "button3", V::F(0.0))], Call::Args("weapon_nex", 4, &[[2.0; 3]])),
+            ("weapon think, nex, a magazine, at once", vec![(0, "g_balance_nex_magazinecapacity", V::F(3.0)), (4, "nex_ammoclip", V::F(0.0)), (4, "button0", V::F(1.0)), (4, "button3", V::F(0.0))], Call::Args("weapon_nex", 4, &[[2.0; 3]])),
+            ("weapon think, nex, a magazine, let go", vec![(4, "button0", V::F(0.0)), (4, "button3", V::F(0.0))], Call::Args("weapon_nex", 4, &[[2.0; 3]])),
+            ("weapon think, nex, a magazine, rounds left, at once", vec![(4, "nex_ammoclip", V::F(2.0)), (4, "button0", V::F(1.0)), (4, "button3", V::F(0.0))], Call::Args("weapon_nex", 4, &[[2.0; 3]])),
+            ("weapon think, nex, a magazine, rounds left, let go", vec![(4, "button0", V::F(0.0)), (4, "button3", V::F(0.0))], Call::Args("weapon_nex", 4, &[[2.0; 3]])),
+            ("weapon think, hagar, at once", vec![(0, "g_balance_nex_magazinecapacity", V::F(0.0)), (4, "weapon", V::F(8.0)), (4, "switchweapon", V::F(8.0)), (4, "button0", V::F(1.0)), (4, "button3", V::F(0.0))], Call::Args("weapon_hagar", 4, &[[2.0; 3]])),
+            ("weapon think, hagar, let go", vec![(4, "button0", V::F(0.0)), (4, "button3", V::F(0.0))], Call::Args("weapon_hagar", 4, &[[2.0; 3]])),
+            ("weapon think, hagar, secondary, at once", vec![(4, "button0", V::F(0.0)), (4, "button3", V::F(1.0))], Call::Args("weapon_hagar", 4, &[[2.0; 3]])),
+            ("weapon think, hagar, secondary, let go", vec![(4, "button0", V::F(0.0)), (4, "button3", V::F(0.0))], Call::Args("weapon_hagar", 4, &[[2.0; 3]])),
+            ("weapon think, hagar, a burst, at once", vec![(0, "g_balance_hagar_secondary_burst", V::F(3.0)), (4, "button0", V::F(0.0)), (4, "button3", V::F(1.0))], Call::Args("weapon_hagar", 4, &[[2.0; 3]])),
+            ("weapon think, hagar, a burst, let go", vec![(4, "button0", V::F(0.0)), (4, "button3", V::F(0.0))], Call::Args("weapon_hagar", 4, &[[2.0; 3]])),
+            ("weapon think, rocket launcher, at once", vec![(0, "rl_buttonatck1", V::Field("button0")), (0, "rl_buttonatck2", V::Field("button3")), (4, "ammo_rockets", V::F(100.0)), (4, "items", V::F(0.0)), (0, "g_balance_hagar_secondary_burst", V::F(0.0)), (4, "weapon", V::F(9.0)), (4, "switchweapon", V::F(9.0)), (4, "button0", V::F(1.0)), (4, "button3", V::F(0.0)), (4, "rl_release", V::F(1.0))], Call::Args("weapon_rocketlauncher", 4, &[[2.0; 3]])),
+            ("weapon think, rocket launcher, held", vec![], Call::Args("weapon_rocketlauncher", 4, &[[2.0; 3]])),
+            ("weapon think, rocket launcher, held, guide stop", vec![(0, "g_balance_rocketlauncher_guidestop", V::F(1.0))], Call::Args("weapon_rocketlauncher", 4, &[[2.0; 3]])),
+            ("weapon think, rocket launcher, a fresh rocket, at once", vec![], Call::OnSelf("weapon_rocketlauncher_attack", 4)),
+            ("weapon think, rocket launcher, player 2's rocket, at once", vec![(2, "ammo_rockets", V::F(100.0))], Call::OnSelf("weapon_rocketlauncher_attack", 2)),
+            ("weapon think, rocket launcher, detonated, at once", vec![(0, "g_balance_rocketlauncher_guidestop", V::F(0.0)), (4, "button0", V::F(0.0)), (4, "button3", V::F(1.0))], Call::Args("weapon_rocketlauncher", 4, &[[2.0; 3]])),
+            ("weapon think, rocket launcher, detonated again, at once", vec![], Call::Args("weapon_rocketlauncher", 4, &[[2.0; 3]])),
+            ("weapon think, rocket launcher, let go", vec![(4, "button0", V::F(0.0)), (4, "button3", V::F(0.0))], Call::Args("weapon_rocketlauncher", 4, &[[2.0; 3]])),
+            // The crylink (`weapon_crylink_*`).
+            ("crylink, player 4 back, at once", vec![], Call::OnSelf("PutClientInServer", 4)),
+            ("crylink, a star, at once", vec![(WEAPON | 4, "movedir_x", V::F(10.0)), (WEAPON | 4, "movedir_y", V::F(5.0)), (WEAPON | 4, "movedir_z", V::F(-3.0)), (4, "ammo_cells", V::F(50.0)), (4, "items", V::F(0.0))], Call::OnSelf("weapon_crylink_attack", 4)),
+            ("crylink, a bolt bouncing on the world, at once", vec![], Call::TouchBy("weapon_crylink_touch", ROCKET | 4, 0)),
+            ("crylink, the bounced bolt on the world, at once", vec![], Call::TouchBy("weapon_crylink_touch", ROCKET | 4, 0)),
+            ("crylink, a bolt with no bounce left, at once", vec![(ROCKET | 4, "cnt", V::F(0.0))], Call::TouchBy("weapon_crylink_touch", ROCKET | 4, 0)),
+            ("crylink, a line, at once", vec![], Call::OnSelf("weapon_crylink_attack2", 4)),
+            ("crylink, a line's bolt turned, at once", vec![(ROCKET | 4, "velocity_x", V::F(17.0)), (ROCKET | 4, "SendFlags", V::F(0.0))], Call::OnSelf("weapon_crylink_velocity_change", ROCKET | 4)),
+            ("crylink, a line's bolt on player 2, at once", vec![(2, "flags", V::F(8.0)), (2, "waterlevel", V::F(0.0)), (2, "health", V::F(150.0)), (2, "deadflag", V::F(0.0))], Call::TouchBy("weapon_crylink_touch", ROCKET | 4, 2)),
+            ("crylink, a linked line, at once", vec![(2, "flags", V::Copy(1)), (0, "g_balance_crylink_secondary_link_explode", V::F(1.0))], Call::OnSelf("weapon_crylink_attack2", 4)),
+            ("crylink, a linked line's bolt on player 2, at once", vec![(2, "health", V::F(150.0)), (2, "deadflag", V::F(0.0))], Call::TouchBy("weapon_crylink_touch", ROCKET | 4, 2)),
+            ("crylink, a linked star, slow, at once", vec![(0, "g_balance_crylink_primary_link_explode", V::F(1.0)), (0, "g_balance_crylink_primary_speed", V::F(20.0)), (0, "g_balance_crylink_primary_spread_time", V::F(0.2))], Call::OnSelf("weapon_crylink_attack", 4)),
+            ("crylink, a linked star's bolt on player 3, at once", vec![(3, "health", V::F(150.0)), (3, "deadflag", V::F(0.0)), (0, "trace_fraction", V::F(0.5))], Call::TouchBy("weapon_crylink_touch", ROCKET | 4, 3)),
+            ("crylink, a star bouncing on player 1, at once", vec![(0, "g_balance_crylink_primary_link_explode", V::F(0.0)), (1, "takedamage", V::F(0.0))], Call::OnSelf("weapon_crylink_attack", 4)),
+            ("crylink, its bolt on player 1, at once", vec![], Call::TouchBy("weapon_crylink_touch", ROCKET | 4, 1)),
+            ("crylink, a bounced bolt not turned, at once", vec![(1, "takedamage", V::F(2.0)), (ROCKET | 4, "velocity_x", V::F(17.0)), (ROCKET | 4, "SendFlags", V::F(0.0)), (ROCKET | 4, "projectiledeathtype", V::F(1030.0))], Call::OnSelf("weapon_crylink_velocity_change", ROCKET | 4)),
+            ("crylink, unlimited, flying, sideways, at once", vec![(4, "items", V::F(1.0)), (0, "g_balance_crylink_secondary_bouncedamagefactor", V::F(0.0)), (0, "g_sideview", V::F(1.0)), (0, "g_balance_crylink_secondary_spread_time", V::F(0.0))], Call::OnSelf("weapon_crylink_attack2", 4)),
+            ("crylink, a star of 1, flying", vec![(4, "items", V::F(0.0)), (0, "g_balance_crylink_secondary_bouncedamagefactor", V::F(0.5)), (0, "g_sideview", V::F(0.0)), (0, "g_balance_crylink_secondary_spread_time", V::F(0.3)), (0, "g_balance_crylink_primary_shots", V::F(1.0)), (0, "g_balance_crylink_primary_bouncedamagefactor", V::F(0.0))], Call::OnSelf("weapon_crylink_attack", 4)),
+            ("crylink, a star back", vec![(0, "g_balance_crylink_primary_shots", V::F(5.0)), (0, "g_balance_crylink_primary_bouncedamagefactor", V::F(0.5)), (0, "g_balance_crylink_primary_speed", V::F(7000.0)), (0, "g_balance_crylink_primary_spread_time", V::F(0.0)), (0, "g_balance_crylink_secondary_link_explode", V::F(0.0))], Call::OnSelf("weapon_crylink_attack", 4)),
+            // The rail and the nex (`bullet_railgun`, `weapon_nex_attack`).
+            ("the nex, player 4 back, at once", vec![(0, "map_starttime", V::F(0.0))], Call::OnSelf("PutClientInServer", 4)),
+            ("the nex, a shot, at once", vec![(WEAPON | 4, "movedir_x", V::F(10.0)), (WEAPON | 4, "movedir_y", V::F(5.0)), (WEAPON | 4, "movedir_z", V::F(-3.0)), (4, "ammo_cells", V::F(50.0)), (4, "items", V::F(0.0))], Call::OnSelf("weapon_nex_attack", 4)),
+            ("the nex, unlimited, a magazine, at once", vec![(4, "items", V::F(1.0)), (0, "g_balance_nex_magazinecapacity", V::F(5.0)), (4, "nex_ammoclip", V::F(5.0))], Call::OnSelf("weapon_nex_attack", 4)),
+            ("the nex, two hits in a row, at once", vec![(4, "items", V::F(0.0)), (0, "g_balance_nex_magazinecapacity", V::F(0.0)), (4, "nex_lasthit", V::F(1.0)), (0, "sv_announcer_extra_twohits", V::Str("announcer/male/impressive.wav"))], Call::OnSelf("weapon_nex_attack", 4)),
+            ("the nex, a rail at player 2, at once", vec![(2, "health", V::F(150.0)), (2, "deadflag", V::F(0.0))], Call::RailAt(4, 2, &[[100.0; 3], [200.0; 3], [0.0; 3], [0.0; 3], [0.0; 3], [0.0; 3], [7.0; 3]])),
+            ("the nex, a rail at player 1, falling off, at once", vec![(1, "health", V::F(150.0)), (1, "deadflag", V::F(0.0))], Call::RailAt(4, 1, &[[100.0; 3], [200.0; 3], [0.0; 3], [2000.0; 3], [500.0; 3], [-300.0; 3], [7.0; 3]])),
+            ("the nex, a rail at player 3, falling off from the far end, at once", vec![(3, "health", V::F(150.0)), (3, "deadflag", V::F(0.0))], Call::RailAt(4, 3, &[[100.0; 3], [200.0; 3], [100.0; 3], [800.0; 3], [-400.0; 3], [600.0; 3], [7.0; 3]])),
+            ("the nex, player 2 moves ahead, at once", vec![(2, "health", V::F(150.0)), (2, "deadflag", V::F(0.0))], Call::MoveTo(2, 4, [150.0, 30.0, 0.0])),
+            ("the nex, a rail at player 2 ahead, at once", vec![(0, "g_projectile_use_clipgroup", V::F(1.0)), (4, "clipgroup", V::F(3.0))], Call::RailAt(4, 2, &[[100.0; 3], [200.0; 3], [0.0; 3], [0.0; 3], [0.0; 3], [0.0; 3], [7.0; 3]])),
+            ("the nex, a rail at player 2 ahead, falling off, at once", vec![(2, "health", V::F(150.0))], Call::RailAt(4, 2, &[[100.0; 3], [200.0; 3], [0.0; 3], [2000.0; 3], [500.0; 3], [-300.0; 3], [7.0; 3]])),
+            ("the nex, a rail at player 2 ahead, falling off from the far end, at once", vec![(2, "health", V::F(150.0))], Call::RailAt(4, 2, &[[100.0; 3], [200.0; 3], [100.0; 3], [800.0; 3], [-400.0; 3], [600.0; 3], [7.0; 3]])),
+            ("the nex, player 2 straight ahead, at once", vec![(4, "v_angle_x", V::F(0.0)), (4, "v_angle_y", V::F(0.0)), (4, "v_angle_z", V::F(0.0)), (4, "angles_y", V::F(0.0)), (2, "health", V::F(150.0)), (2, "deadflag", V::F(0.0))], Call::MoveTo(2, 4, [150.0, 0.0, 0.0])),
+            ("the nex, a shot at player 2, at once", vec![(2, "health", V::F(300.0)), (0, "g_balance_nex_damage_headshot", V::F(0.5)), (4, "flags", V::F(520.0)), (2, "flags", V::F(4616.0)), (0, "g_balance_nex_force", V::F(0.0)), (2, "spawnshieldtime", V::F(0.0)), (4, "ping", V::F(0.0)), (0, "v_forward_x", V::F(1.0)), (0, "v_forward_y", V::F(0.0)), (0, "v_forward_z", V::F(0.0)), (0, "v_right_x", V::F(0.0)), (0, "v_right_y", V::F(-1.0)), (0, "v_right_z", V::F(0.0)), (0, "v_up_x", V::F(0.0)), (0, "v_up_y", V::F(0.0)), (0, "v_up_z", V::F(1.0)), (4, "ammo_cells", V::F(50.0)), (4, "items", V::F(0.0)), (4, "nex_lasthit", V::F(0.0))], Call::OnSelf("weapon_nex_attack", 4)),
+            ("the nex, player 2 hurt after the headshot, at once", vec![(2, "health", V::F(150.0))], Call::Damage([2, 4, 4], 10.0, 3.0)),
+            ("the nex, player 2 higher, at once", vec![(2, "health", V::F(150.0))], Call::MoveTo(2, 4, [150.0, 0.0, 25.0])),
+            ("the nex, a shot at player 2 again, at once", vec![(4, "flags", V::F(520.0)), (2, "flags", V::F(4616.0)), (0, "v_forward_x", V::F(1.0)), (0, "v_forward_y", V::F(0.0)), (0, "v_forward_z", V::F(0.0)), (0, "v_right_x", V::F(0.0)), (0, "v_right_y", V::F(-1.0)), (0, "v_right_z", V::F(0.0)), (0, "v_up_x", V::F(0.0)), (0, "v_up_y", V::F(0.0)), (0, "v_up_z", V::F(1.0)), (2, "health", V::F(150.0)), (2, "deadflag", V::F(0.0)), (0, "sv_announcer_extra_twohits", V::Str("announcer/male/impressive.wav"))], Call::OnSelf("weapon_nex_attack", 4)),
+            ("the nex, a shot at player 2, no announcer, at once", vec![(4, "flags", V::F(520.0)), (2, "flags", V::F(4616.0)), (0, "v_forward_x", V::F(1.0)), (0, "v_forward_y", V::F(0.0)), (0, "v_forward_z", V::F(0.0)), (0, "v_right_x", V::F(0.0)), (0, "v_right_y", V::F(-1.0)), (0, "v_right_z", V::F(0.0)), (0, "v_up_x", V::F(0.0)), (0, "v_up_y", V::F(0.0)), (0, "v_up_z", V::F(1.0)), (2, "health", V::F(150.0)), (2, "deadflag", V::F(0.0)), (4, "nex_lasthit", V::F(1.0)), (0, "sv_announcer_extra_twohits", V::Str(""))], Call::OnSelf("weapon_nex_attack", 4)),
+            ("the nex, a shot at player 2, flying, at once", vec![(2, "flags", V::F(4104.0)), (4, "nex_lasthit", V::F(1.0)), (0, "sv_announcer_extra_twohits", V::Str("announcer/male/impressive.wav")), (0, "v_forward_x", V::F(1.0)), (0, "v_forward_y", V::F(0.0)), (0, "v_forward_z", V::F(0.0)), (0, "v_right_x", V::F(0.0)), (0, "v_right_y", V::F(-1.0)), (0, "v_right_z", V::F(0.0)), (0, "v_up_x", V::F(0.0)), (0, "v_up_y", V::F(0.0)), (0, "v_up_z", V::F(1.0)), (2, "health", V::F(150.0)), (2, "deadflag", V::F(0.0)), (4, "flags", V::F(8.0)), (4, "waterlevel", V::F(0.0))], Call::OnSelf("weapon_nex_attack", 4)),
+            ("the nex, player 2 lower, at once", vec![(4, "flags", V::Copy(1)), (2, "health", V::F(150.0)), (2, "deadflag", V::F(0.0))], Call::MoveTo(2, 4, [150.0, 0.0, 8.0])),
+            ("the nex, a shot at player 2, lower, at once", vec![(0, "v_forward_x", V::F(1.0)), (0, "v_forward_y", V::F(0.0)), (0, "v_forward_z", V::F(0.0)), (0, "v_right_x", V::F(0.0)), (0, "v_right_y", V::F(-1.0)), (0, "v_right_z", V::F(0.0)), (0, "v_up_x", V::F(0.0)), (0, "v_up_y", V::F(0.0)), (0, "v_up_z", V::F(1.0)), ], Call::OnSelf("weapon_nex_attack", 4)),
+            ("the nex, a shot into the wall, at once", vec![(0, "g_balance_nex_force", V::F(600.0)), (0, "v_forward_x", V::F(-1.0)), (0, "v_forward_y", V::F(0.0)), (0, "v_forward_z", V::F(0.0)), (0, "v_right_x", V::F(0.0)), (0, "v_right_y", V::F(1.0)), (0, "v_right_z", V::F(0.0)), (0, "v_up_x", V::F(0.0)), (0, "v_up_y", V::F(0.0)), (0, "v_up_z", V::F(1.0)), (4, "v_angle_y", V::F(180.0))], Call::OnSelf("weapon_nex_attack", 4)),
+            ("the nex, a rocket to shoot at, at once", vec![(4, "ammo_rockets", V::F(50.0))], Call::OnSelf("weapon_rocketlauncher_attack", 4)),
+            ("the nex, it moves ahead, at once", vec![], Call::MoveTo(ROCKET | 4, 4, [100.0, -40.0, 0.0])),
+            ("the nex, a rail at a rocket not hurt, at once", vec![(ROCKET | 4, "takedamage", V::F(0.0))], Call::RailAt(4, ROCKET | 4, &[[100.0; 3], [200.0; 3], [0.0; 3], [0.0; 3], [0.0; 3], [0.0; 3], [7.0; 3]])),
+            ("the nex, a rail at a rocket, at once", vec![(ROCKET | 4, "takedamage", V::F(1.0)), (ROCKET | 4, "health", V::F(1000000.0))], Call::RailAt(4, ROCKET | 4, &[[100.0; 3], [200.0; 3], [0.0; 3], [0.0; 3], [0.0; 3], [0.0; 3], [7.0; 3]])),
+            ("the nex, a rail that blows up a rocket, at once", vec![(ROCKET | 4, "health", V::F(1.0))], Call::RailAt(4, ROCKET | 4, &[[100.0; 3], [200.0; 3], [0.0; 3], [0.0; 3], [0.0; 3], [0.0; 3], [7.0; 3]])),
+            ("the nex, a rail, no clip group, per player, at once", vec![(0, "g_projectile_use_clipgroup", V::F(0.0)), (0, "entity_per_player_entities", V::F(1.0)), (4, "clipgroup", V::F(2.0))], Call::RailAt(4, 2, &[[100.0; 3], [200.0; 3], [0.0; 3], [0.0; 3], [0.0; 3], [0.0; 3], [7.0; 3]])),
+            ("the nex, a rail by a ghost, at once", vec![(0, "g_projectile_use_clipgroup", V::F(1.0)), (0, "entity_per_player_entities", V::F(0.0)), (4, "clipgroup", V::F(0.0)), (0, "akimbo_supported_weapons", V::F(8388607.0)), (2, "akimbo_finished", V::At(20.0))], Call::OnSelf("akimbo_weapon_frame", 2)),
+            ("the nex, a ghost's rail", vec![(4, "health", V::F(150.0))], Call::RailAt(GHOST | 2, 4, &[[100.0; 3], [200.0; 3], [0.0; 3], [0.0; 3], [0.0; 3], [0.0; 3], [7.0; 3]])),
+            ("the nex, a ghost's nex", vec![(0, "sv_announcer_extra_twohits", V::Str(""))], Call::OnSelf("weapon_nex_attack", GHOST | 2)),
+            ("the nex, ghost over", vec![(2, "akimbo_finished", V::F(0.0))], Call::OnSelf("akimbo_weapon_frame", 2)),
+            ("the nex, a rail that kills player 2, at once", vec![(2, "health", V::F(1.0)), (2, "armorvalue", V::F(0.0)), (2, "deadflag", V::F(0.0)), (2, "spawnshieldtime", V::F(0.0))], Call::RailAt(4, 2, &[[100.0; 3], [200.0; 3], [0.0; 3], [0.0; 3], [0.0; 3], [0.0; 3], [7.0; 3]])),
+            ("the nex, player 2 back, at once", vec![], Call::OnSelf("PutClientInServer", 2)),
+            // Every bullet (`bullet`).
+            ("bullet, a projectile", vec![(2, "health", V::F(150.0)), (2, "deadflag", V::F(0.0)), (3, "health", V::F(150.0)), (3, "deadflag", V::F(0.0)), (3, "armorvalue", V::F(0.0)), (0, "bullet_hit_scan", V::F(0.0)), (0, "g_antilag_bullets_time", V::F(0.0))], Call::Shoot("bullet", 2, 3, &[[0.02; 3], [18000.0; 3], [5.0; 3], [15.0; 3], [0.0; 3], [30.0; 3], [3.0; 3], [3.0; 3], [0.0; 3], [110.0; 3]])),
+            ("bullet, a falling projectile", vec![], Call::Shoot("bullet", 2, 3, &[[0.02; 3], [18000.0; 3], [5.0; 3], [15.0; 3], [0.0; 3], [30.0; 3], [3.0; 3], [3.0; 3], [1.0; 3], [110.0; 3]])),
+            ("bullet, a projectile, antilag time", vec![(0, "g_antilag_bullets_time", V::F(0.05))], Call::Shoot("bullet", 2, 3, &[[0.02; 3], [18000.0; 3], [5.0; 3], [15.0; 3], [0.0; 3], [30.0; 3], [3.0; 3], [3.0; 3], [0.0; 3], [110.0; 3]])),
+            ("bullet, hit scan", vec![(2, "health", V::F(150.0)), (2, "deadflag", V::F(0.0)), (3, "health", V::F(150.0)), (3, "deadflag", V::F(0.0)), (3, "armorvalue", V::F(0.0)), (0, "bullet_hit_scan", V::F(1.0)), (0, "g_antilag_bullets_time", V::F(0.0)), (0, "bullet_trace_callback_eff", V::F(-1.0))], Call::Shoot("bullet", 2, 3, &[[0.02; 3], [18000.0; 3], [5.0; 3], [15.0; 3], [0.0; 3], [30.0; 3], [3.0; 3], [3.0; 3], [0.0; 3], [110.0; 3]])),
+            ("bullet, hit scan, no spread", vec![(2, "health", V::F(150.0)), (2, "deadflag", V::F(0.0)), (3, "health", V::F(150.0)), (3, "deadflag", V::F(0.0)), (3, "armorvalue", V::F(0.0))], Call::Shoot("bullet", 2, 3, &[[0.0; 3], [18000.0; 3], [5.0; 3], [15.0; 3], [0.0; 3], [30.0; 3], [3.0; 3], [3.0; 3], [0.0; 3], [110.0; 3]])),
+            ("bullet, hit scan, at the shooter", vec![(2, "health", V::F(150.0)), (2, "deadflag", V::F(0.0)), (3, "health", V::F(150.0)), (3, "deadflag", V::F(0.0)), (3, "armorvalue", V::F(0.0))], Call::Shoot("bullet", 2, 2, &[[0.02; 3], [18000.0; 3], [5.0; 3], [15.0; 3], [0.0; 3], [30.0; 3], [3.0; 3], [3.0; 3], [0.0; 3], [110.0; 3]])),
+            ("bullet, hit scan, falling", vec![(2, "health", V::F(150.0)), (2, "deadflag", V::F(0.0)), (3, "health", V::F(150.0)), (3, "deadflag", V::F(0.0)), (3, "armorvalue", V::F(0.0))], Call::Shoot("bullet", 2, 3, &[[0.02; 3], [18000.0; 3], [5.0; 3], [15.0; 3], [0.0; 3], [30.0; 3], [3.0; 3], [3.0; 3], [1.0; 3], [110.0; 3]])),
+            ("bullet, hit scan, falling with effects", vec![(2, "health", V::F(150.0)), (2, "deadflag", V::F(0.0)), (3, "health", V::F(150.0)), (3, "deadflag", V::F(0.0)), (3, "armorvalue", V::F(0.0)), (0, "bullet_trace_callback_eff", V::F(0.0))], Call::Shoot("bullet", 2, 3, &[[0.02; 3], [18000.0; 3], [5.0; 3], [15.0; 3], [0.0; 3], [30.0; 3], [3.0; 3], [3.0; 3], [0.5; 3], [110.0; 3]])),
+            ("bullet, hit scan, effects", vec![(2, "health", V::F(150.0)), (2, "deadflag", V::F(0.0)), (3, "health", V::F(150.0)), (3, "deadflag", V::F(0.0)), (3, "armorvalue", V::F(0.0))], Call::Shoot("bullet", 2, 3, &[[0.0; 3], [18000.0; 3], [5.0; 3], [15.0; 3], [0.0; 3], [30.0; 3], [3.0; 3], [3.0; 3], [0.0; 3], [110.0; 3]])),
+            ("bullet, hit scan, armour", vec![(2, "health", V::F(150.0)), (2, "deadflag", V::F(0.0)), (3, "health", V::F(150.0)), (3, "deadflag", V::F(0.0)), (3, "armorvalue", V::F(0.0)), (3, "armorvalue", V::F(50.0))], Call::Shoot("bullet", 2, 3, &[[0.0; 3], [18000.0; 3], [5.0; 3], [15.0; 3], [0.0; 3], [30.0; 3], [3.0; 3], [3.0; 3], [0.0; 3], [110.0; 3]])),
+            ("bullet, hit scan, hard bullet", vec![(2, "health", V::F(150.0)), (2, "deadflag", V::F(0.0)), (3, "health", V::F(150.0)), (3, "deadflag", V::F(0.0)), (3, "armorvalue", V::F(0.0))], Call::Shoot("bullet", 2, 3, &[[0.0; 3], [18000.0; 3], [5.0; 3], [40.0; 3], [2.0; 3], [30.0; 3], [3.0; 3], [3.0; 3], [0.0; 3], [1.0; 3]])),
+            ("bullet, hit scan, soft bullet", vec![(2, "health", V::F(150.0)), (2, "deadflag", V::F(0.0)), (3, "health", V::F(150.0)), (3, "deadflag", V::F(0.0)), (3, "armorvalue", V::F(0.0))], Call::Shoot("bullet", 2, 3, &[[0.0; 3], [18000.0; 3], [5.0; 3], [15.0; 3], [0.0; 3], [30.0; 3], [3.0; 3], [3.0; 3], [0.0; 3], [10000.0; 3]])),
+            ("bullet, hit scan, short life", vec![(2, "health", V::F(150.0)), (2, "deadflag", V::F(0.0)), (3, "health", V::F(150.0)), (3, "deadflag", V::F(0.0)), (3, "armorvalue", V::F(0.0))], Call::Shoot("bullet", 2, 3, &[[0.0; 3], [18000.0; 3], [0.001; 3], [15.0; 3], [0.0; 3], [30.0; 3], [3.0; 3], [3.0; 3], [0.0; 3], [110.0; 3]])),
+            ("bullet, hit scan, clip group", vec![(2, "health", V::F(150.0)), (2, "deadflag", V::F(0.0)), (3, "health", V::F(150.0)), (3, "deadflag", V::F(0.0)), (3, "armorvalue", V::F(0.0)), (0, "g_projectile_use_clipgroup", V::F(1.0)), (2, "clipgroup", V::F(5.0)), (3, "clipgroup", V::F(5.0))], Call::Shoot("bullet", 2, 3, &[[0.0; 3], [18000.0; 3], [5.0; 3], [15.0; 3], [0.0; 3], [30.0; 3], [3.0; 3], [3.0; 3], [0.0; 3], [110.0; 3]])),
+            ("bullet, hit scan, other clip group", vec![(2, "health", V::F(150.0)), (2, "deadflag", V::F(0.0)), (3, "health", V::F(150.0)), (3, "deadflag", V::F(0.0)), (3, "armorvalue", V::F(0.0)), (3, "clipgroup", V::F(6.0))], Call::Shoot("bullet", 2, 3, &[[0.0; 3], [18000.0; 3], [5.0; 3], [15.0; 3], [0.0; 3], [30.0; 3], [3.0; 3], [3.0; 3], [0.0; 3], [110.0; 3]])),
+            ("bullet, hit scan, per player entities", vec![(2, "health", V::F(150.0)), (2, "deadflag", V::F(0.0)), (3, "health", V::F(150.0)), (3, "deadflag", V::F(0.0)), (3, "armorvalue", V::F(0.0)), (0, "g_projectile_use_clipgroup", V::F(0.0)), (2, "clipgroup", V::F(0.0)), (3, "clipgroup", V::F(0.0)), (0, "entity_per_player_entities", V::F(1.0))], Call::Shoot("bullet", 2, 3, &[[0.0; 3], [18000.0; 3], [5.0; 3], [15.0; 3], [0.0; 3], [30.0; 3], [3.0; 3], [3.0; 3], [0.0; 3], [110.0; 3]])),
+            ("bullet, hit scan, per player entities, a ghost", vec![(2, "health", V::F(150.0)), (2, "deadflag", V::F(0.0)), (3, "health", V::F(150.0)), (3, "deadflag", V::F(0.0)), (3, "armorvalue", V::F(0.0)), (0, "akimbo_supported_weapons", V::F(8388607.0)), (2, "akimbo_finished", V::At(20.0))], Call::OnSelf("akimbo_weapon_frame", 2)),
+            ("bullet, hit scan, from a ghost", vec![(2, "health", V::F(150.0)), (2, "deadflag", V::F(0.0)), (3, "health", V::F(150.0)), (3, "deadflag", V::F(0.0)), (3, "armorvalue", V::F(0.0))], Call::Shoot("bullet", GHOST | 2, 3, &[[0.0; 3], [18000.0; 3], [5.0; 3], [15.0; 3], [0.0; 3], [30.0; 3], [3.0; 3], [3.0; 3], [0.0; 3], [110.0; 3]])),
+            ("bullet, hit scan, falling from a ghost", vec![(2, "health", V::F(150.0)), (2, "deadflag", V::F(0.0)), (3, "health", V::F(150.0)), (3, "deadflag", V::F(0.0)), (3, "armorvalue", V::F(0.0))], Call::Shoot("bullet", GHOST | 2, 3, &[[0.0; 3], [18000.0; 3], [5.0; 3], [15.0; 3], [0.0; 3], [30.0; 3], [3.0; 3], [3.0; 3], [1.0; 3], [110.0; 3]])),
+            ("bullet, hit scan, ghost over", vec![(0, "entity_per_player_entities", V::F(0.0)), (2, "akimbo_finished", V::F(0.0))], Call::OnSelf("akimbo_weapon_frame", 2)),
+            ("bullet, hit scan, antilag", vec![(2, "health", V::F(150.0)), (2, "deadflag", V::F(0.0)), (3, "health", V::F(150.0)), (3, "deadflag", V::F(0.0)), (3, "armorvalue", V::F(0.0)), (0, "g_antilag_bullets_time", V::F(0.05))], Call::Shoot("bullet", 2, 3, &[[0.0; 3], [18000.0; 3], [5.0; 3], [15.0; 3], [0.0; 3], [30.0; 3], [3.0; 3], [3.0; 3], [0.0; 3], [110.0; 3]])),
+            ("bullet, hit scan, antilag, falling", vec![(2, "health", V::F(150.0)), (2, "deadflag", V::F(0.0)), (3, "health", V::F(150.0)), (3, "deadflag", V::F(0.0)), (3, "armorvalue", V::F(0.0))], Call::Shoot("bullet", 2, 3, &[[0.0; 3], [18000.0; 3], [5.0; 3], [15.0; 3], [0.0; 3], [30.0; 3], [3.0; 3], [3.0; 3], [1.0; 3], [110.0; 3]])),
+            ("bullet, hit scan, antilag, effects", vec![(2, "health", V::F(150.0)), (2, "deadflag", V::F(0.0)), (3, "health", V::F(150.0)), (3, "deadflag", V::F(0.0)), (3, "armorvalue", V::F(0.0)), (0, "bullet_trace_callback_eff", V::F(0.0))], Call::Shoot("bullet", 2, 3, &[[0.02; 3], [18000.0; 3], [5.0; 3], [15.0; 3], [0.0; 3], [30.0; 3], [3.0; 3], [3.0; 3], [0.0; 3], [110.0; 3]])),
+            ("bullet, hit scan, through the floor", vec![(2, "health", V::F(150.0)), (2, "deadflag", V::F(0.0)), (3, "health", V::F(150.0)), (3, "deadflag", V::F(0.0)), (3, "armorvalue", V::F(0.0)), (0, "g_antilag_bullets_time", V::F(0.0)), (0, "g_ballistics_mindistance", V::F(2.0))], Call::Shoot("bullet", 2, 2, &[[0.0; 3], [18000.0; 3], [5.0; 3], [15.0; 3], [0.0; 3], [30.0; 3], [3.0; 3], [3.0; 3], [0.0; 3], [1000000.0; 3]])),
+            ("bullet, hit scan, through the floor, slow", vec![(2, "health", V::F(150.0)), (2, "deadflag", V::F(0.0)), (3, "health", V::F(150.0)), (3, "deadflag", V::F(0.0)), (3, "armorvalue", V::F(0.0))], Call::Shoot("bullet", 2, 2, &[[0.0; 3], [3000.0; 3], [5.0; 3], [15.0; 3], [0.0; 3], [30.0; 3], [3.0; 3], [3.0; 3], [0.0; 3], [1000000.0; 3]])),
+            ("bullet, hit scan, into the floor", vec![(2, "health", V::F(150.0)), (2, "deadflag", V::F(0.0)), (3, "health", V::F(150.0)), (3, "deadflag", V::F(0.0)), (3, "armorvalue", V::F(0.0))], Call::Shoot("bullet", 2, 2, &[[0.0; 3], [18000.0; 3], [5.0; 3], [15.0; 3], [0.0; 3], [30.0; 3], [3.0; 3], [3.0; 3], [0.0; 3], [1000.0; 3]])),
+            ("bullet, hit scan, through the floor, too short", vec![(2, "health", V::F(150.0)), (2, "deadflag", V::F(0.0)), (3, "health", V::F(150.0)), (3, "deadflag", V::F(0.0)), (3, "armorvalue", V::F(0.0)), (0, "g_ballistics_mindistance", V::F(1e9))], Call::Shoot("bullet", 2, 2, &[[0.0; 3], [18000.0; 3], [5.0; 3], [15.0; 3], [0.0; 3], [30.0; 3], [3.0; 3], [3.0; 3], [0.0; 3], [1000000.0; 3]])),
+            ("bullet, hit scan, through a body", vec![(2, "health", V::F(150.0)), (2, "deadflag", V::F(0.0)), (3, "health", V::F(150.0)), (3, "deadflag", V::F(0.0)), (3, "armorvalue", V::F(0.0)), (0, "g_ballistics_mindistance", V::F(2.0))], Call::Shoot("bullet", 2, 3, &[[0.0; 3], [18000.0; 3], [5.0; 3], [15.0; 3], [0.0; 3], [30.0; 3], [3.0; 3], [3.0; 3], [0.0; 3], [1000000.0; 3]])),
+            ("bullet, hit scan, falling through the floor", vec![(2, "health", V::F(150.0)), (2, "deadflag", V::F(0.0)), (3, "health", V::F(150.0)), (3, "deadflag", V::F(0.0)), (3, "armorvalue", V::F(0.0))], Call::Shoot("bullet", 2, 2, &[[0.0; 3], [18000.0; 3], [5.0; 3], [15.0; 3], [0.0; 3], [30.0; 3], [3.0; 3], [3.0; 3], [1.0; 3], [1000000.0; 3]])),
+            ("bullet, through the floor", vec![(2, "health", V::F(150.0)), (2, "deadflag", V::F(0.0)), (3, "health", V::F(150.0)), (3, "deadflag", V::F(0.0)), (3, "armorvalue", V::F(0.0)), (0, "bullet_hit_scan", V::F(0.0))], Call::Shoot("bullet", 2, 2, &[[0.0; 3], [18000.0; 3], [5.0; 3], [15.0; 3], [0.0; 3], [30.0; 3], [3.0; 3], [3.0; 3], [0.0; 3], [1000000.0; 3]])),
+            ("bullet, through the floor, again", vec![(2, "health", V::F(150.0)), (2, "deadflag", V::F(0.0)), (3, "health", V::F(150.0)), (3, "deadflag", V::F(0.0)), (3, "armorvalue", V::F(0.0))], Call::Shoot("bullet", 2, 2, &[[0.0; 3], [6000.0; 3], [5.0; 3], [15.0; 3], [0.0; 3], [30.0; 3], [3.0; 3], [3.0; 3], [0.0; 3], [1000000.0; 3]])),
+            ("bullet, through a body", vec![(2, "health", V::F(150.0)), (2, "deadflag", V::F(0.0)), (3, "health", V::F(150.0)), (3, "deadflag", V::F(0.0)), (3, "armorvalue", V::F(0.0))], Call::Shoot("bullet", 2, 3, &[[0.0; 3], [18000.0; 3], [5.0; 3], [15.0; 3], [0.0; 3], [30.0; 3], [3.0; 3], [3.0; 3], [0.0; 3], [1000000.0; 3]])),
+            ("bullet, into the floor", vec![(2, "health", V::F(150.0)), (2, "deadflag", V::F(0.0)), (3, "health", V::F(150.0)), (3, "deadflag", V::F(0.0)), (3, "armorvalue", V::F(0.0))], Call::Shoot("bullet", 2, 2, &[[0.0; 3], [18000.0; 3], [5.0; 3], [15.0; 3], [0.0; 3], [30.0; 3], [3.0; 3], [3.0; 3], [0.0; 3], [1000.0; 3]])),
+            ("bullet, hit scan, through every wall", vec![(2, "health", V::F(150.0)), (2, "deadflag", V::F(0.0)), (3, "health", V::F(150.0)), (3, "deadflag", V::F(0.0)), (3, "armorvalue", V::F(0.0)), (0, "bullet_hit_scan", V::F(1.0)), (0, "g_antilag_bullets_time", V::F(0.0))], Call::Shoot("bullet", 2, 3, &[[0.0; 3], [100000.0; 3], [5.0; 3], [15.0; 3], [0.0; 3], [30.0; 3], [3.0; 3], [3.0; 3], [0.0; 3], [10000000.0; 3]])),
+            ("bullet, hit scan, through every wall, sideways", vec![(2, "health", V::F(150.0)), (2, "deadflag", V::F(0.0)), (3, "health", V::F(150.0)), (3, "deadflag", V::F(0.0)), (3, "armorvalue", V::F(0.0))], Call::Shoot("bullet", 2, 3, &[[1.0; 3], [100000.0; 3], [5.0; 3], [15.0; 3], [0.0; 3], [30.0; 3], [3.0; 3], [3.0; 3], [0.0; 3], [10000000.0; 3]])),
+            ("bullet, hit scan, through every wall, 1", vec![(2, "health", V::F(150.0)), (2, "deadflag", V::F(0.0)), (3, "health", V::F(150.0)), (3, "deadflag", V::F(0.0)), (3, "armorvalue", V::F(0.0))], Call::Shoot("bullet", 2, 3, &[[0.5; 3], [100000.0; 3], [5.0; 3], [15.0; 3], [0.0; 3], [30.0; 3], [3.0; 3], [3.0; 3], [0.0; 3], [10000000.0; 3]])),
+            ("bullet, hit scan, through every wall, 2", vec![(2, "health", V::F(150.0)), (2, "deadflag", V::F(0.0)), (3, "health", V::F(150.0)), (3, "deadflag", V::F(0.0)), (3, "armorvalue", V::F(0.0))], Call::Shoot("bullet", 2, 3, &[[0.7; 3], [100000.0; 3], [5.0; 3], [15.0; 3], [0.0; 3], [30.0; 3], [3.0; 3], [3.0; 3], [0.0; 3], [10000000.0; 3]])),
+            ("bullet, hit scan, through the floor, antilag", vec![(2, "health", V::F(150.0)), (2, "deadflag", V::F(0.0)), (3, "health", V::F(150.0)), (3, "deadflag", V::F(0.0)), (3, "armorvalue", V::F(0.0)), (0, "g_antilag_bullets_time", V::F(0.05))], Call::Shoot("bullet", 2, 2, &[[0.0; 3], [18000.0; 3], [5.0; 3], [15.0; 3], [0.0; 3], [30.0; 3], [3.0; 3], [3.0; 3], [0.0; 3], [10000000.0; 3]])),
+            ("bullet, hit scan, through every wall, antilag", vec![(2, "health", V::F(150.0)), (2, "deadflag", V::F(0.0)), (3, "health", V::F(150.0)), (3, "deadflag", V::F(0.0)), (3, "armorvalue", V::F(0.0))], Call::Shoot("bullet", 2, 3, &[[0.0; 3], [100000.0; 3], [5.0; 3], [15.0; 3], [0.0; 3], [30.0; 3], [3.0; 3], [3.0; 3], [0.0; 3], [10000000.0; 3]])),
+            ("bullet, hit scan, through every wall, antilag, 1", vec![(2, "health", V::F(150.0)), (2, "deadflag", V::F(0.0)), (3, "health", V::F(150.0)), (3, "deadflag", V::F(0.0)), (3, "armorvalue", V::F(0.0))], Call::Shoot("bullet", 2, 3, &[[0.5; 3], [100000.0; 3], [5.0; 3], [15.0; 3], [0.0; 3], [30.0; 3], [3.0; 3], [3.0; 3], [0.0; 3], [10000000.0; 3]])),
+            ("bullet, hit scan, a headshot", vec![(2, "health", V::F(150.0)), (2, "deadflag", V::F(0.0)), (3, "health", V::F(150.0)), (3, "deadflag", V::F(0.0)), (3, "armorvalue", V::F(0.0)), (0, "bullet_hit_scan", V::F(1.0)), (0, "g_antilag_bullets_time", V::F(0.0))], Call::ShootHead("bullet", 2, 3, &[[0.0; 3], [18000.0; 3], [5.0; 3], [15.0; 3], [2.0; 3], [30.0; 3], [3.0; 3], [3.0; 3], [0.0; 3], [110.0; 3]])),
+            ("bullet, hit scan, a headshot, no bonus", vec![(2, "health", V::F(150.0)), (2, "deadflag", V::F(0.0)), (3, "health", V::F(150.0)), (3, "deadflag", V::F(0.0)), (3, "armorvalue", V::F(0.0)), (0, "bullet_hit_scan", V::F(1.0)), (0, "g_antilag_bullets_time", V::F(0.0))], Call::ShootHead("bullet", 2, 3, &[[0.0; 3], [18000.0; 3], [5.0; 3], [15.0; 3], [0.0; 3], [30.0; 3], [3.0; 3], [3.0; 3], [0.0; 3], [110.0; 3]])),
+            ("bullet, hit scan, a headshot, through", vec![(2, "health", V::F(150.0)), (2, "deadflag", V::F(0.0)), (3, "health", V::F(150.0)), (3, "deadflag", V::F(0.0)), (3, "armorvalue", V::F(0.0)), (0, "bullet_hit_scan", V::F(1.0)), (0, "g_antilag_bullets_time", V::F(0.0))], Call::ShootHead("bullet", 2, 3, &[[0.0; 3], [18000.0; 3], [5.0; 3], [15.0; 3], [1.5; 3], [30.0; 3], [3.0; 3], [3.0; 3], [0.0; 3], [1000000.0; 3]])),
+            ("bullet, hit scan, a body taking no damage", vec![(2, "health", V::F(150.0)), (2, "deadflag", V::F(0.0)), (3, "health", V::F(150.0)), (3, "deadflag", V::F(0.0)), (3, "armorvalue", V::F(0.0)), (0, "bullet_hit_scan", V::F(1.0)), (0, "g_antilag_bullets_time", V::F(0.0)), (3, "takedamage", V::F(0.0))], Call::Shoot("bullet", 2, 3, &[[0.0; 3], [18000.0; 3], [5.0; 3], [15.0; 3], [0.0; 3], [30.0; 3], [3.0; 3], [3.0; 3], [0.0; 3], [110.0; 3]])),
+            ("bullet, hit scan, a body taking no damage, through", vec![(2, "health", V::F(150.0)), (2, "deadflag", V::F(0.0)), (3, "health", V::F(150.0)), (3, "deadflag", V::F(0.0)), (3, "armorvalue", V::F(0.0)), (0, "bullet_hit_scan", V::F(1.0)), (0, "g_antilag_bullets_time", V::F(0.0))], Call::Shoot("bullet", 2, 3, &[[0.0; 3], [18000.0; 3], [5.0; 3], [15.0; 3], [0.0; 3], [30.0; 3], [3.0; 3], [3.0; 3], [0.0; 3], [1000000.0; 3]])),
+            ("bullet, hit scan, a body taking damage again", vec![(2, "health", V::F(150.0)), (2, "deadflag", V::F(0.0)), (3, "health", V::F(150.0)), (3, "deadflag", V::F(0.0)), (3, "armorvalue", V::F(0.0)), (0, "bullet_hit_scan", V::F(1.0)), (0, "g_antilag_bullets_time", V::F(0.0)), (3, "takedamage", V::F(2.0))], Call::Shoot("bullet", 2, 3, &[[0.0; 3], [18000.0; 3], [5.0; 3], [15.0; 3], [0.0; 3], [30.0; 3], [3.0; 3], [3.0; 3], [0.0; 3], [110.0; 3]])),
+            ("bullet, a headshot", vec![(2, "health", V::F(150.0)), (2, "deadflag", V::F(0.0)), (3, "health", V::F(150.0)), (3, "deadflag", V::F(0.0)), (3, "armorvalue", V::F(0.0)), (0, "bullet_hit_scan", V::F(1.0)), (0, "g_antilag_bullets_time", V::F(0.0)), (0, "bullet_hit_scan", V::F(0.0))], Call::ShootHead("bullet", 2, 3, &[[0.0; 3], [18000.0; 3], [5.0; 3], [15.0; 3], [2.0; 3], [30.0; 3], [3.0; 3], [3.0; 3], [0.0; 3], [110.0; 3]])),
+            ("bullet, hit scan, a person's headshot", vec![(4, "health", V::F(150.0)), (4, "deadflag", V::F(0.0)), (3, "health", V::F(150.0)), (3, "deadflag", V::F(0.0)), (3, "armorvalue", V::F(0.0)), (3, "takedamage", V::F(2.0)), (0, "bullet_hit_scan", V::F(1.0)), (0, "g_antilag_bullets_time", V::F(0.0))], Call::ShootHead("bullet", 4, 3, &[[0.0; 3], [18000.0; 3], [5.0; 3], [15.0; 3], [2.0; 3], [30.0; 3], [3.0; 3], [3.0; 3], [0.0; 3], [110.0; 3]])),
+            ("bullet, hit scan, a person's headshot, a kill", vec![(4, "health", V::F(150.0)), (4, "deadflag", V::F(0.0)), (3, "health", V::F(150.0)), (3, "deadflag", V::F(0.0)), (3, "armorvalue", V::F(0.0)), (3, "takedamage", V::F(2.0)), (0, "bullet_hit_scan", V::F(1.0)), (0, "g_antilag_bullets_time", V::F(0.0)), (3, "health", V::F(5.0))], Call::ShootHead("bullet", 4, 3, &[[0.0; 3], [18000.0; 3], [5.0; 3], [15.0; 3], [2.0; 3], [30.0; 3], [3.0; 3], [3.0; 3], [0.0; 3], [110.0; 3]])),
+            ("bullet, hit scan, a person's shot at a body taking no damage", vec![(4, "health", V::F(150.0)), (4, "deadflag", V::F(0.0)), (3, "health", V::F(150.0)), (3, "deadflag", V::F(0.0)), (3, "armorvalue", V::F(0.0)), (3, "takedamage", V::F(2.0)), (0, "bullet_hit_scan", V::F(1.0)), (0, "g_antilag_bullets_time", V::F(0.0)), (3, "takedamage", V::F(0.0))], Call::ShootHead("bullet", 4, 3, &[[0.0; 3], [18000.0; 3], [5.0; 3], [15.0; 3], [0.0; 3], [30.0; 3], [3.0; 3], [3.0; 3], [0.0; 3], [110.0; 3]])),
+            ("bullet, hit scan, a person's shot at a body taking damage", vec![(4, "health", V::F(150.0)), (4, "deadflag", V::F(0.0)), (3, "health", V::F(150.0)), (3, "deadflag", V::F(0.0)), (3, "armorvalue", V::F(0.0)), (3, "takedamage", V::F(2.0)), (0, "bullet_hit_scan", V::F(1.0)), (0, "g_antilag_bullets_time", V::F(0.0))], Call::ShootHead("bullet", 4, 3, &[[0.0; 3], [18000.0; 3], [5.0; 3], [15.0; 3], [0.0; 3], [30.0; 3], [3.0; 3], [3.0; 3], [0.0; 3], [110.0; 3]])),
+            ("bullet, hit scan again", vec![(2, "health", V::F(150.0)), (2, "deadflag", V::F(0.0)), (3, "health", V::F(150.0)), (3, "deadflag", V::F(0.0)), (3, "armorvalue", V::F(0.0)), (0, "bullet_hit_scan", V::F(1.0))], Call::Shoot("bullet", 2, 2, &[[0.0; 3], [18000.0; 3], [5.0; 3], [15.0; 3], [0.0; 3], [0.5; 3], [3.0; 3], [3.0; 3], [0.0; 3], [1000000.0; 3]])),
+            ("bullet, hit scan, from a weapon entity, per player entities", vec![(2, "health", V::F(150.0)), (2, "deadflag", V::F(0.0)), (3, "health", V::F(150.0)), (3, "deadflag", V::F(0.0)), (3, "armorvalue", V::F(0.0)), (0, "g_projectile_use_clipgroup", V::F(0.0)), (2, "clipgroup", V::F(0.0)), (3, "clipgroup", V::F(0.0)), (0, "entity_per_player_entities", V::F(1.0))], Call::Shoot("bullet", WEAPON | 2, 3, &[[0.0; 3], [18000.0; 3], [5.0; 3], [15.0; 3], [0.0; 3], [30.0; 3], [3.0; 3], [3.0; 3], [0.0; 3], [110.0; 3]])),
+            ("bullet, back to projectiles", vec![(0, "bullet_hit_scan", V::F(0.0)), (0, "g_antilag_bullets_time", V::F(0.0)), (0, "bullet_trace_callback_eff", V::F(-1.0))], Call::Shoot("bullet", 2, 3, &[[0.02; 3], [18000.0; 3], [5.0; 3], [15.0; 3], [0.0; 3], [30.0; 3], [3.0; 3], [3.0; 3], [0.0; 3], [110.0; 3]])),
+            // The gun as the others see it (`weapon_model_exterior_think`).
+            ("weapon model exterior, a frame", vec![(2, "health", V::F(150.0)), (2, "deadflag", V::F(0.0)), (2, "weapon", V::F(2.0)), (WEAPON | 2, "wframe", V::F(0.0)), (WEAPON | 2, "frame", V::F(0.0)), (EXTERIOR | 2, "angles_y", V::F(33.0)), (EXTERIOR | 2, "oldorigin_x", V::F(-5.0))], Call::OnSelf("weapon_model_exterior_think", EXTERIOR | 2)),
+            ("weapon model exterior, effects", vec![(2, "effects", V::F(4195296.0)), (BODY | 2, "effects", V::F(4195296.0)), (2, "colormap", V::F(1040.0))], Call::OnSelf("weapon_model_exterior_think", EXTERIOR | 2)),
+            ("weapon model exterior, a new weapon", vec![(EXTERIOR | 2, "cnt", V::F(99.0)), (EXTERIOR | 2, "model", V::Str("x"))], Call::OnSelf("weapon_model_exterior_think", EXTERIOR | 2)),
+            ("weapon model exterior, a new body model", vec![(EXTERIOR | 2, "dmg", V::F(-7.0))], Call::OnSelf("weapon_model_exterior_think", EXTERIOR | 2)),
+            ("weapon model exterior, a new death state", vec![(EXTERIOR | 2, "deadflag", V::F(3.0))], Call::OnSelf("weapon_model_exterior_think", EXTERIOR | 2)),
+            ("weapon model exterior, really dead", vec![(2, "deadflag", V::F(1.0))], Call::OnSelf("weapon_model_exterior_think", EXTERIOR | 2)),
+            ("weapon model exterior, dead, respawning", vec![(2, "deadflag", V::F(4.0))], Call::OnSelf("weapon_model_exterior_think", EXTERIOR | 2)),
+            ("weapon model exterior, dead, past respawning", vec![(2, "deadflag", V::F(5.0))], Call::OnSelf("weapon_model_exterior_think", EXTERIOR | 2)),
+            ("weapon model exterior, melee frame, same anims", vec![(2, "deadflag", V::F(0.0)), (WEAPON | 2, "wframe", V::F(4.0)), (2, "anim_melee_x", V::F(3.0)), (2, "anim_shoot_x", V::F(3.0)), (2, "anim_melee_y", V::F(1.0)), (2, "anim_shoot_y", V::F(1.0)), (2, "anim_melee_z", V::F(2.0)), (2, "anim_shoot_z", V::F(2.0)), (0, "sv_qcanimation_melee_exterior_x", V::F(-30.0)), (0, "sv_qcanimation_melee_exterior_y", V::F(17.0)), (0, "sv_qcanimation_melee_exterior_z", V::F(9.0)), (2, "weapon_morph0time", V::At(-0.1)), (2, "weapon_morph1time", V::At(0.3)), (2, "weapon_morph2time", V::At(0.6))], Call::OnSelf("weapon_model_exterior_think", EXTERIOR | 2)),
+            ("weapon model exterior, melee frame, back swing", vec![(2, "deadflag", V::F(0.0)), (2, "weapon", V::F(2.0)), (WEAPON | 2, "wframe", V::F(4.0)), (2, "weapon_morph0time", V::At(-0.5)), (2, "weapon_morph1time", V::At(-0.2)), (2, "weapon_morph2time", V::At(0.3))], Call::OnSelf("weapon_model_exterior_think", EXTERIOR | 2)),
+            ("weapon model exterior, melee frame, past the end", vec![(2, "deadflag", V::F(0.0)), (2, "weapon", V::F(2.0)), (WEAPON | 2, "wframe", V::F(4.0)), (2, "weapon_morph1time", V::At(-0.4)), (2, "weapon_morph2time", V::At(-0.1))], Call::OnSelf("weapon_model_exterior_think", EXTERIOR | 2)),
+            ("weapon model exterior, melee frame, before the start", vec![(2, "deadflag", V::F(0.0)), (2, "weapon", V::F(2.0)), (WEAPON | 2, "wframe", V::F(4.0)), (2, "weapon_morph0time", V::At(0.2)), (2, "weapon_morph1time", V::At(0.5))], Call::OnSelf("weapon_model_exterior_think", EXTERIOR | 2)),
+            ("weapon model exterior, melee frame, other anims", vec![(2, "deadflag", V::F(0.0)), (2, "weapon", V::F(2.0)), (WEAPON | 2, "wframe", V::F(4.0)), (2, "anim_melee_z", V::F(5.0)), (EXTERIOR | 2, "angles_x", V::F(11.0))], Call::OnSelf("weapon_model_exterior_think", EXTERIOR | 2)),
+            ("weapon model exterior, melee weapon, fire2", vec![(2, "anim_melee_z", V::F(2.0)), (WEAPON | 2, "wframe", V::F(0.0)), (2, "weapon", V::F(19.0)), (WEAPON | 2, "frame", V::F(1.0)), (2, "weapon_morph0time", V::At(-0.1)), (2, "weapon_morph1time", V::At(0.3))], Call::OnSelf("weapon_model_exterior_think", EXTERIOR | 2)),
+            ("weapon model exterior, melee weapon, other frame", vec![(WEAPON | 2, "frame", V::F(2.0))], Call::OnSelf("weapon_model_exterior_think", EXTERIOR | 2)),
+            ("weapon model exterior, fire2, other weapon", vec![(WEAPON | 2, "frame", V::F(1.0)), (2, "weapon", V::F(2.0))], Call::OnSelf("weapon_model_exterior_think", EXTERIOR | 2)),
+            ("weapon model exterior, no longer its gun", vec![(EXTERIOR | 2, "owner", V::Ent(3))], Call::OnSelf("weapon_model_exterior_think", EXTERIOR | 2)),
             // The first-person gun (`weapon_model_think`).
             ("weapon model, a frame", vec![(2, "health", V::F(150.0)), (2, "deadflag", V::F(0.0)), (WEAPON | 2, "deadflag", V::F(0.0))], Call::OnSelf("weapon_model_think", WEAPON | 2)),
             ("weapon model, intermission", vec![(WEAPON | 2, "frame", V::F(7.0)), (0, "map_intermission_running", V::F(1.0))], Call::OnSelf("weapon_model_think", WEAPON | 2)),
@@ -3078,7 +3790,9 @@ mod real {
         let wanted = |what: &str, call: &Call| {
             let Some(only) = &only else { return true };
             let function = match call {
-                Call::OnSelf(name, _) | Call::Args(name, ..) => Some(*name),
+                Call::OnSelf(name, _) | Call::Args(name, ..) | Call::TouchBy(name, ..) | Call::EntArgs(name, ..) => Some(*name),
+                Call::RailAt(..) => Some("bullet_railgun"),
+                Call::MoveTo(..) => Some("setorigin"),
                 Call::Thinkf(..) => Some("weapon_thinkf"),
                 _ => None,
             };
@@ -3097,21 +3811,31 @@ mod real {
                 continue;
             }
             // What each side's call returned, compared as the games are.
-            let mut returned = [0u32; 2];
+            let mut returned = [[0u32; 3]; 2];
+            // A vector's three words, of the functions that return one;
+            // the first word only of the others, whose other two words
+            // the QuakeC fills with its constants' neighbours.
+            let vector = matches!(call, Call::Args("weapon_shotorg_adjust" | "weapon_shotorg_adjustfromclient", ..));
             for (side, server) in [&mut quakec, &mut rust].into_iter().enumerate() {
                 let now = server.vm.float(time);
                 let resolve = |server: &Server, e: u32| {
-                    let mut entity = e & !(BODY | WEAPON | GHOST);
-                    for (bit, through) in [(GHOST, "akimbo_ghost"), (BODY, "body"), (WEAPON, "weaponentity")] {
+                    let mut entity = e & !(BODY | WEAPON | GHOST | EXTERIOR | ROCKET);
+                    if e & ROCKET != 0 {
+                        let rocket = (1..2048u32)
+                            .rev()
+                            .find(|&n| !server.engine.is_free(n) && server.vm.field_int(n, field("owner")) as u32 == entity && server.vm.field_float(n, field("projectiledeathtype")) != 0.0);
+                        entity = rocket.unwrap_or_else(|| panic!("{what}: no projectile of {entity}"));
+                    }
+                    for (bit, through) in [(GHOST, "akimbo_ghost"), (BODY, "body"), (WEAPON, "weaponentity"), (EXTERIOR, "exteriorweaponentity")] {
                         if e & bit != 0 {
                             entity = server.vm.field_int(entity, field(through)) as u32;
                             assert!(
                                 entity != 0,
                                 "{what}: no {through} on {}: {:?}, health {}, deadflag {}",
-                                e & !(BODY | WEAPON | GHOST),
-                                String::from_utf8_lossy(server.vm.string(server.vm.field_int(e & !(BODY | WEAPON | GHOST), field("classname")))),
-                                server.vm.field_float(e & !(BODY | WEAPON), field("health")),
-                                server.vm.field_float(e & !(BODY | WEAPON), field("deadflag")),
+                                e & !(BODY | WEAPON | GHOST | EXTERIOR | ROCKET),
+                                String::from_utf8_lossy(server.vm.string(server.vm.field_int(e & !(BODY | WEAPON | GHOST | EXTERIOR | ROCKET), field("classname")))),
+                                server.vm.field_float(e & !(BODY | WEAPON | GHOST | EXTERIOR | ROCKET), field("health")),
+                                server.vm.field_float(e & !(BODY | WEAPON | GHOST | EXTERIOR | ROCKET), field("deadflag")),
                             );
                         }
                     }
@@ -3128,9 +3852,13 @@ mod real {
                         let at = server.vm.progs.global(name).unwrap_or_else(|| panic!("no field or global {name}")).ofs as usize;
                         match *v {
                             V::F(x) => server.vm.set_float(at, x),
+                            V::At(x) => server.vm.set_float(at, now + x),
                             V::Fn(f) => server.vm.globals[at] = server.vm.progs.function(f).unwrap_or_else(|| panic!("no function {f}")) as u32,
                             V::Field(f) => server.vm.globals[at] = server.vm.progs.field(f).unwrap_or_else(|| panic!("no field {f}")).ofs,
                             V::Global(g) => server.vm.globals[at] = server.vm.globals[server.vm.progs.global(g).unwrap_or_else(|| panic!("no global {g}")).ofs as usize],
+                            V::Ent(x) => server.vm.globals[at] = resolve(server, x),
+                            V::Raw(x) => server.vm.globals[at] = x,
+                            V::Str(t) => server.vm.globals[at] = server.vm.progs.constant_string(t.as_bytes()).unwrap_or_else(|| panic!("no string {t:?}")),
                             _ => unreachable!(),
                         }
                         continue;
@@ -3186,8 +3914,43 @@ mod real {
                     Call::Aim(_, parms) => (bot_aim, parms.iter().map(|&x| float(x)).collect()),
                     Call::Alpha(plr, viewer) => (alpha, vec![[plr, 0, 0], [viewer, 0, 0]]),
                     Call::ShouldAttack(_, e) => (should_attack, vec![[e, 0, 0]]),
-                    Call::OnSelf(name, _) => (server.vm.progs.function(name).unwrap_or_else(|| panic!("no function {name}")), vec![]),
+                    Call::OnSelf(name, _) | Call::TouchBy(name, ..) => (server.vm.progs.function(name).unwrap_or_else(|| panic!("no function {name}")), vec![]),
                     Call::Args(name, _, args) => (server.vm.progs.function(name).unwrap_or_else(|| panic!("no function {name}")), args.iter().map(|v| v.map(f32::to_bits)).collect()),
+                    Call::Shoot(name, e, target, rest) | Call::ShootHead(name, e, target, rest) => {
+                        let head = matches!(call, Call::ShootHead(..));
+                        let (e, target) = (resolve(server, e), resolve(server, target));
+                        let eye = |v: [f32; 3], o: [f32; 3]| [v[0] + o[0], v[1] + o[1], v[2] + o[2]];
+                        let start = eye(server.vm.field_vector(e, field("origin")), server.vm.field_vector(e, field("view_ofs")));
+                        let mut to = server.vm.field_vector(target, field("origin"));
+                        if head {
+                            to = eye(to, server.vm.field_vector(target, field("view_ofs")));
+                        }
+                        let d = [to[0] - start[0], to[1] - start[1], to[2] - start[2]];
+                        let n = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt().max(1.0);
+                        let start = if head { [0, 1, 2].map(|k| to[k] - d[k] / n * 40.0) } else { start };
+                        let mut args = vec![start.map(f32::to_bits), start.map(f32::to_bits), d.map(|x| (x / n).to_bits())];
+                        args.extend(rest.iter().map(|v| v.map(f32::to_bits)));
+                        (server.vm.progs.function(name).unwrap_or_else(|| panic!("no function {name}")), args)
+                    }
+                    Call::MoveTo(e, target, offset) => {
+                        let (e, target) = (resolve(server, e), resolve(server, target));
+                        let o = server.vm.field_vector(target, field("origin"));
+                        let to = [o[0] + offset[0], o[1] + offset[1], o[2] + offset[2]];
+                        (server.vm.progs.function("setorigin").unwrap(), vec![[e, 0, 0], to.map(f32::to_bits)])
+                    }
+                    Call::EntArgs(name, e, rest) => {
+                        let e = resolve(server, e);
+                        let mut args = vec![[e, 0, 0]];
+                        args.extend(rest.iter().map(|v| v.map(f32::to_bits)));
+                        (server.vm.progs.function(name).unwrap_or_else(|| panic!("no function {name}")), args)
+                    }
+                    Call::RailAt(e, target, rest) => {
+                        let (e, target) = (resolve(server, e), resolve(server, target));
+                        let (o, v) = (server.vm.field_vector(e, field("origin")), server.vm.field_vector(e, field("view_ofs")));
+                        let mut args = vec![[o[0] + v[0], o[1] + v[1], o[2] + v[2]].map(f32::to_bits), server.vm.field_vector(target, field("origin")).map(f32::to_bits)];
+                        args.extend(rest.iter().map(|v| v.map(f32::to_bits)));
+                        (server.vm.progs.function("bullet_railgun").unwrap(), args)
+                    }
                     Call::Thinkf(_, fr, t, func) => {
                         let func = server.vm.progs.function(func).unwrap_or_else(|| panic!("no function {func}"));
                         (server.vm.progs.function("weapon_thinkf").unwrap(), vec![[fr.to_bits(), 0, 0], [t.to_bits(), 0, 0], [func as u32, 0, 0]])
@@ -3195,20 +3958,29 @@ mod real {
                 };
                 let (previous, previous_other) = (server.vm.globals[self_], server.vm.globals[other]);
                 match call {
-                    Call::WeaponFrame(e) | Call::AimDir(e, ..) | Call::Aim(e, _) | Call::ShouldAttack(e, _) | Call::OnSelf(_, e) | Call::Args(_, e, _) | Call::Thinkf(e, ..) => server.vm.globals[self_] = resolve(server, e),
+                    Call::WeaponFrame(e) | Call::AimDir(e, ..) | Call::Aim(e, _) | Call::ShouldAttack(e, _) | Call::OnSelf(_, e) | Call::Args(_, e, _) | Call::Shoot(_, e, ..) | Call::ShootHead(_, e, ..) | Call::Thinkf(e, ..) | Call::RailAt(e, ..) | Call::EntArgs(_, e, ..) | Call::MoveTo(e, ..) => server.vm.globals[self_] = resolve(server, e),
                     Call::Touch(item, player) => {
                         server.vm.globals[self_] = item;
                         server.vm.globals[other] = player;
                     }
+                    Call::TouchBy(_, e, by) => {
+                        server.vm.globals[self_] = resolve(server, e);
+                        server.vm.globals[other] = resolve(server, by);
+                    }
                     _ => {}
                 }
-                returned[side] = server.vm.call(function, &args, &mut server.engine).unwrap()[0];
+                let value = server.vm.call(function, &args, &mut server.engine).unwrap();
+                returned[side] = if vector { value } else { [value[0], 0, 0] };
                 server.vm.globals[self_] = previous;
                 server.vm.globals[other] = previous_other;
             }
-            assert_eq!(returned[0], returned[1], "{what}: QuakeC returned {:?}, Rust {:?}", f32::from_bits(returned[0]), f32::from_bits(returned[1]));
+            assert_eq!(returned[0], returned[1], "{what}: QuakeC returned {:?}, Rust {:?}", returned[0].map(f32::from_bits), returned[1].map(f32::from_bits));
             assert_same_games(&quakec, &rust, &globals, what);
-            frames(&mut quakec, &mut rust, 60, what);
+            // A case "at once" leaves the next one the same moment (a rocket
+            // that the frames between would let explode).
+            if !what.ends_with("at once") {
+                frames(&mut quakec, &mut rust, 60, what);
+            }
         }
         for function in ["damage", "player_damage", "damage_radius", "weapon_frame", "item_give_to", "item_touch"] {
             if only.is_some() {

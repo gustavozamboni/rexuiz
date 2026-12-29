@@ -2,7 +2,7 @@
 //! (`server/physics.qc`): its hooks at the start and the end, the speed
 //! mod, the landing, and the triggers the move went through.
 
-use super::{arg, ent, float, vec3};
+use super::{arg, ent, float, qdiv, vec3};
 use crate::vm::{Rule, RuleEnv, RuleRun, Vm};
 use rexuiz_assets::math::normalize;
 use rexuiz_game::quakec::{add, bitand, bitor, dot, max, min, scale, sub, vlen};
@@ -869,7 +869,7 @@ fn physics_player_frame(env: &mut RuleEnv, _: &[[u32; 3]]) -> anyhow::Result<Opt
                 };
                 let stopspeed = env.global_float(G_STOPSPEED);
                 let f = if f < stopspeed {
-                    1.0 - frametime(env) * (stopspeed / f) * friction
+                    1.0 - frametime(env) * qdiv(stopspeed, f) * friction
                 } else {
                     1.0 - frametime(env) * friction
                 };
@@ -963,7 +963,7 @@ fn physics_player_frame(env: &mut RuleEnv, _: &[[u32; 3]]) -> anyhow::Result<Opt
                 let f = vlen(wishvel);
                 let speed = env.global_float(G_LADDER_SPEED);
                 if f > speed {
-                    wishvel = scale(wishvel, speed / f);
+                    wishvel = scale(wishvel, qdiv(speed, f));
                 }
                 env.set_global(G_WATERTYPE, env.global(G_LADDER_WATERTYPE));
                 let top = env.global_float(G_LADDER_TOP);
@@ -1037,7 +1037,7 @@ fn physics_player_frame(env: &mut RuleEnv, _: &[[u32; 3]]) -> anyhow::Result<Opt
                 if env.global_true(G_TURNACCEL) && accelerating && m[1] == 0.0 && m[0] != 0.0 {
                     env.call(F_AIR_ACCELERATE, &[vec3(wishdir), arg(wishspeed)])?;
                 } else {
-                    let sidefric = env.global_float(G_SIDEWAYS_FRICTION) / maxairspd;
+                    let sidefric = qdiv(env.global_float(G_SIDEWAYS_FRICTION), maxairspd);
                     accelerate(env, wishdir, wishspeed, wishspeed0, airaccel, airaccelqw, sidefric)?;
                 }
                 if env.global_true(G_AIRCONTROL) {

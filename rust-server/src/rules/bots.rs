@@ -11,10 +11,7 @@ const INV_360: f32 = 1.0 / 360.0;
 /// `3.14159265358979323846 / 180`, folded by FTEQCC.
 const DEG_TO_RAD: f32 = (std::f64::consts::PI / 180.0) as f32;
 
-/// QuakeC's `/`: 0 for a division by 0, as the VM gives.
-fn div(a: f32, b: f32) -> f32 {
-    if b != 0.0 { a / b } else { 0.0 }
-}
+use super::qdiv as div;
 
 /// An angle brought into `[0, 360)` as the QuakeC writes it:
 /// `a - floor(a / 360) * 360`.

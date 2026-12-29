@@ -412,6 +412,207 @@ checked for its own function only.
     owner, lowered while switching, else moved along its morphs (with
     `sv_qcweaponanimation` or a melee frame). Default `1`; `0` leaves it
     to the QuakeC.
+  - `sv_rust_weapon_model_exterior`: `weapon_model_exterior_think`
+    (`server/weapon/model.qc`), each frame of each player's gun as the
+    others see it: set up again when the weapon, body or death state
+    changes, coloured as its owner, turned for melee attacks
+    (`sv_qcanimation_melee_exterior`). Default `1`; `0` leaves it to the
+    QuakeC.
+  - `sv_rust_bullet`: `bullet` (`server/bullet.qc`), every shotgun
+    pellet, machine gun and rifle bullet: a projectile, or with
+    `bullet_hit_scan` a trace along its whole flight (through warpzones,
+    walls it can leave and bodies), hitting what it meets. Default `1`;
+    `0` leaves it to the QuakeC.
+  - `sv_rust_projectile_setup`: `projectile_setup`
+    (`server/projectile.qc`), every projectile as it is fired: its
+    movement (falling with a gravity), its start (kept out of walls
+    between its owner and the gun), damage, force and the bots'
+    dodging. Default `1`; `0` leaves it to the QuakeC.
+  - `sv_rust_bullet_hit`: `bullet_hit` (`server/bullet.qc`), a bullet
+    meeting something: damage by the energy it has left, the accuracy
+    stats, the headshot and "awesome" announcements, the impact effect
+    on a wall. Default `1`; `0` leaves it to the QuakeC.
+  - `sv_rust_bullet_leave_solid`: `bullet_leave_solid` and
+    `bullet_leave_solid_think` (`server/bullet.qc`), a bullet going
+    through a wall or a body as far as its energy takes it
+    (`g_ballistics_mindistance`), then on with the speed it has left.
+    Default `1`; `0` leaves both to the QuakeC.
+  - `sv_rust_projectile`: `projectile` (`server/projectile.qc`), a new
+    projectile entity: its owner, size, network link, who sees it
+    (`entity_per_player_entities`), what it hits. Default `1`; `0`
+    leaves it to the QuakeC.
+  - `sv_rust_projectile_no_impact`: `projectile_no_impact_check`
+    (`server/projectile.qc`), whether a projectile's touch is not a real
+    impact (the sky). Default `1`; `0` leaves it to the QuakeC.
+  - `sv_rust_bullet_touch`: `bullet_touch` (`server/bullet.qc`), a
+    bullet projectile touching something: the hit, then on through when
+    it can. Default `1`; `0` leaves it to the QuakeC.
+  - `sv_rust_weapon_shotgun_attack`: `weapon_shotgun_attack`
+    (`server/weapon/shotgun.qc`), the shotgun's primary attack: the
+    magazine (`g_balance_shotgun_magazinecapacity`), the pellets, the
+    shells spent, the muzzle flash and the casing. Default `1`; `0`
+    leaves it to the QuakeC.
+  - `sv_rust_bullet_begin`: `bullet_begin` and `bullet_end`
+    (`server/bullet.qc`), around a weapon's bullets: traced at once
+    (`g_antilag_bullets`) with the players moved back by the shooter's
+    latency, then put back. Default `1`; `0` leaves both to the QuakeC.
+  - `sv_rust_weapon_uzi_attack`: `weapon_uzi_attack`
+    (`server/weapon/uzi.qc`), one machine gun bullet: the nails spent,
+    the magazine (`g_balance_uzi_magazinecapacity`), the cooldown, the
+    first or a sustained bullet of a burst, the muzzle flash and the
+    casing. Default `1`; `0` leaves it to the QuakeC.
+  - `sv_rust_weapon_laser_attack`: `weapon_laser_attack`
+    (`server/weapon/laser.qc`), a laser shot: aimed up by its
+    `shotangle`, the recoil, the muzzle flash and the bolt. Default `1`;
+    `0` leaves it to the QuakeC.
+  - `sv_rust_laser_projectile`: `laser_projectile` (`server/laser.qc`),
+    a laser bolt (RocketMinsta's exploding one too). Default `1`; `0`
+    leaves it to the QuakeC.
+  - `sv_rust_projectile_explode`: `projectile_touch_explode` and
+    `projectile_explode` (`server/projectile.qc`), most projectiles
+    touching something and exploding: the blast, then removed. Default
+    `1`; `0` leaves both to the QuakeC.
+  - `sv_rust_weapon_rocketlauncher_attack`: `weapon_rocketlauncher_attack`
+    (`server/weapon/rocketlauncher.qc`), a rocket fired: the ammunition,
+    the flash and recoil, the rocket (guided, detonated, shot down),
+    pushed ahead with `g_balance_rocketlauncher_premove`. Default `1`;
+    `0` leaves it to the QuakeC.
+  - `sv_rust_weapon_rocketlauncher_touch`: `weapon_rocketlauncher_touch`,
+    `weapon_rocketlauncher_explode`, `weapon_rocketlauncher_unregister`
+    and `weapon_rocketlauncher_damage` (`server/weapon/rocketlauncher.qc`),
+    a rocket hitting something (an "AirShot" for an enemy in the air),
+    exploding, no longer its owner's last rocket once removed, and shot
+    down. Default `1`; `0` leaves the four to the QuakeC.
+  - `sv_rust_weapon_rocketlauncher_think`: `weapon_rocketlauncher_think`
+    (`server/weapon/rocketlauncher.qc`), a rocket's every frame: its end
+    of life, its acceleration, its guiding toward its owner's aim
+    (`weapon_rocketlauncher_rocket_steerto`, the turn) and its detonation
+    asked for later (`weapon_rocketlauncher_remote_explode`). Default `1`;
+    `0` leaves the three to the QuakeC.
+  - `sv_rust_weapon_grenadelauncher_attack`: `weapon_grenadelauncher_attack`
+    and `weapon_grenadelauncher_attack2` (`server/weapon/grenadelauncher.qc`),
+    the mortar's grenades (bouncing or not, raised, shot down), and
+    `projectile_think2use` (`server/projectile.qc`), a grenade's fuse.
+    Default `1`; `0` leaves the three to the QuakeC.
+  - `sv_rust_weapon_grenadelauncher_touch`: `weapon_grenadelauncher_touch1`,
+    `weapon_grenadelauncher_touch2`, `weapon_grenadelauncher_explode` and
+    `weapon_grenadelauncher_damage` (`server/weapon/grenadelauncher.qc`),
+    a grenade touching something (exploding, or bouncing), exploding (an
+    "AirShot" for an enemy in the air) and shot down. Default `1`; `0`
+    leaves the four to the QuakeC.
+  - `sv_rust_weapon_electro_attack`: `weapon_electro_attack` and
+    `weapon_electro_attack2` (`server/weapon/electro.qc`), the electro's
+    beam bolt and its bouncing ball (spread at random, shot down, for
+    combos). Default `1`; `0` leaves both to the QuakeC.
+  - `sv_rust_weapon_electro_combo`: `weapon_electro_combo_prepare`,
+    `weapon_electro_trigger_combo`, `weapon_electro_explode`,
+    `weapon_electro_explode_combo`, `weapon_electro_touch`,
+    `weapon_electro_touch_explode` and `weapon_electro_damage`
+    (`server/weapon/electro.qc`): the electro's bolts and balls touching,
+    bouncing, exploding, shot down, and the balls set off as combos.
+    Default `1`; `0` leaves the seven to the QuakeC.
+  - `sv_rust_weapon_hagar_attack`: `weapon_hagar_attack` and
+    `weapon_hagar_attack2` (`server/weapon/hagar.qc`), the hagar's
+    rockets (spread at random; the secondary ones sticky or bouncing).
+    Default `1`; `0` leaves both to the QuakeC.
+  - `sv_rust_weapon_hagar_touch`: `weapon_hagar_touch2`,
+    `weapon_hagar_touch_stick` and `weapon_hagar_sticked_think`
+    (`server/weapon/hagar.qc`), a secondary hagar rocket bouncing once,
+    or stuck and watching for someone near. Default `1`; `0` leaves the
+    three to the QuakeC.
+  - `sv_rust_bullet_railgun`: `bullet_railgun` and
+    `bullet_exponential_falloff` (`server/bullet.qc`), a rail shot through
+    everything up to a wall, its damage and force lowered with the
+    distance. Default `1`; `0` leaves both to the QuakeC.
+  - `sv_rust_weapon_nex_attack`: `weapon_nex_attack`
+    (`server/weapon/nex.qc`), a nex shot: the rail, the headshot,
+    "Amazing" and "Impressive" announcements, the burnt wall, the beam,
+    the cells. Default `1`; `0` leaves it to the QuakeC.
+  - `sv_rust_weapon_crylink_attack`: `weapon_crylink_attack`,
+    `weapon_crylink_attack2` and `weapon_crylink_velocity_change`
+    (`server/weapon/crylink.qc`), the crylink's star and line of linked
+    bolts, turned straight after their spread time. Default `1`; `0`
+    leaves the three to the QuakeC.
+  - `sv_rust_weapon_crylink_touch`: `weapon_crylink_touch`,
+    `weapon_crylink_projectile_link_explode` and
+    `weapon_crylink_projectile_link_remove`, a crylink bolt bouncing or
+    exploding, with all its ring when the `link_explode` settings ask.
+    Default `1`; `0` leaves the three to the QuakeC.
+  - `sv_rust_projectile_update`: `projectile_update`,
+    `projectile_update_angles`, `projectile_update_with_type`,
+    `projectile_update_next_frame`, `projectile_update_think` and
+    `projectile_update_after_teleport` (`server/projectile.qc`), a
+    projectile's origin, angles or kind sent again to the clients, now,
+    at the next frame or after a teleporter. Default `1`; `0` leaves the
+    six to the QuakeC.
+  - `sv_rust_weapon_setup_projectile_velocity`:
+    `weapon_setup_projectile_velocity` and
+    `weapon_calculate_projectile_velocity` (`server/weapon.qc`), a
+    missile's launch speed with its shooter's, by
+    `g_projectiles_newton_style`, and gravity for a tossed one. Default
+    `1`; `0` leaves both to the QuakeC.
+  - `sv_rust_weapon_score`: `weapon_score_fires` and `weapon_score_hits`
+    (`server/weapon/score.qc`), each weapon's shots and hits counted for
+    its accuracy, and the best-weapon score. Default `1`; `0` leaves both
+    to the QuakeC.
+  - `sv_rust_weapon_think`: the think request (`WEAPON_REQUEST_THINK`,
+    every frame) of `weapon_laser`, `weapon_shotgun`, `weapon_uzi`,
+    `weapon_grenadelauncher`, `weapon_electro`, `weapon_crylink`,
+    `weapon_nex`, `weapon_hagar` and `weapon_rocketlauncher`
+    (`server/weapon/*.qc`): the buttons, the refire, the magazines, the
+    rocket detonation. Their other requests (the bots' aim, precaches,
+    cvar caches, death messages) stay in the QuakeC. Default `1`; `0`
+    leaves the nine to the QuakeC.
+  - `sv_rust_projectile_check`: `projectile_check`
+    (`server/projectile.qc`), each frame: every projectile that moved
+    sent again to the clients, one stuck to something sending its
+    angles, and falling once what it stuck to is gone. Default `1`; `0`
+    leaves it to the QuakeC.
+  - `sv_rust_projectile_premove`: `projectile_premove`
+    (`server/projectile.qc`), a new projectile moved ahead by its
+    weapon's `premove` time, kept out of walls. Default `1`; `0` leaves
+    it to the QuakeC.
+  - `sv_rust_weapon_ready`: `weapon_ready` (`server/weapon.qc`), a
+    weapon back to idle. Default `1`; `0` leaves it to the QuakeC.
+  - `sv_rust_weapon_rate_factor`: `weapon_rate_factor` and
+    `weapon_rate_factor_for` (`server/weapon.qc`), how much longer than
+    its time a weapon waits between shots (`1 / g_weaponratefactor`,
+    times the plugins'; 0 when `g_weaponratefactor` is 0, as QuakeC
+    divides). Default `1`; `0` leaves both to the QuakeC.
+  - `sv_rust_weapon_switch`: `weapon_switch` and `weapon_switch_force`
+    (`server/weapon.qc`), a player switching weapon when carried, the
+    previous one kept for the "last weapon" key. Default `1`; `0` leaves
+    both to the QuakeC.
+  - `sv_rust_weapon_shake`: `weapon_shake` (`server/weapon.qc`), a shot's
+    random kick on the view. Default `1`; `0` leaves it to the QuakeC.
+  - `sv_rust_projectile_stick`: `projectile_stick`
+    (`server/projectile.qc`), a projectile stuck to what it hit (the
+    hagar's sticky rockets, the nadgets), following it, or in place on
+    the world. Default `1`; `0` leaves it to the QuakeC.
+  - `sv_rust_weapon_setup`: `weapon_setup`, `weapon_clear` and
+    `weapon_give` (`server/weapon.qc`), a player's weapon set up when
+    taken (its ammunition shown, its model, its own setup), cleared, or
+    added to what the player carries ("You got the ..."). Default `1`;
+    `0` leaves the three to the QuakeC.
+  - `sv_rust_weapon_throwable`: `weapon_throwable` (`server/weapon.qc`),
+    whether a weapon may be thrown (not a start weapon with unlimited
+    ammunition, nor one that takes none). Default `1`; `0` leaves it to
+    the QuakeC.
+  - `sv_rust_weapon_carried`: `weapon_carried` (`server/weapon.qc`),
+    whether a player holds a weapon, and with the ammunition to fire it;
+    a person asking is told why not (no ammunition, not picked up, not
+    in this map). Default `1`; `0` leaves it to the QuakeC.
+  - `sv_rust_weapon_shotorg`: `weapon_shotorg_adjust`,
+    `weapon_shotorg_adjustfromclient` and `weapon_attach_to_shotorg`
+    (`server/weapon.qc`), where a shot starts (moved for akimbo ghosts,
+    `g_shootfromeye`, `g_shootfromcenter` and the player's
+    `cl_gunalign`) and the muzzle flash put on the gun. Default `1`; `0`
+    leaves the three to the QuakeC.
+  - `sv_rust_weapon_cycle`: `weaypon_cycle_get` (so spelled) and
+    `weapon_best` (`server/weapon.qc`), the weapon a player's next,
+    previous or best switch picks from a priority list, and the
+    complaint about one that can't be used. Default `1`; `0` leaves the
+    two to the QuakeC.
   - `sv_rust_score_strings`: `score_player_string` (`server/score.qc`),
     a player's scores as a status string (the fields' labels for the
     world), which `score_winning_condition_helper` makes every frame for

@@ -2,7 +2,7 @@
 //! splash damage (`server/damage.qc`), the players' and corpses' damage
 //! (`server/player.qc`); their arithmetic in [`rexuiz_game::damage`].
 
-use super::{arg, ent, float, vec3};
+use super::{arg, ent, float, qdiv, vec3};
 use crate::vm::{Rule, RuleCtx, RuleEnv, RuleRun};
 use rexuiz_game::damage::different_teams;
 
@@ -794,7 +794,7 @@ fn player_damage(env: &mut RuleEnv, a: &[[u32; 3]]) -> anyhow::Result<Option<[u3
                 }
             }
             // The bots' aim thrown off.
-            let shake = damage * 5.0 / (bound(0.0, env.global_float(G_SKILL), 100.0) + 1.0);
+            let shake = qdiv(damage * 5.0, bound(0.0, env.global_float(G_SKILL), 100.0) + 1.0);
             for c in 0..2 {
                 let angle = env.field_vec(me(env), V_ANGLE)?[c];
                 let angle = angle + (f(env.call(F_RANDOM, &[])?) * 2.0 - 1.0) * shake;
@@ -1079,7 +1079,7 @@ fn damage_radius(env: &mut RuleEnv, a: &[[u32; 3]]) -> anyhow::Result<Option<[u3
             let mut nearest = env.field_vec(targ, WARPZONE_FINDRADIUS_NEAREST)?;
             let diff = env.field_vec(targ, WARPZONE_FINDRADIUS_DIST)?;
             // Rounded up a little, as a fraction of the radius.
-            let mut power = 1.0 - ((vlen(diff) - 2.0) / rad);
+            let mut power = 1.0 - qdiv(vlen(diff) - 2.0, rad);
             if power > 0.0 {
                 if power > 1.0 {
                     power = 1.0;
@@ -1127,8 +1127,8 @@ fn damage_radius(env: &mut RuleEnv, a: &[[u32; 3]]) -> anyhow::Result<Option<[u3
                         let mins = env.field_vector(targ, MINS)?;
                         env.call(F_SETSIZE, &[ent(targ), mins, vec3(maxs)])?;
                     }
-                    nearest = scale(hitloc, 1.0 / max(&[1.0, hits]));
-                    let hitratio = hits / total;
+                    nearest = scale(hitloc, qdiv(1.0, max(&[1.0, hits])));
+                    let hitratio = qdiv(hits, total);
                     let through_damage = env.global_float(G_G_THROUGHFLOOR_DAMAGE);
                     finaldmg *= bound(0.0, through_damage + (1.0 - through_damage) * hitratio, 1.0);
                     let through_force = env.global_float(G_G_THROUGHFLOOR_FORCE);

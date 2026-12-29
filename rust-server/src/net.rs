@@ -513,6 +513,8 @@ impl Engine {
             c.unreliable.extend_from_slice(&self.datagram);
             c.split_points.push(c.unreliable.len());
         }
+        #[cfg(test)]
+        self.broadcasts.extend_from_slice(&self.datagram);
         self.datagram.clear();
     }
 
