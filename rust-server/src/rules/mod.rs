@@ -590,6 +590,7 @@ pub static RULES: &[Rule] = &[
     helpers::WEAPON_SHOTGUN_FIRE2_03,
     helpers::CLIENT_PUT,
     helpers::CLIENT_CONNECT,
+    helpers::CLIENT_DISCONNECT,
     helpers::WEAPON_SHOW_LIST,
     helpers::ITEM_SPAWNFUNC_FOR,
     helpers::CHAT_FORMATMESSAGE,

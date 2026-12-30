@@ -7080,6 +7080,25 @@ fn dispatch_prepare(env: &mut RuleEnv, prepare: usize, secondary: f32, refire: u
     Ok(Vm::truth(env.call(prepare, &[arg(secondary), [env.global(refire), 0, 0]])?[0]))
 }
 
+/// A dispatcher's death messages: for `WEAPON_REQUEST_SUICIDEMESSAGE`
+/// (5) or `_KILLMESSAGE` (6), `weapon_deathtypestring` (the rule's global
+/// after `weapon_deathtype`, `globals.0`) set to its string
+/// `strings.1 + pick(...)`, `pick` given whether it is a kill and the
+/// death's `HITTYPE_SECONDARY` (0x100), `_SPLASH` (0x200) and `_BOUNCE`
+/// (0x400) bits; true then (the dispatcher returns `TRUE`).
+fn dispatch_death_message(env: &mut RuleEnv, args: &[[u32; 3]], (g_deathtype, s_base): (usize, usize), pick: impl Fn(bool, bool, bool, bool) -> usize) -> anyhow::Result<bool> {
+    let req = f32::from_bits(args[0][0]);
+    if req != 5.0 && req != 6.0 {
+        return Ok(false);
+    }
+    let deathtype = env.global_float(g_deathtype);
+    let bit = |b: i32| bitand(deathtype, b) != 0.0;
+    let k = pick(req == 6.0, bit(0x100), bit(0x200), bit(0x400));
+    let text = env.string(s_base + k)[0];
+    env.set_global(g_deathtype + 1, text);
+    Ok(true)
+}
+
 /// `weapon_thinkf(frame, time, then)` (call `thinkf`), `time` the global
 /// `animtime` as it is now, `then` a function value.
 fn dispatch_thinkf(env: &mut RuleEnv, thinkf: usize, frame: f32, animtime: usize, then: u32) -> anyhow::Result<()> {
@@ -7140,14 +7159,27 @@ pub(super) const WEAPON_LASER: Rule = Rule {
         "g_balance_laser_secondary",
         "g_balance_laser_secondary_refire",
         "g_balance_laser_secondary_animtime",
+        "weapon_deathtype",
+        "weapon_deathtypestring",
     ],
     calls: &["weapon_prepareattack", "weapon_thinkf", "weapon_ready", "weapon_laser_attack", "weapon_switch"],
-    strings: &[],
+    strings: &["lasered himself to hell", "was lasered to death by"],
     run: RuleRun::Acts(weapon_laser),
 };
 
 /// `float(float req)`, `self` the player.
 fn weapon_laser(env: &mut RuleEnv, args: &[[u32; 3]]) -> anyhow::Result<Option<[u32; 3]>> {
+    // The death messages (`WEAPON_REQUEST_SUICIDEMESSAGE`, `_KILLMESSAGE`).
+    if dispatch_death_message(env, args, (6, 0), |kill, secondary, splash, bounce| {
+        let _ = (secondary, splash, bounce);
+        if kill { 1 } else { 0 }
+    })? {
+        return Ok(Some(arg(1.0)));
+    }
+    // Its other requests do nothing (setup, reload, reset, clear).
+    if matches!(f32::from_bits(args[0][0]), 1.0 | 7.0 | 8.0 | 9.0) {
+        return Ok(Some(arg(1.0)));
+    }
     use dispatch::*;
     const BUTTON0: usize = 0;
     const BUTTON3: usize = 1;
@@ -7196,7 +7228,7 @@ pub(super) const WEAPON_SHOTGUN: Rule = Rule {
     code: 0xa180b0a064919a7f,
     parms: &[1],
     returns: 1,
-    fields: &["switchweapon", "weapon", "weaponentity", "state", "ammoclip", "sg_ammoclip"],
+    fields: &["switchweapon", "weapon", "weaponentity", "state", "ammoclip", "sg_ammoclip", "ammo_shells", "sg_ammoclip"],
     globals: &[
         "self",
         "g_balance_shotgun_magazinecapacity",
@@ -7207,14 +7239,48 @@ pub(super) const WEAPON_SHOTGUN: Rule = Rule {
         "g_balance_shotgun_secondary",
         "g_balance_shotgun_secondary_refire",
         "g_balance_shotgun_secondary_animtime",
+        "weapon_deathtype",
+        "weapon_deathtypestring",
+        "g_balance_shotgun_magazinecapacity",
+        "g_balance_shotgun_primary_ammo",
+        "g_balance_shotgun_secondary_ammo",
     ],
-    calls: &["weapon_prepareattack", "weapon_thinkf", "weapon_ready", "weapon_shotgun_reload", "weapon_shotgun_attack", "weapon_shotgun_attack2", "weapon_shotgun_fire2_02"],
-    strings: &[],
+    calls: &["weapon_prepareattack", "weapon_thinkf", "weapon_ready", "weapon_shotgun_reload", "weapon_shotgun_attack", "weapon_shotgun_attack2", "weapon_shotgun_fire2_02", "weapon_clip_setup", "weapon_clip_reset", "weapon_shotgun_reload"],
+    strings: &["did the impossible", "was gunned by"],
     run: RuleRun::Acts(weapon_shotgun),
 };
 
 /// `float(float req)`, `self` the player.
 fn weapon_shotgun(env: &mut RuleEnv, args: &[[u32; 3]]) -> anyhow::Result<Option<[u32; 3]>> {
+    // The death messages (`WEAPON_REQUEST_SUICIDEMESSAGE`, `_KILLMESSAGE`).
+    if dispatch_death_message(env, args, (9, 0), |kill, secondary, splash, bounce| {
+        let _ = (secondary, splash, bounce);
+        if kill { 1 } else { 0 }
+    })? {
+        return Ok(Some(arg(1.0)));
+    }
+    // Its other requests: the magazine set up (`WEAPON_REQUEST_SETUP`,
+    // `weapon_clip_setup`), reloaded, reset (`weapon_clip_reset`) for a
+    // new life; nothing to clear.
+    match f32::from_bits(args[0][0]) {
+        1.0 => {
+            let (ammo, clip) = ([env.field_ofs(6), 0, 0], [env.field_ofs(7), 0, 0]);
+            let (capacity, first, second) = ([env.global(11), 0, 0], [env.global(12), 0, 0], [env.global(13), 0, 0]);
+            env.call(7, &[capacity, ammo, clip, first, second])?;
+            return Ok(Some(arg(1.0)));
+        }
+        7.0 => {
+            env.call(9, &[])?;
+            return Ok(Some(arg(1.0)));
+        }
+        8.0 => {
+            let (capacity, clip) = ([env.global(11), 0, 0], [env.field_ofs(7), 0, 0]);
+            env.call(8, &[capacity, clip])?;
+            return Ok(Some(arg(1.0)));
+        }
+        9.0 => return Ok(Some(arg(1.0))),
+        _ => {}
+    }
     use dispatch::*;
     const CLIP: usize = 5;
     const G_MAGAZINE: usize = 1;
@@ -7259,7 +7325,7 @@ pub(super) const WEAPON_UZI: Rule = Rule {
     code: 0x9802c7327d4e8460,
     parms: &[1],
     returns: 1,
-    fields: &["switchweapon", "weapon", "weaponentity", "state", "ammoclip", "uzi_ammoclip", "bulletcounter"],
+    fields: &["switchweapon", "weapon", "weaponentity", "state", "ammoclip", "uzi_ammoclip", "bulletcounter", "ammo_nails", "uzi_ammoclip"],
     globals: &[
         "self",
         "g_balance_uzi_magazinecapacity",
@@ -7268,14 +7334,48 @@ pub(super) const WEAPON_UZI: Rule = Rule {
         "g_balance_uzi_sustained_refire",
         "g_balance_uzi_first",
         "g_balance_uzi_first_refire",
+        "weapon_deathtype",
+        "weapon_deathtypestring",
+        "g_balance_uzi_magazinecapacity",
+        "g_balance_uzi_first_ammo",
+        "g_balance_uzi_sustained_ammo",
     ],
-    calls: &["weapon_prepareattack", "weapon_thinkf", "weapon_ready", "weapon_uzi_reload", "weapon_uzi_attack", "weapon_uzi_fire1_02"],
-    strings: &[],
+    calls: &["weapon_prepareattack", "weapon_thinkf", "weapon_ready", "weapon_uzi_reload", "weapon_uzi_attack", "weapon_uzi_fire1_02", "weapon_clip_setup", "weapon_clip_reset", "weapon_uzi_reload"],
+    strings: &["did the impossible", "was sniped by", "was riddled full of holes by"],
     run: RuleRun::Acts(weapon_uzi),
 };
 
 /// `float(float req)`, `self` the player.
 fn weapon_uzi(env: &mut RuleEnv, args: &[[u32; 3]]) -> anyhow::Result<Option<[u32; 3]>> {
+    // The death messages (`WEAPON_REQUEST_SUICIDEMESSAGE`, `_KILLMESSAGE`).
+    if dispatch_death_message(env, args, (7, 0), |kill, secondary, splash, bounce| {
+        let _ = (secondary, splash, bounce);
+        if !kill { 0 } else if secondary { 1 } else { 2 }
+    })? {
+        return Ok(Some(arg(1.0)));
+    }
+    // Its other requests: the magazine set up (`WEAPON_REQUEST_SETUP`,
+    // `weapon_clip_setup`), reloaded, reset (`weapon_clip_reset`) for a
+    // new life; nothing to clear.
+    match f32::from_bits(args[0][0]) {
+        1.0 => {
+            let (ammo, clip) = ([env.field_ofs(7), 0, 0], [env.field_ofs(8), 0, 0]);
+            let (capacity, first, second) = ([env.global(9), 0, 0], [env.global(10), 0, 0], [env.global(11), 0, 0]);
+            env.call(6, &[capacity, ammo, clip, first, second])?;
+            return Ok(Some(arg(1.0)));
+        }
+        7.0 => {
+            env.call(8, &[])?;
+            return Ok(Some(arg(1.0)));
+        }
+        8.0 => {
+            let (capacity, clip) = ([env.global(9), 0, 0], [env.field_ofs(8), 0, 0]);
+            env.call(7, &[capacity, clip])?;
+            return Ok(Some(arg(1.0)));
+        }
+        9.0 => return Ok(Some(arg(1.0))),
+        _ => {}
+    }
     use dispatch::*;
     const CLIP: usize = 5;
     const BULLETCOUNTER: usize = 6;
@@ -7324,7 +7424,7 @@ pub(super) const WEAPON_GRENADELAUNCHER: Rule = Rule {
     code: 0x267bcd3597138a45,
     parms: &[1],
     returns: 1,
-    fields: &["switchweapon", "weapon", "weaponentity", "state", "ammoclip", "gl_ammoclip"],
+    fields: &["switchweapon", "weapon", "weaponentity", "state", "ammoclip", "gl_ammoclip", "ammo_rockets", "gl_ammoclip"],
     globals: &[
         "self",
         "g_balance_grenadelauncher_magazinecapacity",
@@ -7335,14 +7435,48 @@ pub(super) const WEAPON_GRENADELAUNCHER: Rule = Rule {
         "g_balance_grenadelauncher_secondary",
         "g_balance_grenadelauncher_secondary_refire",
         "g_balance_grenadelauncher_secondary_animtime",
+        "weapon_deathtype",
+        "weapon_deathtypestring",
+        "g_balance_grenadelauncher_magazinecapacity",
+        "g_balance_grenadelauncher_primary_ammo",
+        "g_balance_grenadelauncher_secondary_ammo",
     ],
-    calls: &["weapon_prepareattack", "weapon_thinkf", "weapon_ready", "weapon_grenadelauncher_reload", "weapon_grenadelauncher_attack", "weapon_grenadelauncher_attack2"],
-    strings: &[],
+    calls: &["weapon_prepareattack", "weapon_thinkf", "weapon_ready", "weapon_grenadelauncher_reload", "weapon_grenadelauncher_attack", "weapon_grenadelauncher_attack2", "weapon_clip_setup", "weapon_clip_reset", "weapon_grenadelauncher_reload"],
+    strings: &["tried out his own grenade", "detonated", "didn't see #'s grenade", "almost dodged #'s grenade", "ate #'s grenade"],
     run: RuleRun::Acts(weapon_grenadelauncher),
 };
 
 /// `float(float req)`, `self` the player.
 fn weapon_grenadelauncher(env: &mut RuleEnv, args: &[[u32; 3]]) -> anyhow::Result<Option<[u32; 3]>> {
+    // The death messages (`WEAPON_REQUEST_SUICIDEMESSAGE`, `_KILLMESSAGE`).
+    if dispatch_death_message(env, args, (9, 0), |kill, secondary, splash, bounce| {
+        let _ = (secondary, splash, bounce);
+        match (kill, secondary, splash, bounce) { (false, true, _, _) => 0, (false, false, _, _) => 1, (true, _, true, true) => 2, (true, _, true, false) => 3, _ => 4 }
+    })? {
+        return Ok(Some(arg(1.0)));
+    }
+    // Its other requests: the magazine set up (`WEAPON_REQUEST_SETUP`,
+    // `weapon_clip_setup`), reloaded, reset (`weapon_clip_reset`) for a
+    // new life; nothing to clear.
+    match f32::from_bits(args[0][0]) {
+        1.0 => {
+            let (ammo, clip) = ([env.field_ofs(6), 0, 0], [env.field_ofs(7), 0, 0]);
+            let (capacity, first, second) = ([env.global(11), 0, 0], [env.global(12), 0, 0], [env.global(13), 0, 0]);
+            env.call(6, &[capacity, ammo, clip, first, second])?;
+            return Ok(Some(arg(1.0)));
+        }
+        7.0 => {
+            env.call(8, &[])?;
+            return Ok(Some(arg(1.0)));
+        }
+        8.0 => {
+            let (capacity, clip) = ([env.global(11), 0, 0], [env.field_ofs(7), 0, 0]);
+            env.call(7, &[capacity, clip])?;
+            return Ok(Some(arg(1.0)));
+        }
+        9.0 => return Ok(Some(arg(1.0))),
+        _ => {}
+    }
     use dispatch::*;
     const CLIP: usize = 5;
     const G_MAGAZINE: usize = 1;
@@ -7386,7 +7520,7 @@ pub(super) const WEAPON_ELECTRO: Rule = Rule {
     code: 0x64d59c12b4d93fa3,
     parms: &[1],
     returns: 1,
-    fields: &["electro_secondarytime", "electro_count"],
+    fields: &["electro_secondarytime", "electro_count", "electro_secondarytime"],
     globals: &[
         "self",
         "time",
@@ -7399,14 +7533,35 @@ pub(super) const WEAPON_ELECTRO: Rule = Rule {
         "g_balance_electro_secondary_animtime",
         "g_balance_electro_secondary_count",
         "g_balance_electro_secondary_refire2",
+        "weapon_deathtype",
+        "weapon_deathtypestring",
+        "time",
     ],
     calls: &["weapon_prepareattack", "weapon_thinkf", "weapon_ready", "weapon_electro_attack", "weapon_electro_attack2", "weapon_electro_checkattack"],
-    strings: &[],
+    strings: &["could not remember where he put plasma", "played with plasma", "just noticed #'s blue ball", "got in touch with #'s blue ball", "felt the electrifying air of #'s combo", "got too close to #'s blue beam", "was blasted by #'s blue beam"],
     run: RuleRun::Acts(weapon_electro),
 };
 
 /// `float(float req)`, `self` the player.
 fn weapon_electro(env: &mut RuleEnv, args: &[[u32; 3]]) -> anyhow::Result<Option<[u32; 3]>> {
+    // The death messages (`WEAPON_REQUEST_SUICIDEMESSAGE`, `_KILLMESSAGE`).
+    if dispatch_death_message(env, args, (11, 0), |kill, secondary, splash, bounce| {
+        let _ = (secondary, splash, bounce);
+        match (kill, secondary, splash, bounce) { (false, true, _, _) => 0, (false, false, _, _) => 1, (true, true, true, _) => 2, (true, true, false, _) => 3, (true, false, _, true) => 4, (true, false, true, false) => 5, _ => 6 }
+    })? {
+        return Ok(Some(arg(1.0)));
+    }
+    // Its other requests: a new life may fire the secondary at once
+    // (`WEAPON_REQUEST_RESETPLAYER`); nothing to set up, reload or clear.
+    match f32::from_bits(args[0][0]) {
+        1.0 | 7.0 | 9.0 => return Ok(Some(arg(1.0))),
+        8.0 => {
+            let me = env.global(dispatch::G_SELF);
+            env.set_field(me, 2, env.global(13))?;
+            return Ok(Some(arg(1.0)));
+        }
+        _ => {}
+    }
     use dispatch::*;
     const SECONDARYTIME: usize = 0;
     const COUNT: usize = 1;
@@ -7464,14 +7619,27 @@ pub(super) const WEAPON_CRYLINK: Rule = Rule {
         "g_balance_crylink_primary_animtime",
         "g_balance_crylink_secondary_refire",
         "g_balance_crylink_secondary_animtime",
+        "weapon_deathtype",
+        "weapon_deathtypestring",
     ],
     calls: &["weapon_prepareattack", "weapon_thinkf", "weapon_ready", "weapon_crylink_attack", "weapon_crylink_attack2"],
-    strings: &[],
+    strings: &["succeeded at self-destructing himself with the Crylink", "could not hide from #'s Crylink", "was too close to #'s Crylink", "took a close look at #'s Crylink"],
     run: RuleRun::Acts(weapon_crylink),
 };
 
 /// `float(float req)`, `self` the player.
 fn weapon_crylink(env: &mut RuleEnv, args: &[[u32; 3]]) -> anyhow::Result<Option<[u32; 3]>> {
+    // The death messages (`WEAPON_REQUEST_SUICIDEMESSAGE`, `_KILLMESSAGE`).
+    if dispatch_death_message(env, args, (7, 0), |kill, secondary, splash, bounce| {
+        let _ = (secondary, splash, bounce);
+        if !kill { 0 } else if bounce { 1 } else if splash { 2 } else { 3 }
+    })? {
+        return Ok(Some(arg(1.0)));
+    }
+    // Its other requests do nothing (setup, reload, reset, clear).
+    if matches!(f32::from_bits(args[0][0]), 1.0 | 7.0 | 8.0 | 9.0) {
+        return Ok(Some(arg(1.0)));
+    }
     use dispatch::*;
     const G_BUTTON1: usize = 1;
     const G_BUTTON2: usize = 2;
@@ -7507,15 +7675,44 @@ pub(super) const WEAPON_NEX: Rule = Rule {
     code: 0x179b1974a89569f8,
     parms: &[1],
     returns: 1,
-    fields: &["switchweapon", "weapon", "weaponentity", "state", "ammoclip", "nex_ammoclip", "button0"],
-    globals: &["self", "g_balance_nex_magazinecapacity", "g_balance_nex_refire", "g_balance_nex_animtime"],
-    calls: &["weapon_prepareattack", "weapon_thinkf", "weapon_ready", "weapon_nex_reload", "weapon_nex_attack"],
-    strings: &[],
+    fields: &["switchweapon", "weapon", "weaponentity", "state", "ammoclip", "nex_ammoclip", "button0", "ammo_cells", "nex_ammoclip"],
+    globals: &["self", "g_balance_nex_magazinecapacity", "g_balance_nex_refire", "g_balance_nex_animtime", "weapon_deathtype", "weapon_deathtypestring", "g_balance_nex_magazinecapacity", "g_balance_nex_ammo", "g_balance_nex_ammo"],
+    calls: &["weapon_prepareattack", "weapon_thinkf", "weapon_ready", "weapon_nex_reload", "weapon_nex_attack", "weapon_clip_setup", "weapon_clip_reset", "weapon_nex_reload"],
+    strings: &["did the impossible", "has been vaporized by"],
     run: RuleRun::Acts(weapon_nex),
 };
 
 /// `float(float req)`, `self` the player.
 fn weapon_nex(env: &mut RuleEnv, args: &[[u32; 3]]) -> anyhow::Result<Option<[u32; 3]>> {
+    // The death messages (`WEAPON_REQUEST_SUICIDEMESSAGE`, `_KILLMESSAGE`).
+    if dispatch_death_message(env, args, (4, 0), |kill, secondary, splash, bounce| {
+        let _ = (secondary, splash, bounce);
+        if kill { 1 } else { 0 }
+    })? {
+        return Ok(Some(arg(1.0)));
+    }
+    // Its other requests: the magazine set up (`WEAPON_REQUEST_SETUP`,
+    // `weapon_clip_setup`), reloaded, reset (`weapon_clip_reset`) for a
+    // new life; nothing to clear.
+    match f32::from_bits(args[0][0]) {
+        1.0 => {
+            let (ammo, clip) = ([env.field_ofs(7), 0, 0], [env.field_ofs(8), 0, 0]);
+            let (capacity, first, second) = ([env.global(6), 0, 0], [env.global(7), 0, 0], [env.global(8), 0, 0]);
+            env.call(5, &[capacity, ammo, clip, first, second])?;
+            return Ok(Some(arg(1.0)));
+        }
+        7.0 => {
+            env.call(7, &[])?;
+            return Ok(Some(arg(1.0)));
+        }
+        8.0 => {
+            let (capacity, clip) = ([env.global(6), 0, 0], [env.field_ofs(8), 0, 0]);
+            env.call(6, &[capacity, clip])?;
+            return Ok(Some(arg(1.0)));
+        }
+        9.0 => return Ok(Some(arg(1.0))),
+        _ => {}
+    }
     use dispatch::*;
     const CLIP: usize = 5;
     const BUTTON0: usize = 6;
@@ -7562,14 +7759,27 @@ pub(super) const WEAPON_HAGAR: Rule = Rule {
         "g_balance_hagar_secondary_animtime",
         "g_balance_hagar_secondary_burst",
         "g_balance_hagar_secondary_refire",
+        "weapon_deathtype",
+        "weapon_deathtypestring",
     ],
     calls: &["weapon_prepareattack", "weapon_thinkf", "weapon_ready", "weapon_hagar_attack", "weapon_hagar_attack2", "weapon_hagar_burst_2"],
-    strings: &[],
+    strings: &["played with tiny rockets", "hoped #'s missiles wouldn't bounce", "was pummeled by"],
     run: RuleRun::Acts(weapon_hagar),
 };
 
 /// `float(float req)`, `self` the player.
 fn weapon_hagar(env: &mut RuleEnv, args: &[[u32; 3]]) -> anyhow::Result<Option<[u32; 3]>> {
+    // The death messages (`WEAPON_REQUEST_SUICIDEMESSAGE`, `_KILLMESSAGE`).
+    if dispatch_death_message(env, args, (8, 0), |kill, secondary, splash, bounce| {
+        let _ = (secondary, splash, bounce);
+        if !kill { 0 } else if bounce { 1 } else { 2 }
+    })? {
+        return Ok(Some(arg(1.0)));
+    }
+    // Its other requests do nothing (setup, reload, reset, clear).
+    if matches!(f32::from_bits(args[0][0]), 1.0 | 7.0 | 8.0 | 9.0) {
+        return Ok(Some(arg(1.0)));
+    }
     use dispatch::*;
     const G_BUTTON1: usize = 1;
     const G_BUTTON2: usize = 2;
@@ -7610,7 +7820,7 @@ pub(super) const WEAPON_ROCKETLAUNCHER: Rule = Rule {
     code: 0x7e0e90611cd5a255,
     parms: &[1],
     returns: 1,
-    fields: &["rl_release", "classname", "lastrocket", "rl_detonate_later"],
+    fields: &["rl_release", "classname", "lastrocket", "rl_detonate_later", "rl_release", "lastrocket"],
     globals: &[
         "self",
         "world",
@@ -7619,14 +7829,41 @@ pub(super) const WEAPON_ROCKETLAUNCHER: Rule = Rule {
         "g_balance_rocketlauncher_guidestop",
         "g_balance_rocketlauncher_refire",
         "g_balance_rocketlauncher_animtime",
+        "weapon_deathtype",
+        "weapon_deathtypestring",
     ],
     calls: &["weapon_prepareattack", "weapon_thinkf", "weapon_ready", "weapon_rocketlauncher_attack", "find", "vm_sound"],
-    strings: &["rocket", "weapons/rocket_det.wav"],
+    strings: &["rocket", "weapons/rocket_det.wav", "exploded", "got too close to #'s rocket", "almost dodged #'s rocket", "ate #'s rocket"],
     run: RuleRun::Acts(weapon_rocketlauncher),
 };
 
 /// `float(float req)`, `self` the player.
 fn weapon_rocketlauncher(env: &mut RuleEnv, args: &[[u32; 3]]) -> anyhow::Result<Option<[u32; 3]>> {
+    // The death messages (`WEAPON_REQUEST_SUICIDEMESSAGE`, `_KILLMESSAGE`).
+    if dispatch_death_message(env, args, (7, 2), |kill, secondary, splash, bounce| {
+        let _ = (secondary, splash, bounce);
+        if !kill { 0 } else if bounce { 1 } else if splash { 2 } else { 3 }
+    })? {
+        return Ok(Some(arg(1.0)));
+    }
+    // Its other requests: the trigger released at setup, held and the
+    // guided rocket let go for a new life (no revenge from the grave);
+    // nothing to reload or clear.
+    match f32::from_bits(args[0][0]) {
+        1.0 => {
+            let me = env.global(dispatch::G_SELF);
+            env.set_field_float(me, 4, 1.0)?;
+            return Ok(Some(arg(1.0)));
+        }
+        8.0 => {
+            let me = env.global(dispatch::G_SELF);
+            env.set_field_float(me, 4, 0.0)?;
+            env.set_field(me, 5, 0)?;
+            return Ok(Some(arg(1.0)));
+        }
+        7.0 | 9.0 => return Ok(Some(arg(1.0))),
+        _ => {}
+    }
     use dispatch::*;
     const RL_RELEASE: usize = 0;
     const CLASSNAME: usize = 1;

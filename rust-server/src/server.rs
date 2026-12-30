@@ -2383,11 +2383,55 @@ mod real {
         for &pl in &players {
             call(q, r, "entity_drop_entities", &[E(pl)], &[(players[0], "groundentity", E(pl)), (players[0], "flags", F(512.0 + 8.0))], 0, false);
         }
+        // The weapons' death messages: suicides and kills of each kind
+        // (secondary, splash, bounce bits), read back as text.
+        let deathtype_at = q.vm.progs.global("weapon_deathtype").unwrap().ofs as usize;
+        let string_at = q.vm.progs.global("weapon_deathtypestring").unwrap().ofs as usize;
+        for weapon in ["laser", "shotgun", "uzi", "grenadelauncher", "electro", "crylink", "nex", "hagar", "rocketlauncher"] {
+            for bits in 0..8u32 {
+                for req in [5.0, 6.0] {
+                    let deathtype = (bits << 8) as f32 + 3.0;
+                    for server in [&mut *q, &mut *r] {
+                        server.vm.globals[deathtype_at] = deathtype.to_bits();
+                    }
+                    call(q, r, &format!("weapon_{weapon}"), &[F(req)], &[], 1, false);
+                    let (a, b) = (q.vm.string(q.vm.globals[string_at] as i32).to_vec(), r.vm.string(r.vm.globals[string_at] as i32).to_vec());
+                    assert_eq!(String::from_utf8_lossy(&a), String::from_utf8_lossy(&b), "weapon_{weapon}({req}), death type {deathtype}");
+                }
+            }
+        }
+        // Their other requests, as each player: set up, reloaded, reset
+        // for a new life, cleared.
+        for weapon in ["laser", "shotgun", "uzi", "grenadelauncher", "electro", "crylink", "nex", "hagar", "rocketlauncher"] {
+            for &pl in &players {
+                for req in [1.0, 7.0, 8.0, 9.0, 1.0] {
+                    for server in [&mut *q, &mut *r] {
+                        let at = server.vm.progs.global("self").unwrap().ofs as usize;
+                        server.vm.globals[at] = pl;
+                    }
+                    call(q, r, &format!("weapon_{weapon}"), &[F(req)], &[], 1, false);
+                }
+            }
+        }
+        // Last, clients leaving (as the engine calls it, without freeing
+        // them after): the last player, with a rage-quit message set, and
+        // an entity that never connected (a warning only).
+        for server in [&mut *q, &mut *r] {
+            server.engine.console.add_text("set g_ragequit_message \"was here\"");
+            server.run_console();
+        }
+        for who in [*players.last().unwrap(), spots[0]] {
+            for server in [&mut *q, &mut *r] {
+                let at = server.vm.progs.global("self").unwrap().ofs as usize;
+                server.vm.globals[at] = who;
+            }
+            call(q, r, "ClientDisconnect", &[], &[], 0, false);
+        }
         let tested = [
             "chat_formatmessage", "item_spawnfunc_for", "weapon_ammo_item_code", "math_cross", "entity_nearest_point_on_box", "file_exists", "item_counter_field_name", "item_counter_field",
             "item_generic_pickupevalfunc", "warpzone_refsys_transform_velocity_stub", "warpzone_refsys_transform_origin_stub", "warpzone_refsys_copy_stub", "akimbo_weapon_give", "akimbo_weapon_throw",
             "entity_move_out_of_solid_with_type", "entity_move_out_of_solid_to", "entity_drop_entities", "target_location_find_nearest",
-            "colormap_palette_color", "world_get_min_max", "spawn_relocate",
+            "colormap_palette_color", "world_get_min_max", "spawn_relocate", "ClientDisconnect",
         ];
         let unused: Vec<_> = rust.vm.rules.iter().filter(|r| tested.contains(&r.rule.function) && r.rust == 0).map(|r| r.rule.function).collect();
         eprintln!("{n} calls");
@@ -3160,8 +3204,10 @@ mod real {
                 // `dum2m1_beta`), buttons, platforms,
                 // hurt triggers and velocity pads set going by
                 // `rust_doors_keep_games_identical`.
-                // Helpers the games do not reach (nearest locations, the
-                // palette), called by `rust_small_helpers_match`.
+                // Helpers the games do not reach (clients leaving, nearest
+                // locations, the palette), called by
+                // `rust_small_helpers_match`.
+                "ClientDisconnect",
                 "colormap_palette_color",
                 "target_location_find_nearest",
                 // Markers and random helpers the games do not reach,

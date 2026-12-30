@@ -1392,6 +1392,163 @@ fn client_connect(env: &mut RuleEnv, _: &[[u32; 3]]) -> anyhow::Result<Option<[u
     done(env)
 }
 
+/// `client_disconnect` (`ClientDisconnect`, `server/client.qc`): a
+/// client (`self`) leaves. The bots and player infos are told, everyone
+/// hears "name#slot disconnected"; with a `g_ragequit_message`, a real
+/// player leaving a running match (not one-team, not finished) has it
+/// said in chat when another real player is there to read it. It stops
+/// being a client (`disconnecting`, cleared, no team), its kill indicator
+/// goes, its markers, bot links and scores are dropped, its status freed,
+/// its sounds cleared, its ids and flags (`abuser`, `saboteur`, `stacker`,
+/// `muted`) reset; the ready count is redone, the modes and votes told,
+/// the teams audited, and it leaves. One that never connected only gets a
+/// warning. Switched by `sv_rust_client_put`.
+pub(super) const CLIENT_DISCONNECT: Rule = Rule {
+    function: "ClientDisconnect",
+    cvar: "sv_rust_client_put",
+    code: 0xac49e30a798e61c8,
+    parms: &[],
+    returns: 0,
+    fields: &["flags", "netname", "classname", "just_connected", "team", "killindicator", "clientstatus", "playerid", "abuser", "saboteur", "stacker", "muted"],
+    globals: &["self", "time", "map_starttime", "team_teams", "map_finished", "client_max_count"],
+    calls: &[
+        "print", "bot_clientdisconnect", "player_info_detach", "vm_num_for_edict", "vm_ftos", "vm_strcat", "print_all", "cvar_string", "clienttype", "nextent", "chat_print", "player_clear", "remove",
+        "marker_PlayerGone", "bot_relinkplayerlist", "score_detach", "str_unzone_ifneeded", "player_sound_clear", "ready_count", "plugin_chain_client_disconnect_real", "vote_client_connect",
+        "team_balance_audit", "player_leave", "client_cvars_free",
+    ],
+    strings: &["Warning: client_disconnect without client_connect\n", "^0#", "^4{1}^4 disconnected", "", "g_ragequit_message", "^3* ", " ", "\n", "disconnecting"],
+    run: RuleRun::Acts(client_disconnect),
+};
+
+/// `void(void)`.
+fn client_disconnect(env: &mut RuleEnv, _: &[[u32; 3]]) -> anyhow::Result<Option<[u32; 3]>> {
+    const FLAGS: usize = 0;
+    const NETNAME: usize = 1;
+    const CLASSNAME: usize = 2;
+    const JUST_CONNECTED: usize = 3;
+    const TEAM: usize = 4;
+    const KILLINDICATOR: usize = 5;
+    const CLIENTSTATUS: usize = 6;
+    const PLAYERID: usize = 7;
+    const G_SELF: usize = 0;
+    const G_TIME: usize = 1;
+    const G_STARTTIME: usize = 2;
+    const G_TEAMS: usize = 3;
+    const G_FINISHED: usize = 4;
+    const G_CLIENT_MAX: usize = 5;
+    const F_PRINT: usize = 0;
+    const F_BOT_DISCONNECT: usize = 1;
+    const F_INFO_DETACH: usize = 2;
+    const F_NUM_FOR_EDICT: usize = 3;
+    const F_FTOS: usize = 4;
+    const F_STRCAT: usize = 5;
+    const F_PRINT_ALL: usize = 6;
+    const F_CVAR_STRING: usize = 7;
+    const F_CLIENTTYPE: usize = 8;
+    const F_NEXTENT: usize = 9;
+    const F_CHAT_PRINT: usize = 10;
+    const F_PLAYER_CLEAR: usize = 11;
+    const F_REMOVE: usize = 12;
+    const F_MARKER_GONE: usize = 13;
+    const F_RELINK: usize = 14;
+    const F_SCORE_DETACH: usize = 15;
+    const F_UNZONE: usize = 16;
+    const F_SOUND_CLEAR: usize = 17;
+    const F_READY_COUNT: usize = 18;
+    const F_DISCONNECT_REAL: usize = 19;
+    const F_VOTE_CONNECT: usize = 20;
+    const F_BALANCE_AUDIT: usize = 21;
+    const F_LEAVE: usize = 22;
+    const F_CVARS_FREE: usize = 23;
+    /// `FLAG_CLIENT`, `VM_CLIENTTYPE_REAL`, `PRINT_INFO`.
+    const FL_CLIENT: i32 = 8;
+    const REAL: f32 = 1.0;
+    let kind = |env: &mut RuleEnv, e: u32| -> anyhow::Result<f32> { Ok(f32::from_bits(env.call(F_CLIENTTYPE, &[ent(e)])?[0])) };
+    let me = env.global(G_SELF);
+    if bitand(env.field_float(me, FLAGS)?, FL_CLIENT) == 0.0 {
+        let text = env.string(0);
+        env.call(F_PRINT, &[text])?;
+        return done(env);
+    }
+    env.call(F_BOT_DISCONNECT, &[])?;
+    env.call(F_INFO_DETACH, &[])?;
+    // `PLAYER_NAME_WITH_SLOT(self)`: the name read first.
+    let me = env.global(G_SELF);
+    let name = [env.field(me, NETNAME)?, 0, 0];
+    let slot = env.call(F_NUM_FOR_EDICT, &[ent(me)])?;
+    let slot = env.call(F_FTOS, &[slot])?;
+    let mark = env.string(1);
+    let name = env.call(F_STRCAT, &[name, mark, slot])?;
+    let (text, empty) = (env.string(2), env.string(3));
+    env.call(F_PRINT_ALL, &[arg(1.0), text, name, empty, empty])?;
+    let cvar = env.string(4);
+    let message = env.call(F_CVAR_STRING, &[cvar])?;
+    if env.vm.string(message[0] as i32) != b"" && kind(env, env.global(G_SELF))? == REAL {
+        let quitting = env.global_float(G_TIME) > env.global_float(G_STARTTIME)
+            && env.global_float(G_TEAMS) != 1.0
+            && !env.global_true(G_FINISHED)
+            && env.field_is(env.global(G_SELF), CLASSNAME, b"player")?;
+        if quitting {
+            // `PLAYER_FOR_EACH_REAL(e)`: told once another real player
+            // is found.
+            let mut e = 0;
+            loop {
+                e = env.call(F_NEXTENT, &[ent(e)])?[0];
+                if !Vm::truth(e) || !(f32::from_bits(env.call(F_NUM_FOR_EDICT, &[ent(e)])?[0]) <= env.global_float(G_CLIENT_MAX)) {
+                    break;
+                }
+                if bitand(env.field_float(e, FLAGS)?, FL_CLIENT) == 0.0 || kind(env, e)? != REAL || !env.field_is(e, CLASSNAME, b"player")? {
+                    continue;
+                }
+                if e != env.global(G_SELF) {
+                    let me = env.global(G_SELF);
+                    let (head, space, tail) = (env.string(5), env.string(6), env.string(7));
+                    let line = env.call(F_STRCAT, &[head, [env.field(me, NETNAME)?, 0, 0], space, message, tail])?;
+                    env.call(F_CHAT_PRINT, &[line])?;
+                    break;
+                }
+            }
+        }
+    }
+    let me = env.global(G_SELF);
+    env.set_field(me, CLASSNAME, env.string(8)[0])?;
+    env.call(F_PLAYER_CLEAR, &[arg(0.0)])?;
+    let me = env.global(G_SELF);
+    let flags = bitand(env.field_float(me, FLAGS)?, -9);
+    env.set_field_float(me, FLAGS, flags)?;
+    env.set_field_float(me, JUST_CONNECTED, 0.0)?;
+    env.set_field_float(me, TEAM, -1.0)?;
+    let indicator = env.field(me, KILLINDICATOR)?;
+    if Vm::truth(indicator) {
+        env.call(F_REMOVE, &[ent(indicator)])?;
+    }
+    env.call(F_MARKER_GONE, &[])?;
+    env.call(F_RELINK, &[])?;
+    let me = env.global(G_SELF);
+    env.call(F_SCORE_DETACH, &[ent(me)])?;
+    let me = env.global(G_SELF);
+    let status = env.field(me, CLIENTSTATUS)?;
+    if Vm::truth(status) {
+        env.call(F_UNZONE, &[[status, 0, 0]])?;
+    }
+    env.call(F_SOUND_CLEAR, &[])?;
+    let me = env.global(G_SELF);
+    for k in PLAYERID..PLAYERID + 5 {
+        env.set_field_float(me, k, 0.0)?;
+    }
+    env.call(F_READY_COUNT, &[])?;
+    if kind(env, env.global(G_SELF))? == REAL {
+        env.call(F_DISCONNECT_REAL, &[])?;
+        env.call(F_VOTE_CONNECT, &[])?;
+    }
+    if env.global_float(G_TEAMS) > 1.0 {
+        env.call(F_BALANCE_AUDIT, &[arg(0.0)])?;
+    }
+    env.call(F_LEAVE, &[])?;
+    env.call(F_CVARS_FREE, &[])?;
+    done(env)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -638,7 +638,9 @@ checked for its own function only.
     game-over message and `sv_hook_gameend`. Default `1`; `0` leaves it
     to the QuakeC.
   - `sv_rust_client_put`: a client connecting (`ClientConnect`: its
-    score, id, announce, settings asked for) and entering the game or
+    score, id, announce, settings asked for), leaving
+    (`ClientDisconnect`: its rage-quit message, scores and links dropped)
+    and entering the game or
     respawning (`PutClientInServer`): team, spawn spot or observer,
     announce and scores. Default `1`; `0` leaves it to the QuakeC.
   - `sv_rust_warpzone`: the warp zones' stand-ins used while a map has
