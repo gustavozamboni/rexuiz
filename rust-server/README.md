@@ -395,6 +395,8 @@ checked for its own function only.
     `trigger_use_targets_prevent_reuse`, `trigger_delay_think`): the
     message, the kill targets, each target's `use`, delayed or at most
     once a frame. Default `1`; `0` leaves them to the QuakeC.
+    `spawnfunc_trigger_hurt`, `trigger_hurt_touch` and
+    `spawnfunc_target_speaker` go with it too.
   - `sv_rust_common_helpers`: small helpers: `str_zone_ifneeded` and
     `str_unzone_ifneeded` (`common/str.qc`, a lasting string kept or
     freed unless empty), `net_invert_log_length` and `net_compress_vec`
@@ -544,6 +546,52 @@ checked for its own function only.
     hook. An entity with a `gametypefilter`, `gametype`, `not_gametype`
     or `cvarfilter` is left to the QuakeC. Default `1`; `0` leaves it to
     the QuakeC.
+  - `sv_rust_func_door`: the doors at play (`server/func.qc`):
+    `func_door_trigger_touch`, `func_door_touch`, `func_door_use`,
+    `func_door_fire`, `func_door_damage`, `func_door_go_up`,
+    `func_door_go_down`, `func_door_hit_top`, `func_door_hit_bottom` and
+    `func_door_blocked` (touched, used, fired as a chain, shot, moving,
+    at an end, blocked). Their linking at the map's start
+    (`func_doors_link`) goes with `sv_rust_func_move`. Default `1`; `0`
+    leaves them to the QuakeC.
+    The rotating doors (`func_door_rotating_*`,
+    `spawnfunc_func_door_rotating`) go with it too.
+  - `sv_rust_func_mover`: the buttons and platforms at play
+    (`server/func.qc`): `func_button_use`, `_touch`, `_damage`, `_fire`,
+    `_wait`, `_return`, `_done`, `_reset`; `func_plat_center_touch`,
+    `_trigger_use`, `_use`, `_go_up`, `_go_down`, `_hit_top`,
+    `_hit_bottom`, `_crush`, `_reset`, `_spawn_inside_trigger`; and their spawn
+    functions `spawnfunc_func_button`, `spawnfunc_func_plat`,
+    `spawnfunc_func_rotating`, `spawnfunc_func_bobbing`; the trains
+    (`func_train_next`, `_wait`, `_find`, `spawnfunc_func_train`)
+    (`spawnfunc_func_door` goes with `sv_rust_func_door`).
+    Default `1`; `0` leaves them to the QuakeC.
+  - `sv_rust_jumppad`: the jump pads' throw
+    (`client-server/trigger_push.qc`): `trigger_push_calculate_velocity`
+    `trigger_push_velocity_calculate_velocity`; at map load
+    `spawnfunc_trigger_push`, `trigger_push_init` and
+    `trigger_push_findtarget`. Default `1`; `0`
+    leaves them to the QuakeC.
+  - `sv_rust_entity_setup`: what the map entities' spawn functions
+    share: `entity_movedir_setup`, `entity_initialize`, `model_setup`,
+    `func_moving_brush_init`, `func_pos_setup`,
+    `func_generic_squish_setup`, `trigger_solid_brush_init`,
+    `func_door_rm_hack`. Default `1`; `0` leaves them to the QuakeC.
+  - `sv_rust_field_arrays`: the compiler's accessors of arrays
+    (`name##GET`, `name##SET` of a global array, `name##GETFP`,
+    `name##SETF` of a per-entity one): the weapons' and projectiles'
+    tables, the per-shot counters (`attack_finished_for`,
+    `bullets_fired`, `bullets_hit`, `actual_damage`), scores, votes,
+    bans and the others. Default `1`; `0` leaves them to the QuakeC.
+  - `sv_rust_weapon_spawn`: a weapon's spawn, on the map or dropped
+    (`weapon_defaultspawnfunc`, `server/weapon.qc`). A map weapon that
+    `g_weaponreplace_<name>` replaces by several, by an item or by an
+    unknown name stays with the QuakeC. Default `1`; `0` leaves it all
+    to the QuakeC.
+  - `sv_rust_player_body`: the players' bodies at map load
+    (`player_body_init`, `server/player/body.qc`): allowed and forced
+    models per team, forced colours, brightness, models loaded. Default
+    `1`; `0` leaves it to the QuakeC.
   - `sv_rust_warpzone`: the warp zones' stand-ins used while a map has
     none (`server/warpzone.qc`): a point carried through one stays put
     (`warpzone_transform_origin_stub`,
@@ -893,6 +941,8 @@ checked for its own function only.
     (`teleport`): sound and flashes, the view turned, telefrags, the
     pusher; and the telefrags (`teleport_death`). Default `1`; `0`
     leaves them to the QuakeC.
+    `teleport_setup` and `teleport_findtarget` (at map load) go with
+    it too.
   - `sv_rust_portal`: a player's portals removed (`portal_clear_all`,
     `portal_clear_all_later` and their `_portals_only` halves,
     `server/portal.qc`). Default `1`; `0` leaves them to the QuakeC.

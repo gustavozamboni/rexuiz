@@ -2026,6 +2026,256 @@ mod real {
     /// not some function's own nor temporaries (unnamed) nor arguments,
     /// which a function done in Rust leaves as they were; each with its
     /// name.
+    /// The doors, buttons and platforms at play (`func_door_*`,
+    /// `func_button_*`, `func_plat_*`), which bots seldom set going
+    /// (ruiner's doors are trapdoors opened from a button): on `ruiner`
+    /// and `reslimed`, each door used by player 1, toggled, touched with
+    /// a message, shot open and blocked; each button pressed, touched,
+    /// shot and reset; each platform stepped on, used, crushing and
+    /// reset; with frames between for them to move, wait and come back,
+    /// the two games compared after each step. Prints how often each
+    /// rule ran in Rust;
+    /// `REXUIZ_TEST_ONLY=name` keeps the maps of that name.
+    /// The compiler's array accessors (`##GET`, `##SET`, `##GETFP`,
+    /// `##SETF`, `rules/arrays.rs`), most of which the games never call
+    /// (bans, campaigns, votes): each called on both games with indices
+    /// around every array's ends (fractions, past the end, negative,
+    /// `NaN`), its result and both games' named globals (the arrays'
+    /// elements among them) and fields compared after each call. A setter writes the first element's value (a
+    /// float's or vector's plus one, so a wrong element shows; an
+    /// entity's, string's or function's as it is).
+    #[test]
+    #[ignore = "needs Rexuiz's data in ~/Rexuiz/data"]
+    fn rust_array_accessors_match() {
+        let (mut quakec, mut rust) = lockstep_pair("rm 1");
+        let globals = compared_globals(&quakec.vm);
+        // Every whole index of every array and past it, fractions, the
+        // extremes, -0 and NaN.
+        let mut indices: Vec<f32> = (-1..=129).map(|k| k as f32).collect();
+        indices.extend([-1e9, -0.0, 0.5, 1.5, 2.99, 38.5, 1e9, f32::INFINITY, f32::NAN]);
+        let accessors: Vec<&str> = rust.vm.rules.iter().map(|r| r.rule.function).filter(|f| f.contains("##")).collect();
+        assert!(accessors.len() >= 230, "{} accessors", accessors.len());
+        for name in &accessors {
+            let (base, kind) = name.split_once("##").unwrap();
+            for &index in &indices {
+                let i = [index.to_bits(), 0, 0];
+                // The value a setter writes: element 0's (via its getter's
+                // twin read straight from the first element), a float's
+                // plus one.
+                let value = |server: &Server| -> [u32; 3] {
+                    use crate::progs::Type;
+                    let (def, raw) = if kind == "SET" {
+                        let def = server.vm.progs.global(base).unwrap();
+                        let at = def.ofs as usize;
+                        (def, [server.vm.globals[at], server.vm.globals[at + 1], server.vm.globals[at + 2]])
+                    } else {
+                        let def = server.vm.progs.field(base).unwrap();
+                        (def, [0, 1, 2].map(|k| server.vm.field_int(1, def.ofs + k) as u32))
+                    };
+                    match def.kind {
+                        Type::Float => [(f32::from_bits(raw[0]) + 1.0).to_bits(), 0, 0],
+                        Type::Vector => raw.map(|c| (f32::from_bits(c) + 1.0).to_bits()),
+                        _ => [raw[0], 0, 0],
+                    }
+                };
+                let args: Vec<[u32; 3]> = match kind {
+                    "GET" | "GETFP" => vec![i],
+                    "SET" => vec![i, value(&quakec)],
+                    _ => vec![[1, 0, 0], i, value(&quakec)],
+                };
+                let mut results = vec![];
+                for server in [&mut quakec, &mut rust] {
+                    let f = server.vm.progs.function(name).unwrap();
+                    server.vm.globals[1..4].fill(0);
+                    server.vm.call(f, &args, &mut server.engine).unwrap_or_else(|e| panic!("{name}({index}): {e:#}"));
+                    results.push([server.vm.globals[1], server.vm.globals[2], server.vm.globals[3]]);
+                }
+                // The result's slot: QuakeC's `RETURN` also copies the two
+                // globals after the element, which no caller reads (nor
+                // do the comparisons of the other rules).
+                assert_eq!(results[0][0], results[1][0], "{name}({index}): result");
+                assert_same_games(&quakec, &rust, &globals, &format!("{name}({index})"));
+            }
+        }
+        let ran: u64 = rust.vm.rules.iter().filter(|r| r.rule.function.contains("##")).map(|r| r.rust).sum();
+        eprintln!("{} accessors, {ran} calls in Rust", accessors.len());
+        assert!(rust.vm.rules.iter().filter(|r| r.rule.function.contains("##")).all(|r| r.rust > 0), "an accessor never ran in Rust");
+    }
+
+    #[test]
+    #[ignore = "needs Rexuiz's data in ~/Rexuiz/data"]
+    fn rust_doors_keep_games_identical() {
+        let only = std::env::var("REXUIZ_TEST_ONLY").ok();
+        for map in ["ruiner", "reslimed", "accident"] {
+            if only.as_deref().is_some_and(|o| !o.split(',').any(|w| map.contains(w))) {
+                continue;
+            }
+            let (mut quakec, mut rust) = lockstep_pair(&format!("map {map}; rm 1"));
+            let globals = compared_globals(&quakec.vm);
+            let field = |vm: &Vm, name: &str| vm.progs.field(name).unwrap_or_else(|| panic!("no field {name}")).ofs;
+            let global = |vm: &Vm, name: &str| vm.progs.global(name).unwrap_or_else(|| panic!("no global {name}")).ofs as usize;
+            let doors: Vec<u32> = (1..quakec.engine.num_edicts)
+                .filter(|&e| !quakec.engine.is_free(e) && matches!(quakec.vm.string(quakec.vm.field_int(e, field(&quakec.vm, "classname"))), b"door" | b"door_rotating"))
+                .collect();
+            assert!(!doors.is_empty(), "{map}: no door");
+            // Both games: fields set, then `function` called with `self`,
+            // `other` and `activator` as given and `args`; then `frames`
+            // frames; compared.
+            let step = |quakec: &mut Server, rust: &mut Server, what: &str, set: &[(u32, &str, f32)], function: &str, (me, other, activator): (u32, u32, u32), args: &[[u32; 3]], frames: u32| {
+                for server in [&mut *quakec, &mut *rust] {
+                    for &(e, name, v) in set {
+                        let ofs = field(&server.vm, name);
+                        server.vm.set_field_float(e, ofs, v);
+                    }
+                    let (g_self, g_other, g_activator) = (global(&server.vm, "self"), global(&server.vm, "other"), global(&server.vm, "activator"));
+                    let saved = (server.vm.globals[g_self], server.vm.globals[g_other]);
+                    server.vm.globals[g_self] = me;
+                    server.vm.globals[g_other] = other;
+                    server.vm.globals[g_activator] = activator;
+                    let f = server.vm.progs.function(function).unwrap_or_else(|| panic!("no function {function}"));
+                    server.vm.call(f, args, &mut server.engine).unwrap_or_else(|e| panic!("{map}, {what}: {e:#}"));
+                    (server.vm.globals[g_self], server.vm.globals[g_other]) = saved;
+                }
+                assert_same_games(quakec, rust, &globals, &format!("{map}, {what}"));
+                for frame in 0..frames {
+                    quakec.frame(1.0 / 60.0).unwrap();
+                    rust.frame(1.0 / 60.0).unwrap();
+                    assert_same_games(quakec, rust, &globals, &format!("{map}, {what}, frame {frame}"));
+                }
+            };
+            let f = |x: f32| [x.to_bits(), 0, 0];
+            let e = |x: u32| [x, 0, 0];
+            for &door in &doors {
+                // A rotating door: reset (closed), then its start-open swap
+                // and back.
+                if quakec.vm.string(quakec.vm.field_int(door, field(&quakec.vm, "classname"))) == b"door_rotating" {
+                    step(&mut quakec, &mut rust, "rotating, reset", &[], "func_door_rotating_reset", (door, 0, 0), &[], 1);
+                    step(&mut quakec, &mut rust, "rotating, start open", &[], "func_door_rotating_init_startopen", (door, 0, 0), &[], 1);
+                    step(&mut quakec, &mut rust, "rotating, start open again", &[], "func_door_rotating_init_startopen", (door, 0, 0), &[], 1);
+                    step(&mut quakec, &mut rust, "rotating, opened the other way", &[(door, "lip", 666.0)], "func_door_rotating_hit_bottom", (door, 0, 0), &[], 1);
+                    step(&mut quakec, &mut rust, "rotating, reset again", &[], "func_door_rotating_reset", (door, 0, 0), &[], 1);
+                }
+                // Used: the chain goes up, waits (`wait`, 3 s here), comes
+                // down.
+                step(&mut quakec, &mut rust, "used", &[(door, "wait", 3.0)], "func_door_use", (door, 0, 1), &[], 420);
+                // Used twice going up (nothing more), then at the top (its
+                // wait again).
+                step(&mut quakec, &mut rust, "used going up", &[], "func_door_use", (door, 0, 1), &[], 10);
+                step(&mut quakec, &mut rust, "used again going up", &[], "func_door_use", (door, 0, 1), &[], 120);
+                step(&mut quakec, &mut rust, "used at the top", &[], "func_door_use", (door, 0, 1), &[], 420);
+                // Toggled: up and staying, then down.
+                step(&mut quakec, &mut rust, "toggled up", &[(door, "spawnflags", 32.0)], "func_door_use", (door, 0, 1), &[], 180);
+                step(&mut quakec, &mut rust, "toggled down", &[], "func_door_use", (door, 0, 1), &[], 180);
+                step(&mut quakec, &mut rust, "toggle off", &[(door, "spawnflags", 0.0)], "func_door_hit_bottom", (door, 0, 0), &[], 1);
+                // Touched by a player, with a message, at the bottom; again
+                // at once (not shown twice in 2 s); by a non-creature.
+                let owner = quakec.vm.field_int(door, field(&quakec.vm, "owner")) as u32;
+                for server in [&mut quakec, &mut rust] {
+                    let ofs = field(&server.vm, "message");
+                    let text = server.vm.progs.string_constant_value(b"door").expect("a string");
+                    server.vm.set_field_int(owner, ofs, text as i32);
+                }
+                step(&mut quakec, &mut rust, "touched", &[(owner, "dmg", 0.0), (owner, "attack_finished_single", 0.0)], "func_door_touch", (door, 1, 0), &[], 1);
+                step(&mut quakec, &mut rust, "touched again", &[], "func_door_touch", (door, 1, 0), &[], 1);
+                step(&mut quakec, &mut rust, "touched by the world", &[], "func_door_touch", (door, 0, 0), &[], 1);
+                // Its touch field touched (the door stands in for it: the
+                // field only reads its `owner`): by player 1, by the world,
+                // by player 1 when only players may and it is one.
+                step(&mut quakec, &mut rust, "trigger field touched", &[], "func_door_trigger_touch", (door, 1, 0), &[], 420);
+                step(&mut quakec, &mut rust, "trigger field touched by the world", &[], "func_door_trigger_touch", (door, 0, 0), &[], 1);
+                step(&mut quakec, &mut rust, "trigger field touched, players only", &[(owner, "spawnflags", 128.0)], "func_door_trigger_touch", (door, 1, 0), &[], 420);
+                step(&mut quakec, &mut rust, "trigger field, flags back", &[(owner, "spawnflags", 0.0)], "func_door_hit_bottom", (door, 0, 0), &[], 1);
+                // Shot: health lost, then open at 0 (its health back).
+                step(&mut quakec, &mut rust, "shot", &[(door, "health", 30.0), (door, "max_health", 30.0), (owner, "max_health", 30.0)], "func_door_damage", (door, 0, 0), &[e(1), e(1), f(10.0), f(1.0), [0; 3], [0; 3]], 1);
+                step(&mut quakec, &mut rust, "shot open", &[], "func_door_damage", (door, 0, 0), &[e(1), e(1), f(25.0), f(1.0), [0; 3], [0; 3]], 420);
+                // Blocked by player 2: going up, it goes back down; one that
+                // hurts hurts instead (and a dead player more).
+                step(&mut quakec, &mut rust, "blocked, going up", &[(door, "max_health", 0.0), (owner, "max_health", 0.0)], "func_door_use", (door, 0, 1), &[], 5);
+                step(&mut quakec, &mut rust, "blocked", &[], "func_door_blocked", (door, 2, 0), &[], 30);
+                step(&mut quakec, &mut rust, "blocked, hurting", &[(door, "dmg", 5.0), (2, "takedamage", 1.0)], "func_door_blocked", (door, 2, 0), &[], 1);
+                step(&mut quakec, &mut rust, "blocked, a corpse", &[(2, "deadflag", 1.0)], "func_door_blocked", (door, 2, 0), &[], 1);
+                step(&mut quakec, &mut rust, "blocked, back", &[(door, "dmg", 0.0), (2, "deadflag", 0.0), (2, "health", 150.0)], "func_door_go_down", (door, 0, 0), &[], 420);
+            }
+            // Buttons: pressed (in, its wait, out), pressed by touch, shot,
+            // reset.
+            let class_of = |server: &Server, name: &[u8]| -> Vec<u32> {
+                let cls = field(&server.vm, "classname");
+                (1..server.engine.num_edicts).filter(|&e| !server.engine.is_free(e) && server.vm.string(server.vm.field_int(e, cls)) == name).collect()
+            };
+            for button in class_of(&quakec, b"func_button") {
+                step(&mut quakec, &mut rust, "button used", &[(button, "wait", 1.0)], "func_button_use", (button, 0, 1), &[], 240);
+                step(&mut quakec, &mut rust, "button used, in", &[], "func_button_use", (button, 0, 1), &[], 20);
+                step(&mut quakec, &mut rust, "button used, at the end", &[], "func_button_use", (button, 0, 1), &[], 240);
+                step(&mut quakec, &mut rust, "button touched", &[(1, "velocity_x", 0.0)], "func_button_touch", (button, 1, 0), &[], 240);
+                step(&mut quakec, &mut rust, "button touched by the world", &[], "func_button_touch", (button, 0, 0), &[], 1);
+                step(&mut quakec, &mut rust, "button shot", &[(button, "health", 10.0), (button, "max_health", 10.0)], "func_button_damage", (button, 0, 0), &[e(1), e(1), f(4.0), f(1.0), [0; 3], [0; 3]], 1);
+                step(&mut quakec, &mut rust, "button shot in", &[], "func_button_damage", (button, 0, 0), &[e(1), e(1), f(20.0), f(1.0), [0; 3], [0; 3]], 240);
+                step(&mut quakec, &mut rust, "button reset", &[(button, "max_health", 0.0), (button, "health", 0.0)], "func_button_reset", (button, 0, 0), &[], 1);
+            }
+            // Platforms: stepped on (up, 3 s, down), stepped on at the top,
+            // used, crushing player 2, reset.
+            for plat in class_of(&quakec, b"plat") {
+                let trigger = quakec.vm.field_int(plat, field(&quakec.vm, "enemy")) as u32;
+                if trigger != 0 {
+                    step(&mut quakec, &mut rust, "plat stepped on", &[(trigger, "wait", 0.0), (1, "health", 150.0)], "func_plat_center_touch", (trigger, 1, 0), &[], 120);
+                    step(&mut quakec, &mut rust, "plat stepped on, up", &[], "func_plat_center_touch", (trigger, 1, 0), &[], 400);
+                    step(&mut quakec, &mut rust, "plat stepped on by the dead", &[(1, "health", -5.0)], "func_plat_center_touch", (trigger, 1, 0), &[], 1);
+                    step(&mut quakec, &mut rust, "plat stepped on, reversible", &[(1, "health", 150.0), (trigger, "wait", -1.0)], "func_plat_center_touch", (trigger, 1, 0), &[], 1);
+                }
+                step(&mut quakec, &mut rust, "plat reset", &[(trigger, "wait", 0.0)], "func_plat_reset", (plat, 0, 0), &[], 1);
+                step(&mut quakec, &mut rust, "plat up", &[], "func_plat_go_up", (plat, 0, 0), &[], 30);
+                step(&mut quakec, &mut rust, "plat crushing, going up", &[(2, "takedamage", 1.0), (plat, "dmg", 2.0)], "func_plat_crush", (plat, 2, 0), &[], 30);
+                step(&mut quakec, &mut rust, "plat crushing, going down", &[(2, "deadflag", 1.0)], "func_plat_crush", (plat, 2, 0), &[], 1);
+                step(&mut quakec, &mut rust, "plat crushing, killing", &[(2, "deadflag", 0.0), (2, "health", 150.0), (plat, "spawnflags", 4.0)], "func_plat_crush", (plat, 2, 0), &[], 1);
+                step(&mut quakec, &mut rust, "plat crushing, still", &[(plat, "spawnflags", 0.0), (plat, "dmg", 0.0), (plat, "state", 1.0)], "func_plat_crush", (plat, 2, 0), &[], 1);
+                step(&mut quakec, &mut rust, "plat used", &[(plat, "state", 4.0)], "func_plat_use", (plat, 0, 0), &[], 400);
+                step(&mut quakec, &mut rust, "plat used, not up", &[], "func_plat_use", (plat, 0, 0), &[], 1);
+                step(&mut quakec, &mut rust, "plat triggered, reversible", &[(plat, "state", 1.0), (plat, "spawnflags", 16.0)], "func_plat_trigger_use", (plat, 0, 0), &[], 400);
+                step(&mut quakec, &mut rust, "plat triggered, at rest", &[(plat, "spawnflags", 0.0)], "func_plat_trigger_use", (plat, 0, 0), &[], 1);
+                step(&mut quakec, &mut rust, "plat reset again", &[(2, "health", 150.0), (2, "deadflag", 0.0)], "func_plat_reset", (plat, 0, 0), &[], 60);
+            }
+            // Hurt triggers: player 1 put in each one's middle and hurt
+            // (5 here), at once again (too soon), by the world, as a
+            // projectile, then not hurtable.
+            for hurt in class_of(&quakec, b"trigger_hurt") {
+                let (lo, hi) = (quakec.vm.field_vector(hurt, field(&quakec.vm, "absmin")), quakec.vm.field_vector(hurt, field(&quakec.vm, "absmax")));
+                let mid: [f32; 3] = std::array::from_fn(|i| (lo[i] + hi[i]) * 0.5);
+                let inside = [(1, "origin_x", mid[0]), (1, "origin_y", mid[1]), (1, "origin_z", mid[2]), (1, "health", 150.0), (1, "triggerhurttime", 0.0), (hurt, "dmg", 5.0)];
+                step(&mut quakec, &mut rust, "hurt", &inside, "trigger_hurt_touch", (hurt, 1, 0), &[], 1);
+                step(&mut quakec, &mut rust, "hurt again too soon", &[], "trigger_hurt_touch", (hurt, 1, 0), &[], 1);
+                step(&mut quakec, &mut rust, "hurt, a projectile", &[(1, "triggerhurttime", 0.0), (1, "flags", 32768.0)], "trigger_hurt_touch", (hurt, 1, 0), &[], 1);
+                step(&mut quakec, &mut rust, "hurt, not hurtable", &[(1, "flags", 0.0), (1, "takedamage", 0.0)], "trigger_hurt_touch", (hurt, 1, 0), &[], 1);
+                step(&mut quakec, &mut rust, "hurt, out of it", &[(1, "takedamage", 2.0), (1, "origin_z", hi[2] + 500.0)], "trigger_hurt_touch", (hurt, 1, 0), &[], 30);
+            }
+            // The velocity pads' throw, with each mix of spawn flags (the
+            // player's own direction or the throw's, set or added), its
+            // result compared.
+            for flags in 0..16 {
+                let args = [[100.0f32, -50.0, 30.0].map(f32::to_bits), [0.0f32, 0.0, 0.0].map(f32::to_bits), [300.0f32, 20.0, 100.0].map(f32::to_bits), f(50.0), f(700.0), f(flags as f32), f(400.0)];
+                let mut results = vec![];
+                for server in [&mut quakec, &mut rust] {
+                    let g_other = global(&server.vm, "other");
+                    server.vm.globals[g_other] = 1;
+                    let func = server.vm.progs.function("trigger_push_velocity_calculate_velocity").unwrap();
+                    server.vm.call(func, &args, &mut server.engine).unwrap();
+                    results.push([1, 2, 3].map(|k| server.vm.globals[k]));
+                }
+                assert_eq!(results[0], results[1], "{map}, velocity pad, flags {flags}");
+                assert_same_games(&quakec, &rust, &globals, &format!("{map}, velocity pad, flags {flags}"));
+            }
+            for r in &rust.vm.rules {
+                if ["func_button", "func_plat", "trigger_hurt", "trigger_push"].iter().any(|p| r.rule.function.starts_with(p)) {
+                    eprintln!("{map}: {}: {} calls, {} in Rust", r.rule.function, r.calls, r.rust);
+                }
+            }
+            for r in &rust.vm.rules {
+                if r.rule.function.starts_with("func_door") {
+                    eprintln!("{map}: {}: {} calls, {} in Rust", r.rule.function, r.calls, r.rust);
+                }
+            }
+        }
+    }
+
     fn compared_globals(vm: &Vm) -> Vec<(usize, String)> {
         let mut local = vec![false; vm.globals.len()];
         for f in vm.progs.functions.iter().filter(|f| f.first_statement >= 0) {
@@ -2104,7 +2354,11 @@ mod real {
             None => ("aggressor", settings),
         };
         let start = |rules: &str| {
-            let mut server = Server::new(game_files(), 8).unwrap();
+            // A map only a server's download brought (`dlcache`), mounted
+            // as the server would.
+            let mut files = game_files();
+            files.mount_cached_map(&rexuiz_assets::default_game_dirs(), map);
+            let mut server = Server::new(files, 8).unwrap();
             server.engine.console.add_text(&format!("bot_join_empty 1; bot_number 4; {settings}; sv_rust_rules {rules}"));
             server.run_console();
             server.spawn(map).unwrap();
@@ -2204,7 +2458,14 @@ mod real {
             // (`SV_OnEntityPreSpawnFunction`): the small armor replaced by
             // a medium one, the cells by rockets (the server's list), the
             // rockets' count tripled.
-            ("set g_spawnreplace_item_armor_small item_armor_medium; set sv_spawnreplace_item_cells item_rockets; set g_spawncountmultiply_item_rockets 3", 900, false),
+            // Maps with doors, platforms, trains and buttons (aggressor
+            // and bleach have no moving brush): `ruiner` (4 doors) and
+            // `reslimed` (2 doors and 16 other movers).
+            ("map ruiner; rm 1", 1800, true),
+            ("map reslimed; rm 1", 1800, true),
+            // Trains (`func_train_*`), from the download cache.
+            ("map scorpion_nex; rm 1", 1800, true),
+            ("set g_spawnreplace_item_armor_small item_armor_medium; set sv_spawnreplace_item_cells item_rockets; set g_spawncountmultiply_item_rockets 3; set g_weaponreplace_hagar nex; set g_weaponreplace_crylink 0; set g_weaponreplace_nex \"hagar crylink\"; set g_player_forcemodel models/player/carni.zym; set g_player_forceskin 1; set g_player_forcemodel_blue models/player/crash.zym; set g_player_forcecolor_red 4", 900, false),
             // Ability classes, one drawn at each spawn: the physics
             // abilities given (`physics_ability_init`), the climbing hooked
             // in from the map's settings (`set`: no config has these).
@@ -2281,6 +2542,38 @@ mod real {
             // sees them (the `*_customize` functions): the rare cases
             // call those for each kind of viewer.
             let unused = [
+                // Doors (rotating ones on `accident`), buttons, platforms,
+                // hurt triggers and velocity pads set going by
+                // `rust_doors_keep_games_identical`.
+                "func_door_rotating_go_down",
+                "func_door_rotating_go_up",
+                "func_door_rotating_hit_bottom",
+                "func_door_rotating_hit_top",
+                "func_door_rotating_init_startopen",
+                "func_door_rotating_reset",
+                "spawnfunc_func_door_rotating",
+                "trigger_hurt_touch",
+                "trigger_push_velocity_calculate_velocity",
+                "func_button_damage",
+                "func_button_done",
+                "func_button_fire",
+                "func_button_return",
+                "func_button_touch",
+                "func_button_use",
+                "func_button_wait",
+                "func_door_blocked",
+                "func_door_damage",
+                "func_door_fire",
+                "func_door_go_down",
+                "func_door_go_up",
+                "func_door_hit_bottom",
+                "func_door_hit_top",
+                "func_door_touch",
+                "func_door_trigger_touch",
+                "func_door_use",
+                "func_plat_crush",
+                "func_plat_trigger_use",
+                "func_plat_use",
                 "player_info_customize",
                 "player_body_base_customize",
                 "player_body_torso_customize",
@@ -2497,7 +2790,8 @@ mod real {
                 "warmup_server_frame",
                 "world_winners_add",
             ];
-            if *n == 0 && !unused.contains(function) {
+            // The array accessors: `rust_array_accessors_match` calls each.
+            if *n == 0 && !unused.contains(function) && !function.contains("##") {
                 never.push(*function);
             }
         }

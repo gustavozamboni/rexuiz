@@ -246,3 +246,194 @@ fn func_calc_move_done(env: &mut RuleEnv, _: &[[u32; 3]]) -> anyhow::Result<Opti
     }
     Ok(Some([env.vm.globals[0]; 3]))
 }
+
+/// `func_doors_link` (`server/func.qc`), run once a map's entities are
+/// spawned, with `self` a door (`func_door`): the doors of its class
+/// that touch it (their boxes overlap, the chain followed from door to
+/// door through `find`) linked into a loop through `enemy`, the first
+/// (`starte`) their `owner`, taking the others' `health`, `items`,
+/// `targetname` (when targeted) and `message`. An untargeted chain with
+/// no health gets one touch field (`func_spawn_field`) over all their
+/// boxes, given to `starte`'s owner. A chain targeted by a
+/// `trigger_multivibrator` keeps its waypoints
+/// (`FUNC_DOOR_NO_RELINK_WAYPOINTS`); an untargeted one with health, or
+/// with no key and `g_door_shootable`, can be shot (`func_door_damage`).
+/// A door already linked is left alone; one that is not to be linked
+/// (`FUNC_DOOR_DONT_LINK`, `sv_gameplayfix_dontlinkdoors`) is its own
+/// loop, with the same rules alone. `self` is left on the last door the
+/// chain went through, as the QuakeC leaves it. Switched by
+/// `sv_rust_func_move`.
+pub(super) const FUNC_DOORS_LINK: Rule = Rule {
+    function: "func_doors_link",
+    cvar: "sv_rust_func_move",
+    code: 0x39999a2017fe0fb0,
+    parms: &[],
+    returns: 0,
+    fields: &["enemy", "owner", "spawnflags", "targetname", "target", "nottargeted", "classname", "health", "items", "takedamage", "event_damage", "trigger_field", "absmin", "absmax", "message"],
+    globals: &["self"],
+    calls: &["cvar", "find", "func_door_damage", "func_spawn_field"],
+    strings: &["sv_gameplayfix_dontlinkdoors", "trigger_multivibrator", "g_door_shootable"],
+    run: RuleRun::Acts(func_doors_link),
+};
+
+/// `void(void)`.
+fn func_doors_link(env: &mut RuleEnv, _: &[[u32; 3]]) -> anyhow::Result<Option<[u32; 3]>> {
+    const ENEMY: usize = 0;
+    const OWNER: usize = 1;
+    const SPAWNFLAGS: usize = 2;
+    const TARGETNAME: usize = 3;
+    const TARGET: usize = 4;
+    const NOTTARGETED: usize = 5;
+    const CLASSNAME: usize = 6;
+    const HEALTH: usize = 7;
+    const ITEMS: usize = 8;
+    const TAKEDAMAGE: usize = 9;
+    const EVENT_DAMAGE: usize = 10;
+    const TRIGGER_FIELD: usize = 11;
+    const ABSMIN: usize = 12;
+    const ABSMAX: usize = 13;
+    const MESSAGE: usize = 14;
+    const G_SELF: usize = 0;
+    const F_CVAR: usize = 0;
+    const F_FIND: usize = 1;
+    const F_DOOR_DAMAGE: usize = 2;
+    const F_SPAWN_FIELD: usize = 3;
+    const S_DONTLINK: usize = 0;
+    const S_MULTIVIBRATOR: usize = 1;
+    const S_SHOOTABLE: usize = 2;
+    /// `FUNC_DOOR_DONT_LINK`, `FUNC_DOOR_NO_RELINK_WAYPOINTS`
+    /// (`server/func.qc`), `DAMAGE_YES` (`server/damage.qh`).
+    const DONT_LINK: i32 = 4;
+    const NO_RELINK_WAYPOINTS: i32 = 65536;
+    const DAMAGE_YES: f32 = 1.0;
+    let done = |env: &RuleEnv| Ok(Some([env.vm.globals[0]; 3]));
+    let text_empty = |env: &RuleEnv, e: u32, k: usize| -> anyhow::Result<bool> { Ok(env.vm.string(env.field(e, k)? as i32).is_empty()) };
+    // `TARGET_IS_TARGETED(e)` (`server/target.qh`).
+    let targeted = |env: &RuleEnv, e: u32| -> anyhow::Result<bool> { Ok(!env.field_true(e, NOTTARGETED)? && !text_empty(env, e, TARGETNAME)?) };
+    let cvar = |env: &mut RuleEnv, k: usize| -> anyhow::Result<f32> {
+        let name = env.string(k);
+        Ok(f32::from_bits(env.call(F_CVAR, &[name])?[0]))
+    };
+    let find = |env: &mut RuleEnv, from: u32, field: usize, text: u32| -> anyhow::Result<u32> {
+        let ofs = env.field_ofs(field);
+        Ok(env.call(F_FIND, &[ent(from), [ofs, 0, 0], [text, 0, 0]])?[0])
+    };
+    // A door aimed at by a `trigger_multivibrator`.
+    let by_multivibrator = |env: &mut RuleEnv, e: u32| -> anyhow::Result<bool> {
+        let name = env.field(e, TARGETNAME)?;
+        let by = find(env, 0, TARGET, name)?;
+        Ok(by != 0 && env.vm.string(env.field(by, CLASSNAME)? as i32) == env.vm.string(env.string(S_MULTIVIBRATOR)[0] as i32))
+    };
+    let add_flag = |env: &mut RuleEnv, e: u32, flag: i32| -> anyhow::Result<()> {
+        let flags = env.field_float(e, SPAWNFLAGS)? as i32 | flag;
+        env.set_field_float(e, SPAWNFLAGS, flags as f32)
+    };
+    let shootable = |env: &mut RuleEnv, e: u32| -> anyhow::Result<()> {
+        env.set_field_float(e, TAKEDAMAGE, DAMAGE_YES)?;
+        let damage = env.function(F_DOOR_DAMAGE);
+        env.set_field(e, EVENT_DAMAGE, damage)
+    };
+    let mut me = env.global(G_SELF);
+    if env.field(me, ENEMY)? != 0 {
+        return done(env);
+    }
+    if env.field_float(me, SPAWNFLAGS)? as i32 & DONT_LINK != 0 || cvar(env, S_DONTLINK)? != 0.0 {
+        env.set_field(me, ENEMY, me)?;
+        env.set_field(me, OWNER, me)?;
+        if targeted(env, me)? {
+            if by_multivibrator(env, me)? {
+                add_flag(env, me, NO_RELINK_WAYPOINTS)?;
+            }
+            return done(env);
+        }
+        if env.field_true(me, HEALTH)? || (!env.field_true(me, ITEMS)? && cvar(env, S_SHOOTABLE)? != 0.0) {
+            shootable(env, me)?;
+        }
+        if env.field_true(me, HEALTH)? {
+            return done(env);
+        }
+        let (lo, hi) = (env.field_vector(me, ABSMIN)?, env.field_vector(me, ABSMAX)?);
+        let field = env.call(F_SPAWN_FIELD, &[lo, hi])?[0];
+        env.set_field(me, TRIGGER_FIELD, field)?;
+        return done(env);
+    }
+    let mut cmins = env.field_vec(me, ABSMIN)?;
+    let mut cmaxs = env.field_vec(me, ABSMAX)?;
+    let starte = me;
+    let mut t = me;
+    loop {
+        if env.field(me, OWNER)? != starte {
+            env.set_field(me, OWNER, starte)?;
+            if env.field_true(me, HEALTH)? {
+                let v = env.field(me, HEALTH)?;
+                env.set_field(starte, HEALTH, v)?;
+            }
+            if env.field_true(me, ITEMS)? {
+                let v = env.field(me, ITEMS)?;
+                env.set_field(starte, ITEMS, v)?;
+            }
+            if targeted(env, me)? {
+                let v = env.field(me, TARGETNAME)?;
+                env.set_field(starte, TARGETNAME, v)?;
+            }
+            if !text_empty(env, me, MESSAGE)? {
+                let v = env.field(me, MESSAGE)?;
+                env.set_field(starte, MESSAGE, v)?;
+            }
+        }
+        let class = env.field(me, CLASSNAME)?;
+        t = find(env, t, CLASSNAME, class)?;
+        if t == 0 {
+            env.set_field(me, ENEMY, starte)?;
+            me = env.field(me, OWNER)?;
+            env.set_global(G_SELF, me);
+            if env.field_true(me, HEALTH)? || targeted(env, me)? {
+                break;
+            }
+            let to = env.field(me, OWNER)?;
+            let field = env.call(F_SPAWN_FIELD, &[cmins.map(f32::to_bits), cmaxs.map(f32::to_bits)])?[0];
+            env.set_field(to, TRIGGER_FIELD, field)?;
+            break;
+        }
+        // `func_doors_touching(self, t)`: the boxes overlap (or touch).
+        let (amin, amax) = (env.field_vec(me, ABSMIN)?, env.field_vec(me, ABSMAX)?);
+        let (bmin, bmax) = (env.field_vec(t, ABSMIN)?, env.field_vec(t, ABSMAX)?);
+        if (0..3).all(|i| amin[i] <= bmax[i] && amax[i] >= bmin[i]) {
+            if env.field(t, ENEMY)? != 0 {
+                continue;
+            }
+            env.set_field(me, ENEMY, t)?;
+            me = t;
+            env.set_global(G_SELF, me);
+            for i in 0..3 {
+                if bmin[i] < cmins[i] {
+                    cmins[i] = bmin[i];
+                }
+                if bmax[i] > cmaxs[i] {
+                    cmaxs[i] = bmax[i];
+                }
+            }
+        }
+    }
+    if !text_empty(env, starte, TARGETNAME)? && !env.field_true(starte, NOTTARGETED)? && by_multivibrator(env, starte)? {
+        add_flag(env, starte, NO_RELINK_WAYPOINTS)?;
+        let mut t = env.field(starte, ENEMY)?;
+        while t != starte {
+            add_flag(env, t, NO_RELINK_WAYPOINTS)?;
+            t = env.field(t, ENEMY)?;
+        }
+    }
+    if (text_empty(env, starte, TARGETNAME)? || env.field_true(starte, NOTTARGETED)?)
+        && (env.field_float(starte, HEALTH)? > 0.0 || (!env.field_true(starte, ITEMS)? && cvar(env, S_SHOOTABLE)? != 0.0))
+    {
+        let mut t = starte;
+        loop {
+            shootable(env, t)?;
+            t = env.field(t, ENEMY)?;
+            if t == starte {
+                break;
+            }
+        }
+    }
+    done(env)
+}

@@ -112,7 +112,9 @@ pub enum RuleRun {
     /// Changes the game's state and calls other functions, through a
     /// [`RuleEnv`]. Its QuakeC runs in [`RuleMode::Compare`]: such rules
     /// are checked by playing games in lockstep (`server.rs` tests).
-    /// `Ok(None)`, given before changing anything, lets the QuakeC run.
+    /// `Ok(None)`, given before changing anything, lets the QuakeC run,
+    /// with its arguments put back (the rule's own calls may have
+    /// passed theirs in the same globals).
     Acts(fn(&mut RuleEnv, &[[u32; 3]]) -> Result<Option<[u32; 3]>>),
 }
 
@@ -210,6 +212,11 @@ impl RuleEnv<'_> {
     /// Global `k`'s slot.
     fn global_slot(&self, k: usize) -> usize {
         self.offsets[self.fields + k] as usize
+    }
+    /// Global `k`'s offset among the globals (`globals[ofs]`), for the
+    /// globals that follow it (an array's elements).
+    pub fn global_ofs(&self, k: usize) -> usize {
+        self.global_slot(k)
     }
     pub fn global(&self, k: usize) -> u32 {
         self.vm.globals[self.global_slot(k)]
@@ -655,6 +662,14 @@ impl Vm {
                 self.acting -= 1;
                 let Some(result) = result? else {
                     self.rules[i].invalid += 1;
+                    // The QuakeC runs instead: its arguments back in
+                    // place, since the rule's own calls may have passed
+                    // theirs in the same globals (the function copies
+                    // its parameters only once it starts).
+                    for (k, &size) in rule.parms.iter().enumerate() {
+                        let at = if k < progs::MAX_PARMS { OFS_PARM0 + k * 3 } else { self.ext_parms[k - progs::MAX_PARMS] };
+                        self.globals[at..at + size as usize].copy_from_slice(&args[k][..size as usize]);
+                    }
                     return Ok(false);
                 };
                 self.rules[i].rust += 1;
@@ -724,7 +739,7 @@ impl Vm {
         // its rule's as `execute` does for its QuakeC.
         let outermost = (self.stack.is_empty() && self.acting == 0).then_some(self.temp.len());
         let result = match self.run_rule(function, builtins) {
-            Ok(false) => self.execute(function, builtins),
+            Ok(false) => self.execute_with(function, false, builtins),
             done => done.map(drop),
         };
         if let Some(len) = outermost {
@@ -998,6 +1013,12 @@ impl Vm {
     /// result in `OFS_RETURN`. Temporary strings made during the run are
     /// dropped at the end of the outermost one.
     pub fn execute(&mut self, function: usize, builtins: &mut dyn Builtins) -> Result<()> {
+        self.execute_with(function, true, builtins)
+    }
+
+    /// [`Vm::execute`], its Rust rule tried first if `rule` (not when the
+    /// rule has just been tried and left the call to the QuakeC).
+    fn execute_with(&mut self, function: usize, rule: bool, builtins: &mut dyn Builtins) -> Result<()> {
         let Some(f) = self.progs.functions.get(function) else { bail!("function {function} is not in the program") };
         if function == 0 {
             bail!("call of the null function");
@@ -1008,7 +1029,7 @@ impl Vm {
         let (depth, temp, saved) = (self.stack.len(), self.temp.len(), (self.function, self.statement));
         // An entry point the engine calls (`PlayerPostThink`…) has its
         // Rust rule too.
-        let result = match self.run_rule(function, builtins) {
+        let result = match if rule { self.run_rule(function, builtins) } else { Ok(false) } {
             Ok(true) => Ok(()),
             Ok(false) => self.run(function, depth, builtins),
             Err(e) => Err(e),
@@ -1419,6 +1440,46 @@ mod tests {
         assert_eq!(b.seen, [b"hi".to_vec()]);
         // The temporary string ended with the run.
         assert!(vm.temp.is_empty());
+    }
+
+    /// The fingerprint of the test program's `echo`.
+    const ECHO_CODE: u64 = 0x8324_ceab_44bc_a88f;
+    static ECHO: &[Rule] = &[Rule {
+        function: "echo",
+        cvar: "",
+        code: ECHO_CODE,
+        parms: &[1],
+        returns: 1,
+        fields: &[],
+        globals: &[],
+        calls: &["adder"],
+        strings: &[],
+        run: RuleRun::Acts(giving_up),
+    }];
+
+    /// `echo`'s rule: calls `adder(7)`, then leaves the call to the
+    /// QuakeC.
+    fn giving_up(env: &mut RuleEnv, _: &[[u32; 3]]) -> Result<Option<[u32; 3]>> {
+        env.call(0, &[[fl(7.0), 0, 0]])?;
+        Ok(None)
+    }
+
+    /// A rule that calls a function with an argument, then leaves its
+    /// call to the QuakeC, has its own arguments put back: the QuakeC
+    /// reads its own, not the last one the rule passed.
+    #[test]
+    fn rules_giving_up_leave_the_quakec_its_arguments() {
+        // echo (1) returns its parameter; adder (2) is built-in #1.
+        let code = vec![st(op::DONE, 0, 0, 0), st(op::RETURN, 40, 0, 0)];
+        let name = b"\0nextthink\0frame\0think\0origin\0self\0time\0".len() as i32;
+        let (mut echo, mut adder) = (func(1, 40, 1, &[1]), func(-1, 0, 0, &[1]));
+        (echo.name, adder.name) = (name, name + 5);
+        let progs = program(code, vec![func(0, 0, 0, &[]), echo, adder], vec![0; 48], b"echo\0adder\0");
+        let mut vm = Vm::new(progs, &[], &[], 4);
+        assert_eq!(vm.progs.fingerprint(1).map(|h| format!("{h:#x}")), Some(format!("{ECHO_CODE:#x}")));
+        assert!(vm.install_rules(ECHO).is_empty());
+        assert_eq!(vm.call(1, &[[fl(3.0), 0, 0]], &mut Test::default()).unwrap()[0], fl(3.0));
+        assert_eq!((vm.rules[0].calls, vm.rules[0].invalid), (1, 1));
     }
 
     /// The fingerprint of the test program's `acting`.

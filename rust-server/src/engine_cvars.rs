@@ -437,6 +437,13 @@ pub const ENGINE_CVARS: &[(&str, &str, bool, bool)] = &[
     // `sv_rust_item_spawn` for the `spawnfunc_item_*` of the ammunition,
     // armor, health and powerups,
     // `sv_rust_entity_spawn` for `entity_spawn_pre`,
+    // `sv_rust_func_door` for the doors at play (`func_door_*`),
+    // `sv_rust_func_mover` for the buttons and platforms at play,
+    // `sv_rust_jumppad` for the jump pads' throw,
+    // `sv_rust_entity_setup` for what map entities' spawn functions share,
+    // `sv_rust_field_arrays` for the per-entity arrays' setters,
+    // `sv_rust_weapon_spawn` for a weapon's spawn (map or dropped),
+    // `sv_rust_player_body` for the players' bodies at map load,
     // `sv_rust_obituary` for
     // `player_obituary`, `sv_rust_weapon_clip` for `weapon_clip_reload`
     // `weapon_clip_checkmaxbullets`, `weapon_clip_reloadandready` and
@@ -837,6 +844,13 @@ pub const ENGINE_CVARS: &[(&str, &str, bool, bool)] = &[
     ("sv_rust_weapon_init", "1", false, false),
     ("sv_rust_item_spawn", "1", false, false),
     ("sv_rust_entity_spawn", "1", false, false),
+    ("sv_rust_func_door", "1", false, false),
+    ("sv_rust_func_mover", "1", false, false),
+    ("sv_rust_jumppad", "1", false, false),
+    ("sv_rust_entity_setup", "1", false, false),
+    ("sv_rust_field_arrays", "1", false, false),
+    ("sv_rust_weapon_spawn", "1", false, false),
+    ("sv_rust_player_body", "1", false, false),
     // Not the engine's: `rexuiz-rs` clients may download the map's packs
     // over the game connection (`Engine::start_download`); 0 turns it off.
     ("sv_rust_packdownloads", "1", false, false),

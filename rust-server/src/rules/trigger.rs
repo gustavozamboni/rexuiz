@@ -935,3 +935,134 @@ pub(super) const TRIGGER_DELAY_THINK: Rule = Rule {
         Ok(Some([env.vm.globals[0]; 3]))
     }),
 };
+
+pub(super) const TRIGGER_HURT_TOUCH: Rule = Rule {
+    function: "trigger_hurt_touch",
+    cvar: "sv_rust_trigger",
+    code: 0xfdc406a4307b8761,
+    parms: &[],
+    returns: 0,
+    fields: &["takedamage", "flags", "triggerhurttime", "dmg", "origin"],
+    globals: &["self", "other", "time", "g_trigger_hurt_interval"],
+    calls: &["trigger_exact_hit", "damage"],
+    strings: &[],
+    run: RuleRun::Acts(trigger_hurt_touch),
+};
+
+/// `trigger_hurt_touch` (`server/trigger.qc`): `other`, hurtable, not a
+/// projectile, last hurt by a trigger before now, and really in its
+/// brush (`trigger_exact_hit`), takes the trigger's `dmg` at its origin
+/// (`DEATH_HURTTRIGGER`), not again for `g_trigger_hurt_interval`
+/// seconds.
+fn trigger_hurt_touch(env: &mut RuleEnv, _: &[[u32; 3]]) -> anyhow::Result<Option<[u32; 3]>> {
+    const TAKEDAMAGE: usize = 0;
+    const FLAGS: usize = 1;
+    const TRIGGERHURTTIME: usize = 2;
+    const DMG: usize = 3;
+    const ORIGIN: usize = 4;
+    const G_SELF: usize = 0;
+    const G_OTHER: usize = 1;
+    const G_TIME: usize = 2;
+    const G_INTERVAL: usize = 3;
+    const F_EXACT_HIT: usize = 0;
+    const F_DAMAGE: usize = 1;
+    /// `FLAG_PROJECTILE` (`client-server/flag.qh`), `DEATH_HURTTRIGGER`
+    /// (`client-server/death.qh`).
+    const FLAG_PROJECTILE: i32 = 32768;
+    const DEATH_HURTTRIGGER: f32 = 10003.0;
+    let other = env.global(G_OTHER);
+    let time = env.global_float(G_TIME);
+    if env.field_true(other, TAKEDAMAGE)? && env.field_float(other, FLAGS)? as i32 & FLAG_PROJECTILE == 0 && env.field_float(other, TRIGGERHURTTIME)? < time {
+        if !Vm::truth(env.call(F_EXACT_HIT, &[])?[0]) {
+            return Ok(Some([env.vm.globals[0]; 3]));
+        }
+        let (me, other) = (env.global(G_SELF), env.global(G_OTHER));
+        let next = env.global_float(G_TIME) + env.global_float(G_INTERVAL);
+        env.set_field_float(other, TRIGGERHURTTIME, next)?;
+        let (dmg, at) = (env.field_float(me, DMG)?, env.field_vector(other, ORIGIN)?);
+        env.call(F_DAMAGE, &[ent(other), ent(me), ent(me), arg(dmg), arg(DEATH_HURTTRIGGER), at, [0; 3]])?;
+    }
+    Ok(Some([env.vm.globals[0]; 3]))
+}
+
+pub(super) const TELEPORT_FINDTARGET: Rule = Rule {
+    function: "teleport_findtarget",
+    cvar: "sv_rust_teleport",
+    code: 0xd8b8024b7f3b647b,
+    parms: &[],
+    returns: 0,
+    fields: &["targetname", "target", "movetype", "origin", "enemy", "dest", "touch", "modelindex"],
+    globals: &["self", "g_teleport_prediction"],
+    calls: &["find", "waypoint_spawnforteleporter", "teleport_touch", "net_link_entity", "teleport_prediction_send"],
+    strings: &[],
+    run: RuleRun::Acts(teleport_findtarget),
+};
+
+/// `teleport_findtarget` (`server/teleport.qc`), once the map is
+/// spawned: each destination named by the teleporter's `target` that
+/// does not move gets a bot waypoint; with one destination, it is the
+/// teleporter's `enemy` (and `dest` its origin), else `enemy` is none
+/// and each use picks one; touchable now, and predicted by clients with
+/// `g_teleport_prediction` (one fixed destination, a model). Without a
+/// destination it is left to the QuakeC, which prints its error.
+fn teleport_findtarget(env: &mut RuleEnv, _: &[[u32; 3]]) -> anyhow::Result<Option<[u32; 3]>> {
+    const TARGETNAME: usize = 0;
+    const TARGET: usize = 1;
+    const MOVETYPE: usize = 2;
+    const ORIGIN: usize = 3;
+    const ENEMY: usize = 4;
+    const DEST: usize = 5;
+    const TOUCH: usize = 6;
+    const MODELINDEX: usize = 7;
+    const G_SELF: usize = 0;
+    const G_PREDICTION: usize = 1;
+    const F_FIND: usize = 0;
+    const F_WAYPOINT: usize = 1;
+    const F_TOUCH: usize = 2;
+    const F_NET_LINK: usize = 3;
+    const F_PREDICTION_SEND: usize = 4;
+    /// `VM_MOVETYPE_NONE` (`server/vm.qh`).
+    const MOVETYPE_NONE: f32 = 0.0;
+    let name_field = env.field_ofs(TARGETNAME);
+    let find = |env: &mut RuleEnv, from: u32| -> anyhow::Result<u32> {
+        let target = env.field(env.global(G_SELF), TARGET)?;
+        Ok(env.call(F_FIND, &[ent(from), [name_field, 0, 0], [target, 0, 0]])?[0])
+    };
+    if find(env, 0)? == 0 {
+        return Ok(None);
+    }
+    let mut n = 0;
+    let mut e = 0;
+    loop {
+        e = find(env, e)?;
+        if e == 0 {
+            break;
+        }
+        n += 1;
+        if env.field_float(e, MOVETYPE)? == MOVETYPE_NONE {
+            let at = env.field_vector(e, ORIGIN)?;
+            env.call(F_WAYPOINT, &[ent(env.global(G_SELF)), at, arg(0.0)])?;
+        }
+    }
+    let me = if n == 1 {
+        // `find(e, ...)` after the loop, `e` being the world again.
+        let first = find(env, e)?;
+        let me = env.global(G_SELF);
+        env.set_field(me, ENEMY, first)?;
+        let at = env.field_vec(first, ORIGIN)?;
+        env.set_field_vec(me, DEST, at)?;
+        me
+    } else {
+        let me = env.global(G_SELF);
+        env.set_field(me, ENEMY, 0)?;
+        me
+    };
+    let touch = env.function(F_TOUCH);
+    env.set_field(me, TOUCH, touch)?;
+    let enemy = env.field(me, ENEMY)?;
+    if env.global_true(G_PREDICTION) && enemy != 0 && env.field_float(enemy, MOVETYPE)? == MOVETYPE_NONE && env.field_true(me, MODELINDEX)? {
+        let send = env.function(F_PREDICTION_SEND);
+        env.call(F_NET_LINK, &[ent(me), arg(1.0), arg(0.0), [send, 0, 0]])?;
+    }
+    Ok(Some([env.vm.globals[0]; 3]))
+}
