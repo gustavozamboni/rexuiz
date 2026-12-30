@@ -35,7 +35,9 @@ mod buffs;
 mod damage;
 mod frame;
 mod health;
+mod entity;
 mod init;
+mod itemspawn;
 mod items;
 mod physics;
 mod player;
@@ -272,6 +274,8 @@ pub static RULES: &[Rule] = &[
     physnet::PHYSICS_SIDEVIEW_PLAYER_ALPHA_MOD,
     physnet::PHYSICS_WEAPON_SWITCH_MOD,
     physnet::PHYSICS_CLIMB_INIT,
+    physnet::PHYSICS_ABILITY_INIT,
+    entity::ENTITY_SPAWN_PRE,
     effects::EFFECT_IMPACT,
     effects::EFFECT_CURVEPARTICLES_END,
     effects::EFFECT_CURVEPARTICLES,
@@ -628,6 +632,23 @@ pub static RULES: &[Rule] = &[
     init::PLAYER_INIT,
     init::WEAPON_INIT,
     init::WEAPON_REGISTER_WEAPONS,
+    itemspawn::ITEM_ROCKETS_SPAWN,
+    itemspawn::ITEM_BULLETS_SPAWN,
+    itemspawn::ITEM_CELLS_SPAWN,
+    itemspawn::ITEM_SHELLS_SPAWN,
+    itemspawn::ITEM_ARMOR_SMALL_SPAWN,
+    itemspawn::ITEM_ARMOR_MEDIUM_SPAWN,
+    itemspawn::ITEM_ARMOR_BIG_SPAWN,
+    itemspawn::ITEM_ARMOR_LARGE_SPAWN,
+    itemspawn::ITEM_HEALTH_SMALL_SPAWN,
+    itemspawn::ITEM_HEALTH_MEDIUM_SPAWN,
+    itemspawn::ITEM_HEALTH_LARGE_SPAWN,
+    itemspawn::ITEM_HEALTH_MEGA_SPAWN,
+    itemspawn::ITEM_STRENGTH_SPAWN,
+    itemspawn::ITEM_AKIMBO_SPAWN,
+    itemspawn::ITEM_INVINCIBLE_SPAWN,
+    itemspawn::ITEM_INVISIBILITY_SPAWN,
+    itemspawn::ITEM_SPEED_SPAWN,
 ];
 
 /// A float argument's slots.

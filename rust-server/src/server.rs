@@ -2197,6 +2197,18 @@ mod real {
             // and a higher acceleration, QuakeWorld's acceleration in
             // part, side friction.
             ("g_airstopaccelerate 2.5; g_maxairstrafespeed 100; g_airstrafeaccelerate 70; g_airaccel_qw 0.95; g_airaccel_sideways_friction 0.3", 900, false),
+            // The stats report on, bots counted: each bot added at
+            // connection, each frag looked up by player id.
+            ("sv_stat 1; sv_stat_bots 1", 900, true),
+            // Map entities changed before they spawn
+            // (`SV_OnEntityPreSpawnFunction`): the small armor replaced by
+            // a medium one, the cells by rockets (the server's list), the
+            // rockets' count tripled.
+            ("set g_spawnreplace_item_armor_small item_armor_medium; set sv_spawnreplace_item_cells item_rockets; set g_spawncountmultiply_item_rockets 3", 900, false),
+            // Ability classes, one drawn at each spawn: the physics
+            // abilities given (`physics_ability_init`), the climbing hooked
+            // in from the map's settings (`set`: no config has these).
+            ("set g_ability_class0_name runner; set g_ability_class0_value \"physics=dodging,walljump,doublejump health=150\"; set g_ability_class1_name climber; set g_ability_class1_value \"physics=climb armor=50\"", 1800, true),
         ];
         let mut calls: std::collections::HashMap<&str, u64> = std::collections::HashMap::new();
         // `REXUIZ_TEST_ONLY=a,b`: only the games whose settings hold `a`
@@ -2452,23 +2464,31 @@ mod real {
                 "net_write_vector",
                 "notification",
                 "print_to",
-                // Not run by any test yet (rare cases to add): the
-                // physics entity sent to a real client (`physics_send`,
-                // `physics_sync`, its connect and disconnect hooks), the
-                // `nodrop` and sky surfaces underfoot, the stats report.
+                // Not run by any test yet: the physics entity sent to a
+                // real client (`physics_send`, `physics_sync`, its connect
+                // and disconnect hooks: no real client in a test).
                 "physics_client_connect_real",
                 "physics_client_disconnect_real",
                 "physics_send",
                 "physics_sync",
-                "physics_in_nodrop",
-                "physics_step_on_sky",
-                "stat_player_index_by_id",
-                "stat_player_score",
-                // `aggressor` and `bleach` have no moving brush and no
-                // spawn point that is used (the rare cases run these).
+                // `aggressor` and `bleach` have no moving brush, no
+                // spawn point that is used, no `nodrop` nor sky surface
+                // underfoot (the rare cases run these) and none of these
+                // items (Q3 maps' armor and health spawning as their
+                // `g_pickup_*` say; the `rm` powerups).
                 "func_calc_move",
                 "func_calc_move_done",
                 "spawnpoint_use",
+                "physics_in_nodrop",
+                "physics_step_on_sky",
+                "spawnfunc_item_akimbo",
+                "spawnfunc_item_armor_big",
+                "spawnfunc_item_health_large",
+                "spawnfunc_item_invincible",
+                "spawnfunc_item_invisibility",
+                // The stats report's scores are written at the map's end
+                // only (the rare cases).
+                "stat_player_score",
                 // No mode forces spectating, no melee third-person view,
                 // no warmup and no match won here (the rare cases).
                 "spectator_player_start",
@@ -2501,7 +2521,10 @@ mod real {
     #[test]
     #[ignore = "needs Rexuiz's data in ~/Rexuiz/data"]
     fn rust_damage_keeps_games_identical_in_rare_cases() {
-        let (mut quakec, mut rust) = lockstep_pair("rm 1; g_buffs 1; g_player_damage_punchangle 0.2; g_laser 1");
+        // No time, frag nor lead limit: the cases take a second of game
+        // time each (but those "at once") and kill players again and
+        // again; past a limit the match would end under them.
+        let (mut quakec, mut rust) = lockstep_pair("rm 1; g_buffs 1; g_player_damage_punchangle 0.2; g_laser 1; timelimit 0; fraglimit 0; leadlimit 0");
         let globals = compared_globals(&quakec.vm);
         let (damage, radius) = (quakec.vm.progs.function("damage").unwrap(), quakec.vm.progs.function("damage_radius").unwrap());
         let weapon_frame = quakec.vm.progs.function("weapon_frame").unwrap();
@@ -4692,6 +4715,39 @@ mod real {
             ("footsteps, too soon", vec![(2, "velocity_x", V::F(400.0)), (2, "lastground", V::At(0.0)), (2, "nextstep", V::At(1.0))], Call::OnSelf("footsteps_world_frame_start", 2)),
             ("footsteps, the map over", vec![(0, "map_finished", V::F(1.0)), (2, "nextstep", V::F(0.0))], Call::OnSelf("footsteps_world_frame_start", 2)),
             ("footsteps, back", vec![(0, "map_finished", V::F(0.0)), (2, "velocity_x", V::F(0.0))], Call::OnSelf("footsteps_world_frame_start", 2)),
+            // The stats report: turned on (`stat_init`, its database),
+            // player 2 added under an id, its index and score looked up,
+            // an unknown id and index; then off again.
+            ("stats on, at once", vec![], Call::Strs("vm_cvar_set", 2, &["sv_stat", "1"])),
+            ("stats started, at once", vec![], Call::OnSelf("stat_init", 2)),
+            ("stats, player 2 added, at once", vec![(2, "clid", V::Str("BOTCLIENTID"))], Call::Args("stat_player_add", 2, &[[E2, 0.0, 0.0]])),
+            ("stats, index by id", vec![], Call::Strs("stat_player_index_by_id", 2, &["BOTCLIENTID"])),
+            ("stats, index by unknown id", vec![], Call::Strs("stat_player_index_by_id", 2, &["sv_stat"])),
+            ("stats, score", vec![], Call::Args("stat_player_score", 2, &[[0.0; 3]])),
+            ("stats, unknown score", vec![], Call::Args("stat_player_score", 2, &[[7.0; 3]])),
+            ("stats off, at once", vec![(0, "stat_db", V::F(-1.0))], Call::Strs("vm_cvar_set", 2, &["sv_stat", "0"])),
+            // Physics abilities on a player's physics entity (only real
+            // clients have one: the first teleporter stands in for it
+            // here, not a player, whose `abilities` the ability classes
+            // use), given,
+            // the same again (no new send), taken away; then none.
+            ("abilities given, at once", vec![(2, "player_physic", V::Ent(PORTER | 1)), (PORTER | 1, "abilities", V::F(0.0)), (PORTER | 1, "SendFlags", V::F(0.0))], Call::StrAt("physics_ability_init", 2, &[[E2, 0.0, 0.0], [1.0; 3]], 1, " dodging ")),
+            ("abilities given again, at once", vec![(PORTER | 1, "SendFlags", V::F(0.0))], Call::StrAt("physics_ability_init", 2, &[[E2, 0.0, 0.0], [1.0; 3]], 1, " dodging ")),
+            ("abilities taken, at once", vec![], Call::StrAt("physics_ability_init", 2, &[[E2, 0.0, 0.0], [0.0; 3]], 1, " dodging ")),
+            ("abilities, no physics entity", vec![(2, "player_physic", V::Ent(0)), (PORTER | 1, "abilities", V::F(0.0)), (PORTER | 1, "SendFlags", V::F(0.0))], Call::StrAt("physics_ability_init", 2, &[[E2, 0.0, 0.0], [1.0; 3]], 1, " dodging ")),
+            // Hurt in a `nodrop` brush (only corpses) and on the sky:
+            // off, on, and a living player in `nodrop`. The corpse keeps
+            // its health high: gibbed, it would leave the cases after an
+            // observer; and dead between frames, it would lose its weapon
+            // (the first two cases "at once", the third alive again).
+            // The damage hook's next is `max` since the friction cases
+            // (set again here, for a run of these cases alone).
+            ("nodrop, off, at once", vec![(0, "physics_player_damage_handle_next", V::Fn("max")), (0, "g_nodropdamage", V::F(0.0)), (2, "deadflag", V::F(1.0))], Call::OnSelf("physics_in_nodrop", 2)),
+            ("nodrop, a corpse, at once", vec![(0, "g_nodropdamage", V::F(25.0)), (2, "health", V::F(150.0))], Call::OnSelf("physics_in_nodrop", 2)),
+            ("nodrop, alive", vec![(2, "deadflag", V::F(0.0)), (2, "health", V::F(150.0))], Call::OnSelf("physics_in_nodrop", 2)),
+            ("sky, off", vec![(0, "g_nodropdamage", V::F(0.0)), (0, "g_steponskydamage", V::F(0.0))], Call::OnSelf("physics_step_on_sky", 2)),
+            ("sky, on", vec![(0, "g_steponskydamage", V::F(30.0)), (2, "health", V::F(150.0))], Call::OnSelf("physics_step_on_sky", 2)),
+            ("sky, back off", vec![(0, "g_steponskydamage", V::F(0.0)), (2, "health", V::F(150.0))], Call::OnSelf("physics_step_on_sky", 2)),
             ("ammo, the weapon frame low", vec![(0, "g_weapon_ammo_shells_low", V::F(2.0)), (2, "health", V::F(150.0)), (2, "deadflag", V::F(0.0)), (2, "weapons", V::F(3.0)), (2, "weapon", V::F(2.0)), (2, "switchweapon", V::F(2.0)), (WEAPON | 2, "state", V::F(4.0)), (2, "ammo_shells", V::F(2.0)), (2, "ammo_nails", V::F(2.0)), (2, "ammo_rockets", V::F(2.0)), (2, "ammo_cells", V::F(2.0)), (2, "button0", V::F(1.0))], Call::WeaponFrame(2)),
             ("ammo, the weapon frame empty", vec![(2, "health", V::F(150.0)), (2, "deadflag", V::F(0.0)), (2, "weapons", V::F(257.0)), (2, "weapon", V::F(9.0)), (2, "switchweapon", V::F(9.0)), (WEAPON | 2, "state", V::F(4.0)), (2, "ammo_shells", V::F(0.0)), (2, "ammo_nails", V::F(0.0)), (2, "ammo_rockets", V::F(0.0)), (2, "ammo_cells", V::F(0.0)), (2, "button0", V::F(1.0))], Call::WeaponFrame(2)),
             ("ammo, the weapon frame full", vec![(2, "health", V::F(150.0)), (2, "deadflag", V::F(0.0)), (2, "weapons", V::F(3.0)), (2, "weapon", V::F(2.0)), (2, "switchweapon", V::F(2.0)), (WEAPON | 2, "state", V::F(4.0)), (2, "ammo_shells", V::F(50.0)), (2, "ammo_nails", V::F(50.0)), (2, "ammo_rockets", V::F(50.0)), (2, "ammo_cells", V::F(50.0)), (2, "button0", V::F(0.0))], Call::WeaponFrame(2)),
@@ -5814,7 +5870,7 @@ mod real {
                     }
                     _ => {}
                 }
-                let value = server.vm.call(function, &args, &mut server.engine).unwrap();
+                let value = server.vm.call(function, &args, &mut server.engine).unwrap_or_else(|e| panic!("{what}: {e:#}"));
                 returned[side] = if vector { value } else { [value[0], 0, 0] };
                 server.vm.globals[self_] = previous;
                 server.vm.globals[other] = previous_other;

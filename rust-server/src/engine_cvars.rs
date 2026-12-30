@@ -434,6 +434,9 @@ pub const ENGINE_CVARS: &[(&str, &str, bool, bool)] = &[
     // `sv_rust_physics_init` for `physics_init`,
     // `sv_rust_player_init` for `player_init`,
     // `sv_rust_weapon_init` for `weapon_init` and `weapon_register_weapons`,
+    // `sv_rust_item_spawn` for the `spawnfunc_item_*` of the ammunition,
+    // armor, health and powerups,
+    // `sv_rust_entity_spawn` for `entity_spawn_pre`,
     // `sv_rust_obituary` for
     // `player_obituary`, `sv_rust_weapon_clip` for `weapon_clip_reload`
     // `weapon_clip_checkmaxbullets`, `weapon_clip_reloadandready` and
@@ -832,6 +835,8 @@ pub const ENGINE_CVARS: &[(&str, &str, bool, bool)] = &[
     ("sv_rust_physics_init", "1", false, false),
     ("sv_rust_player_init", "1", false, false),
     ("sv_rust_weapon_init", "1", false, false),
+    ("sv_rust_item_spawn", "1", false, false),
+    ("sv_rust_entity_spawn", "1", false, false),
     // Not the engine's: `rexuiz-rs` clients may download the map's packs
     // over the game connection (`Engine::start_download`); 0 turns it off.
     ("sv_rust_packdownloads", "1", false, false),

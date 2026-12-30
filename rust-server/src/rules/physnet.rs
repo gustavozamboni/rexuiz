@@ -724,6 +724,72 @@ pub(super) const PHYSICS_WEAPON_SWITCH_MOD: Rule = Rule {
     }),
 };
 
+/// `physics_ability_init(e, args, set)` (`server/physics.qc`): the
+/// abilities named in the space-separated `args` (`dodging`, `walljump`,
+/// `doublejump`, `climb`) given to player `e`'s physics entity, all taken
+/// away when `set` is false; its first `SendFlags` bit raised when they
+/// change. Without `e` (the map's settings), `climb` in `args` hooks the
+/// climbing in (`physics_climb_init`). The padded `args` is made as the
+/// QuakeC makes it (`strcat`, one temporary string). Switched by
+/// `sv_rust_physics_server`.
+pub(super) const PHYSICS_ABILITY_INIT: Rule = Rule {
+    function: "physics_ability_init",
+    cvar: "sv_rust_physics_server",
+    code: 0xacfbf7ca94edb0a2,
+    parms: &[1, 1, 1],
+    returns: 0,
+    fields: &["player_physic", "abilities", "SendFlags"],
+    globals: &[],
+    calls: &["vm_strcat", "physics_climb_init"],
+    strings: &[" "],
+    run: RuleRun::Acts(physics_ability_init),
+};
+
+/// `void(entity e, string args, float set)`.
+fn physics_ability_init(env: &mut RuleEnv, a: &[[u32; 3]]) -> anyhow::Result<Option<[u32; 3]>> {
+    const PLAYER_PHYSIC: usize = 0;
+    const ABILITIES: usize = 1;
+    const SENDFLAGS: usize = 2;
+    const F_STRCAT: usize = 0;
+    const F_CLIMB_INIT: usize = 1;
+    /// `PHYSICS_ABILITY_*` (`server/physics.qc`).
+    const ABILITIES_NAMED: [(&[u8], i32); 4] = [(b" dodging ", 2), (b" walljump ", 1), (b" doublejump ", 4), (b" climb ", 8)];
+    let (e, args, set) = (a[0][0], a[1], f32::from_bits(a[2][0]) != 0.0);
+    let padded = |env: &mut RuleEnv| -> anyhow::Result<Vec<u8>> {
+        let space = env.string(0);
+        let s = env.call(F_STRCAT, &[space, args, space])?[0];
+        Ok(env.vm.string(s as i32).to_vec())
+    };
+    let has = |text: &[u8], word: &[u8]| text.windows(word.len()).any(|w| w == word);
+    if e == 0 {
+        if has(&padded(env)?, b" climb ") {
+            env.call(F_CLIMB_INIT, &[])?;
+        }
+        return Ok(Some([env.vm.globals[0]; 3]));
+    }
+    let physic = env.field(e, PLAYER_PHYSIC)?;
+    if physic == 0 {
+        return Ok(Some([env.vm.globals[0]; 3]));
+    }
+    let old = env.field_float(physic, ABILITIES)?;
+    env.set_field_float(physic, ABILITIES, 0.0)?;
+    let mut abilities = 0;
+    if set {
+        let text = padded(env)?;
+        for (word, bit) in ABILITIES_NAMED {
+            if has(&text, word) {
+                abilities |= bit;
+            }
+        }
+        env.set_field_float(physic, ABILITIES, abilities as f32)?;
+    }
+    if old != abilities as f32 {
+        let flags = env.field_float(physic, SENDFLAGS)? as i32 | 1;
+        env.set_field_float(physic, SENDFLAGS, flags as f32)?;
+    }
+    Ok(Some([env.vm.globals[0]; 3]))
+}
+
 /// `physics_climb_init()` (`server/physics.qc`), once: the climbing's
 /// weapon switch rule (`physics_weapon_switch_mod`) hooked in front of
 /// the others. Switched by `sv_rust_physics_server`.

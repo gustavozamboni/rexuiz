@@ -525,6 +525,25 @@ checked for its own function only.
     bot rating and names (RocketMinsta's Flak Cannon and PryAxe in place
     of the SuperShotgun and Chainsaw). Default `1`; `0` leaves them to
     the QuakeC.
+  - `sv_rust_item_spawn`: the spawn functions of the ammunition, armor,
+    health and powerup items (`spawnfunc_item_rockets`, `_bullets`,
+    `_cells`, `_shells`, `_armor_small` to `_large`, `_health_small` to
+    `_mega`, `_strength`, `_akimbo`, `_invincible`, `_invisibility`,
+    `_speed`, `server/item.qc`), run as a map spawns: the item removed
+    when its kind is off, a bigger one worth no more than the smaller
+    spawned as the smaller (the medium health compares the large health
+    with the small one, as the QuakeC does), its amount or powerup time
+    (its `count` when set), then `item_start`. The keys, the jet pack and
+    the mushroom stay in QuakeC. Default `1`; `0` leaves them to the
+    QuakeC.
+  - `sv_rust_entity_spawn`: `entity_spawn_pre` (`server/entity.qc`),
+    run for each map entity before its spawn function: Radiant's
+    straight up and down angles, the `originjitter`, `anglesjitter` and
+    `anglejitter` moves, the `g_spawncountmultiply_<class>` count, the
+    `g_spawnreplace_`/`sv_spawnreplace_` replacement and the plugins'
+    hook. An entity with a `gametypefilter`, `gametype`, `not_gametype`
+    or `cvarfilter` is left to the QuakeC. Default `1`; `0` leaves it to
+    the QuakeC.
   - `sv_rust_warpzone`: the warp zones' stand-ins used while a map has
     none (`server/warpzone.qc`): a point carried through one stays put
     (`warpzone_transform_origin_stub`,
