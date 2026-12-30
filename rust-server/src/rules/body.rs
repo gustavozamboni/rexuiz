@@ -937,3 +937,213 @@ pub(super) mod lod {
         Ok(Some([env.vm.globals[0]; 3]))
     }
 }
+
+/// A player's animations (`server/player/body.qc`): the defaults, then
+/// the model's `.animinfo`, `.animinfo2` and Quake 3 files. Switched by
+/// `sv_rust_player_body`.
+pub(super) mod anim {
+    use super::super::{arg, ent};
+    use crate::vm::{Rule, RuleEnv, RuleRun, Vm};
+
+    /// The animations `player_body_animation_setup` gives by default
+    /// (legacy `.zym` models without `.animinfo`), as frame, frames and
+    /// rate, in its order: `die1` to `backleft` (with `dead1` and
+    /// `dead2` before `forwardright`), then `melee` and `melee2` unset.
+    const DEFAULTS: [(&str, [f32; 3]); 25] = [
+        ("anim_die1", [0.0, 1.0, 0.5]),
+        ("anim_die2", [1.0, 1.0, 0.5]),
+        ("anim_draw", [2.0, 1.0, 3.0]),
+        ("anim_duck", [3.0, 1.0, 100.0]),
+        ("anim_duckwalk", [4.0, 1.0, 1.0]),
+        ("anim_duckjump", [5.0, 1.0, 100.0]),
+        ("anim_duckidle", [6.0, 1.0, 1.0]),
+        ("anim_idle", [7.0, 1.0, 1.0]),
+        ("anim_jump", [8.0, 1.0, 100.0]),
+        ("anim_pain1", [9.0, 1.0, 2.0]),
+        ("anim_pain2", [10.0, 1.0, 2.0]),
+        ("anim_shoot", [11.0, 1.0, 5.0]),
+        ("anim_taunt", [12.0, 1.0, 0.33]),
+        ("anim_run", [13.0, 1.0, 1.0]),
+        ("anim_runbackwards", [14.0, 1.0, 1.0]),
+        ("anim_strafeleft", [15.0, 1.0, 1.0]),
+        ("anim_straferight", [16.0, 1.0, 1.0]),
+        ("anim_dead1", [17.0, 1.0, 1.0]),
+        ("anim_dead2", [18.0, 1.0, 1.0]),
+        ("anim_forwardright", [19.0, 1.0, 1.0]),
+        ("anim_forwardleft", [20.0, 1.0, 1.0]),
+        ("anim_backright", [21.0, 1.0, 1.0]),
+        ("anim_backleft", [22.0, 1.0, 1.0]),
+        ("anim_melee", [0.0, 0.0, 0.0]),
+        ("anim_melee2", [0.0, 0.0, 0.0]),
+    ];
+
+    /// `player_body_animation_setup()`: `self`'s animations set to the
+    /// defaults (no akimbo shift nor left hand), then loaded from its
+    /// body's model files (`player_body_animation_load`); a melee without
+    /// one is the shot, a second melee without one frame 0 for 1 frame at
+    /// 2 per second. The body then idles from the start, its weapon
+    /// standing (`anim_set`, restarted, not looped nor overriding).
+    pub(in super::super) const PLAYER_BODY_ANIMATION_SETUP: Rule = Rule {
+        function: "player_body_animation_setup",
+        cvar: "sv_rust_player_body",
+        code: 0xbc46518a72ffb8b1,
+        parms: &[],
+        returns: 0,
+        fields: &[
+            "anim_die1", "anim_die2", "anim_draw", "anim_duck", "anim_duckwalk", "anim_duckjump", "anim_duckidle", "anim_idle", "anim_jump", "anim_pain1", "anim_pain2", "anim_shoot", "anim_taunt",
+            "anim_run", "anim_runbackwards", "anim_strafeleft", "anim_straferight", "anim_dead1", "anim_dead2", "anim_forwardright", "anim_forwardleft", "anim_backright", "anim_backleft", "anim_melee",
+            "anim_melee2", "akimbo_animation_shift", "akimbo_use_left_hand", "body", "model", "weaponentity", "anim_stand",
+        ],
+        globals: &["self"],
+        calls: &["player_body_animation_load", "anim_set"],
+        strings: &[],
+        run: RuleRun::Acts(|env, _| {
+            const IDLE: usize = 7;
+            const SHOOT: usize = 11;
+            const MELEE: usize = 23;
+            const MELEE2: usize = 24;
+            const SHIFT: usize = 25;
+            const LEFT_HAND: usize = 26;
+            const BODY: usize = 27;
+            const MODEL: usize = 28;
+            const WEAPONENTITY: usize = 29;
+            const STAND: usize = 30;
+            let me = env.global(0);
+            for (k, (_, v)) in DEFAULTS.iter().enumerate() {
+                env.set_field_vec(me, k, *v)?;
+            }
+            env.set_field_float(me, SHIFT, 0.0)?;
+            env.set_field_vec(me, LEFT_HAND, [0.0; 3])?;
+            let model = env.field(env.field(me, BODY)?, MODEL)?;
+            env.call(0, &[ent(me), [model, 0, 0]])?;
+            let me = env.global(0);
+            if env.field_vec(me, MELEE)? == [0.0; 3] {
+                let shoot = env.field_vec(me, SHOOT)?;
+                env.set_field_vec(me, MELEE, shoot)?;
+            }
+            if env.field_vec(me, MELEE2)? == [0.0; 3] {
+                env.set_field_vec(me, MELEE2, [0.0, 1.0, 2.0])?;
+            }
+            let body = env.field(me, BODY)?;
+            let idle = env.field_vector(me, IDLE)?;
+            env.call(1, &[ent(body), idle, arg(1.0), arg(0.0), arg(0.0)])?;
+            let me = env.global(0);
+            let weapon = env.field(env.field(me, BODY)?, WEAPONENTITY)?;
+            if Vm::truth(weapon) {
+                let weapon = env.field(env.field(me, BODY)?, WEAPONENTITY)?;
+                let stand = env.field_vector(me, STAND)?;
+                env.call(1, &[ent(weapon), stand, arg(1.0), arg(0.0), arg(0.0)])?;
+            }
+            Ok(Some([env.vm.globals[0]; 3]))
+        }),
+    };
+
+    /// `player_body_animation_load(e, _model)`: `e`'s animations from
+    /// `_model.animinfo` (a line each, `anim_parseline`, from `die1` to
+    /// `backleft`, `self`'s `dead1` and `dead2` the last frames of its
+    /// deaths), its body at scale 1 without colour mod at its origin,
+    /// then the `name x y z` lines of `_model.animinfo2` (up to an empty
+    /// line, `/` comments skipped; `player_body_animation_parse_line`),
+    /// each file's parse errors told; and a body holding a weapon reads
+    /// its Quake 3 animations (`player_body_animation_q3_load`).
+    pub(in super::super) const PLAYER_BODY_ANIMATION_LOAD: Rule = Rule {
+        function: "player_body_animation_load",
+        cvar: "sv_rust_player_body",
+        code: 0x460a3fbfb8cbce2b,
+        parms: &[1, 1],
+        returns: 0,
+        fields: &[
+            "anim_die1", "anim_die2", "anim_draw", "anim_duck", "anim_duckwalk", "anim_duckjump", "anim_duckidle", "anim_idle", "anim_jump", "anim_pain1", "anim_pain2", "anim_shoot", "anim_taunt",
+            "anim_run", "anim_runbackwards", "anim_strafeleft", "anim_straferight", "anim_forwardright", "anim_forwardleft", "anim_backright", "anim_backleft", "anim_dead1", "anim_dead2", "body", "scale",
+            "usecolormod", "weaponentity",
+        ],
+        globals: &["self", "anim_parseerror", "player_body_animation_parse_line_error"],
+        calls: &["vm_strcat", "fopen", "anim_parseline", "fclose", "print", "setorigin", "fgets", "vm_substring", "player_body_animation_parse_line", "player_body_animation_q3_load"],
+        strings: &[".animinfo", "Parse error in ", ", some player animations are broken\n", ".animinfo2", "/"],
+        run: RuleRun::Acts(|env, a| {
+            const PARSED: usize = 21;
+            const DIE1: usize = 0;
+            const DIE2: usize = 1;
+            const DEAD1: usize = 21;
+            const DEAD2: usize = 22;
+            const BODY: usize = 23;
+            const SCALE: usize = 24;
+            const USECOLORMOD: usize = 25;
+            const WEAPONENTITY: usize = 26;
+            const G_SELF: usize = 0;
+            const G_PARSEERROR: usize = 1;
+            const G_LINE_ERROR: usize = 2;
+            const F_STRCAT: usize = 0;
+            const F_FOPEN: usize = 1;
+            const F_PARSELINE: usize = 2;
+            const F_FCLOSE: usize = 3;
+            const F_PRINT: usize = 4;
+            const F_SETORIGIN: usize = 5;
+            const F_FGETS: usize = 6;
+            const F_SUBSTRING: usize = 7;
+            const F_PARSE_LINE: usize = 8;
+            const F_Q3_LOAD: usize = 9;
+            let (e, model) = (a[0][0], a[1]);
+            let broken = |env: &mut RuleEnv, name: [u32; 3]| -> anyhow::Result<()> {
+                let (head, tail) = (env.string(1), env.string(2));
+                env.call(F_PRINT, &[head, name, tail])?;
+                Ok(())
+            };
+            let suffix = env.string(0);
+            let name = env.call(F_STRCAT, &[model, suffix])?;
+            // `FILE_READ`.
+            let file = env.call(F_FOPEN, &[name, arg(0.0)])?;
+            env.set_global_float(G_PARSEERROR, 0.0);
+            if f32::from_bits(file[0]) >= 0.0 {
+                for k in 0..PARSED {
+                    let field = env.field_ofs(k);
+                    env.call(F_PARSELINE, &[ent(e), file, [field, 0, 0]])?;
+                }
+                env.call(F_FCLOSE, &[file])?;
+                // `'0 1 1' + '1 0 0' * (die_x + die_y - 1)`, on `self`.
+                for (die, dead) in [(DIE1, DEAD1), (DIE2, DEAD2)] {
+                    let me = env.global(G_SELF);
+                    let d = env.field_vec(me, die)?;
+                    let x = d[0] + d[1] - 1.0;
+                    env.set_field_vec(me, dead, [0.0 + 1.0 * x, 1.0 + 0.0 * x, 1.0 + 0.0 * x])?;
+                }
+                if env.global_true(G_PARSEERROR) {
+                    broken(env, name)?;
+                }
+            }
+            let body = env.field(e, BODY)?;
+            env.set_field_float(body, SCALE, 1.0)?;
+            let body = env.field(e, BODY)?;
+            env.set_field_float(body, USECOLORMOD, 0.0)?;
+            let body = env.field(e, BODY)?;
+            env.call(F_SETORIGIN, &[ent(body), [0; 3]])?;
+            let suffix = env.string(3);
+            let name = env.call(F_STRCAT, &[model, suffix])?;
+            env.set_global_float(G_LINE_ERROR, 0.0);
+            let file = env.call(F_FOPEN, &[name, arg(0.0)])?;
+            if f32::from_bits(file[0]) >= 0.0 {
+                loop {
+                    let line = env.call(F_FGETS, &[file])?;
+                    if env.vm.string(line[0] as i32).is_empty() {
+                        break;
+                    }
+                    let first = env.call(F_SUBSTRING, &[line, arg(0.0), arg(1.0)])?;
+                    if env.vm.string(first[0] as i32) == b"/" {
+                        continue;
+                    }
+                    env.call(F_PARSE_LINE, &[ent(e), line])?;
+                }
+                env.call(F_FCLOSE, &[file])?;
+                if env.global_true(G_LINE_ERROR) {
+                    broken(env, name)?;
+                }
+            }
+            let me = env.global(G_SELF);
+            if Vm::truth(env.field(env.field(me, BODY)?, WEAPONENTITY)?) {
+                let me = env.global(G_SELF);
+                env.call(F_Q3_LOAD, &[ent(me), model])?;
+            }
+            Ok(Some([env.vm.globals[0]; 3]))
+        }),
+    };
+}

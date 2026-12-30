@@ -633,12 +633,22 @@ checked for its own function only.
     (`spawn_relocate`): nudged off the floor, moved out of solids or
     aborted, dropped to the floor, their team kept. Default `1`; `0`
     leaves it to the QuakeC.
+  - `sv_rust_client_cvars`: the settings a client sends
+    (`client_cvars_parse`): its flags, weapon priorities, gun alignment,
+    voice, network rates corrected on the client, its client id (made
+    when missing or invalid), voice chat. Default `1`; `0` leaves them to
+    the QuakeC.
+  - `sv_rust_send`: projectiles (`projectile_send`) and models
+    (`model_client_send`) sent to the clients' CSQC, for each client that
+    sees them. Default `1`; `0` leaves them to the QuakeC.
   - `sv_rust_map_finish`: the end of a match (`map_finish`): ranks,
     the winner announced, the intermission, the map change's delay, the
     game-over message and `sv_hook_gameend`. Default `1`; `0` leaves it
     to the QuakeC.
   - `sv_rust_client_put`: a client connecting (`ClientConnect`: its
-    score, id, announce, settings asked for), leaving
+    score, id, announce, settings asked for; `client_parms_decode`: its
+    saved idle time, mute and class, the `_override_parmN` cvars),
+    leaving
     (`ClientDisconnect`: its rage-quit message, scores and links dropped)
     and entering the game or
     respawning (`PutClientInServer`): team, spawn spot or observer,

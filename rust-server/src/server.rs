@@ -2400,6 +2400,159 @@ mod real {
                 }
             }
         }
+        // Entities sent to the clients' CSQC: every entity as a projectile
+        // and as a model, for several flags; then cases set up on the
+        // first player (teleported, client animated, bouncing, on the
+        // ground, team, turned, sized, coloured, music script). The bytes
+        // written are compared.
+        let mut sent = |q: &mut Server, r: &mut Server, call: &mut dyn FnMut(&mut Server, &mut Server)| {
+            call(q, r);
+            let bytes = [&mut *q, &mut *r].map(|server| std::mem::take(&mut server.engine.entity_message));
+            assert_eq!(bytes[0], bytes[1], "the bytes sent");
+        };
+        let edicts = q.engine.num_edicts as u32;
+        for e in 1..edicts {
+            if q.engine.is_free(e) {
+                continue;
+            }
+            for server in [&mut *q, &mut *r] {
+                let at = server.vm.progs.global("self").unwrap().ofs as usize;
+                server.vm.globals[at] = e;
+            }
+            for sf in [23.0, 255.0, 2.0] {
+                sent(q, r, &mut |q, r| call(q, r, "projectile_send", &[E(1), F(sf)], &[], 1, false));
+            }
+            for sf in [15.0, 1.0, 8.0] {
+                sent(q, r, &mut |q, r| call(q, r, "model_client_send", &[E(1), F(sf)], &[], 1, false));
+            }
+        }
+        let pl = players[0];
+        for server in [&mut *q, &mut *r] {
+            let at = server.vm.progs.global("self").unwrap().ofs as usize;
+            server.vm.globals[at] = pl;
+        }
+        let now = f32::from_bits(q.vm.globals[q.vm.progs.global("time").unwrap().ofs as usize]);
+        let cases: Vec<Vec<(u32, &str, A)>> = vec![
+            vec![(pl, "teleport_time", F(now)), (pl, "csqcprojectile_clientanimate", F(0.0)), (pl, "csqcprojectile_sendangles", F(1.0)), (pl, "team", F(5.0))],
+            vec![(pl, "teleport_time", F(now - 1.0)), (pl, "team", F(-1.0))],
+            vec![(pl, "csqcprojectile_clientanimate", F(1.0)), (pl, "movetype", F(10.0)), (pl, "flags", F(512.0 + 8.0))],
+            vec![(pl, "csqcprojectile_clientanimate", F(1.0)), (pl, "movetype", F(11.0)), (pl, "csqcprojectile_type", F(7.0))],
+            vec![(pl, "csqcprojectile_clientanimate", F(1.0)), (pl, "movetype", F(6.0)), (pl, "csqcprojectile_sendangles", F(0.0))],
+            vec![(pl, "csqcprojectile_clientanimate", F(0.0)), (pl, "csqcprojectile_sendangles", F(0.0)), (pl, "teleport_time", F(now))],
+            vec![(pl, "angles", V([0.0; 3])), (pl, "solid", F(0.0)), (pl, "colormap", F(0.0)), (pl, "bgmscript", S(""))],
+            vec![(pl, "angles", V([1.0, 0.0, -3.0])), (pl, "solid", F(2.0)), (pl, "mins", V([0.0; 3])), (pl, "maxs", V([0.0, 0.0, 4.0])), (pl, "colormap", F(1030.0))],
+            vec![(pl, "mins", V([-1.0, 0.0, 0.0])), (pl, "maxs", V([0.0; 3])), (pl, "bgmscript", S("music")), (pl, "bgmscriptattack", F(0.33)), (pl, "bgmscriptdecay", F(1.0)), (pl, "bgmscriptsustain", F(0.5)), (pl, "bgmscriptrelease", F(2.0)), (pl, "movedir", V([3.0, 2.0, 1.0])), (pl, "lip", F(0.77))],
+        ];
+        for set in &cases {
+            for sf in [23.0, 255.0, 1.0] {
+                sent(q, r, &mut |q, r| call(q, r, "projectile_send", &[E(1), F(sf)], set, 1, false));
+            }
+            for sf in [15.0, 9.0, 6.0] {
+                sent(q, r, &mut |q, r| call(q, r, "model_client_send", &[E(1), F(sf)], set, 1, false));
+            }
+        }
+        // Each player's animations set up again from its model's files.
+        for &pl in &players {
+            for server in [&mut *q, &mut *r] {
+                let at = server.vm.progs.global("self").unwrap().ofs as usize;
+                server.vm.globals[at] = pl;
+            }
+            call(q, r, "player_body_animation_setup", &[], &[], 1, false);
+        }
+        // A model with `.animinfo` (the template, unused by the players).
+        for &pl in &players {
+            for server in [&mut *q, &mut *r] {
+                let at = server.vm.progs.global("self").unwrap().ofs as usize;
+                server.vm.globals[at] = pl;
+            }
+            call(q, r, "player_body_animation_load", &[E(pl), S("models/player/template.md3")], &[], 1, false);
+            call(q, r, "player_body_animation_load", &[E(pl), S("models/player/missing.md3")], &[], 1, false);
+        }
+        // The settings clients send (`sentcvar name value`), including
+        // made client ids: an invalid one is made from the time, so each
+        // waits for a new second, for both servers to read the same.
+        let lines: &[&'static str] = &[
+            "sentcvar cl_autoswitch 1", "sentcvar cl_autoswitch 0", "sentcvar cl_autoswitch abc",
+            "sentcvar cl_playerdetailreduction 3", "sentcvar cl_gunalpha 0.5",
+            "sentcvar cl_weaponpriority \"9 8 7 6 5 4 3 2 1\"", "sentcvar cl_weaponpriority 3", "sentcvar cl_weaponpriority2 \"4 5\"", "sentcvar cl_weaponpriority9 7",
+            "sentcvar cl_autotaunt 1", "sentcvar cl_autotaunt 0",
+            "sentcvar cl_voice_directional 1", "sentcvar cl_voice 0", "sentcvar cl_voice_directional 1", "sentcvar cl_voice 1", "sentcvar cl_voice_directional 0.5",
+            "sentcvar cl_voice_directional_taunt_attenuation 2",
+            "sentcvar cl_gunalign 13", "sentcvar cl_gunalign_force_center 1", "sentcvar cl_gunalign 2", "sentcvar cl_gunalign_force_center 0", "sentcvar cl_gunalign -3",
+            "sentcvar cl_simpleitems 1", "sentcvar cl_simpleitems 0",
+            "sentcvar cl_netfps 20", "sentcvar cl_netfps 200", "sentcvar cl_netfps 60", "sentcvar cl_netfps 124",
+            "sentcvar cl_showweaponspawns 1", "sentcvar cl_showweaponspawns 0",
+            "sentcvar _cl_rate 1000", "sentcvar _cl_rate 100000",
+            "sentcvar cl_damage_screen_effects 1", "sentcvar cl_damage_screen_effects 0",
+            "sentcvar cl_nopogostick 1", "sentcvar cl_nopogostick 0",
+            "sentcvar voipvolume 1", "sentcvar voipvolume 0",
+            "sentcvar rm_showspec 1", "sentcvar rm_showspec 0", "sentcvar rm_anonspec 1", "sentcvar rm_anonspec 0",
+            "sentcvar unknown 1", "sentcvar cl_weapon 1",
+            "sentcvar _cl_id 0123456789ABCDEF", "sentcvar _cl_id 0123456789abcdef", "sentcvar _cl_id \"\"", "sentcvar _cl_id FEDCBA9876543210",
+        ];
+        // The first player is given a connection (and so taken for a
+        // person: voice chat, commands sent back, compared each time).
+        for (k, &pl) in players.iter().enumerate() {
+            let slot = pl as usize - 1;
+            if k == 0 {
+                for server in [&mut *q, &mut *r] {
+                    server.engine.clients[slot].connection = Some(Box::new(crate::net::Connection::new("127.0.0.1:1".parse().unwrap(), 0.0, 15.0)));
+                    server.engine.clients[slot].bot = false;
+                }
+            }
+            for &line in lines {
+                for server in [&mut *q, &mut *r] {
+                    let at = server.vm.progs.global("self").unwrap().ofs as usize;
+                    server.vm.globals[at] = pl;
+                }
+                let mut set: Vec<(u32, &str, A)> = Vec::new();
+                if line.starts_with("sentcvar _cl_id") {
+                    set.push((pl, "clid", S("")));
+                    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap();
+                    std::thread::sleep(std::time::Duration::from_nanos(1_000_000_000 - u64::from(now.subsec_nanos())));
+                }
+                call(q, r, "tokenize_console", &[S(line)], &[], 1, false);
+                call(q, r, "client_cvars_parse", &[], &set, 1, false);
+                if k == 0 {
+                    let sent = [&mut *q, &mut *r].map(|server| std::mem::take(&mut server.engine.clients[slot].connection.as_mut().unwrap().channel.reliable));
+                    assert_eq!(String::from_utf8_lossy(&sent[0]), String::from_utf8_lossy(&sent[1]), "sent to the client after {line}");
+                }
+            }
+            if k == 0 {
+                for server in [&mut *q, &mut *r] {
+                    server.engine.clients[slot].connection = None;
+                    server.engine.clients[slot].bot = true;
+                }
+            }
+        }
+        // A client's saved state at connection: parms given, never
+        // saved (`parm1` the sentinel), muted, overridden by cvars (for
+        // the first client only).
+        for name in ["_override_parm2", "_override_parm4", "_override_parm16"] {
+            call(q, r, "registercvar", &[S(name), S("")], &[], 1, false);
+        }
+        for (k, &pl) in players.iter().enumerate() {
+            for (j, (parm1, parm2, parm3, overrides)) in [(500.0, 0.0, 2.0, false), (-(86400.0 * 366.0), 1.0, 0.0, false), (3.0, 0.0, 1.0, true)].into_iter().enumerate() {
+                for server in [&mut *q, &mut *r] {
+                    let at = server.vm.progs.global("self").unwrap().ofs as usize;
+                    server.vm.globals[at] = if overrides { 1 } else { pl };
+                    let at = server.vm.progs.global("parm1").unwrap().ofs as usize;
+                    for (i, v) in [parm1, parm2, parm3, 7.0].into_iter().enumerate() {
+                        server.vm.globals[at + i] = (v as f32).to_bits();
+                    }
+                }
+                if overrides {
+                    call(q, r, "vm_cvar_set", &[S("_override_parm2"), S("1")], &[], 1, false);
+                    call(q, r, "vm_cvar_set", &[S("_override_parm4"), S("-4.5")], &[], 1, false);
+                    call(q, r, "vm_cvar_set", &[S("_override_parm16"), S("16")], &[], 1, false);
+                }
+                call(q, r, "client_parms_decode", &[], &[], 1, false);
+                let _ = (k, j);
+            }
+        }
+        call(q, r, "vm_cvar_set", &[S("_override_parm2"), S("")], &[], 1, false);
+        call(q, r, "vm_cvar_set", &[S("_override_parm4"), S("")], &[], 1, false);
+        call(q, r, "vm_cvar_set", &[S("_override_parm16"), S("")], &[], 1, false);
         // Their other requests, as each player: set up, reloaded, reset
         // for a new life, cleared.
         for weapon in ["laser", "shotgun", "uzi", "grenadelauncher", "electro", "crylink", "nex", "hagar", "rocketlauncher"] {
@@ -3204,10 +3357,14 @@ mod real {
                 // `dum2m1_beta`), buttons, platforms,
                 // hurt triggers and velocity pads set going by
                 // `rust_doors_keep_games_identical`.
-                // Helpers the games do not reach (clients leaving, nearest
-                // locations, the palette), called by
+                // Helpers the games do not reach (clients leaving, the
+                // settings and entities only people send or receive,
+                // nearest locations, the palette), called by
                 // `rust_small_helpers_match`.
                 "ClientDisconnect",
+                "client_cvars_parse",
+                "projectile_send",
+                "model_client_send",
                 "colormap_palette_color",
                 "target_location_find_nearest",
                 // Markers and random helpers the games do not reach,

@@ -453,7 +453,9 @@ pub const ENGINE_CVARS: &[(&str, &str, bool, bool)] = &[
     // `sv_rust_client_put` for a client entering the game
     // (`PutClientInServer`), `sv_rust_map_finish` for the end of a
     // match (`map_finish`), `sv_rust_spawnpoint` for spawn points set
-    // up at map load (`spawn_relocate`),
+    // up at map load (`spawn_relocate`), `sv_rust_client_cvars` for the
+    // settings a client sends (`client_cvars_parse`), `sv_rust_send` for
+    // projectiles and models sent to the clients' CSQC,
     // `sv_rust_obituary` for
     // `player_obituary`, `sv_rust_weapon_clip` for `weapon_clip_reload`
     // `weapon_clip_checkmaxbullets`, `weapon_clip_reloadandready` and
@@ -869,6 +871,8 @@ pub const ENGINE_CVARS: &[(&str, &str, bool, bool)] = &[
     ("sv_rust_client_put", "1", false, false),
     ("sv_rust_map_finish", "1", false, false),
     ("sv_rust_spawnpoint", "1", false, false),
+    ("sv_rust_client_cvars", "1", false, false),
+    ("sv_rust_send", "1", false, false),
     // Not the engine's: `rexuiz-rs` clients may download the map's packs
     // over the game connection (`Engine::start_download`); 0 turns it off.
     ("sv_rust_packdownloads", "1", false, false),

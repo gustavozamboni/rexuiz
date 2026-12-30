@@ -59,6 +59,8 @@ mod powerup;
 mod score;
 mod spawnpoint;
 mod client;
+mod clientcvars;
+mod send;
 mod func;
 mod matchflow;
 mod plugin;
@@ -529,6 +531,8 @@ pub static RULES: &[Rule] = &[
     arrays::WEAPON_EXTRA_SECONDARY_UP_SET,
     weaponspawn::WEAPON_DEFAULTSPAWNFUNC,
     body::PLAYER_BODY_INIT,
+    body::anim::PLAYER_BODY_ANIMATION_SETUP,
+    body::anim::PLAYER_BODY_ANIMATION_LOAD,
     body::lod::PLAYER_BODY_SETUP_LOD,
     body::lod::PLAYER_BODY_MODEL_LIST_ALLOWED,
     body::lod::PLAYER_BODY_MODEL_ALLOWED,
@@ -610,6 +614,10 @@ pub static RULES: &[Rule] = &[
     helpers::COLORMAP_PALETTE_COLOR,
     helpers::WORLD_GET_MIN_MAX,
     spawnpoint::SPAWN_RELOCATE,
+    clientcvars::CLIENT_CVARS_PARSE,
+    clientcvars::CLIENT_PARMS_DECODE,
+    send::PROJECTILE_SEND,
+    send::MODEL_CLIENT_SEND,
     trigger::TRIGGER_HURT_TOUCH,
     trigger::TELEPORT_FINDTARGET,
     client::CLIENT_CHECK_SPECTATOR_BLOCK,
