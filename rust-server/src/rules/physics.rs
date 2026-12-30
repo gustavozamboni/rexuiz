@@ -1727,3 +1727,371 @@ fn physics_player_damage_handle(env: &mut RuleEnv, args: &[[u32; 3]]) -> anyhow:
     }
     Ok(Some(env.call_function(env.global(G_NEXT) as usize, args)?))
 }
+
+/// `physics_unstuck_to` (`client-server/physics.qc`): `self` moved back
+/// from `origin + v` toward its origin as far as its box goes, kept there
+/// (returns 1) unless that spot is in a solid too (0). Switched by
+/// `sv_rust_physics_status`.
+pub(super) const PHYSICS_UNSTUCK_TO: Rule = Rule {
+    function: "physics_unstuck_to",
+    cvar: "sv_rust_physics_status",
+    code: 0x585c495565437735,
+    parms: &[3],
+    returns: 1,
+    fields: &["origin", "mins", "maxs"],
+    globals: &["self", "trace_endpos", "trace_startsolid"],
+    calls: &["vm_tracebox", "setorigin"],
+    strings: &[],
+    run: RuleRun::Acts(|env, a| {
+        let me = env.global(0);
+        let v = [0, 1, 2].map(|i| f32::from_bits(a[0][i]));
+        let unstuck = unstuck_to(env, me, v, (0, 1, 2), (1, 2), (0, 1))?;
+        Ok(float(if unstuck { 1.0 } else { 0.0 }))
+    }),
+};
+
+/// `physics_unstuck_to(v)` for entity `me`: fields `origin`, `mins`,
+/// `maxs`, globals `trace_endpos`, `trace_startsolid`, calls
+/// `vm_tracebox`, `setorigin` (the rule's keys).
+fn unstuck_to(env: &mut RuleEnv, me: u32, v: [f32; 3], (origin, mins, maxs): (usize, usize, usize), (g_endpos, g_startsolid): (usize, usize), (f_trace, f_setorigin): (usize, usize)) -> anyhow::Result<bool> {
+    /// `TRACE_MOVE_NOMONSTERS`.
+    const NOMONSTERS: f32 = 1.0;
+    let o = add(env.field_vec(me, origin)?, v);
+    let (lo, hi, at) = (env.field_vector(me, mins)?, env.field_vector(me, maxs)?, env.field_vector(me, origin)?);
+    env.call(f_trace, &[vec3(o), lo, hi, at, arg(NOMONSTERS), ent(me)])?;
+    let (lo, hi) = (env.field_vector(me, mins)?, env.field_vector(me, maxs)?);
+    let end = vec3(env.global_vec(g_endpos));
+    env.call(f_trace, &[end, lo, hi, end, arg(NOMONSTERS), ent(me)])?;
+    if env.global_true(g_startsolid) {
+        return Ok(false);
+    }
+    let end = vec3(env.global_vec(g_endpos));
+    env.call(f_setorigin, &[ent(me), end])?;
+    Ok(true)
+}
+
+/// `physics_unstuck` (`client-server/physics.qc`): `self`, when its box
+/// is in a solid, moved out by its own height up, then down, by its
+/// width along y both ways, then x (`physics_unstuck_to`); as a last
+/// hope (crouching allowed, a crouching box, not crouching yet) made to
+/// crouch if that box fits. Switched by `sv_rust_physics_status`.
+pub(super) const PHYSICS_UNSTUCK: Rule = Rule {
+    function: "physics_unstuck",
+    cvar: "sv_rust_physics_status",
+    code: 0x80f09d8402df5785,
+    parms: &[],
+    returns: 0,
+    fields: &["origin", "mins", "maxs", "crouch_mins", "crouch_maxs", "view_ofs", "crouch_view_ofs"],
+    globals: &["trace_endpos", "trace_startsolid", "self", "sv_disable_crouch", "physics_crouch"],
+    calls: &["vm_tracebox", "setorigin", "setsize"],
+    strings: &[],
+    run: RuleRun::Acts(|env, _| {
+        const ORIGIN: usize = 0;
+        const MINS: usize = 1;
+        const MAXS: usize = 2;
+        const CROUCH_MINS: usize = 3;
+        const CROUCH_MAXS: usize = 4;
+        const VIEW_OFS: usize = 5;
+        const CROUCH_VIEW_OFS: usize = 6;
+        const G_STARTSOLID: usize = 1;
+        const G_SELF: usize = 2;
+        const G_NO_CROUCH: usize = 3;
+        const G_CROUCH: usize = 4;
+        const F_TRACE: usize = 0;
+        const F_SETSIZE: usize = 2;
+        /// `TRACE_MOVE_NOMONSTERS`.
+        const NOMONSTERS: f32 = 1.0;
+        let done = |env: &RuleEnv| Ok(Some([env.vm.globals[0]; 3]));
+        let me = env.global(G_SELF);
+        let at = env.field_vector(me, ORIGIN)?;
+        env.call(F_TRACE, &[at, env.field_vector(me, MINS)?, env.field_vector(me, MAXS)?, at, arg(NOMONSTERS), ent(me)])?;
+        if !env.global_true(G_STARTSOLID) {
+            return done(env);
+        }
+        let v = sub(env.field_vec(me, MAXS)?, env.field_vec(me, MINS)?);
+        for (dir, k) in [([0.0, 0.0, 1.0], 2), ([0.0, 0.0, -1.0], 2), ([0.0, 1.0, 0.0], 1), ([0.0, -1.0, 0.0], 1), ([1.0, 0.0, 0.0], 0), ([-1.0, 0.0, 0.0], 0)] {
+            let me = env.global(G_SELF);
+            if unstuck_to(env, me, scale(dir, v[k]), (ORIGIN, MINS, MAXS), (0, G_STARTSOLID), (F_TRACE, 1))? {
+                return done(env);
+            }
+        }
+        if env.global_true(G_NO_CROUCH) {
+            return done(env);
+        }
+        let me = env.global(G_SELF);
+        if env.field_vec(me, CROUCH_MINS)? == env.field_vec(me, CROUCH_MAXS)? || env.global_true(G_CROUCH) {
+            return done(env);
+        }
+        let at = env.field_vector(me, ORIGIN)?;
+        let (lo, hi) = (env.field_vector(me, CROUCH_MINS)?, env.field_vector(me, CROUCH_MAXS)?);
+        env.call(F_TRACE, &[at, lo, hi, at, arg(NOMONSTERS), ent(me)])?;
+        if env.global_true(G_STARTSOLID) {
+            return done(env);
+        }
+        let me = env.global(G_SELF);
+        let (lo, hi) = (env.field_vector(me, CROUCH_MINS)?, env.field_vector(me, CROUCH_MAXS)?);
+        env.call(F_SETSIZE, &[ent(me), lo, hi])?;
+        env.set_global_float(G_CROUCH, 1.0);
+        let me = env.global(G_SELF);
+        let eye = env.field_vec(me, CROUCH_VIEW_OFS)?;
+        env.set_field_vec(me, VIEW_OFS, eye)?;
+        done(env)
+    }),
+};
+
+/// `physics_dodging` (`client-server/physics.qc`), each move of `self`:
+/// with `g_dodging` (or frozen, `DEAD_FREEZE`, with `g_dodging_frozen`),
+/// on the ground and past its last dodge, a move key tapped twice within
+/// 0.2 s (`last_*_KEY_time`, the keys held in `lastkeys`; frozen, any
+/// move key) dodges out of the water: off the ground (and no double jump
+/// after it), the speed set along the tapped directions
+/// (`g_dodging_horiz_speed`, a diagonal by sqrt(0.5)) plus
+/// `g_dodging_up_speed` upward (`g_dodging_frozen_factor` frozen), the
+/// jump sound (`g_dodging_sound`) and animation, the next dodge after
+/// `g_dodging_delay` (`g_dodging_frozen_delay`). Switched by
+/// `sv_rust_physics_dodging`.
+pub(super) const PHYSICS_DODGING: Rule = Rule {
+    function: "physics_dodging",
+    cvar: "sv_rust_physics_dodging",
+    code: 0x4c040b0c47661246,
+    parms: &[],
+    returns: 0,
+    fields: &[
+        "last_dodging_time",
+        "lastkeys",
+        "last_FORWARD_KEY_time",
+        "last_BACKWARD_KEY_time",
+        "last_RIGHT_KEY_time",
+        "last_LEFT_KEY_time",
+        "angles",
+        "flags",
+        "playersound_jump",
+        "anim_jump",
+    ],
+    globals: &[
+        "self",
+        "physics_deadflag",
+        "g_dodging",
+        "g_dodging_frozen",
+        "physics_flags",
+        "physics_movement",
+        "physics_waterlevel",
+        "v_forward",
+        "v_right",
+        "v_up",
+        "g_dodging_horiz_speed",
+        "g_dodging_up_speed",
+        "g_dodging_frozen_factor",
+        "physics_velocity",
+        "g_dodging_sound",
+        "g_dodging_frozen_delay",
+        "g_dodging_delay",
+    ],
+    calls: &["makevectors", "sound_random_by_str", "player_sound", "anim_set"],
+    strings: &[],
+    run: RuleRun::Acts(physics_dodging),
+};
+
+/// `void()`.
+fn physics_dodging(env: &mut RuleEnv, _: &[[u32; 3]]) -> anyhow::Result<Option<[u32; 3]>> {
+    const LAST_DODGING_TIME: usize = 0;
+    const LASTKEYS: usize = 1;
+    /// The key times, forward, backward, right and left.
+    const KEY_TIME: [usize; 4] = [2, 3, 4, 5];
+    const ANGLES: usize = 6;
+    const FLAGS: usize = 7;
+    const PLAYERSOUND_JUMP: usize = 8;
+    const ANIM_JUMP: usize = 9;
+    const G_SELF: usize = 0;
+    const G_DEADFLAG: usize = 1;
+    const G_DODGING: usize = 2;
+    const G_FROZEN_ALLOWED: usize = 3;
+    const G_FLAGS: usize = 4;
+    const G_MOVEMENT: usize = 5;
+    const G_WATERLEVEL: usize = 6;
+    const G_V_FORWARD: usize = 7;
+    const G_V_RIGHT: usize = 8;
+    const G_V_UP: usize = 9;
+    const G_HORIZ_SPEED: usize = 10;
+    const G_UP_SPEED: usize = 11;
+    const G_FROZEN_FACTOR: usize = 12;
+    const G_VELOCITY: usize = 13;
+    const G_SOUND: usize = 14;
+    const G_FROZEN_DELAY: usize = 15;
+    const G_DELAY: usize = 16;
+    const F_MAKEVECTORS: usize = 0;
+    const F_SOUND_RANDOM: usize = 1;
+    const F_PLAYER_SOUND: usize = 2;
+    const F_ANIM_SET: usize = 3;
+    /// `DEAD_FREEZE`, `FLAG_ONGROUND`, `FLAG_DOUBLEJUMP`,
+    /// `VM_WATERLEVEL_SWIMMING`, `CHAN_PLAYER`, `VOL_BASE`, `ATTN_NORM`.
+    const DEAD_FREEZE: f32 = 5.0;
+    const FLAG_ONGROUND: i32 = 512;
+    const FLAG_DOUBLEJUMP: i32 = 2097152;
+    const WATERLEVEL_SWIMMING: f32 = 2.0;
+    const CHAN_PLAYER: f32 = 7.0;
+    const VOL_BASE: f32 = 0.7;
+    const ATTN_NORM: f32 = 0.5;
+    /// The keys' bits in `lastkeys`: `KEY_FORWARD`, `KEY_BACKWARD`,
+    /// `KEY_RIGHT`, `KEY_LEFT`.
+    const KEYS: [i32; 4] = [1, 2, 8, 4];
+    /// The time within which a second tap dodges, in seconds.
+    const DODGING_TIMEOUT: f32 = 0.2;
+    let done = |env: &RuleEnv| Ok(Some([env.vm.globals[0]; 3]));
+    let frozen = env.global_float(G_DEADFLAG) == DEAD_FREEZE;
+    if !frozen && !env.global_true(G_DODGING) {
+        return done(env);
+    }
+    if frozen {
+        if !env.global_true(G_FROZEN_ALLOWED) {
+            return done(env);
+        }
+    } else if env.global_true(G_DEADFLAG) {
+        return done(env);
+    }
+    let mut tap = [0.0f32; 3];
+    let mut detected = false;
+    let me = env.global(G_SELF);
+    if env.field_float(me, LAST_DODGING_TIME)? > 0.0 {
+        return done(env);
+    }
+    if bitand(env.global_float(G_FLAGS), FLAG_ONGROUND) == 0.0 {
+        return done(env);
+    }
+    let movement = env.global_vec(G_MOVEMENT);
+    if frozen {
+        if movement[1] > 0.0 {
+            tap[1] = 1.0;
+        } else if movement[1] < 0.0 {
+            tap[1] = -1.0;
+        }
+        if movement[0] > 0.0 {
+            tap[0] = 1.0;
+        } else if movement[0] < 0.0 {
+            tap[0] = -1.0;
+        }
+        detected = tap[0] != 0.0 || tap[1] != 0.0;
+    } else {
+        // Forward, backward, right, left: the axis, its sign, and the
+        // opposite key cleared.
+        for (k, (axis, sign, opposite)) in [(0, 1.0f32, 1), (0, -1.0, 0), (1, 1.0, 3), (1, -1.0, 2)].into_iter().enumerate() {
+            let held = if sign > 0.0 { movement[axis] > 0.0 } else { movement[axis] < 0.0 };
+            let keys = env.field_float(me, LASTKEYS)?;
+            if held {
+                if bitand(keys, KEYS[k]) == 0.0 {
+                    // Forward taps only when tapped twice; the others turn
+                    // the direction at the first tap.
+                    let again = env.field_float(me, KEY_TIME[k])? > 0.0;
+                    if k == 0 {
+                        if again {
+                            tap[axis] = sign;
+                            detected = true;
+                        }
+                    } else {
+                        tap[axis] = sign;
+                        if again {
+                            detected = true;
+                        }
+                    }
+                    env.set_field_float(me, KEY_TIME[k], DODGING_TIMEOUT)?;
+                }
+                let keys = bitor(env.field_float(me, LASTKEYS)?, KEYS[k]);
+                env.set_field_float(me, LASTKEYS, keys)?;
+                let keys = bitand(env.field_float(me, LASTKEYS)?, !KEYS[opposite]);
+                env.set_field_float(me, LASTKEYS, keys)?;
+            } else {
+                env.set_field_float(me, LASTKEYS, bitand(keys, !KEYS[k]))?;
+            }
+        }
+    }
+    if !detected {
+        return done(env);
+    }
+    if env.global_float(G_WATERLEVEL) >= WATERLEVEL_SWIMMING {
+        return done(env);
+    }
+    env.call(F_MAKEVECTORS, &[env.field_vector(me, ANGLES)?])?;
+    let flags = bitand(env.field_float(me, FLAGS)?, !FLAG_ONGROUND);
+    env.set_field_float(me, FLAGS, flags)?;
+    let flags = bitor(env.field_float(me, FLAGS)?, FLAG_DOUBLEJUMP);
+    env.set_field_float(me, FLAGS, flags)?;
+    if tap[0] != 0.0 && tap[1] != 0.0 {
+        tap = scale(tap, (0.5f64).sqrt() as f32);
+    }
+    let horiz = env.global_float(G_HORIZ_SPEED);
+    let mut dodge = add(scale(scale(env.global_vec(G_V_FORWARD), horiz), tap[0]), scale(scale(env.global_vec(G_V_RIGHT), horiz), tap[1]));
+    dodge = add(dodge, scale(env.global_vec(G_V_UP), env.global_float(G_UP_SPEED)));
+    if frozen {
+        dodge = scale(dodge, env.global_float(G_FROZEN_FACTOR));
+    }
+    let mut velocity = env.global_vec(G_VELOCITY);
+    velocity[0] = dodge[0];
+    velocity[1] = dodge[1];
+    velocity[2] += dodge[2];
+    env.set_global_vec(G_VELOCITY, velocity);
+    if env.global_true(G_SOUND) {
+        let name = env.call(F_SOUND_RANDOM, &[[env.field(me, PLAYERSOUND_JUMP)?, 0, 0]])?;
+        let me = env.global(G_SELF);
+        env.call(F_PLAYER_SOUND, &[ent(me), arg(CHAN_PLAYER), name, arg(VOL_BASE), arg(ATTN_NORM)])?;
+    }
+    let me = env.global(G_SELF);
+    let anim = env.field_vector(me, ANIM_JUMP)?;
+    env.call(F_ANIM_SET, &[ent(me), anim, arg(1.0), arg(0.0), arg(1.0)])?;
+    let me = env.global(G_SELF);
+    let delay = env.global_float(if frozen { G_FROZEN_DELAY } else { G_DELAY });
+    env.set_field_float(me, LAST_DODGING_TIME, delay)?;
+    done(env)
+}
+
+/// `float() physics_jump_velocity_mod` (`server/physics.qc`): the modes'
+/// jump velocity factor (`plugin_chain_JumpVelocityMod`). Switched by
+/// `sv_rust_physics_jump`, as `physics_on_jump_hook`.
+pub(super) const PHYSICS_JUMP_VELOCITY_MOD: Rule = Rule {
+    function: "physics_jump_velocity_mod",
+    cvar: "sv_rust_physics_jump",
+    code: 0x2d93ede9ee8c82db,
+    parms: &[],
+    returns: 1,
+    fields: &[],
+    globals: &[],
+    calls: &["plugin_chain_JumpVelocityMod"],
+    strings: &[],
+    run: RuleRun::Acts(|env, _| Ok(Some([env.call(0, &[])?[0], 0, 0]))),
+};
+
+/// `physics_on_jump_hook` (`server/physics.qc`), on a jump: `self`'s
+/// body plays its jump (crouched: its crouched jump) animation, and with
+/// `g_jump_grunt` its jump voice (`playersound_jump`).
+pub(super) const PHYSICS_ON_JUMP_HOOK: Rule = Rule {
+    function: "physics_on_jump_hook",
+    cvar: "sv_rust_physics_jump",
+    code: 0xc8683e06911cd101,
+    parms: &[],
+    returns: 0,
+    fields: &["body", "anim_duckjump", "anim_jump", "playersound_jump"],
+    globals: &["self", "physics_crouch", "g_jump_grunt"],
+    calls: &["anim_set", "sound_random_by_str", "player_sound"],
+    strings: &[],
+    run: RuleRun::Acts(|env, _| {
+        const BODY: usize = 0;
+        const ANIM_DUCKJUMP: usize = 1;
+        const ANIM_JUMP: usize = 2;
+        const PLAYERSOUND_JUMP: usize = 3;
+        /// `CHAN_PLAYER`, `VOL_BASE`, `ATTN_NORM`.
+        const CHAN_PLAYER: f32 = 7.0;
+        const VOL_BASE: f32 = 0.7;
+        const ATTN_NORM: f32 = 0.5;
+        let me = env.global(0);
+        let anim = if env.global_true(1) { ANIM_DUCKJUMP } else { ANIM_JUMP };
+        let body = env.field(me, BODY)?;
+        let frames = env.field_vector(me, anim)?;
+        env.call(0, &[ent(body), frames, arg(0.0), arg(1.0), arg(1.0)])?;
+        if env.global_true(2) {
+            let me = env.global(0);
+            let voice = env.call(1, &[[env.field(me, PLAYERSOUND_JUMP)?, 0, 0]])?;
+            let me = env.global(0);
+            env.call(2, &[ent(me), arg(CHAN_PLAYER), [voice[0], 0, 0], arg(VOL_BASE), arg(ATTN_NORM)])?;
+        }
+        Ok(Some([env.vm.globals[0]; 3]))
+    }),
+};

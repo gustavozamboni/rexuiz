@@ -457,3 +457,415 @@ pub(super) const PLAYER_SOUND_STOP: Rule = Rule {
         Ok(Some([env.vm.globals[0]; 3]))
     }),
 };
+
+/// The player sample fields in `PLAYER_SOUND_ALL` order, then those in
+/// `PLAYER_SOUND_VOICE_ALL` (`server/player/sound.qh`): a sample's field
+/// is `playersound_` and its name.
+const PLAYER_SOUND_FIELDS: &[&str] = &[
+    "playersound_death",
+    "playersound_drown",
+    "playersound_gasp",
+    "playersound_jump",
+    "playersound_pain25",
+    "playersound_pain50",
+    "playersound_pain75",
+    "playersound_pain100",
+    "playersound_attack",
+    "playersound_attackinfive",
+    "playersound_meet",
+    "playersound_seenflag",
+    "playersound_taunt",
+    "playersound_needhelp",
+    "playersound_teamshoot",
+];
+/// How many of `PLAYER_SOUND_FIELDS` are not voice messages.
+const PLAYER_SOUNDS: usize = 8;
+/// `playersound_taunt` in `PLAYER_SOUND_FIELDS`: the field answered for
+/// an unknown name.
+const TAUNT: usize = 12;
+
+/// `player_sound_sample_field` and `player_voice_message_sample_field`:
+/// the field of the sample named `wanted` among fields `first..last` of
+/// `PLAYER_SOUND_FIELDS`, the first match winning; else
+/// `playersound_taunt` with `player_voice_message_sample_not_found` (the
+/// rule's global 0) set. Both flags (globals 0 and 1) are cleared first.
+fn sample_field(env: &mut RuleEnv, wanted: u32, first: usize, last: usize) -> anyhow::Result<Option<[u32; 3]>> {
+    env.set_global_float(0, 0.0);
+    env.set_global_float(1, 0.0);
+    for (k, name) in PLAYER_SOUND_FIELDS.iter().enumerate().take(last).skip(first) {
+        if env.vm.string(wanted as i32) == &name.as_bytes()["playersound_".len()..] {
+            return Ok(Some([env.field_ofs(k), 0, 0]));
+        }
+    }
+    env.set_global_float(0, 1.0);
+    Ok(Some([env.field_ofs(TAUNT), 0, 0]))
+}
+
+/// `player_sound_sample_field` (`server/player/sound.qc`): the field of
+/// the player sound named `type` (death, drown, gasp, jump, pain25 to
+/// pain100); `playersound_taunt` and the not-found flag otherwise.
+/// Switched by `sv_rust_sound`.
+pub(super) const PLAYER_SOUND_SAMPLE_FIELD: Rule = Rule {
+    function: "player_sound_sample_field",
+    cvar: "sv_rust_sound",
+    code: 0x3a7463679466f244,
+    parms: &[1],
+    returns: 1,
+    fields: PLAYER_SOUND_FIELDS,
+    globals: &["player_voice_message_sample_not_found", "player_voice_message_sample_fixed"],
+    calls: &[],
+    strings: &[],
+    run: RuleRun::Acts(|env, args| sample_field(env, args[0][0], 0, PLAYER_SOUNDS)),
+};
+
+/// `player_voice_message_sample_field` (`server/player/sound.qc`): the
+/// field of the voice message named `type` (attack, attackinfive, meet,
+/// seenflag, taunt, needhelp, teamshoot); `playersound_taunt` and the
+/// not-found flag otherwise. Switched by `sv_rust_sound`.
+pub(super) const PLAYER_VOICE_MESSAGE_SAMPLE_FIELD: Rule = Rule {
+    function: "player_voice_message_sample_field",
+    cvar: "sv_rust_sound",
+    code: 0x16d441778804551e,
+    parms: &[1],
+    returns: 1,
+    fields: PLAYER_SOUND_FIELDS,
+    globals: &["player_voice_message_sample_not_found", "player_voice_message_sample_fixed"],
+    calls: &[],
+    strings: &[],
+    run: RuleRun::Acts(|env, args| sample_field(env, args[0][0], PLAYER_SOUNDS, PLAYER_SOUND_FIELDS.len())),
+};
+
+/// `player_sound_clear` (`server/player/sound.qc`): each sample of
+/// `self` that is set freed (`str_unzone_ifneeded`) and emptied, in
+/// `PLAYER_SOUND_FIELDS` order. Switched by `sv_rust_sound`.
+pub(super) const PLAYER_SOUND_CLEAR: Rule = Rule {
+    function: "player_sound_clear",
+    cvar: "sv_rust_sound",
+    code: 0xc0073f1b30cb8ca7,
+    parms: &[],
+    returns: 0,
+    fields: PLAYER_SOUND_FIELDS,
+    globals: &["self"],
+    calls: &["str_unzone_ifneeded"],
+    strings: &[],
+    run: RuleRun::Acts(|env, _| {
+        let me = env.global(0);
+        for k in 0..PLAYER_SOUND_FIELDS.len() {
+            if env.field_true(me, k)? {
+                let s = env.field(me, k)?;
+                env.call(0, &[[s, 0, 0]])?;
+                env.set_field(me, k, 0)?;
+            }
+        }
+        Ok(Some([env.vm.globals[0]; 3]))
+    }),
+};
+
+/// `player_sound_copy` (`server/player/sound.qc`): each sample of `to`
+/// freed (`str_unzone_ifneeded`) and replaced by a kept copy
+/// (`str_zone_ifneeded`) of `from`'s, in `PLAYER_SOUND_FIELDS` order.
+/// Switched by `sv_rust_sound`.
+pub(super) const PLAYER_SOUND_COPY: Rule = Rule {
+    function: "player_sound_copy",
+    cvar: "sv_rust_sound",
+    code: 0x925c619ef4e0c1b4,
+    parms: &[1, 1],
+    returns: 0,
+    fields: PLAYER_SOUND_FIELDS,
+    globals: &[],
+    calls: &["str_unzone_ifneeded", "str_zone_ifneeded"],
+    strings: &[],
+    run: RuleRun::Acts(|env, args| {
+        let (to, from) = (args[0][0], args[1][0]);
+        for k in 0..PLAYER_SOUND_FIELDS.len() {
+            let old = env.field(to, k)?;
+            env.call(0, &[[old, 0, 0]])?;
+            let s = env.field(from, k)?;
+            let kept = env.call(1, &[[s, 0, 0]])?[0];
+            env.set_field(to, k, kept)?;
+        }
+        Ok(Some([env.vm.globals[0]; 3]))
+    }),
+};
+
+/// `player_sound_update` (`server/player/sound.qc`): `self`'s samples
+/// cleared, then loaded from `sound/player/default.sounds` (which may
+/// set the fixed ones), then from the body model's `.sounds` and
+/// `_<skinindex>.sounds` files, later lines overriding; `_0.sounds` is
+/// tried when neither of those two exists. Switched by `sv_rust_sound`.
+pub(super) const PLAYER_SOUND_UPDATE: Rule = Rule {
+    function: "player_sound_update",
+    cvar: "sv_rust_sound",
+    code: 0x1b7eae42d58d5168,
+    parms: &[],
+    returns: 0,
+    fields: &["body", "model", "skinindex"],
+    globals: &["self"],
+    calls: &["player_sound_clear", "player_sound_load", "vm_strcat", "vm_ftos"],
+    strings: &["sound/player/default.sounds", ".sounds", "_", "_0.sounds"],
+    run: RuleRun::Acts(|env, _| {
+        const BODY: usize = 0;
+        const MODEL: usize = 1;
+        const SKININDEX: usize = 2;
+        const F_CLEAR: usize = 0;
+        const F_LOAD: usize = 1;
+        const F_STRCAT: usize = 2;
+        const F_FTOS: usize = 3;
+        let me = env.global(0);
+        env.call(F_CLEAR, &[])?;
+        let default = env.string(0);
+        env.call(F_LOAD, &[default, arg(1.0)])?;
+        let mut loaded = false;
+        let body = env.field(me, BODY)?;
+        let model = [env.field(body, MODEL)?, 0, 0];
+        let ext = env.string(1);
+        let f = env.call(F_STRCAT, &[model, ext])?;
+        if crate::vm::Vm::truth(env.call(F_LOAD, &[f, arg(0.0)])?[0]) {
+            loaded = true;
+        }
+        let body = env.field(me, BODY)?;
+        let model = [env.field(body, MODEL)?, 0, 0];
+        let skin = env.call(F_FTOS, &[arg(env.field_float(me, SKININDEX)?)])?;
+        let (sep, ext) = (env.string(2), env.string(1));
+        let f = env.call(F_STRCAT, &[model, sep, skin, ext])?;
+        if crate::vm::Vm::truth(env.call(F_LOAD, &[f, arg(0.0)])?[0]) {
+            loaded = true;
+        }
+        if !loaded {
+            let body = env.field(me, BODY)?;
+            let model = [env.field(body, MODEL)?, 0, 0];
+            let ext = env.string(3);
+            let f = env.call(F_STRCAT, &[model, ext])?;
+            env.call(F_LOAD, &[f, arg(0.0)])?;
+        }
+        Ok(Some([env.vm.globals[0]; 3]))
+    }),
+};
+
+/// `player_sound_voice_message` (`server/player/sound.qc`): player
+/// `self` says voice message `type` (and `msg` in the chat, to its team
+/// unless a taunt or "teamshot", as the QuakeC spells it). An unknown
+/// type answers the list of known ones; the flood control
+/// (`g_voice_flood_spv_team` or `g_voice_flood_spv` seconds per message,
+/// none while paused) silences the sample but not the chat. A taunt
+/// plays the taunt animation (on the gun when it has one) and, with
+/// `sv_taunt`, is heard by each real client: from the player itself, or
+/// its body's body when directional and not its own, attenuated as that
+/// client asks (between `ATTN_MIN` and `ATTN_MAX`). "teamshoot" is heard
+/// by the teammate that pushed the player last and by the player; other
+/// messages by the team (everyone without teams). Clients with a
+/// negative `cl_voice_directional` hear none. Switched by `sv_rust_sound`.
+pub(super) const PLAYER_SOUND_VOICE_MESSAGE: Rule = Rule {
+    function: "player_sound_voice_message",
+    cvar: "sv_rust_sound",
+    code: 0xbb7dae47c3d7f3ca,
+    parms: &[1, 1],
+    returns: 0,
+    fields: &[
+        "flags",
+        "classname",
+        "body",
+        "weaponentity",
+        "anim_taunt",
+        "deadflag",
+        "cvar_cl_voice_directional",
+        "cvar_cl_voice_directional_taunt_attenuation",
+        "pusher",
+        "team",
+        "floodcontrol_voiceteam",
+        "floodcontrol_voice",
+    ],
+    globals: &[
+        "msg_entity",
+        "client_max_count",
+        "self",
+        "player_voice_message_sample_not_found",
+        "player_sound_voice_samples_all",
+        "g_voice_flood_spv_team",
+        "g_voice_flood_spv",
+        "time",
+        "timeout_status",
+        "sv_taunt",
+        "team_teams",
+    ],
+    calls: &[
+        "nextent",
+        "vm_num_for_edict",
+        "clienttype",
+        "player_voice_message_sample_field",
+        "vm_strcat",
+        "vm_sprint",
+        "chat_say",
+        "sound_random_by_str",
+        "anim_set",
+        "sound_to",
+    ],
+    strings: &["Invalid voice. Use one of: ", "\n"],
+    run: RuleRun::Acts(player_sound_voice_message),
+};
+
+fn player_sound_voice_message(env: &mut RuleEnv, args: &[[u32; 3]]) -> anyhow::Result<Option<[u32; 3]>> {
+    const CLASSNAME: usize = 1;
+    const BODY: usize = 2;
+    const WEAPONENTITY: usize = 3;
+    const ANIM_TAUNT: usize = 4;
+    const DEADFLAG: usize = 5;
+    const DIRECTIONAL: usize = 6;
+    const TAUNT_ATTENUATION: usize = 7;
+    const PUSHER: usize = 8;
+    const TEAM: usize = 9;
+    const FLOOD_TEAM: usize = 10;
+    const FLOOD: usize = 11;
+    const G_MSG: usize = 0;
+    const G_SELF: usize = 2;
+    const G_NOT_FOUND: usize = 3;
+    const G_ALL: usize = 4;
+    const G_SPV_TEAM: usize = 5;
+    const G_SPV: usize = 6;
+    const G_TIME: usize = 7;
+    const G_TIMEOUT: usize = 8;
+    const G_TAUNT: usize = 9;
+    const G_TEAMS: usize = 10;
+    const F_TYPE: usize = 2;
+    const F_FIELD: usize = 3;
+    const F_STRCAT: usize = 4;
+    const F_SPRINT: usize = 5;
+    const F_SAY: usize = 6;
+    const F_RANDOM: usize = 7;
+    const F_ANIM: usize = 8;
+    const F_SOUND_TO: usize = 9;
+    /// `CHAN_VOICE`, `VOL_BASEVOICE`, `ATTN_MIN`, `ATTN_MAX`,
+    /// `CLIENTTYPE_REAL`, `DEAD_NO`.
+    const CHAN_VOICE: f32 = 2.0;
+    const VOL_BASEVOICE: f32 = 1.0;
+    const ATTN_MIN: f32 = 0.015625;
+    const ATTN_MAX: f32 = 3.984375;
+    const CLIENTTYPE_REAL: f32 = 1.0;
+    const DEAD_NO: f32 = 0.0;
+    let (kind, msg) = (args[0], args[1]);
+    let me = env.global(G_SELF);
+    if !env.field_is(me, CLASSNAME, b"player")? {
+        return Ok(Some([env.vm.globals[0]; 3]));
+    }
+    let sample = env.call(F_FIELD, &[kind])?[0];
+    if env.global_true(G_NOT_FOUND) {
+        let (a, b) = (env.string(0), env.string(1));
+        let all = [env.global(G_ALL), 0, 0];
+        let text = env.call(F_STRCAT, &[a, all, b])?;
+        env.call(F_SPRINT, &[ent(me), text])?;
+        return Ok(Some([env.vm.globals[0]; 3]));
+    }
+    let name = env.vm.string(kind[0] as i32).to_vec();
+    let ownteam = name != b"taunt" && name != b"teamshot";
+    let (spv, flood_field) = if ownteam {
+        (env.global_float(G_SPV_TEAM), FLOOD_TEAM)
+    } else {
+        (env.global_float(G_SPV), FLOOD)
+    };
+    let time = env.global_float(G_TIME);
+    let mut flood = false;
+    let until = env.field_float(me, flood_field)?;
+    if time >= until {
+        env.set_field_float(me, flood_field, rexuiz_game::quakec::max(&[time, until]) + spv)?;
+    } else {
+        flood = true;
+    }
+    if env.global_float(G_TIMEOUT) == 2.0 {
+        env.set_field_float(me, flood_field, 0.0)?;
+        flood = false;
+    }
+    if !env.vm.string(msg[0] as i32).is_empty() {
+        env.call(F_SAY, &[ent(me), arg(if ownteam { 1.0 } else { 0.0 }), ent(0), msg, arg(0.0)])?;
+    }
+    if flood {
+        return Ok(Some([env.vm.globals[0]; 3]));
+    }
+    let chosen = env.field_by_ofs(me, sample)?.unwrap_or(0);
+    let s = env.call(F_RANDOM, &[[chosen, 0, 0]])?;
+    let sound_to = |env: &mut RuleEnv, from: u32, vol: f32, atten: f32| {
+        env.call(F_SOUND_TO, &[arg(MSG_ONE), ent(from), arg(CHAN_VOICE), s, arg(vol), arg(atten)]).map(|_| ())
+    };
+    let real = |env: &mut RuleEnv, e: u32| -> anyhow::Result<bool> {
+        Ok(f32::from_bits(env.call(F_TYPE, &[ent(e)])?[0]) == CLIENTTYPE_REAL)
+    };
+    if name == b"taunt" {
+        if env.field_is(me, CLASSNAME, b"player")? && env.field_float(me, DEADFLAG)? == DEAD_NO {
+            let body = env.field(me, BODY)?;
+            let gun = env.field(body, WEAPONENTITY)?;
+            let who = if gun != 0 { gun } else { env.field(me, BODY)? };
+            let anim = env.field_vector(me, ANIM_TAUNT)?;
+            env.call(F_ANIM, &[ent(who), anim, arg(0.0), arg(1.0), arg(1.0)])?;
+        }
+        if !env.global_true(G_TAUNT) {
+            return Ok(Some([env.vm.globals[0]; 3]));
+        }
+        for_each_real_client(env, |env, m| {
+            let directional = env.field_float(m, DIRECTIONAL)?;
+            if directional >= 1.0 {
+                let from = if m == me || env.field(me, BODY)? == 0 {
+                    me
+                } else {
+                    let body = env.field(me, BODY)?;
+                    env.field(body, BODY)?
+                };
+                let atten = env.field_float(m, TAUNT_ATTENUATION)?;
+                let atten = rexuiz_game::quakec::bound(ATTN_MIN, atten, ATTN_MAX);
+                sound_to(env, from, VOL_BASEVOICE, atten)?;
+            } else if directional >= 0.0 {
+                sound_to(env, me, VOL_BASEVOICE, ATTN_NONE)?;
+            }
+            Ok(())
+        })?;
+    } else if name == b"teamshoot" {
+        let pusher = env.field(me, PUSHER)?;
+        if pusher != 0 && env.field_float(pusher, TEAM)? == env.field_float(me, TEAM)? {
+            env.set_global(G_MSG, pusher);
+            if real(env, pusher)? {
+                let directional = env.field_float(pusher, DIRECTIONAL)?;
+                if directional == 1.0 {
+                    sound_to(env, me, VOL_BASEVOICE, ATTN_MIN)?;
+                } else if directional >= 0.0 {
+                    sound_to(env, me, VOL_BASEVOICE, ATTN_NONE)?;
+                }
+            }
+            env.set_global(G_MSG, me);
+            if real(env, me)? {
+                sound_to(env, me, VOL_BASE, ATTN_NONE)?;
+            }
+        }
+    } else {
+        for_each_real_client(env, |env, m| {
+            if !env.global_true(G_TEAMS) || env.field_float(m, TEAM)? == env.field_float(me, TEAM)? {
+                let directional = env.field_float(m, DIRECTIONAL)?;
+                if directional == 1.0 {
+                    sound_to(env, me, VOL_BASEVOICE, ATTN_MIN)?;
+                } else if directional >= 0.0 {
+                    sound_to(env, me, VOL_BASEVOICE, ATTN_NONE)?;
+                }
+            }
+            Ok(())
+        })?;
+    }
+    Ok(Some([env.vm.globals[0]; 3]))
+}
+
+/// `string(string s) sound_random_by_str` (`server/sound.qc`): one of a
+/// numbered set of sounds named as "<base> <count>" (`sound_random` of
+/// its first word and the number after it).
+pub(super) const SOUND_RANDOM_BY_STR: Rule = Rule {
+    function: "sound_random_by_str",
+    cvar: "sv_rust_sound",
+    code: 0x0eb186dcb04e8a6d,
+    parms: &[1],
+    returns: 1,
+    fields: &[],
+    globals: &[],
+    calls: &["str_car", "str_cdr", "vm_stof", "sound_random"],
+    strings: &[],
+    run: RuleRun::Acts(|env, a| {
+        let base = env.call(0, &[a[0]])?;
+        let rest = env.call(1, &[a[0]])?;
+        let count = env.call(2, &[[rest[0], 0, 0]])?;
+        Ok(Some([env.call(3, &[[base[0], 0, 0], [count[0], 0, 0]])?[0], 0, 0]))
+    }),
+};

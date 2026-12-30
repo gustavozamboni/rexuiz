@@ -146,7 +146,14 @@ checked for its own function only.
     health, armour and jetpack fuel moving towards their stable values
     each frame.
   - `sv_rust_teams`: `team_is_different_teams` (`server/team.qc`),
-    whether two entities are foes, asked on every hit, kill and pickup.
+    whether two entities are foes, asked on every hit, kill and pickup,
+    and `team_teams_count`, the players counted on each open team (by
+    rank with `g_balance_teams_use_rank`) when teams are balanced, and
+    `team_teams_allowed`, the teams a player may join (the map's, the
+    least stacked for a stacker, its side with `bot_vs_human`), and
+    `team_fast_switch_allowed`, whether a team change may skip dying,
+    and `team_next`, the next open team, and `client_team_change`
+    (`server/client.qc`), a client asking for a team (or the smallest).
   - `sv_rust_tenacity`: `rm_buffs_tenacity_damage`
     (`server/rm/buffs.qc`), the damage a player with the Tenacity buff
     takes.
@@ -202,14 +209,21 @@ checked for its own function only.
     entity describing a weapon number, the dummy one for none (its
     table read as FTEQCC's array getter does: fractions cut, NaN and
     past the end the last element).
-  - `sv_rust_akimbo`: `akimbo_owner`, `akimbo_ghost_get_if_exists` and
-    `akimbo_weapon_have` (`server/akimbo.qc`), a ghost's player, a
-    player's ghosts, and whether a ghost holds a weapon.
+  - `sv_rust_akimbo`: `akimbo_owner`, `akimbo_ghost_get_if_exists`,
+    `akimbo_weapon_have`, `akimbo_active`, `akimbo_weapon_rate_factor`
+    and `akimbo_weapon_setup_shotdir_hanlde` (`server/akimbo.qc`), a
+    ghost's player, a player's ghosts, whether a ghost holds a weapon,
+    which hand an entity is, the fire rate factor while dual-wielding
+    (`g_akimbo_weaponratefactor`) and the shot direction kept; and a
+    ghost removed (`akimbo_clear`, `akimbo_player_clear` when a player is
+    cleared).
   - `sv_rust_melee_possible`: `weapon_melee_possible`
     (`server/weapon/melee.qc`), whether a player may strike now.
 
-    These five are the weapons' lookups, over 200,000 calls a minute
-    with 16 bots: the frame goes from 2.16 to 2.13 ms. Compared on
+    These are the weapons' lookups. The first five (before
+    `akimbo_active` and `akimbo_weapon_rate_factor` were added) make over
+    200,000 calls a minute with 16 bots: the frame goes from 2.16 to
+    2.13 ms. Compared on
     `aggressor` with 16 bots, normal and akimbo: no difference.
   - `sv_rust_weapon_frame`: `weapon_frame` (`server/weapon.qc`), a
     player's weapon each frame, which acts: the plugins' hook, the switch
@@ -229,7 +243,11 @@ checked for its own function only.
     hook, weapon stay, `g_pickup_weapons_max`, ammunition and fuel up to
     their limits, weapons, items, powerups, health and armour, keys
     shared with the team), the sound, the switch to a better weapon, the
-    item's targets, and its removal or respawn.
+    item's targets, and its removal or respawn; `item_drop_to_floor`, an
+    item set on the floor where it spawns; and `item_start`, a map's or
+    dropped item set up (or removed: `g_pickup_items`, `g_pickup_nodrop`,
+    team or free for all only), its models, sounds, respawn time
+    (`g_pickup_use_wait`) and size.
   - `sv_rust_bot_aim`: `bot_aim_dir` (`server/bot/aim.qc`), the bots'
     aim, which acts: a view turned like a mouse, the skill setting its
     error, its anticipation (five chained filters), how often it
@@ -290,8 +308,8 @@ checked for its own function only.
     hidden or a ghost (`item_show`), back with its sound and particles
     (`item_respawn`), its respawn scheduled (`item_schedule_respawn`,
     `item_schedule_respawn_in`, `item_schedule_initial_respawn`) and its
-    reset (`item_reset`). The powerups' countdown before they come back
-    (`item_respawn_countdown`) stays in the QuakeC. Default `1`; `0`
+    reset (`item_reset`), and the powerups' countdown before they come
+    back with its waypoint (`item_respawn_countdown`). Default `1`; `0`
     leaves them to the QuakeC.
   - `sv_rust_physics_sizes`: a player's box and eye standing and
     crouched (`physics_set_sizes`, `physics_set_view_offsets`, the size
@@ -311,31 +329,286 @@ checked for its own function only.
     for a player (`player_entity`), the info entities' updates
     (`player_info_health_armor_update`, `player_info_spec_update`) and a
     team colour's number and colour code (`team_index`,
-    `team_color_code`). Default `1`; `0` leaves them to the QuakeC.
+    `team_color_code`) and the name shown for a player (`player_name`).
+    Default `1`; `0` leaves them to the QuakeC.
   - `sv_rust_score_helpers`: the score helpers of `server/score.qc`:
+    the columns registered (`score_register`,
+    `score_register_team_score`, `score_basics`, `score_basics_end`),
+    the winners marked (`world_winners_set`, `world_winners_add`), a
+    team's waiting clients spawned (`team_spawn_players`), the team note
+    shown by team (`team_note_customize`), a game type's setting
+    (`game_type_value`);
     a player's and a team's score fields added to and set
     (`score_player_add`, `score_player_set`, `score_touch`,
     `score_team_add_to`, `score_team_add`, `score_player_team_add`), a
-    frag counted (`score_give_frag`) and a player's score keeper found
-    (`score_keeper_get`). Default `1`; `0` leaves them to the QuakeC.
+    frag counted (`score_give_frag`), a player's score keeper found,
+    made and removed (`score_keeper_get`, `score_attach`,
+    `score_detach`), scores cleared (`score_clear`, `score_clear_all`),
+    their changes sent later and sent (`score_send_delayed`,
+    `score_send_delayed_think`, `score_send_entity`, `score_team_send`)
+    and the players and teams ranked (`score_field_compare`,
+    `score_compare_players_team`, `score_sort`,
+    `score_team_comparable_value`) and whether the match is won
+    (`score_winning_condition`); and a frag kept in the statistics
+    database (`stat_frag_add`, `server/stat.qc`). Default `1`; `0` leaves
+    them to the QuakeC.
   - `sv_rust_sound`: the sound helpers of `server/sound.qc`: a sample
     sent at a point or on an entity (`sound_to_at`, `sound_to`,
     `sound_at`), stopped (`sound_stop_to`, `sound_stop`), played to one
     player, a team or all (`sound_play2`, `sound_play2team`,
     `sound_play2all`), kept from repeating (`sound_spam`) and picked at
-    random (`sound_random`); a player's sounds played and stopped for
+    random (`sound_random`, by "<base> <count>" `sound_random_by_str`); a
+    player's sounds played and stopped for
     each client (`player_sound`, `player_sound_stop`,
-    `server/player/sound.qc`). Default `1`; `0` leaves them to the QuakeC.
+    `server/player/sound.qc`), their samples named, cleared, copied and
+    loaded (`player_sound_sample_field`,
+    `player_voice_message_sample_field`, `player_sound_clear`,
+    `player_sound_copy`, `player_sound_update`, `player_sound_load`, a
+    sounds file read) and a voice message said
+    (`player_sound_voice_message`). Default `1`; `0` leaves them to the
+    QuakeC.
+  - `sv_rust_footsteps`: the players' footstep sounds each frame
+    (`footsteps_world_frame_start`, `server/footsteps.qc`): running on
+    the ground, every 0.3 to 0.4 s, metal or none by the surface.
+    Default `1`; `0` leaves them to the QuakeC.
+  - `sv_rust_spawn`: where a player spawns (`server/spawn.qc`):
+    `spawn_select` and `spawn_select_simple` take a `testplayerstart`,
+    else a player start of the team (with team spawns) at least 100
+    units from everyone, at random or, with chance `g_spawn_furthest`,
+    favouring the farthest; `spawn_score`, `spawn_filter_out_of_bad_spots`
+    and `spawn_weighted_point` score, filter and draw the spots, and
+    `plugin_player_spawn_spot` is the default pick (`server/plugin.qh`);
+    a spawn point used by a trigger takes the activator's team
+    (`spawnpoint_use`), a player respawns leaving its corpse
+    (`player_respawn`) at the modes' spot (`player_spawn_spot`).
+    Default `1`; `0` leaves them to the QuakeC.
+  - `sv_rust_trigger`: a map's `trigger_multiple` or `trigger_once`
+    touched (`trigger_multiple_touch`, `server/trigger.qc`): by a living
+    creature not of its team (a player with the player-only flag; anyone
+    with the no-creature-only flag), facing its direction if it has one,
+    and really inside its brush, it fires; and a jump pad touched
+    (`trigger_push_touch`, `server/trigger_push.qc`): a creature, a
+    dropped weapon or a projectile thrown at its target or along its
+    direction, with its flash and sound, its target's targets fired,
+    the pad gone if used once; and the targets fired
+    (`trigger_use_targets_ex`, `trigger_use_targets`,
+    `trigger_use_targets_prevent_reuse`, `trigger_delay_think`): the
+    message, the kill targets, each target's `use`, delayed or at most
+    once a frame. Default `1`; `0` leaves them to the QuakeC.
+  - `sv_rust_common_helpers`: small helpers: `str_zone_ifneeded` and
+    `str_unzone_ifneeded` (`common/str.qc`, a lasting string kept or
+    freed unless empty), `net_invert_log_length` and `net_compress_vec`
+    (`server/net.qc`, a length's 7-bit logarithmic code and a vector
+    packed in 16 bits), `game_type_name` (`common/game_type.qc`, a game
+    type's short name), `trace_toss` (`server/trace.qc`, a toss traced
+    with the velocity and gravity scaled to the frame), `trace_hits_box`
+    and `trace_hits_box_1d` (a segment through a box),
+    `trigger_tracebox_hits_hurt` (a moving box through a `trigger_hurt`),
+    `stdproc_remove` (a think removing its entity), `weapon_dummy_func`
+    (an unused weapon slot), `net_link_entity` (`server/net.qc`, an
+    entity sent to clients by its own function), `str_car` and `str_cdr`
+    (`common/str.qc`, a string's first word and the rest),
+    `print_to_spec` and `print_all` (`server/print.qc`, a message to a
+    player and its spectators, or to everyone), `random_selection_init`
+    and `random_selection_add` (`server/random.qc`, a weighted draw),
+    `entity_fade_setup` (`server/entity.qc`, a fade out), and `cvar_ext`
+    and `cvar_string_ext` (`server/cvar.qc`, a `g_` cvar's number or text
+    read through its `force__`, profile, game and RM overrides),
+    `cmd_floodcheck` (`server/cmd.qc`, more than 8 commands a frame),
+    `net_write_int24`, `net_write_color`, `net_write_vector` and
+    `net_ip_clean` (`server/net.qc`), and `stat_player_index_by_id` and
+    `stat_player_score` (`server/stat.qc`, a player's stats looked up).
+    Default `1`; `0` leaves them to the QuakeC.
+  - `sv_rust_world_frame`: the world's chores each frame:
+    `slowmo_update` (`server/slowmo.qc`, the `slowmo` cvar from
+    `slowmo_factor` and the modes), `dlc_slowmo_update_mod`
+    (`server/dlc.qc`, time stopped while DLC downloads pause the game),
+    `entity_initialize_run` (`server/entity.qc`, the delayed
+    initializations by priority), `func_pointparticles_think`
+    (`server/func.qc`, a moved particle emitter's origin sent) and
+    `world_redirection_think` (`server/world.qc`, the clients sent to
+    another server or to reconnect, then the server quits). Default `1`;
+    `0` leaves them to the QuakeC.
+  - `sv_rust_extresponse`: the extended responses the engine received
+    (`menu-server/extresponse.qc`): each frame `extresponse_update`
+    passes each to `extresponse_parse`, which calls the handler
+    registered for its second word (`extresponse_find_handler`). Default
+    `1`; `0` leaves them to the QuakeC.
+  - `sv_rust_plugin_defaults`: the default hooks of the `plugin_*` var
+    functions, run when no mode or mutator chains in
+    (`plugin_chain_player_think`, `plugin_chain_weapon_rate_factor`,
+    `plugin_player_is_carrier` and 39 more, listed in
+    `src/rules/plugin.rs`): each does nothing, returns a parameter or
+    returns a constant, but they are called on every player and weapon
+    frame. The two bot hooks stay in the QuakeC. Default `1`; `0` leaves
+    them to the QuakeC.
+  - `sv_rust_check_rules`: the match's rules checked each frame
+    (`world_check_rules`, `server/world.qc`): the votes, the map vote
+    once a finished map is empty, the limits (`timelimit`, `fraglimit`,
+    `leadlimit`, none in warmup), the start countdown, the time left,
+    overtime and sudden death, and the end of the match; and the "5
+    minutes" and "1 minute" announcements (`world_check_5min_remaining`,
+    `world_check_1min_remaining`), and the overtime added on a tie
+    (`world_overtime`: `g_timelimit_overtimes` timed ones of
+    `g_timelimit_overtime` minutes, then `g_timelimit_suddendeath`
+    minutes of sudden death). The defaults of `server/plugin.qh` too:
+    `plugin_winning_condition` (the match over when teams ran out of
+    spawns, `world_check_rules_run_out_spawns`, else
+    `score_winning_condition`) and
+    `plugin_score_winning_condition_countdown` (the "3, 2, 1 frags left"
+    announcements); and the votes each frame (`vote_think`,
+    `server/vote.qc`, and `map_vote_think`, `server/map_vote.qc`).
+    Default `1`; `0` leaves them to the QuakeC.
+  - `sv_rust_weapon_clip`: a weapon's magazine cut to what its
+    ammunition allows (`weapon_clip_checkmaxbullets`) and reloaded
+    (`weapon_clip_reload`, `server/weapon/clip.qc`), or marked to reload
+    later with the best weapon taken when the ammunition is short
+    (unless `g_weapon_switch_to_empty`), and the reload's end
+    (`weapon_clip_reloadandready`; the shotgun's
+    `weapon_shotgun_reloadandready`, a shell at a time with
+    `g_balance_shotgun_reloadtime_shell`), and a magazine set up and
+    filled (`weapon_clip_setup`, `weapon_clip_reset`). Default `1`; `0`
+    leaves them to the QuakeC.
+  - `sv_rust_obituary`: a death's messages, frags, kill sprees, bot
+    chat and announcements (first blood, kill counts, double kills,
+    push frags) and its client notification (`player_obituary`,
+    `server/player.qc`). Default `1`; `0` leaves it to the QuakeC.
+  - `sv_rust_weapon_model`: a player's gun models spawned
+    (`weapon_model_spawn`) and attached to its body
+    (`weapon_model_attach_to_player`), and the model others see set again
+    once a DLC brings models (`weapon_model_exterior_dlc_reset`), in
+    `server/weapon/model.qc`, and a model's tag looked up with or without
+    its `tag_` prefix (`weapon_gettagindex`) or attached to it
+    (`weapon_setattachment`, `server/weapon.qc`), and the view weapon
+    attached again after a DLC (`weapon_model_dlc_reset`). Default `1`;
+    `0` leaves them to the QuakeC.
+  - `sv_rust_damage_indicator`: `damage_indicator_damage_force_done`
+    (`server/damage/indicator.qc`), the damage shown over a target added
+    up per attacker (at most 6, `g_damageindicator_projectiles` for
+    projectiles, `g_damageindicator_accumulate_interval`), and the
+    indicator taken out of its target's chain once its time is over
+    (`damage_indicator_remove`). Default `1`; `0` leaves them to the
+    QuakeC.
+  - `sv_rust_pickup_eval`: `weapon_pickupevalfunc` and
+    `commodity_pickupevalfunc` (`server/item.qc`), how much a bot wants a
+    weapon (by its custom weapon priorities when the
+    `bot_ai_custom_weapon_priority_*` cvars are set, or the item's base
+    value) or ammunition, armour and health (the share it lacks), asked
+    for every item each time a bot chooses a goal. They only read, so
+    `sv_rust_rules 2` compares them. Default `1`; `0` leaves them to the
+    QuakeC.
+  - `sv_rust_item_init`: `item_init` (`server/item.qc`), run once a map:
+    the items' settings copied from their cvars (respawn times and
+    jitter, pickup amounts and limits, powerups, models), the ghost
+    items' alpha (0.13 for `g_ghost_items` 1 or more), and what players
+    start with (health, armour, ammunition, the weapons whose
+    `g_start_weapon_NAME` is on). Default `1`; `0` leaves it to the
+    QuakeC.
+  - `sv_rust_physics_init`: `physics_init` (`server/physics.qc`), run
+    once a map: the movement's settings copied from their cvars (a `g_`
+    cvar preferred to its `sv_` one), `sys_ticrate` from
+    `g_physics_fixed`, the dodging hints, climbing, the side view's and
+    CPM hacks' plugins, the top view's angles, and its connect and
+    disconnect hooks. Default `1`; `0` leaves it to the QuakeC.
+  - `sv_rust_player_init`: `player_init` (`server/player.qc`), run once
+    a map: the players' settings copied from their cvars (respawning,
+    health and armour over time, damage, spawning, taunts, LOD
+    distances), the player's box and view heights, and the extra
+    announcer and frag sounds precached. Default `1`; `0` leaves it to
+    the QuakeC.
+  - `sv_rust_weapon_init`: `weapon_init` (`server/weapon.qc`), run once
+    a map: the weapons' common settings copied from their cvars, the
+    melee animation's vectors, each weapon's own settings (its
+    `WEAPON_REQUEST_CVAR_CACHE`), and the bullets set up; and
+    `weapon_register_weapons` (`menu-server/weapon.qc`), each weapon
+    registered with its number, function, ammunition, impulse, flags,
+    bot rating and names (RocketMinsta's Flak Cannon and PryAxe in place
+    of the SuperShotgun and Chainsaw). Default `1`; `0` leaves them to
+    the QuakeC.
+  - `sv_rust_warpzone`: the warp zones' stand-ins used while a map has
+    none (`server/warpzone.qc`): a point carried through one stays put
+    (`warpzone_transform_origin_stub`,
+    `warpzone_untransform_origin_stub`), the entities around a point
+    (`warpzone_find_radius_stub`, with `warpzone_nearest_point_on_box`),
+    and a toss traced (`warpzone_trace_toss_trough_zone_stub`). Default
+    `1`; `0` leaves them to the QuakeC.
+  - `sv_rust_chat`: whether a chat message holds a word of
+    `g_chat_forbidden_words` (`chat_message_forbidden`,
+    `server/chat.qc`) and a client muted by the
+    `sv_player_mute_namepattern<i>` patterns its name matches
+    (`client_mute_ifneeded`, `server/client.qc`). Default `1`; `0` leaves
+    them to the QuakeC.
+  - `sv_rust_ready`: the ready players counted and the match restarted
+    once all are (`ready_count`) and the ready nagger sent to the clients
+    (`ready_nagger_send`), in `server/ready.qc`. Default `1`; `0` leaves
+    them to the QuakeC.
+  - `sv_rust_body`: a player's body spawned on its base
+    (`player_body_spawn`), removed (`player_body_remove`), its
+    animations copied (`player_body_animation_copy`) or copied to
+    another
+    (`player_body_copy`) and left behind as a corpse while the player
+    gets a new one (`player_body_detach`), in `server/player/body.qc`,
+    and a corpse's animation and dissolving (`player_corpse_think`,
+    `server/player.qc`). Default `1`; `0` leaves them to the QuakeC.
+  - `sv_rust_fire`: fire set on an entity and grown
+    (`fire_add_damage`), its damage dealt and spread to the players it
+    touches (`fire_apply_damage`), its burner entity's frame
+    (`fire_burner_think`) and a fire moved to another entity
+    (`fire_move`), in `server/fire.qc`. Default `1`; `0` leaves them to
+    the QuakeC.
+  - `sv_rust_spectator`: an observer's fly speed impulses
+    (`spectator_impulse`), an observer's, spectator's or watching
+    player's frame (`spectator_observer_think`, `spectator_think`,
+    `spectator_player_think`), the next player spectated
+    (`spectator_spectate_next`), a client made an observer
+    (`spectator_observer_spawn`) and an observer joining the game
+    (`spectator_to_player`), a spectator stopping to watch a player
+    (`spectator_player_stop`), whether it still watches one
+    (`spectator_update`) and its camera (`spectator_camera_setup`), in
+    `server/spectator.qc`, an observer joining if it may
+    (`client_join_allowed`, `server/client.qc`, with `g_maxplayers`). Default `1`; `0`
+    leaves them to the QuakeC.
+  - `sv_rust_timeout`: a player calling a timeout
+    (`timeout_evaluate_timeout`) and the timeout's countdown, pause and
+    end (`timeout_handler_think`) and its status line (`timeout_text`),
+    in `server/timeout.qc`. Default `1`;
+    `0` leaves them to the QuakeC.
+  - `sv_rust_weapon_throw`: a player's weapon dropped
+    (`weapon_throw`) as a new item taking its ammunition
+    (`weapon_throw_new`), in `server/weapon.qc`, and whether a player at
+    the weapon limit must drop one to take the weapon it stands on
+    (`item_drop_required`, `server/item.qc`). Default `1`; `0` leaves
+    them to the QuakeC.
+  - `sv_rust_kill`: the `kill` command and team changes that kill
+    (`client_team_change_kill`) and their countdown
+    (`client_killindicator_think`), and the kill or move itself
+    (`client_kill_now`, `client_kill_now_team_change`), in
+    `server/client.qc`. Default `1`;
+    `0` leaves them to the QuakeC.
+  - `sv_rust_player_impulse`: a player's impulse handled
+    (`player_impulse`, `server/player.qc`): weapon groups, next,
+    previous, best, thrown and reloaded weapons, priority cycles, a
+    weapon by number and the waypoint markers. Default `1`; `0` leaves it
+    to the QuakeC.
   - `sv_rust_player_setup`: a player put at its spawn point
     (`client_put_to_spot`, `server/client.qc`), its move set up
     (`player_physics_setup`), its colours and team (`player_set_colors`,
-    `player_set_team`) and the obituary prints
-    (`player_obituary_print_all`, `player_obituary_print_center`) and a player made an observer
-    (`player_to_spec`), in `server/player.qc`. Default `1`; `0` leaves them to the QuakeC.
+    `player_set_team`), its damage inflictor entity
+    (`player_dmg_inflictor_setup`, `player_dmg_inflictor_fix`) and the
+    obituary prints
+    (`player_obituary_print_all`, `player_obituary_print_center`), a
+    player made an observer (`player_to_spec`) and a player spawned
+    (`player_spawn`) or leaving the game (`player_leave`), in `server/player.qc`. Default `1`; `0` leaves
+    them to the QuakeC.
   - `sv_rust_effects`: the casings a gun throws (`casing_spawn`,
     `server/casing.qc`) and gib splashes (`violence_gib_splash_at`,
-    `violence_gib_splash`, `server/violence.qc`), the same messages byte
-    for byte. Default `1`; `0` leaves them to the QuakeC.
+    `violence_gib_splash`, `server/violence.qc`), shot impacts
+    (`effect_impact`, `server/effect_impact.qc`) and curved particle
+    trails (`effect_curveparticles`, `effect_curveparticles_end`,
+    `effect_curveparticles_from_tracetoss`, `server/effect.qc`), the same
+    messages byte for byte; and muzzle flashes (`weapon_flash`,
+    `weapon_flash_spawn`, `weapon_flash_uzi_go`, `server/weapon/flash.qc`). Default `1`; `0`
+    leaves them to the QuakeC.
   - `sv_rust_spectator_camera`: a client's view angles sent to it and
     to its spectators (`client_view_angles_set`, `server/client.qc`) and
     the cameras a mode picks for clients (`spectator_camera_adjust`,
@@ -352,8 +625,11 @@ checked for its own function only.
     none for bots) and keeps the shooter's `dphitcontentsmask`,
     `antilag_end` puts them back, with `antilag_takeback`,
     `antilag_restore`, `antilag_add`, `antilag_remove` and
-    `antilag_lerp`. The recording of the past origins and its search
-    stay in the QuakeC. Default `1`; `0` leaves them to the QuakeC.
+    `antilag_lerp`, and the recording of the past origins and its
+    search (`antilag_record`, `antilag_find`,
+    `antilag_takebackorigin`), wiped after a teleport
+    (`antilag_teleported`). Default `1`; `0` leaves them to the
+    QuakeC.
   - `sv_rust_customize`: what each viewer gets of a player, asked by
     the engine for every entity and viewer each frame:
     `player_info_customize` (`server/player/info.qc`, the name over a
@@ -383,7 +659,16 @@ checked for its own function only.
     slime, then the ground 1/8 unit under it (unstuck first when stuck
     in the map), a slick, a sky surface, the start of skimming, the
     speed into the ground taken off (not over a trigger or a corpse),
-    and the CPMA double jump's and the no-friction timers.
+    and the CPMA double jump's and the no-friction timers. The same cvar
+    switches `physics_unstuck` and `physics_unstuck_to`, a player stuck
+    in the map moved out by its height up or down, then its width along
+    y and x, or as a last hope made to crouch.
+  - `sv_rust_physics_dodging`: `physics_dodging`
+    (`client-server/physics.qc`), each player move: with `g_dodging`
+    (frozen players with `g_dodging_frozen`), a move key tapped twice
+    within 0.2 s on the ground dodges that way (`g_dodging_horiz_speed`,
+    `g_dodging_up_speed`, `g_dodging_sound`), again after
+    `g_dodging_delay`. Default `1`; `0` leaves it to the QuakeC.
   - `sv_rust_physics_accelerate`: the accelerations of a player's move
     (`client-server/physics.qc`): `physics_accelerate` (on the ground,
     in water, in the air: QuakeWorld's capped acceleration shared with
@@ -427,7 +712,10 @@ checked for its own function only.
     `g_pogostick`), `physics_player_touch_wall` (the wall to jump off),
     `physics_check_water_jump` (out of the water onto a ledge) and
     `physics_check_ladder_surface` (still on a ladder). `aggressor` has
-    neither water nor ladder: rare cases call the last two directly.
+    neither water nor ladder: rare cases call the last two directly. And
+    the server's jump hooks (`server/physics.qc`): the modes' jump
+    velocity factor (`physics_jump_velocity_mod`) and the body's jump
+    animation and voice (`physics_on_jump_hook`, `g_jump_grunt`).
   - `sv_rust_physics_frame`: around each player move (`server/physics.qc`):
     `physics_frame_begin_hook` (the plugins' hook, the view kicks
     fading, the player facing its view), `physics_max_speed_mod` (the
@@ -574,28 +862,104 @@ checked for its own function only.
     Default `1`; `0` leaves both to the QuakeC.
   - `sv_rust_projectile`: `projectile` (`server/projectile.qc`), a new
     projectile entity: its owner, size, network link, who sees it
-    (`entity_per_player_entities`), what it hits. Default `1`; `0`
-    leaves it to the QuakeC.
+    (`entity_per_player_entities`), what it hits; and
+    `projectile_set_size` (`client-server/projectile.qc`), its size from
+    its type's packed sizes. Default `1`; `0` leaves them to the QuakeC.
+  - `sv_rust_teleport`: `teleport_origin_set` (`server/teleport.qc`),
+    an entity moved by a teleporter and everything told: its antilag
+    past, the modes, its physics, the clients' teleport bit, projectiles
+    and the bots; the teleport bit flipped (`teleport_bit_set`); a
+    teleporter touched (`teleport_touch`): who it takes, its destination
+    (drawn among its targets), the speed kept; and the move itself
+    (`teleport`): sound and flashes, the view turned, telefrags, the
+    pusher; and the telefrags (`teleport_death`). Default `1`; `0`
+    leaves them to the QuakeC.
+  - `sv_rust_portal`: a player's portals removed (`portal_clear_all`,
+    `portal_clear_all_later` and their `_portals_only` halves,
+    `server/portal.qc`). Default `1`; `0` leaves them to the QuakeC.
+  - `sv_rust_game_status`: the game's status line (`game_status_set`,
+    `server/game/status.qc`): sent to the clients for a while, or
+    printed big to everyone on RM servers, and gone when it times out
+    (`GameStatus_Think`). Default `1`; `0` leaves them to the QuakeC.
+  - `sv_rust_func_move`: the map movers (`server/func.qc`): a bobbing
+    platform's speed along its sine wave (`func_bobbing_controller_think`),
+    and the move shared by doors, plats and trains (`func_calc_move`,
+    `func_calc_move_done`): the speed to reach a point and an angle, the
+    riders carried to the exact end, then what follows. Default `1`; `0`
+    leaves them to the QuakeC.
+  - `sv_rust_client_helpers`: small client helpers: spectators kicked
+    when they are not allowed (`client_check_spectator_block`), the
+    third-person view (`thirdview_set`, `thirdview_send`), the commands
+    and cvar requests sent to a client (`client_send_stuff`,
+    `client_fix_cvars`, `client_cvars_request_send`), the settings
+    entity (`client_init_spawn`), the spectators' note
+    (`spectator_init`, `spectator_player_start`), client ids checked
+    (`client_id_is_valid`), cvar texts freed (`client_cvars_free`) and
+    the body's model forgotten (`player_body_reset`,
+    `player_body_dlc_reset`). Default `1`; `0` leaves them to the QuakeC.
+  - `sv_rust_print`: messages to the clients: a HUD message with its
+    arguments (`print_to`, `server/print.qc`), the announcer for a
+    player and who watches it (`announce_force`, `announce`), a
+    kill-feed line (`notification`), chat from the server
+    (`chat_print`) and a command's answer (`cmd_print_to`). Default
+    `1`; `0` leaves them to the QuakeC.
+  - `sv_rust_warmup_rules`: the warmup ended once its limit passes
+    (`warmup_server_frame`, `server/warmup.qc`) and a player equipped
+    for it (`warmup_player_equip_handle`). Default `1`; `0` leaves them
+    to the QuakeC.
+  - `sv_rust_physics_send`: the physics settings and state sent to
+    each client (`physics_send`, `server/physics.qc`): the movement
+    cvars and switches, the sizes, the position, velocity and flagged
+    values. Default `1`; `0` leaves it to the QuakeC.
+  - `sv_rust_physics_server`: the rest of `server/physics.qc`: the sky
+    and no-drop damage (`physics_step_on_sky`, `physics_in_nodrop`),
+    the client's physics entity (`physics_client_connect_real`,
+    `physics_client_disconnect_real`, `physics_sync`),
+    `physics_cvar`, the side view's alpha
+    (`physics_sideview_player_alpha_mod`) and climbing's weapon switch
+    rule (`physics_weapon_switch_mod`, `physics_climb_init`). Default
+    `1`; `0` leaves them to the QuakeC.
+  - `sv_rust_team`: the team a player joins (`team_join_best`,
+    `server/team.qc`): its own if it plays, else the smallest
+    (`team_find_smallest`: fewest players, bots counting less for
+    humans when they would leave, then the lowest score, then at
+    random); the allowed teams (`team_teams_set_allowed`,
+    `team_teams_set_count`), the team names and colours
+    (`team_name`, `team_colored_name`, `team_color_name`,
+    `team_name_by_no`, `team_color`, `team_colormod`,
+    `team_from_index`), the unbalanced-teams note (`team_note_think`,
+    `team_note_message`, `team_note_remove`, `team_note_reset`), the
+    balance check that shows it or moves players (`team_balance_audit`,
+    `team_shuffle_player_out`: random, best or worst scoring by
+    `g_balance_teams_movetype`, a bot first),
+    a player's move to another team, refused when it would unbalance
+    them (`team_change`), and a client's colour change
+    (`SV_ChangeTeam`). Default `1`; `0` leaves them to the QuakeC.
   - `sv_rust_projectile_no_impact`: `projectile_no_impact_check`
     (`server/projectile.qc`), whether a projectile's touch is not a real
     impact (the sky). Default `1`; `0` leaves it to the QuakeC.
   - `sv_rust_bullet_touch`: `bullet_touch` (`server/bullet.qc`), a
     bullet projectile touching something: the hit, then on through when
     it can. Default `1`; `0` leaves it to the QuakeC.
-  - `sv_rust_weapon_shotgun_attack`: `weapon_shotgun_attack`
-    (`server/weapon/shotgun.qc`), the shotgun's primary attack: the
-    magazine (`g_balance_shotgun_magazinecapacity`), the pellets, the
-    shells spent, the muzzle flash and the casing. Default `1`; `0`
-    leaves it to the QuakeC.
+  - `sv_rust_weapon_shotgun_attack`: `weapon_shotgun_attack` and
+    `weapon_shotgun_attack2` (`server/weapon/shotgun.qc`), the shotgun's
+    primary and secondary attacks: the magazine
+    (`g_balance_shotgun_magazinecapacity`), the pellets, the shells
+    spent (the secondary checks and takes them first), the muzzle flash
+    and the casing. Default `1`; `0` leaves them to the QuakeC.
   - `sv_rust_bullet_begin`: `bullet_begin` and `bullet_end`
     (`server/bullet.qc`), around a weapon's bullets: traced at once
     (`g_antilag_bullets`) with the players moved back by the shooter's
-    latency, then put back. Default `1`; `0` leaves both to the QuakeC.
+    latency, then put back, and `bullet_trace_callback`, the trail of
+    each piece of a traced bullet's path (from its origin carried
+    through a warp zone after one). Default `1`; `0` leaves them to the
+    QuakeC.
   - `sv_rust_weapon_uzi_attack`: `weapon_uzi_attack`
     (`server/weapon/uzi.qc`), one machine gun bullet: the nails spent,
     the magazine (`g_balance_uzi_magazinecapacity`), the cooldown, the
     first or a sustained bullet of a burst, the muzzle flash and the
-    casing. Default `1`; `0` leaves it to the QuakeC.
+    casing; and `weapon_uzi_fire1_02`, its sustained fire frame. Default
+    `1`; `0` leaves them to the QuakeC.
   - `sv_rust_weapon_laser_attack`: `weapon_laser_attack`
     (`server/weapon/laser.qc`), a laser shot: aimed up by its
     `shotangle`, the recoil, the muzzle flash and the bolt. Default `1`;
@@ -662,7 +1026,8 @@ checked for its own function only.
   - `sv_rust_weapon_nex_attack`: `weapon_nex_attack`
     (`server/weapon/nex.qc`), a nex shot: the rail, the headshot,
     "Amazing" and "Impressive" announcements, the burnt wall, the beam,
-    the cells. Default `1`; `0` leaves it to the QuakeC.
+    the cells; and `weapon_nex_whoosh`, the beam's whoosh near the real
+    clients it passes. Default `1`; `0` leaves them to the QuakeC.
   - `sv_rust_weapon_crylink_attack`: `weapon_crylink_attack`,
     `weapon_crylink_attack2` and `weapon_crylink_velocity_change`
     (`server/weapon/crylink.qc`), the crylink's star and line of linked
@@ -748,16 +1113,21 @@ checked for its own function only.
     previous or best switch picks from a priority list, and the
     complaint about one that can't be used. Default `1`; `0` leaves the
     two to the QuakeC.
-  - `sv_rust_player_info`: `player_info_think`
+  - `sv_rust_player_info`: `player_info_attach`, a player's info
+    entity created and linked, and `player_info_detach`, removed; `player_info_spec_message`, the list of
+    spectators shown to a watched player and its spectators;
+    `player_info_think`
     (`server/player/info.qc`), each frame the info entity the clients
     get of a player (for radars and team overlays) following its
     player's body: position, yaw, height, health and armour, each part
-    flagged for sending when it changes. Default `1`; `0` leaves it to
-    the QuakeC.
+    flagged for sending when it changes; and `player_info_send`, that
+    entity sent to a client (its health and armour only to those the
+    modes allow). Default `1`; `0` leaves them to the QuakeC.
   - `sv_rust_chat_bubble`: `chat_bubble_think` (`server/chat.qc`), the
     bubble over a player typing: shown above its head, hidden, or
-    removed once the player left or changed bodies. Default `1`; `0`
-    leaves it to the QuakeC.
+    removed once the player left or changed bodies; and the bubble
+    spawned (`chat_bubble_spawn`). Default `1`; `0` leaves them to the
+    QuakeC.
   - `sv_rust_fire_effect`: `fire_is_burning` and `fire_apply_effect`
     (`server/fire.qc`), whether an entity burns and its flames. Default
     `1`; `0` leaves the two to the QuakeC.
@@ -775,7 +1145,10 @@ checked for its own function only.
     the server and each client. The fields' order is
     `rexuiz_game::score::status_part`; the strings are made by the same
     builtins in the same order, the score arrays read directly. The
-    helper goes from 78 to 37 ms over 1200 busy frames.
+    helper goes from 78 to 37 ms over 1200 busy frames. And
+    `score_log_label`, a score's label in the match log (`<` when lower
+    is better; its sort-priority marks never show, as the QuakeC tests
+    `fl & (MASK == PRIMARY)`).
 
   The damage indicators (`rm_damage_indicator`,
   `rm_damage_received_indicator`) stay QuakeC: they only send messages

@@ -420,6 +420,76 @@ pub const ENGINE_CVARS: &[(&str, &str, bool, bool)] = &[
     // and the differences logged. Each rule's own cvar (1) set to 0 gives
     // that rule back to QuakeC: `sv_rust_rot_regen` for
     // `player_calc_rot_regen`, `sv_rust_teams` for `team_is_different_teams`,
+    // `team_teams_count`, `team_teams_allowed`, `team_fast_switch_allowed`,
+    // `team_next` and `client_team_change`, `sv_rust_ready` for `ready_count` and
+    // `ready_nagger_send`, `sv_rust_chat` for `chat_message_forbidden` and
+    // `client_mute_ifneeded`, `sv_rust_weapon_model` for `weapon_model_spawn`
+    // `weapon_model_attach_to_player`, `weapon_model_exterior_dlc_reset`,
+    // `weapon_gettagindex`, `weapon_setattachment` and `weapon_model_dlc_reset`,
+    // `sv_rust_damage_indicator` for `damage_indicator_damage_force_done`
+    // and `damage_indicator_remove`,
+    // `sv_rust_pickup_eval` for `weapon_pickupevalfunc` and
+    // `commodity_pickupevalfunc`,
+    // `sv_rust_item_init` for `item_init`,
+    // `sv_rust_physics_init` for `physics_init`,
+    // `sv_rust_player_init` for `player_init`,
+    // `sv_rust_weapon_init` for `weapon_init` and `weapon_register_weapons`,
+    // `sv_rust_obituary` for
+    // `player_obituary`, `sv_rust_weapon_clip` for `weapon_clip_reload`
+    // `weapon_clip_checkmaxbullets`, `weapon_clip_reloadandready` and
+    // `weapon_shotgun_reloadandready`, `weapon_clip_setup` and
+    // `weapon_clip_reset`, `sv_rust_check_rules` for
+    // `world_check_rules`, `world_check_5min_remaining`,
+    // `world_check_1min_remaining`, `world_overtime`,
+    // `world_check_rules_run_out_spawns`, `plugin_winning_condition` and
+    // `plugin_score_winning_condition_countdown`, `vote_think` and
+    // `map_vote_think`, `sv_rust_footsteps`
+    // for `footsteps_world_frame_start`, `sv_rust_spawn` for `spawn_score`,
+    // `spawn_filter_out_of_bad_spots`, `spawn_weighted_point`,
+    // `spawn_select`, `spawn_select_simple`, `plugin_player_spawn_spot`,
+    // `spawnpoint_use`, `player_respawn` and `player_spawn_spot`,
+    // `sv_rust_trigger` for
+    // `trigger_multiple_touch`, `trigger_push_touch`,
+    // `trigger_use_targets_ex`, `trigger_use_targets`,
+    // `trigger_use_targets_prevent_reuse` and `trigger_delay_think`, `sv_rust_common_helpers` for
+    // `str_zone_ifneeded`, `str_unzone_ifneeded`, `net_invert_log_length`,
+    // `net_compress_vec`, `cvar_ext`, `cvar_string_ext`, `game_type_name`,
+    // `trace_toss`, `trace_hits_box`, `trace_hits_box_1d`,
+    // `trigger_tracebox_hits_hurt`, `stdproc_remove`, `weapon_dummy_func`,
+    // `net_link_entity`, `str_car`, `str_cdr`, `print_to_spec`, `print_all`,
+    // `random_selection_init`, `random_selection_add`, `entity_fade_setup`,
+    // `cmd_floodcheck`, `net_write_int24`, `net_write_color`,
+    // `net_write_vector`, `net_ip_clean`, `stat_player_index_by_id` and
+    // `stat_player_score`,
+    // `sv_rust_portal` for `portal_clear_all`, `portal_clear_all_later` and
+    // their `_portals_only` halves, `sv_rust_game_status` for
+    // `game_status_set` and `GameStatus_Think`, `sv_rust_func_move` for
+    // `func_bobbing_controller_think`, `func_calc_move` and
+    // `func_calc_move_done`, `sv_rust_client_helpers` for
+    // `client_check_spectator_block`, `thirdview_set`, `thirdview_send`,
+    // `client_send_stuff`, `client_fix_cvars`, `player_body_dlc_reset`,
+    // `player_body_reset`, `spectator_init`, `client_cvars_request_send`,
+    // `client_init_spawn`, `spectator_player_start`, `client_id_is_valid`
+    // and `client_cvars_free`, `sv_rust_print` for `print_to`,
+    // `announce_force`, `announce`, `notification`, `chat_print` and
+    // `cmd_print_to`, `sv_rust_warmup_rules` for `warmup_server_frame` and
+    // `warmup_player_equip_handle`, `sv_rust_physics_send` for `physics_send`,
+    // `sv_rust_physics_server` for the rest of `server/physics.qc`
+    // (sky and no-drop damage, the physics entity's making, sync and
+    // removal, `physics_cvar`, the side view alpha and climbing),
+    // `sv_rust_team` for `team_find_smallest`,
+    // `team_join_best`, the team names and colours, the unbalanced-teams
+    // note, `team_balance_audit`, `team_shuffle_player_out`, `team_change`
+    // and `SV_ChangeTeam`, `sv_rust_warpzone` for
+    // `warpzone_transform_origin_stub`, `warpzone_untransform_origin_stub`,
+    // `warpzone_nearest_point_on_box`, `warpzone_find_radius_stub` and
+    // `warpzone_trace_toss_trough_zone_stub`,
+    // `sv_rust_world_frame` for `slowmo_update`, `dlc_slowmo_update_mod`,
+    // `entity_initialize_run`, `func_pointparticles_think` and
+    // `world_redirection_think`,
+    // `sv_rust_extresponse` for `extresponse_update`, `extresponse_parse`
+    // and `extresponse_find_handler`, `sv_rust_plugin_defaults` for the
+    // default `plugin_*` hooks (`rules/plugin.rs` lists them),
     // `sv_rust_tenacity` for `rm_buffs_tenacity_damage`,
     // `sv_rust_player_regen` for `player_regen`, `sv_rust_damage` for
     // `damage`, `sv_rust_player_damage` for `player_damage`,
@@ -431,19 +501,28 @@ pub const ENGINE_CVARS: &[(&str, &str, bool, bool)] = &[
     // for `rm_heal`, `sv_rust_score_compare` for `score_compare_players`
     // and `score_compare_teams`, `sv_rust_weapon_info` for `weapon_info`,
     // `sv_rust_akimbo` for `akimbo_owner`, `akimbo_ghost_get_if_exists`
-    // and `akimbo_weapon_have`, `sv_rust_melee_possible` for
+    // `akimbo_weapon_have`, `akimbo_active`, `akimbo_weapon_rate_factor` and
+    // `akimbo_weapon_setup_shotdir_hanlde`, `akimbo_clear` and
+    // `akimbo_player_clear`,
+    // `sv_rust_melee_possible` for
     // `weapon_melee_possible`, `sv_rust_weapon_frame` for `weapon_frame`
     // and `weapon_action`, `sv_rust_items` for `item_touch`,
-    // `item_give_to` and `item_powerup_give_to`, `sv_rust_bot_aim` for
-    // `bot_aim_dir`, `sv_rust_score_strings` for `score_player_string`,
+    // `item_give_to`, `item_powerup_give_to`, `item_drop_to_floor` and
+    // `item_start`,
+    // `sv_rust_bot_aim` for
+    // `bot_aim_dir`, `sv_rust_score_strings` for `score_player_string` and
+    // `score_log_label`,
     // `sv_rust_player_alpha` for `player_alpha`, `sv_rust_post_think` for
     // `PlayerPostThink`, `sv_rust_physics_status` for
-    // `physics_update_status`, `sv_rust_physics_accelerate` for
+    // `physics_update_status`, `physics_unstuck` and `physics_unstuck_to`,
+    // `sv_rust_physics_dodging` for `physics_dodging`,
+    // `sv_rust_physics_accelerate` for
     // `physics_accelerate`, `physics_air_accelerate` and
     // `physics_aircontrol`, `sv_rust_physics_move` for `physics_move`,
     // `sv_rust_physics_jump` for `physics_player_jump`,
     // `physics_player_touch_wall`, `physics_check_water_jump` and
-    // `physics_check_ladder_surface`, `sv_rust_physics_frame` for
+    // `physics_check_ladder_surface`, `physics_jump_velocity_mod` and
+    // `physics_on_jump_hook`, `sv_rust_physics_frame` for
     // `physics_triggers`, `physics_frame_begin_hook`,
     // `physics_frame_end_hook`, `physics_max_speed_mod` and
     // `physics_check_ground_hook`, `sv_rust_physics_player` for
@@ -466,11 +545,14 @@ pub const ENGINE_CVARS: &[(&str, &str, bool, bool)] = &[
     // `weapon_model_exterior_think`, `sv_rust_bullet` for `bullet`,
     // `sv_rust_projectile_setup` for `projectile_setup`, `sv_rust_bullet_hit`
     // for `bullet_hit`, `sv_rust_bullet_leave_solid` for `bullet_leave_solid`
-    // and `bullet_leave_solid_think`, `sv_rust_projectile` for `projectile`,
+    // and `bullet_leave_solid_think`, `sv_rust_projectile` for `projectile`
+    // and `projectile_set_size`, `sv_rust_teleport` for `teleport_origin_set`,
+    // `teleport_bit_set`, `teleport_touch`, `teleport` and `teleport_death`,
     // `sv_rust_projectile_no_impact` for `projectile_no_impact_check`,
     // `sv_rust_bullet_touch` for `bullet_touch`, `sv_rust_weapon_shotgun_attack`
-    // for `weapon_shotgun_attack`, `sv_rust_bullet_begin` for `bullet_begin` and
-    // `bullet_end`, `sv_rust_weapon_uzi_attack` for `weapon_uzi_attack`,
+    // for `weapon_shotgun_attack` and `weapon_shotgun_attack2`, `sv_rust_bullet_begin` for `bullet_begin` and
+    // `bullet_end` and `bullet_trace_callback`, `sv_rust_weapon_uzi_attack` for `weapon_uzi_attack` and
+    // `weapon_uzi_fire1_02`,
     // `sv_rust_weapon_laser_attack` for `weapon_laser_attack`,
     // `sv_rust_laser_projectile` for `laser_projectile`,
     // `sv_rust_projectile_explode` for `projectile_touch_explode` and
@@ -490,7 +572,7 @@ pub const ENGINE_CVARS: &[(&str, &str, bool, bool)] = &[
     // `sv_rust_weapon_hagar_touch` for `weapon_hagar_touch2`, `_touch_stick`
     // and `_sticked_think`, `sv_rust_bullet_railgun` for `bullet_railgun` and
     // `bullet_exponential_falloff`, `sv_rust_weapon_nex_attack` for
-    // `weapon_nex_attack`, `sv_rust_weapon_crylink_attack` for
+    // `weapon_nex_attack` and `weapon_nex_whoosh`, `sv_rust_weapon_crylink_attack` for
     // `weapon_crylink_attack`, `_attack2` and `_velocity_change`,
     // `sv_rust_weapon_crylink_touch` for `weapon_crylink_touch`,
     // `_projectile_link_explode` and `_projectile_link_remove`,
@@ -522,7 +604,9 @@ pub const ENGINE_CVARS: &[(&str, &str, bool, bool)] = &[
     // `sv_rust_physics_is_flying` for `physics_is_flying`,
     // `sv_rust_physics_abilities` for `physics_abilities_start` and
     // `physics_abilities_end`, `sv_rust_player_info` for
-    // `player_info_think`, `sv_rust_chat_bubble` for `chat_bubble_think`,
+    // `player_info_think`, `player_info_send`, `player_info_spec_message`,
+    // `player_info_attach` and `player_info_detach`, `sv_rust_chat_bubble`
+    // for `chat_bubble_think` and `chat_bubble_spawn`,
     // `sv_rust_fire_effect` for `fire_is_burning` and
     // `fire_apply_effect`, `sv_rust_melee_think` for
     // `weapon_melee_player_think`, `sv_rust_winners_clear` for
@@ -534,29 +618,55 @@ pub const ENGINE_CVARS: &[(&str, &str, bool, bool)] = &[
     // `player_info_spec_customize` and `weapon_model_exterior_customize`,
     // `sv_rust_antilag` for `antilag_begin`, `antilag_end`,
     // `antilag_takeback`, `antilag_restore`, `antilag_add`,
-    // `antilag_remove` and `antilag_lerp`,
+    // `antilag_remove`, `antilag_lerp`, `antilag_record`, `antilag_find`
+    // `antilag_takebackorigin` and `antilag_teleported`,
     // `sv_rust_powerups` for the powerups' frames, countdown, damage,
     // speed and alpha factors, drops and clearing (`server/powerup.qc`),
     // `sv_rust_item_respawn` for `item_show`, `item_respawn`,
     // `item_schedule_respawn`, `item_schedule_respawn_in`,
-    // `item_schedule_initial_respawn` and `item_reset`,
+    // `item_schedule_initial_respawn`, `item_reset` and
+    // `item_respawn_countdown`,
     // `sv_rust_player_clear` for `player_clear`,
     // `sv_rust_player_helpers` for `player_can_fire`, `player_calc_regen`,
     // `player_calc_rot`, `player_real_customize`, `player_entity`,
     // `player_info_health_armor_update`, `player_info_spec_update`,
-    // `team_index` and `team_color_code`,
+    // `team_index`, `team_color_code` and `player_name`,
     // `sv_rust_score_helpers` for the score helpers of `server/score.qc`
     // (`score_player_add`, `score_player_set`, `score_touch`, the team
-    // adds, `score_give_frag`, `score_keeper_get`),
+    // adds, `score_give_frag`, `score_keeper_get`, the keepers made,
+    // removed, cleared and sent, the ranking helpers), `stat_frag_add`,
+    // the columns registered (`score_register`, `score_register_team_score`,
+    // `score_basics`, `score_basics_end`), `world_winners_set`,
+    // `world_winners_add`, `team_spawn_players`, `team_note_customize` and
+    // `game_type_value`,
     // `sv_rust_sound` for the sound helpers of `server/sound.qc`
-    // (`sound_to_at` to `sound_random`) and `player_sound`,
-    // `player_sound_stop`,
+    // (`sound_to_at` to `sound_random`, `sound_random_by_str`) and `player_sound`,
+    // `player_sound_stop`, the player samples (`player_sound_load`…) and
+    // voice messages,
+    // `sv_rust_body` for `player_body_copy`, `player_body_detach`,
+    // `player_body_spawn`, `player_body_remove`, `player_body_animation_copy`
+    // and `player_corpse_think`,
+    // `sv_rust_player_impulse` for `player_impulse`, `sv_rust_fire` for
+    // `fire_add_damage`, `fire_apply_damage`, `fire_burner_think` and
+    // `fire_move`, `sv_rust_spectator` for `spectator_impulse`,
+    // `spectator_think`, `spectator_spectate_next`, `spectator_to_player`,
+    // `spectator_observer_think`, `spectator_player_think`,
+    // `spectator_observer_spawn`, `spectator_player_stop`,
+    // `spectator_update`, `spectator_camera_setup` and
+    // `client_join_allowed`, `sv_rust_timeout` for `timeout_evaluate_timeout`,
+    // `timeout_handler_think` and `timeout_text`, `sv_rust_kill` for `client_team_change_kill`
+    // `client_killindicator_think`, `client_kill_now` and
+    // `client_kill_now_team_change`, `sv_rust_weapon_throw` for
+    // `weapon_throw`, `weapon_throw_new` and `item_drop_required`,
     // `sv_rust_player_setup` for `client_put_to_spot`,
+    // `player_dmg_inflictor_setup`, `player_dmg_inflictor_fix`,
     // `player_physics_setup`, `player_set_colors`, `player_set_team`,
-    // `player_obituary_print_all`, `player_obituary_print_center` and
-    // `player_to_spec`,
-    // `sv_rust_effects` for `casing_spawn`, `violence_gib_splash_at` and
-    // `violence_gib_splash`,
+    // `player_obituary_print_all`, `player_obituary_print_center`,
+    // `player_to_spec`, `player_spawn` and `player_leave`,
+    // `sv_rust_effects` for `casing_spawn`, `violence_gib_splash_at`,
+    // `violence_gib_splash`, `effect_impact`, `effect_curveparticles`,
+    // `effect_curveparticles_end`, `effect_curveparticles_from_tracetoss`,
+    // `weapon_flash`, `weapon_flash_spawn` and `weapon_flash_uzi_go`,
     // `sv_rust_spectator_camera` for `client_view_angles_set`,
     // `spectator_camera_adjust` and `spectator_camera_unadjust`,
     // `sv_rust_damage_handlers` for `physics_player_damage_handle` and
@@ -684,6 +794,44 @@ pub const ENGINE_CVARS: &[(&str, &str, bool, bool)] = &[
     ("sv_rust_player_setup", "1", false, false),
     ("sv_rust_sound", "1", false, false),
     ("sv_rust_score_helpers", "1", false, false),
+    ("sv_rust_body", "1", false, false),
+    ("sv_rust_player_impulse", "1", false, false),
+    ("sv_rust_fire", "1", false, false),
+    ("sv_rust_spectator", "1", false, false),
+    ("sv_rust_timeout", "1", false, false),
+    ("sv_rust_kill", "1", false, false),
+    ("sv_rust_weapon_throw", "1", false, false),
+    ("sv_rust_ready", "1", false, false),
+    ("sv_rust_chat", "1", false, false),
+    ("sv_rust_weapon_model", "1", false, false),
+    ("sv_rust_obituary", "1", false, false),
+    ("sv_rust_weapon_clip", "1", false, false),
+    ("sv_rust_check_rules", "1", false, false),
+    ("sv_rust_footsteps", "1", false, false),
+    ("sv_rust_spawn", "1", false, false),
+    ("sv_rust_trigger", "1", false, false),
+    ("sv_rust_common_helpers", "1", false, false),
+    ("sv_rust_physics_dodging", "1", false, false),
+    ("sv_rust_world_frame", "1", false, false),
+    ("sv_rust_extresponse", "1", false, false),
+    ("sv_rust_plugin_defaults", "1", false, false),
+    ("sv_rust_warpzone", "1", false, false),
+    ("sv_rust_teleport", "1", false, false),
+    ("sv_rust_portal", "1", false, false),
+    ("sv_rust_game_status", "1", false, false),
+    ("sv_rust_func_move", "1", false, false),
+    ("sv_rust_client_helpers", "1", false, false),
+    ("sv_rust_print", "1", false, false),
+    ("sv_rust_warmup_rules", "1", false, false),
+    ("sv_rust_team", "1", false, false),
+    ("sv_rust_physics_send", "1", false, false),
+    ("sv_rust_physics_server", "1", false, false),
+    ("sv_rust_damage_indicator", "1", false, false),
+    ("sv_rust_pickup_eval", "1", false, false),
+    ("sv_rust_item_init", "1", false, false),
+    ("sv_rust_physics_init", "1", false, false),
+    ("sv_rust_player_init", "1", false, false),
+    ("sv_rust_weapon_init", "1", false, false),
     // Not the engine's: `rexuiz-rs` clients may download the map's packs
     // over the game connection (`Engine::start_download`); 0 turns it off.
     ("sv_rust_packdownloads", "1", false, false),

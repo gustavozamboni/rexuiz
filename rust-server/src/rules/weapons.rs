@@ -2678,13 +2678,63 @@ pub(super) const WEAPON_SHOTGUN_ATTACK: Rule = Rule {
         "weapon_flash",
     ],
     strings: &["tr_bullet", "weapons/shotgun_fire.wav", "shotgun_muzzleflash"],
-    run: RuleRun::Acts(weapon_shotgun_attack),
+    run: RuleRun::Acts(|env, _| weapon_shotgun_attack(env, false)),
 };
 
-/// `void(void)`, `self` the player. The casing's velocity is computed
-/// part by part as the program does, the random numbers drawn in its
-/// order.
-fn weapon_shotgun_attack(env: &mut RuleEnv, _: &[[u32; 3]]) -> anyhow::Result<Option<[u32; 3]>> {
+/// `weapon_shotgun_attack2` (`server/weapon/shotgun.qc`), the shotgun's
+/// secondary attack: as the primary, with the secondary's settings, but
+/// its ammunition taken (or ready again without enough) before it
+/// fires. Switched by `sv_rust_weapon_shotgun_attack`.
+pub(super) const WEAPON_SHOTGUN_ATTACK2: Rule = Rule {
+    function: "weapon_shotgun_attack2",
+    cvar: "sv_rust_weapon_shotgun_attack",
+    code: 0x91bf87e0d72a5fdc,
+    parms: &[],
+    returns: 0,
+    fields: &["sg_ammoclip", "items", "ammo_shells"],
+    globals: &[
+        "self",
+        "g_balance_shotgun_magazinecapacity",
+        "g_balance_shotgun_secondary_speed",
+        "v_forward",
+        "v_right",
+        "v_up",
+        "g_balance_shotgun_recoil",
+        "g_balance_shotgun_secondary_bullets",
+        "weapon_shotorg",
+        "weapon_shotorg_visual",
+        "weapon_shotdir",
+        "g_balance_shotgun_secondary_spread",
+        "g_balance_shotgun_secondary_damage",
+        "g_balance_shotgun_secondary_damage_headshot",
+        "g_balance_shotgun_secondary_force",
+        "g_balance_shotgun_secondary_gravityfactor",
+        "g_balance_shotgun_secondary_bulletconstant",
+        "g_balance_shotgun_secondary_ammo",
+        "HITTYPE_SECONDARY",
+    ],
+    calls: &[
+        "weapon_ready",
+        "particleeffectnum",
+        "bullet_begin",
+        "weapon_setup_shotdir",
+        "bullet",
+        "bullet_end",
+        "pointparticles",
+        "random",
+        "vectoangles",
+        "casing_spawn",
+        "weapon_flash",
+    ],
+    strings: &["tr_bullet", "weapons/shotgun_fire.wav", "shotgun_muzzleflash"],
+    run: RuleRun::Acts(|env, _| weapon_shotgun_attack(env, true)),
+};
+
+/// `void(void)`, `self` the player; `secondary` for the secondary
+/// attack, whose rule lists the secondary's settings in the same order
+/// and `HITTYPE_SECONDARY` last. The casing's velocity is computed part
+/// by part as the program does, the random numbers drawn in its order.
+fn weapon_shotgun_attack(env: &mut RuleEnv, secondary: bool) -> anyhow::Result<Option<[u32; 3]>> {
     const SG_AMMOCLIP: usize = 0;
     const ITEMS: usize = 1;
     const AMMO_SHELLS: usize = 2;
@@ -2706,6 +2756,8 @@ fn weapon_shotgun_attack(env: &mut RuleEnv, _: &[[u32; 3]]) -> anyhow::Result<Op
     const G_GRAVITY: usize = 15;
     const G_BULLETCONSTANT: usize = 16;
     const G_AMMO: usize = 17;
+    /// Only in the secondary's rule.
+    const G_HITTYPE_SECONDARY: usize = 18;
     const F_READY: usize = 0;
     const F_EFFECTNUM: usize = 1;
     const F_BEGIN: usize = 2;
@@ -2740,6 +2792,16 @@ fn weapon_shotgun_attack(env: &mut RuleEnv, _: &[[u32; 3]]) -> anyhow::Result<Op
         }
         env.set_field_float(me, SG_AMMOCLIP, env.field_float(me, SG_AMMOCLIP)? - 1.0)?;
     }
+    if secondary {
+        let me = env.global(G_SELF);
+        if bitand(env.field_float(me, ITEMS)?, UNLIMITED_AMMO) == 0.0 {
+            if env.field_float(me, AMMO_SHELLS)? < env.global_float(G_AMMO) {
+                env.call(F_READY, &[])?;
+                return Ok(Some([env.vm.globals[0]; 3]));
+            }
+            env.set_field_float(me, AMMO_SHELLS, env.field_float(me, AMMO_SHELLS)? - env.global_float(G_AMMO))?;
+        }
+    }
     let tracer = env.call(F_EFFECTNUM, &[env.string(S_TRACER)])?;
     env.call(F_BEGIN, &[g(env, G_SPEED), arg(PROJECTILE_BULLET), tracer])?;
     let me = env.global(G_SELF);
@@ -2760,7 +2822,7 @@ fn weapon_shotgun_attack(env: &mut RuleEnv, _: &[[u32; 3]]) -> anyhow::Result<Op
             g(env, G_HEADSHOT),
             g(env, G_FORCE),
             arg(IMPACT_PELLET),
-            arg(WEAPON_SHOTGUN),
+            arg(if secondary { bitor(WEAPON_SHOTGUN, env.global_float(G_HITTYPE_SECONDARY) as i32) } else { WEAPON_SHOTGUN }),
             g(env, G_GRAVITY),
             g(env, G_BULLETCONSTANT),
         ];
@@ -2769,7 +2831,7 @@ fn weapon_shotgun_attack(env: &mut RuleEnv, _: &[[u32; 3]]) -> anyhow::Result<Op
     }
     env.call(F_END, &[])?;
     let me = env.global(G_SELF);
-    if bitand(env.field_float(me, ITEMS)?, UNLIMITED_AMMO) == 0.0 {
+    if !secondary && bitand(env.field_float(me, ITEMS)?, UNLIMITED_AMMO) == 0.0 {
         env.set_field_float(me, AMMO_SHELLS, env.field_float(me, AMMO_SHELLS)? - env.global_float(G_AMMO))?;
     }
     let muzzle = env.call(F_EFFECTNUM, &[env.string(S_MUZZLE)])?;
@@ -9228,3 +9290,704 @@ fn weapon_thinkf(env: &mut RuleEnv, a: &[[u32; 3]]) -> anyhow::Result<Option<[u3
     Ok(Some([env.vm.globals[0]; 3]))
 }
 
+
+/// `weapon_clip_reload` (`server/weapon/clip.qc`): player `self`'s
+/// magazine (field `clipfield`, from ammunition field `ammofield`)
+/// reloaded unless full: without enough ammunition for either attack
+/// (`ammo1`, `ammo2`; unlimited ammunition always has) it is marked for
+/// a later reload and, unless `g_weapon_switch_to_empty`, the best
+/// weapon taken (not while akimbo); else, unless the gun is already
+/// reloading, the gun ready to be switched away, `reloadsound` played,
+/// the next attack put off `reloadtime` and a second more, and the
+/// reload frame run until `reloadandready`. Switched by
+/// `sv_rust_weapon_clip`.
+pub(super) const WEAPON_CLIP_RELOAD: Rule = Rule {
+    function: "weapon_clip_reload",
+    cvar: "sv_rust_weapon_clip",
+    code: 0x4579aa2f64363b85,
+    parms: &[1, 1, 1, 1, 1, 1, 1],
+    returns: 0,
+    fields: &["ammoclipmax", "items", "weaponentity", "wframe", "state", "weapon"],
+    globals: &["self", "time", "g_weapon_switch_to_empty"],
+    calls: &[
+        "weapon_clip_checkmaxbullets",
+        "vm_sound",
+        "attack_finished_for##GETFP",
+        "max",
+        "weapon_thinkf",
+        "min",
+        "akimbo_active",
+        "weapon_best",
+        "weapon_switch_force",
+    ],
+    strings: &[],
+    run: RuleRun::Acts(|env, a| {
+        const AMMOCLIPMAX: usize = 0;
+        const ITEMS: usize = 1;
+        const WEAPONENTITY: usize = 2;
+        const WFRAME: usize = 3;
+        const STATE: usize = 4;
+        const WEAPON: usize = 5;
+        const G_SELF: usize = 0;
+        const G_TIME: usize = 1;
+        const G_SWITCH_TO_EMPTY: usize = 2;
+        const F_CHECKMAX: usize = 0;
+        const F_SOUND: usize = 1;
+        const F_FINISHED: usize = 2;
+        const F_MAX: usize = 3;
+        const F_THINKF: usize = 4;
+        const F_MIN: usize = 5;
+        const F_AKIMBO: usize = 6;
+        const F_BEST: usize = 7;
+        const F_SWITCH: usize = 8;
+        /// `ITEM_UNLIMITED_WEAPON_AMMO`, `WEAPON_FRAME_RELOAD`,
+        /// `WEAPON_STATE_READY`, `WEAPON_FIRST`, `CHAN_WEAPON2`,
+        /// `VOL_BASE`, `ATTN_NORM`; -1 marks a magazine to reload later.
+        const UNLIMITED_AMMO: i32 = 1;
+        const FRAME_RELOAD: f32 = 3.0;
+        const STATE_READY: f32 = 4.0;
+        const WEAPON_FIRST: f32 = 1.0;
+        const CHAN_WEAPON2: f32 = 5.0;
+        const VOL_BASE: f32 = 0.7;
+        const ATTN_NORM: f32 = 0.5;
+        const RELOAD_LATER: f32 = -1.0;
+        let (ammofield, clipfield) = (a[0][0], a[1][0]);
+        let done = |env: &RuleEnv| Ok(Some([env.vm.globals[0]; 3]));
+        let read = |env: &RuleEnv, e: u32, ofs: u32| -> anyhow::Result<f32> {
+            let v = env.field_by_ofs(e, ofs)?.ok_or_else(|| anyhow::anyhow!("weapon_clip_reload: field {ofs} past the entity's"))?;
+            Ok(f32::from_bits(v))
+        };
+        env.call(F_CHECKMAX, &[a[0], a[1], a[2], a[3]])?;
+        let me = env.global(G_SELF);
+        if read(env, me, clipfield)? >= env.field_float(me, AMMOCLIPMAX)? {
+            return done(env);
+        }
+        if bitand(env.field_float(me, ITEMS)?, UNLIMITED_AMMO) == 0.0 {
+            let ammo = read(env, me, ammofield)?;
+            let least = f32::from_bits(env.call(F_MIN, &[a[2], a[3]])?[0]);
+            if ammo < least {
+                if !env.global_true(G_SWITCH_TO_EMPTY) {
+                    let me = env.global(G_SELF);
+                    env.set_field_by_ofs(me, clipfield, RELOAD_LATER.to_bits())?;
+                    if f32::from_bits(env.call(F_AKIMBO, &[ent(me)])?[0]) < 2.0 {
+                        let me = env.global(G_SELF);
+                        let best = env.call(F_BEST, &[ent(me)])?;
+                        let me = env.global(G_SELF);
+                        env.call(F_SWITCH, &[ent(me), best])?;
+                    }
+                }
+                return done(env);
+            }
+        }
+        let me = env.global(G_SELF);
+        let gun = env.field(me, WEAPONENTITY)?;
+        if gun != 0 {
+            if env.field_float(gun, WFRAME)? == FRAME_RELOAD {
+                return done(env);
+            }
+            env.set_field_float(gun, STATE, STATE_READY)?;
+        }
+        env.call(F_SOUND, &[ent(me), arg(CHAN_WEAPON2), a[4], arg(VOL_BASE), arg(ATTN_NORM)])?;
+        let me = env.global(G_SELF);
+        let ofs = env.call(F_FINISHED, &[arg(env.field_float(me, WEAPON)? - WEAPON_FIRST)])?[0];
+        let finished = read(env, me, ofs)?;
+        let latest = f32::from_bits(env.call(F_MAX, &[arg(env.global_float(G_TIME)), arg(finished)])?[0]);
+        let t = latest + f32::from_bits(a[5][0]) + 1.0;
+        let me = env.global(G_SELF);
+        let ofs = env.call(F_FINISHED, &[arg(env.field_float(me, WEAPON)? - WEAPON_FIRST)])?[0];
+        env.set_field_by_ofs(me, ofs, t.to_bits())?;
+        env.call(F_THINKF, &[arg(FRAME_RELOAD), a[5], a[6]])?;
+        let me = env.global(G_SELF);
+        env.set_field_by_ofs(me, clipfield, RELOAD_LATER.to_bits())?;
+        done(env)
+    }),
+};
+
+/// `weapon_clip_checkmaxbullets` (`server/weapon/clip.qc`): player
+/// `self`'s magazine (field `clipfield`) cut down to the most it may
+/// hold: its size, or with limited ammunition the shots left in field
+/// `ammofield` at the cheaper attack's cost (`ammo1`, `ammo2`). Returns
+/// whether it holds that much. Switched by `sv_rust_weapon_clip`.
+pub(super) const WEAPON_CLIP_CHECKMAXBULLETS: Rule = Rule {
+    function: "weapon_clip_checkmaxbullets",
+    cvar: "sv_rust_weapon_clip",
+    code: 0x598d08768a38bbcc,
+    parms: &[1, 1, 1, 1],
+    returns: 1,
+    fields: &["items", "ammoclipmax"],
+    globals: &["self"],
+    calls: &["min", "floor"],
+    strings: &[],
+    run: RuleRun::Acts(|env, a| {
+        const ITEMS: usize = 0;
+        const AMMOCLIPMAX: usize = 1;
+        /// `ITEM_UNLIMITED_WEAPON_AMMO`.
+        const UNLIMITED_AMMO: i32 = 1;
+        let (ammofield, clipfield) = (a[0][0], a[1][0]);
+        let read = |env: &RuleEnv, e: u32, ofs: u32| -> anyhow::Result<f32> {
+            let v = env.field_by_ofs(e, ofs)?.ok_or_else(|| anyhow::anyhow!("weapon_clip_checkmaxbullets: field {ofs} past the entity's"))?;
+            Ok(f32::from_bits(v))
+        };
+        let me = env.global(0);
+        let maxbulls = if bitand(env.field_float(me, ITEMS)?, UNLIMITED_AMMO) != 0.0 {
+            env.field_float(me, AMMOCLIPMAX)?
+        } else {
+            let size = env.field_float(me, AMMOCLIPMAX)?;
+            let ammo = read(env, me, ammofield)?;
+            let cost = f32::from_bits(env.call(0, &[a[2], a[3]])?[0]);
+            let shots = env.call(1, &[arg(ammo / cost)])?;
+            f32::from_bits(env.call(0, &[arg(size), shots])?[0])
+        };
+        let me = env.global(0);
+        if read(env, me, clipfield)? > maxbulls {
+            env.set_field_by_ofs(me, clipfield, maxbulls.to_bits())?;
+        }
+        Ok(float(if read(env, me, clipfield)? == maxbulls { 1.0 } else { 0.0 }))
+    }),
+};
+
+/// `weapon_uzi_fire1_02` (`server/weapon/uzi.qc`), the machine gun's
+/// sustained fire frame: ready again when the weapon is being switched,
+/// the player may not fire or the magazine is empty; while the primary
+/// button is held, another bullet (or the best weapon taken when the
+/// nails run short) and this frame again; else ready after the refire.
+/// Switched by `sv_rust_weapon_uzi_attack`.
+pub(super) const WEAPON_UZI_FIRE1_02: Rule = Rule {
+    function: "weapon_uzi_fire1_02",
+    cvar: "sv_rust_weapon_uzi_attack",
+    code: 0xca40bf843b96f5f2,
+    parms: &[],
+    returns: 0,
+    fields: &["weapon", "switchweapon", "uzi_ammoclip", "items", "bulletcounter", "ammo_nails"],
+    globals: &[
+        "self",
+        "g_balance_uzi_magazinecapacity",
+        "uzi_buttonatck1",
+        "g_balance_uzi_sustained_ammo",
+        "g_balance_uzi_sustained_refire",
+    ],
+    calls: &[
+        "weapon_ready",
+        "player_can_fire",
+        "weapon_uzi_attack",
+        "weapon_thinkf",
+        "weapon_uzi_fire1_02",
+        "weapon_best",
+        "weapon_switch_force",
+    ],
+    strings: &[],
+    run: RuleRun::Acts(|env, _| {
+        const WEAPON: usize = 0;
+        const SWITCHWEAPON: usize = 1;
+        const UZI_AMMOCLIP: usize = 2;
+        const ITEMS: usize = 3;
+        const BULLETCOUNTER: usize = 4;
+        const AMMO_NAILS: usize = 5;
+        const G_SELF: usize = 0;
+        const G_MAGAZINE: usize = 1;
+        const G_BUTTON: usize = 2;
+        const G_AMMO: usize = 3;
+        const G_REFIRE: usize = 4;
+        const F_READY: usize = 0;
+        const F_CAN_FIRE: usize = 1;
+        const F_ATTACK: usize = 2;
+        const F_THINKF: usize = 3;
+        const F_SELF: usize = 4;
+        const F_BEST: usize = 5;
+        const F_SWITCH: usize = 6;
+        /// `ITEM_UNLIMITED_WEAPON_AMMO`, `WEAPON_UZI`,
+        /// `WEAPON_FRAME_FIRE1`.
+        const UNLIMITED_AMMO: i32 = 1;
+        const WEAPON_UZI: f32 = 3.0;
+        const FRAME_FIRE1: f32 = 0.0;
+        let done = |env: &RuleEnv| Ok(Some([env.vm.globals[0]; 3]));
+        let me = env.global(G_SELF);
+        let stop = env.field_float(me, WEAPON)? != env.field_float(me, SWITCHWEAPON)?
+            || !Vm::truth(env.call(F_CAN_FIRE, &[ent(me), arg(1.0)])?[0])
+            || (env.global_true(G_MAGAZINE) && env.field_float(env.global(G_SELF), UZI_AMMOCLIP)? <= 0.0);
+        if stop {
+            env.call(F_READY, &[])?;
+            return done(env);
+        }
+        let me = env.global(G_SELF);
+        let button = env.global(G_BUTTON);
+        let held = env.field_by_ofs(me, button)?.ok_or_else(|| anyhow::anyhow!("weapon_uzi_fire1_02: field {button} past the entity's"))?;
+        if Vm::truth(held) {
+            if bitand(env.field_float(me, ITEMS)?, UNLIMITED_AMMO) == 0.0 && !(env.field_float(me, AMMO_NAILS)? >= env.global_float(G_AMMO)) {
+                let best = env.call(F_BEST, &[ent(me)])?;
+                let me = env.global(G_SELF);
+                env.call(F_SWITCH, &[ent(me), best])?;
+                env.call(F_READY, &[])?;
+                return done(env);
+            }
+            env.set_field_float(me, BULLETCOUNTER, env.field_float(me, BULLETCOUNTER)? + 1.0)?;
+            env.call(F_ATTACK, &[arg(WEAPON_UZI)])?;
+            let again = env.function(F_SELF);
+            env.call(F_THINKF, &[arg(FRAME_FIRE1), [env.global(G_REFIRE), 0, 0], [again, 0, 0]])?;
+        } else {
+            let ready = env.function(F_READY);
+            env.call(F_THINKF, &[arg(FRAME_FIRE1), [env.global(G_REFIRE), 0, 0], [ready, 0, 0]])?;
+        }
+        done(env)
+    }),
+};
+
+/// `weapon_nex_whoosh` (`server/weapon/nex.qc`): the whoosh of a beam
+/// from `start` to `end` played to each real client but the shooter
+/// `self`, those it hit and those watching the shooter: at the beam's
+/// point nearest to it, louder the nearer (silent from 512 units), one
+/// of three sounds drawn at random, from one sound entity removed
+/// afterwards. `msg_entity` is the loop's client, left as the QuakeC
+/// leaves it. Switched by `sv_rust_weapon_nex_attack`.
+pub(super) const WEAPON_NEX_WHOOSH: Rule = Rule {
+    function: "weapon_nex_whoosh",
+    cvar: "sv_rust_weapon_nex_attack",
+    code: 0xb64ebf3f06c2d5c3,
+    parms: &[3, 3],
+    returns: 0,
+    fields: &["flags", "railgunhit", "clientcamera", "origin"],
+    globals: &["self", "msg_entity", "client_max_count"],
+    calls: &["normalize", "vlen", "nextent", "vm_num_for_edict", "clienttype", "bound", "random", "floor", "vm_ftos", "vm_strcat", "sound_to_at", "spawn", "remove"],
+    strings: &["weapons/nexwhoosh", ".wav"],
+    run: RuleRun::Acts(|env, a| {
+        const FLAGS: usize = 0;
+        const RAILGUNHIT: usize = 1;
+        const CLIENTCAMERA: usize = 2;
+        const ORIGIN: usize = 3;
+        const G_SELF: usize = 0;
+        const G_MSG_ENTITY: usize = 1;
+        const G_MAX: usize = 2;
+        const F_NORMALIZE: usize = 0;
+        const F_VLEN: usize = 1;
+        const F_NEXTENT: usize = 2;
+        const F_NUM: usize = 3;
+        const F_CLIENTTYPE: usize = 4;
+        const F_BOUND: usize = 5;
+        const F_RANDOM: usize = 6;
+        const F_FLOOR: usize = 7;
+        const F_FTOS: usize = 8;
+        const F_STRCAT: usize = 9;
+        const F_SOUND_TO_AT: usize = 10;
+        const F_SPAWN: usize = 11;
+        const F_REMOVE: usize = 12;
+        /// `FLAG_CLIENT`, `VM_CLIENTTYPE_REAL`, `MSG_ONE`,
+        /// `CHAN_PROJECTILE`, `VOL_BASE`, `ATTN_NONE`, and 1/512.
+        const FLAG_CLIENT: i32 = 8;
+        const CLIENTTYPE_REAL: f32 = 1.0;
+        const MSG_ONE: f32 = 1.0;
+        const CHAN_PROJECTILE: f32 = 4.0;
+        const VOL_BASE: f32 = 0.7;
+        const ATTN_NONE: f32 = 0.0;
+        const PER_512: f32 = 0.001953125;
+        let fl = |r: [u32; 3]| f32::from_bits(r[0]);
+        let vec = |r: [u32; 3]| r.map(f32::from_bits);
+        let (start, end) = (vec(a[0]), vec(a[1]));
+        let mut pseudo = 0u32;
+        let dir = vec(env.call(F_NORMALIZE, &[vec3(rexuiz_game::quakec::sub(end, start))])?);
+        let length = env.call(F_VLEN, &[vec3(rexuiz_game::quakec::sub(start, end))])?;
+        env.set_global(G_MSG_ENTITY, 0);
+        loop {
+            let e = env.call(F_NEXTENT, &[ent(env.global(G_MSG_ENTITY))])?[0];
+            env.set_global(G_MSG_ENTITY, e);
+            if e == 0 || !(fl(env.call(F_NUM, &[ent(e)])?) <= env.global_float(G_MAX)) {
+                break;
+            }
+            if bitand(env.field_float(e, FLAGS)?, FLAG_CLIENT) == 0.0 || fl(env.call(F_CLIENTTYPE, &[ent(e)])?) != CLIENTTYPE_REAL {
+                continue;
+            }
+            let me = env.global(G_SELF);
+            if e == me || env.field_true(e, RAILGUNHIT)? {
+                continue;
+            }
+            if env.field(e, CLIENTCAMERA)? == me && e != me {
+                continue;
+            }
+            let to = rexuiz_game::quakec::sub(env.field_vec(e, ORIGIN)?, start);
+            let along = to[0] * dir[0] + to[1] * dir[1] + to[2] * dir[2];
+            let at = fl(env.call(F_BOUND, &[arg(0.0), arg(along), length])?);
+            let beampos = [0, 1, 2].map(|k| start[k] + dir[k] * at);
+            let gap = fl(env.call(F_VLEN, &[vec3(rexuiz_game::quakec::sub(beampos, env.field_vec(e, ORIGIN)?))])?);
+            let f = fl(env.call(F_BOUND, &[arg(0.0), arg(1.0 - gap * PER_512), arg(1.0)])?);
+            if f <= 0.0 {
+                continue;
+            }
+            let r = fl(env.call(F_RANDOM, &[])?);
+            let n = fl(env.call(F_FLOOR, &[arg(r * 3.0)])?);
+            let n = env.call(F_FTOS, &[arg(n + 1.0)])?;
+            let (head, tail) = (env.string(0), env.string(1));
+            let snd = env.call(F_STRCAT, &[head, n, tail])?;
+            if pseudo == 0 {
+                pseudo = env.call(F_SPAWN, &[])?[0];
+            }
+            env.call(F_SOUND_TO_AT, &[arg(MSG_ONE), ent(pseudo), vec3(beampos), arg(CHAN_PROJECTILE), snd, arg(VOL_BASE * f), arg(ATTN_NONE)])?;
+        }
+        if pseudo != 0 {
+            env.call(F_REMOVE, &[ent(pseudo)])?;
+        }
+        Ok(Some([env.vm.globals[0]; 3]))
+    }),
+};
+
+/// Player `me`'s next attack with its weapon put off: the time in
+/// `WEAPON_ATTACK_FINISHED(me)` less `reloadtime` and a second (call
+/// `finished`, `attack_finished_for##GETFP`; field `weapon`).
+fn attack_finished_back(env: &mut RuleEnv, me: u32, (finished, weapon): (usize, usize), reloadtime: f32) -> anyhow::Result<()> {
+    /// `WEAPON_FIRST`.
+    const WEAPON_FIRST: f32 = 1.0;
+    let ofs = env.call(finished, &[arg(env.field_float(me, weapon)? - WEAPON_FIRST)])?[0];
+    let now = f32::from_bits(env.field_by_ofs(me, ofs)?.ok_or_else(|| anyhow::anyhow!("attack_finished_for: field {ofs} past the entity's"))?);
+    let t = now - reloadtime - 1.0;
+    let ofs = env.call(finished, &[arg(env.field_float(me, weapon)? - WEAPON_FIRST)])?[0];
+    env.set_field_by_ofs(me, ofs, t.to_bits())
+}
+
+/// `weapon_clip_reloadandready` (`server/weapon/clip.qc`), at the end of
+/// a reload: player `self`'s magazine (field `clipfield`) filled to its
+/// size and cut to the ammunition left (`weapon_clip_checkmaxbullets`),
+/// the next attack put back by `reloadtime` and a second, the gun ready.
+/// Switched by `sv_rust_weapon_clip`.
+pub(super) const WEAPON_CLIP_RELOADANDREADY: Rule = Rule {
+    function: "weapon_clip_reloadandready",
+    cvar: "sv_rust_weapon_clip",
+    code: 0x042197749f52e719,
+    parms: &[1, 1, 1, 1, 1],
+    returns: 0,
+    fields: &["ammoclipmax", "weapon"],
+    globals: &["self"],
+    calls: &["weapon_clip_checkmaxbullets", "attack_finished_for##GETFP", "weapon_ready"],
+    strings: &[],
+    run: RuleRun::Acts(|env, a| {
+        const AMMOCLIPMAX: usize = 0;
+        const WEAPON: usize = 1;
+        let me = env.global(0);
+        let size = env.field(me, AMMOCLIPMAX)?;
+        env.set_field_by_ofs(me, a[1][0], size)?;
+        env.call(0, &[a[0], a[1], a[2], a[3]])?;
+        let me = env.global(0);
+        attack_finished_back(env, me, (1, WEAPON), f32::from_bits(a[4][0]))?;
+        env.call(2, &[])?;
+        Ok(Some([env.vm.globals[0]; 3]))
+    }),
+};
+
+/// `weapon_shotgun_reloadandready` (`server/weapon/shotgun.qc`), at the
+/// end of the shotgun's reload: without `g_balance_shotgun_reloadtime_shell`
+/// the whole magazine (`weapon_clip_reloadandready`); with it one shell
+/// more each `g_balance_shotgun_reloadtime_shell` seconds, until it is
+/// full or out of ammunition or an attack button is held, then ready.
+/// Switched by `sv_rust_weapon_clip`.
+pub(super) const WEAPON_SHOTGUN_RELOADANDREADY: Rule = Rule {
+    function: "weapon_shotgun_reloadandready",
+    cvar: "sv_rust_weapon_clip",
+    code: 0x3208f9ca3f55f683,
+    parms: &[],
+    returns: 0,
+    fields: &["sg_ammoclip", "ammo_shells", "weapon"],
+    globals: &[
+        "self",
+        "g_balance_shotgun_reloadtime_shell",
+        "g_balance_shotgun_magazinecapacity",
+        "g_balance_shotgun_primary_ammo",
+        "g_balance_shotgun_secondary_ammo",
+        "g_balance_shotgun_reloadtime",
+        "sg_buttonatck1",
+        "sg_buttonatck2",
+    ],
+    calls: &["max", "min", "weapon_clip_checkmaxbullets", "attack_finished_for##GETFP", "weapon_ready", "weapon_thinkf", "weapon_clip_reloadandready", "weapon_shotgun_reloadandready"],
+    strings: &[],
+    run: RuleRun::Acts(|env, _| {
+        const CLIP: usize = 0;
+        const SHELLS: usize = 1;
+        const WEAPON: usize = 2;
+        const G_SELF: usize = 0;
+        const G_SHELL_TIME: usize = 1;
+        const G_CAPACITY: usize = 2;
+        const G_PRIMARY: usize = 3;
+        const G_SECONDARY: usize = 4;
+        const G_RELOADTIME: usize = 5;
+        const G_BUTTON1: usize = 6;
+        const G_BUTTON2: usize = 7;
+        const F_MAX: usize = 0;
+        const F_MIN: usize = 1;
+        const F_CHECKMAX: usize = 2;
+        const F_FINISHED: usize = 3;
+        const F_READY: usize = 4;
+        const F_THINKF: usize = 5;
+        const F_RELOADANDREADY: usize = 6;
+        const F_SELF: usize = 7;
+        /// `WEAPON_FRAME_RELOAD`.
+        const FRAME_RELOAD: f32 = 3.0;
+        let (shells, clip) = ([env.field_ofs(SHELLS), 0, 0], [env.field_ofs(CLIP), 0, 0]);
+        let (primary, secondary) = ([env.global(G_PRIMARY), 0, 0], [env.global(G_SECONDARY), 0, 0]);
+        if !env.global_true(G_SHELL_TIME) {
+            env.call(F_RELOADANDREADY, &[shells, clip, primary, secondary, [env.global(G_RELOADTIME), 0, 0]])?;
+            return Ok(Some([env.vm.globals[0]; 3]));
+        }
+        let me = env.global(G_SELF);
+        let more = env.field_float(me, CLIP)? + 1.0;
+        let at_least = env.call(F_MAX, &[arg(1.0), arg(more)])?;
+        let t = env.call(F_MIN, &[[env.global(G_CAPACITY), 0, 0], at_least])?;
+        env.set_field(me, CLIP, t[0])?;
+        let done = Vm::truth(env.call(F_CHECKMAX, &[shells, clip, primary, secondary])?[0]) || dispatch_button(env, G_BUTTON1)? || dispatch_button(env, G_BUTTON2)?;
+        if done {
+            let me = env.global(G_SELF);
+            attack_finished_back(env, me, (F_FINISHED, WEAPON), env.global_float(G_RELOADTIME))?;
+            env.call(F_READY, &[])?;
+        } else {
+            let then = env.function(F_SELF);
+            env.call(F_THINKF, &[arg(FRAME_RELOAD), [env.global(G_SHELL_TIME), 0, 0], [then, 0, 0]])?;
+        }
+        Ok(Some([env.vm.globals[0]; 3]))
+    }),
+};
+
+
+/// `akimbo_active` (`server/akimbo.qc`): which hand `e` is when its
+/// player dual-wields: 2 and up for a ghost by its place on the player's
+/// chain of ghosts (`akimbo_ghost`), 1 for the player itself while its
+/// first ghost holds a gun, else 0. Switched by `sv_rust_akimbo`.
+pub(super) const AKIMBO_ACTIVE: Rule = Rule {
+    function: "akimbo_active",
+    cvar: "sv_rust_akimbo",
+    code: 0x21b4b8c42f25b408,
+    parms: &[1],
+    returns: 1,
+    fields: &["owner", "akimbo_ghost", "weaponentity"],
+    globals: &[],
+    calls: &[],
+    strings: &[],
+    run: RuleRun::Acts(|env, a| {
+        const OWNER: usize = 0;
+        const GHOST: usize = 1;
+        const WEAPONENTITY: usize = 2;
+        let e = a[0][0];
+        let owner = env.field(e, OWNER)?;
+        let e2 = env.field(if owner != 0 { owner } else { e }, GHOST)?;
+        if e2 == 0 {
+            return Ok(float(0.0));
+        }
+        let mut n = 2.0f32;
+        let mut e3 = e2;
+        while e3 != 0 {
+            if e3 == e {
+                return Ok(float(n));
+            }
+            n += 1.0;
+            e3 = env.field(e3, GHOST)?;
+        }
+        Ok(float(if env.field(e2, WEAPONENTITY)? != 0 { 1.0 } else { 0.0 }))
+    }),
+};
+
+/// `akimbo_weapon_rate_factor` (`server/akimbo.qc`): `self`'s fire rate
+/// factor: `g_akimbo_weaponratefactor` while it dual-wields (its ghost
+/// holds a gun, its own is neither lowered nor raised) a weapon of
+/// `g_akimbo_weaponratefactor_for` (or `_for_extra`), else 1; times the
+/// next mode's factor (`akimbo_weapon_rate_factor_next`). Switched by
+/// `sv_rust_akimbo`.
+pub(super) const AKIMBO_WEAPON_RATE_FACTOR: Rule = Rule {
+    function: "akimbo_weapon_rate_factor",
+    cvar: "sv_rust_akimbo",
+    code: 0x1ce5fddc0af4ce14,
+    parms: &[],
+    returns: 1,
+    fields: &["akimbo_ghost", "weaponentity", "state", "weapon", "weapons"],
+    globals: &["self", "g_akimbo_weaponratefactor_for", "g_akimbo_weaponratefactor_for_extra", "g_akimbo_weaponratefactor", "akimbo_weapon_rate_factor_next"],
+    calls: &["weapon_info"],
+    strings: &[],
+    run: RuleRun::Acts(|env, _| {
+        const GHOST: usize = 0;
+        const WEAPONENTITY: usize = 1;
+        const STATE: usize = 2;
+        const WEAPON: usize = 3;
+        const WEAPONS: usize = 4;
+        const G_SELF: usize = 0;
+        const G_FOR: usize = 1;
+        const G_FOR_EXTRA: usize = 2;
+        const G_FACTOR: usize = 3;
+        const G_NEXT: usize = 4;
+        /// `WEAPON_STATE_DROP`, `WEAPON_STATE_RAISE`.
+        const STATE_DROP: f32 = 2.0;
+        const STATE_RAISE: f32 = 1.0;
+        let mut f = 1.0f32;
+        let me = env.global(G_SELF);
+        let ghost = env.field(me, GHOST)?;
+        if ghost != 0 && env.field(ghost, WEAPONENTITY)? != 0 {
+            let gun = env.field(me, WEAPONENTITY)?;
+            let state = env.field_float(gun, STATE)?;
+            if state != STATE_DROP && state != STATE_RAISE {
+                let wi = env.call(0, &[[env.field(me, WEAPON)?, 0, 0]])?[0];
+                let weapons = env.field_float(wi, WEAPONS)?;
+                if bitand(weapons, env.global_float(G_FOR) as i32) != 0.0 || bitand(weapons, env.global_float(G_FOR_EXTRA) as i32) != 0.0 {
+                    f = env.global_float(G_FACTOR);
+                }
+            }
+        }
+        let next = env.global(G_NEXT) as usize;
+        let g = f32::from_bits(env.call_function(next, &[])?[0]);
+        Ok(float(f * g))
+    }),
+};
+
+/// `bullet_trace_callback` (`server/bullet.qc`), for each piece of a
+/// traced bullet's path (`start` to `hit`, through warp zones): longer
+/// than 16 units, its trail (`effect_curveparticles_from_tracetoss`,
+/// effect `bullet_trace_callback_eff`), the first piece after a warp
+/// zone (`wframe` set) from the bullet's `oldorigin` carried through the
+/// zone (`warpzone_transform_origin`). Switched by `sv_rust_bullet_begin`.
+pub(super) const BULLET_TRACE_CALLBACK: Rule = Rule {
+    function: "bullet_trace_callback",
+    cvar: "sv_rust_bullet_begin",
+    code: 0x4214432b1d60b7f9,
+    parms: &[3, 3, 3],
+    returns: 0,
+    fields: &["wframe", "oldorigin", "velocity"],
+    globals: &["bullet_trace_callback_ent", "warpzone_trace_transform", "warpzone_transform_origin", "bullet_trace_callback_eff"],
+    calls: &["vlen", "effect_curveparticles_from_tracetoss"],
+    strings: &[],
+    run: RuleRun::Acts(|env, a| {
+        const WFRAME: usize = 0;
+        const OLDORIGIN: usize = 1;
+        const VELOCITY: usize = 2;
+        const G_ENT: usize = 0;
+        const G_TRANSFORM: usize = 1;
+        const G_TRANSFORM_ORIGIN: usize = 2;
+        const G_EFF: usize = 3;
+        const F_VLEN: usize = 0;
+        const F_TRAIL: usize = 1;
+        let (start, hit) = (a[0].map(f32::from_bits), a[1].map(f32::from_bits));
+        let length = f32::from_bits(env.call(F_VLEN, &[vec3(rexuiz_game::quakec::sub(hit, start))])?[0]);
+        if !(length > 16.0) {
+            return Ok(Some([env.vm.globals[0]; 3]));
+        }
+        let e = env.global(G_ENT);
+        let from = if env.field_true(e, WFRAME)? {
+            env.set_field_float(e, WFRAME, 0.0)?;
+            let old = env.field_vector(e, OLDORIGIN)?;
+            let f = env.global(G_TRANSFORM_ORIGIN) as usize;
+            env.call_function(f, &[ent(env.global(G_TRANSFORM)), old])?
+        } else {
+            a[0]
+        };
+        let e = env.global(G_ENT);
+        let velocity = env.field_vector(e, VELOCITY)?;
+        env.call(F_TRAIL, &[[env.global(G_EFF), 0, 0], from, a[1], velocity])?;
+        Ok(Some([env.vm.globals[0]; 3]))
+    }),
+};
+
+/// `akimbo_weapon_setup_shotdir_hanlde` (`server/akimbo.qc`): the next
+/// mode's handling of shot direction `v` for `e` (sound `snd`), then `v`
+/// kept as `weapon_shotdir`; returns 1 (handled). Switched by
+/// `sv_rust_akimbo`.
+pub(super) const AKIMBO_WEAPON_SETUP_SHOTDIR_HANLDE: Rule = Rule {
+    function: "akimbo_weapon_setup_shotdir_hanlde",
+    cvar: "sv_rust_akimbo",
+    code: 0x2e7de5553be3f486,
+    parms: &[1, 3, 1],
+    returns: 1,
+    fields: &[],
+    globals: &["akimbo_weapon_setup_shotdir_hanlde_next", "weapon_shotdir"],
+    calls: &[],
+    strings: &[],
+    run: RuleRun::Acts(|env, a| {
+        let next = env.global(0) as usize;
+        env.call_function(next, &[a[0], a[1], a[2]])?;
+        env.set_global_vec(1, a[1].map(f32::from_bits));
+        Ok(float(1.0))
+    }),
+};
+
+/// `weapon_clip_reset(capacity, ammofield)` (`server/weapon/clip.qc`):
+/// `self`'s magazine field set full (the modes' capacity,
+/// `plugin_chain_weapon_clip_capacity_mod`), or 0 without one. Switched by
+/// `sv_rust_weapon_clip`, as `weapon_clip_setup`.
+pub(super) const WEAPON_CLIP_RESET: Rule = Rule {
+    function: "weapon_clip_reset",
+    cvar: "sv_rust_weapon_clip",
+    code: 0x7b396cadb22201ad,
+    parms: &[1, 1],
+    returns: 0,
+    fields: &[],
+    globals: &["self"],
+    calls: &["plugin_chain_weapon_clip_capacity_mod"],
+    strings: &[],
+    run: RuleRun::Acts(|env, a| {
+        let (capacity, field) = (a[0], a[1][0]);
+        let value = if Vm::truth(capacity[0]) { env.call(0, &[capacity])?[0] } else { 0 };
+        env.set_field_by_ofs(env.global(0), field, value)?;
+        Ok(Some([env.vm.globals[0]; 3]))
+    }),
+};
+
+/// `weapon_clip_setup(capacity, ammofield, clipfield, ammo1, ammo2)`
+/// (`server/weapon/clip.qc`): with a magazine, `self`'s `ammoclipmax`
+/// (the modes' capacity), the magazine cut to the ammunition
+/// (`weapon_clip_checkmaxbullets`), and an empty one marked -1 (to be
+/// reloaded).
+pub(super) const WEAPON_CLIP_SETUP: Rule = Rule {
+    function: "weapon_clip_setup",
+    cvar: "sv_rust_weapon_clip",
+    code: 0x0df45d1ad879e647,
+    parms: &[1, 1, 1, 1, 1],
+    returns: 0,
+    fields: &["ammoclipmax"],
+    globals: &["self"],
+    calls: &["plugin_chain_weapon_clip_capacity_mod", "weapon_clip_checkmaxbullets"],
+    strings: &[],
+    run: RuleRun::Acts(|env, a| {
+        if Vm::truth(a[0][0]) {
+            let max = f32::from_bits(env.call(0, &[a[0]])?[0]);
+            env.set_field_float(env.global(0), 0, max)?;
+            env.call(1, &[a[1], a[2], a[3], a[4]])?;
+            let me = env.global(0);
+            let clip = env.field_by_ofs(me, a[2][0])?.ok_or_else(|| anyhow::anyhow!("weapon_clip_setup: field {} past the entity's", a[2][0]))?;
+            if !Vm::truth(clip) {
+                env.set_field_by_ofs(me, a[2][0], (-1.0f32).to_bits())?;
+            }
+        }
+        Ok(Some([env.vm.globals[0]; 3]))
+    }),
+};
+
+/// `akimbo_clear(e)` (`server/akimbo.qc`): `e`'s ghost (second gun)
+/// removed if it has one. Switched by `sv_rust_akimbo`, as
+/// `akimbo_player_clear`.
+pub(super) const AKIMBO_CLEAR: Rule = Rule {
+    function: "akimbo_clear",
+    cvar: "sv_rust_akimbo",
+    code: 0xb451d550311340e5,
+    parms: &[1],
+    returns: 0,
+    fields: &["akimbo_ghost"],
+    globals: &[],
+    calls: &["akimbo_ghost_remove"],
+    strings: &[],
+    run: RuleRun::Acts(|env, a| {
+        if env.field(a[0][0], 0)? != 0 {
+            env.call(0, &[a[0]])?;
+        }
+        Ok(Some([env.vm.globals[0]; 3]))
+    }),
+};
+
+/// `akimbo_player_clear(killed)` (`server/akimbo.qc`), chained into a
+/// player's clearing: `self`'s ghost removed (`akimbo_clear`), then the
+/// next hook.
+pub(super) const AKIMBO_PLAYER_CLEAR: Rule = Rule {
+    function: "akimbo_player_clear",
+    cvar: "sv_rust_akimbo",
+    code: 0xfb47f4942003f209,
+    parms: &[1],
+    returns: 0,
+    fields: &[],
+    globals: &["self", "akimbo_player_clear_next"],
+    calls: &["akimbo_clear"],
+    strings: &[],
+    run: RuleRun::Acts(|env, a| {
+        env.call(0, &[ent(env.global(0))])?;
+        let next = env.global(1) as usize;
+        env.call_function(next, &[a[0]])?;
+        Ok(Some([env.vm.globals[0]; 3]))
+    }),
+};

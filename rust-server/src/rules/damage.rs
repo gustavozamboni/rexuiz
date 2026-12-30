@@ -5,6 +5,7 @@
 use super::{arg, ent, float, qdiv, vec3};
 use crate::vm::{Rule, RuleCtx, RuleEnv, RuleRun};
 use rexuiz_game::damage::different_teams;
+use rexuiz_game::quakec::{add, bitand, scale};
 
 /// `team_is_different_teams` (`server/team.qc`): whether two entities
 /// are foes, asked on every hit, kill and pickup. `sv_rust_teams`.
@@ -1255,3 +1256,135 @@ fn player_corpse_damage(env: &mut RuleEnv, a: &[[u32; 3]]) -> anyhow::Result<Opt
     }
     done(env)
 }
+
+/// `damage_indicator_damage_force_done` (`server/damage/indicator.qc`),
+/// after damage is dealt (and the next mode's hook): unless `targ` hurt
+/// itself or is a projectile (without `g_damageindicator_projectiles`),
+/// the damage shown over it adds up in an indicator per attacker (at
+/// most 6 per target, chained by `dmg_indicator`; a new one spawned and
+/// networked as needed), placed at the target's middle and kept for
+/// `g_damageindicator_accumulate_interval`. Switched by
+/// `sv_rust_damage_indicator`.
+pub(super) const DAMAGE_INDICATOR_DAMAGE_FORCE_DONE: Rule = Rule {
+    function: "damage_indicator_damage_force_done",
+    cvar: "sv_rust_damage_indicator",
+    code: 0xebce483d18b2cc06,
+    parms: &[1, 1, 1, 3],
+    returns: 0,
+    fields: &["flags", "dmg_indicator", "enemy", "origin", "maxs", "mins", "SendFlags", "dmg", "nextthink", "think", "owner", "customizeentityforclient"],
+    globals: &["damage_indicator_damage_force_done_next", "g_damageindicator_projectiles", "time", "g_damageindicator_accumulate_interval"],
+    calls: &["setorigin", "spawn", "net_link_entity", "damage_indicator_remove", "damage_indicator_customize", "damageindicator_send"],
+    strings: &[],
+    run: RuleRun::Acts(|env, a| {
+        const FLAGS: usize = 0;
+        const DMG_INDICATOR: usize = 1;
+        const ENEMY: usize = 2;
+        const ORIGIN: usize = 3;
+        const MAXS: usize = 4;
+        const MINS: usize = 5;
+        const SENDFLAGS: usize = 6;
+        const DMG: usize = 7;
+        const NEXTTHINK: usize = 8;
+        const THINK: usize = 9;
+        const OWNER: usize = 10;
+        const CUSTOMIZE: usize = 11;
+        const G_NEXT: usize = 0;
+        const G_PROJECTILES: usize = 1;
+        const G_TIME: usize = 2;
+        const G_INTERVAL: usize = 3;
+        const F_SETORIGIN: usize = 0;
+        const F_SPAWN: usize = 1;
+        const F_LINK: usize = 2;
+        const F_REMOVE: usize = 3;
+        const F_CUSTOMIZE: usize = 4;
+        const F_SEND: usize = 5;
+        /// `FLAG_PROJECTILE`; more than 6 indicators on a target are
+        /// not made.
+        const FLAG_PROJECTILE: i32 = 32768;
+        const MOST: f32 = 5.0;
+        let done = |env: &RuleEnv| Ok(Some([env.vm.globals[0]; 3]));
+        let (targ, attacker) = (a[0][0], a[1][0]);
+        let next = env.global(G_NEXT) as usize;
+        env.call_function(next, &[a[0], a[1], a[2], a[3]])?;
+        if targ == attacker {
+            return done(env);
+        }
+        if !env.global_true(G_PROJECTILES) && bitand(env.field_float(targ, FLAGS)?, FLAG_PROJECTILE) != 0.0 {
+            return done(env);
+        }
+        let mut i = 0.0f32;
+        let mut e = env.field(targ, DMG_INDICATOR)?;
+        while e != 0 {
+            if i > MOST {
+                return done(env);
+            }
+            if env.field(e, ENEMY)? == attacker {
+                break;
+            }
+            e = env.field(e, DMG_INDICATOR)?;
+            i += 1.0;
+        }
+        if e == 0 {
+            e = env.call(F_SPAWN, &[])?[0];
+            let chain = env.field(targ, DMG_INDICATOR)?;
+            env.set_field(e, DMG_INDICATOR, chain)?;
+            let remove = env.function(F_REMOVE);
+            env.set_field(e, THINK, remove)?;
+            env.set_field(e, OWNER, targ)?;
+            env.set_field(e, ENEMY, attacker)?;
+            let customize = env.function(F_CUSTOMIZE);
+            env.set_field(e, CUSTOMIZE, customize)?;
+            let send = env.function(F_SEND);
+            env.call(F_LINK, &[ent(e), arg(0.0), arg(0.0), [send, 0, 0]])?;
+            env.set_field(targ, DMG_INDICATOR, e)?;
+        }
+        let middle = scale(add(env.field_vec(targ, MAXS)?, env.field_vec(targ, MINS)?), 0.5);
+        let at = add(env.field_vec(targ, ORIGIN)?, middle);
+        env.call(F_SETORIGIN, &[ent(e), vec3(at)])?;
+        env.set_field_float(e, SENDFLAGS, 1.0)?;
+        let dmg = env.field_float(e, DMG)? + f32::from_bits(a[2][0]);
+        env.set_field_float(e, DMG, dmg)?;
+        env.set_field_float(e, NEXTTHINK, env.global_float(G_TIME) + env.global_float(G_INTERVAL))?;
+        done(env)
+    }),
+};
+
+/// `damage_indicator_remove` (`server/damage/indicator.qc`), an
+/// indicator's think once its time is over: taken out of its target's
+/// chain (searched through at most 7; past that the chain is dropped as
+/// broken), then removed. Switched by `sv_rust_damage_indicator`.
+pub(super) const DAMAGE_INDICATOR_REMOVE: Rule = Rule {
+    function: "damage_indicator_remove",
+    cvar: "sv_rust_damage_indicator",
+    code: 0x5721fa856eedde78,
+    parms: &[],
+    returns: 0,
+    fields: &["owner", "dmg_indicator"],
+    globals: &["self"],
+    calls: &["remove"],
+    strings: &[],
+    run: RuleRun::Acts(|env, _| {
+        const OWNER: usize = 0;
+        const DMG_INDICATOR: usize = 1;
+        /// Links searched before the chain is taken as broken.
+        const MOST: f32 = 7.0;
+        let me = env.global(0);
+        let mut i = 0.0f32;
+        let mut e = env.field(me, OWNER)?;
+        while e != 0 && i < MOST {
+            if env.field(e, DMG_INDICATOR)? == me {
+                let next = env.field(me, DMG_INDICATOR)?;
+                env.set_field(e, DMG_INDICATOR, next)?;
+                break;
+            }
+            e = env.field(e, DMG_INDICATOR)?;
+            i += 1.0;
+        }
+        if i == MOST {
+            let owner = env.field(me, OWNER)?;
+            env.set_field(owner, DMG_INDICATOR, 0)?;
+        }
+        env.call(0, &[ent(me)])?;
+        Ok(Some([env.vm.globals[0]; 3]))
+    }),
+};
