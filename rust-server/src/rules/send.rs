@@ -519,3 +519,242 @@ pub(super) const SCORE_INFO_SEND: Rule = Rule {
         Ok(Some(arg(1.0)))
     }),
 };
+
+/// `client_init_send(to, sf)` (`server/client.qc`): the server's
+/// settings sent to client `to`'s CSQC: `NET_CSQC_INIT` (12), the flags
+/// (a short), then for 1 the weapons (`weapon_info_send`); 2 the game's
+/// switches (1 campaign, 4 local client, 8 hook and use swapped, 16
+/// second attack busy, 32 extra recoil, 64 notifications), the map's
+/// bounds, the IP-to-country path and `to`'s slot; 4 the fog (with
+/// `sv_foginterval`, otherwise empty); 8 the vote commands; 16 the game
+/// menu (`game_menu_send`); 32 the number of teams and which are allowed
+/// (1 to 8, from `team_teams_allowed`); 64 the projectiles
+/// (`projectile_info_send`); 128 the map's description and the welcome
+/// text (the version, the profile and the MOTD, `\n` read as new lines;
+/// the campaign's own message instead); 256 the armor's protection and
+/// the stable health; 512 whether RocketMinsta runs, and then its host
+/// name, MOTD, profile, version and buffs.
+pub(super) const CLIENT_INIT_SEND: Rule = Rule {
+    function: "client_init_send",
+    cvar: "sv_rust_send",
+    code: 0x638ab83f86ca94bd,
+    parms: &[1, 1],
+    returns: 1,
+    fields: &["netaddress"],
+    globals: &[
+        "self",
+        "MSG_ENTITY",
+        "g_campaign",
+        "g_buttons_hookuse_swap",
+        "client_button_atck2_busy",
+        "g_recoil_extra",
+        "sv_notification_type",
+        "world_min",
+        "world_max",
+        "sv_ip2country_subpath",
+        "sv_foginterval",
+        "client_fog",
+        "team_teams",
+        "team1",
+        "team2",
+        "team3",
+        "team4",
+        "map_description",
+        "rm_active",
+        "campaign_message",
+        "g_balance_armor_blockpercent",
+        "player_start_health",
+        "g_balance_armor_rotstable",
+        "g_buffs_enabled",
+    ],
+    calls: &[
+        "vm_WriteByte",
+        "vm_WriteChar",
+        "vm_WriteShort",
+        "vm_WriteCoord",
+        "vm_WriteAngle",
+        "vm_WriteString",
+        "weapon_info_send",
+        "vm_num_for_edict",
+        "cvar_string",
+        "game_menu_send",
+        "team_teams_allowed",
+        "projectile_info_send",
+        "vm_strcat",
+        "vm_strreplace",
+    ],
+    strings: &[
+        "local",
+        "sv_vote_commands",
+        "^xF90RocketMinsta rexuiz-",
+        "rexuizversion",
+        "^7",
+        "g_profile",
+        "\n^8g_profile ^3",
+        "^8",
+        "sv_motd",
+        "\n\n^8MOTD:\n^7",
+        "\\n",
+        "\n",
+        "RocketMinsta rexuiz-",
+        "This is ^1Rexuiz^7 ",
+        "hostname",
+        "",
+    ],
+    run: RuleRun::Acts(|env, a| {
+        const G_CAMPAIGN: usize = 2;
+        const G_WORLD_MIN: usize = 7;
+        const G_WORLD_MAX: usize = 8;
+        const G_IP2COUNTRY: usize = 9;
+        const G_FOGINTERVAL: usize = 10;
+        const G_FOG: usize = 11;
+        const G_TEAM_TEAMS: usize = 12;
+        const G_TEAM1: usize = 13;
+        const G_DESCRIPTION: usize = 17;
+        const G_RM_ACTIVE: usize = 18;
+        const G_CAMPAIGN_MESSAGE: usize = 19;
+        const G_BLOCKPERCENT: usize = 20;
+        const G_START_HEALTH: usize = 21;
+        const G_ROTSTABLE: usize = 22;
+        const G_BUFFS: usize = 23;
+        const F_WEAPON_INFO: usize = 6;
+        const F_NUM_FOR_EDICT: usize = 7;
+        const F_CVAR_STRING: usize = 8;
+        const F_GAME_MENU: usize = 9;
+        const F_TEAMS_ALLOWED: usize = 10;
+        const F_PROJECTILE_INFO: usize = 11;
+        const F_STRCAT: usize = 12;
+        const F_STRREPLACE: usize = 13;
+        const S_VOTE_COMMANDS: usize = 1;
+        const S_RM_VERSION: usize = 2;
+        const S_VERSION: usize = 3;
+        const S_WHITE: usize = 4;
+        const S_PROFILE: usize = 5;
+        const S_PROFILE_HEAD: usize = 6;
+        const S_PROFILE_TAIL: usize = 7;
+        const S_MOTD: usize = 8;
+        const S_MOTD_HEAD: usize = 9;
+        const S_ESCAPED_NEWLINE: usize = 10;
+        const S_NEWLINE: usize = 11;
+        const S_RM_NAME: usize = 12;
+        const S_THIS_IS: usize = 13;
+        const S_HOSTNAME: usize = 14;
+        const S_EMPTY: usize = 15;
+        let (to, sf) = (a[0][0], f32::from_bits(a[1][0]));
+        let has = |bit: i32| bitand(sf, bit) != 0.0;
+        let cvar_string = |env: &mut RuleEnv, k: usize| -> anyhow::Result<[u32; 3]> {
+            let name = env.string(k);
+            env.call(F_CVAR_STRING, &[name])
+        };
+        // `strreplace("\\n", "\n", cvar_string("sv_motd"))`.
+        let motd = |env: &mut RuleEnv| -> anyhow::Result<[u32; 3]> {
+            let text = cvar_string(env, S_MOTD)?;
+            let (from, into) = (env.string(S_ESCAPED_NEWLINE), env.string(S_NEWLINE));
+            env.call(F_STRREPLACE, &[from, into, text])
+        };
+        write(env, WRITE_BYTE, 12f32.to_bits())?;
+        write(env, WRITE_SHORT, a[1][0])?;
+        if has(1) {
+            env.call(F_WEAPON_INFO, &[])?;
+        }
+        if has(2) {
+            let mut t = 0.0;
+            if env.global_true(G_CAMPAIGN) {
+                t = bitor(t, 1);
+            }
+            if env.field_is(to, 0, b"local")? {
+                t = bitor(t, 4);
+            }
+            for (g, bit) in [(3, 8), (4, 16), (5, 32), (6, 64)] {
+                if env.global_true(g) {
+                    t = bitor(t, bit);
+                }
+            }
+            write(env, WRITE_BYTE, t.to_bits())?;
+            for g in [G_WORLD_MIN, G_WORLD_MAX] {
+                for v in env.global_vec(g) {
+                    write(env, WRITE_COORD, v.to_bits())?;
+                }
+            }
+            write(env, WRITE_STRING, env.global(G_IP2COUNTRY))?;
+            let number = f32::from_bits(env.call(F_NUM_FOR_EDICT, &[[to, 0, 0]])?[0]);
+            write(env, WRITE_SHORT, (number - 1.0).to_bits())?;
+        }
+        if has(4) {
+            let fog = if env.global_true(G_FOGINTERVAL) && !env.vm.string(env.global(G_FOG) as i32).is_empty() { env.global(G_FOG) } else { env.string(S_EMPTY)[0] };
+            write(env, WRITE_STRING, fog)?;
+        }
+        if has(8) {
+            let commands = cvar_string(env, S_VOTE_COMMANDS)?;
+            write(env, WRITE_STRING, commands[0])?;
+        }
+        if has(16) {
+            env.call(F_GAME_MENU, &[])?;
+        }
+        if has(32) {
+            write(env, WRITE_BYTE, env.global(G_TEAM_TEAMS))?;
+            let mut t = 0.0;
+            if env.global_true(G_TEAM_TEAMS) {
+                let me = env.global(0);
+                env.call(F_TEAMS_ALLOWED, &[[me, 0, 0]])?;
+                for (k, bit) in [1, 2, 4, 8].into_iter().enumerate() {
+                    if env.global_float(G_TEAM1 + k) >= 0.0 {
+                        t = bitor(t, bit);
+                    }
+                }
+            }
+            write(env, WRITE_BYTE, t.to_bits())?;
+        }
+        if has(64) {
+            env.call(F_PROJECTILE_INFO, &[])?;
+        }
+        if has(128) {
+            write(env, WRITE_STRING, env.global(G_DESCRIPTION))?;
+            let version = cvar_string(env, S_VERSION)?;
+            let mut s = if env.global_true(G_RM_ACTIVE) {
+                let (head, tail) = (env.string(S_RM_VERSION), env.string(S_WHITE));
+                env.call(F_STRCAT, &[head, version, tail])?
+            } else {
+                let head = env.string(S_THIS_IS);
+                env.call(F_STRCAT, &[head, version])?
+            };
+            let profile = cvar_string(env, S_PROFILE)?;
+            if !env.vm.string(profile[0] as i32).is_empty() {
+                let (head, tail) = (env.string(S_PROFILE_HEAD), env.string(S_PROFILE_TAIL));
+                s = env.call(F_STRCAT, &[s, head, profile, tail])?;
+            }
+            if env.global_true(G_CAMPAIGN) {
+                s = [env.global(G_CAMPAIGN_MESSAGE), 0, 0];
+            } else {
+                let text = cvar_string(env, S_MOTD)?;
+                if !env.vm.string(text[0] as i32).is_empty() {
+                    let message = motd(env)?;
+                    let head = env.string(S_MOTD_HEAD);
+                    s = env.call(F_STRCAT, &[s, head, message])?;
+                }
+            }
+            write(env, WRITE_STRING, s[0])?;
+        }
+        if has(256) {
+            write(env, WRITE_COORD, env.global(G_BLOCKPERCENT))?;
+            write(env, WRITE_COORD, (env.global_float(G_START_HEALTH) + env.global_float(G_ROTSTABLE)).to_bits())?;
+        }
+        if has(512) {
+            write(env, WRITE_BYTE, env.global(G_RM_ACTIVE))?;
+            if env.global_true(G_RM_ACTIVE) {
+                let host = cvar_string(env, S_HOSTNAME)?;
+                write(env, WRITE_STRING, host[0])?;
+                let message = motd(env)?;
+                write(env, WRITE_STRING, message[0])?;
+                let profile = cvar_string(env, S_PROFILE)?;
+                write(env, WRITE_STRING, profile[0])?;
+                let version = cvar_string(env, S_VERSION)?;
+                let head = env.string(S_RM_NAME);
+                let name = env.call(F_STRCAT, &[head, version])?;
+                write(env, WRITE_STRING, name[0])?;
+                write(env, WRITE_COORD, env.global(G_BUFFS))?;
+            }
+        }
+        Ok(Some(arg(1.0)))
+    }),
+};

@@ -2476,6 +2476,30 @@ mod real {
                 sent(q, r, &mut |q, r| call(q, r, "model_client_send", &[E(1), F(sf)], set, 1, false));
             }
         }
+        // The server's settings for a new client: all parts, some alone,
+        // for a local client, with RocketMinsta running, a profile and a
+        // message of the day (`\n` read as new lines).
+        call(q, r, "vm_cvar_set", &[S("g_profile"), S("testing")], &[], 1, false);
+        call(q, r, "vm_cvar_set", &[S("sv_motd"), S("Hello\\nthere")], &[], 1, false);
+        for (rm, local) in [(0.0f32, false), (1.0, true)] {
+            // The second time with RocketMinsta and every switch on.
+            for server in [&mut *q, &mut *r] {
+                for name in ["rm_active", "g_buttons_hookuse_swap", "client_button_atck2_busy", "g_recoil_extra", "sv_notification_type"] {
+                    let at = server.vm.progs.global(name).unwrap().ofs as usize;
+                    server.vm.globals[at] = rm.to_bits();
+                }
+            }
+            let set: Vec<(u32, &str, A)> = if local { vec![(pl, "netaddress", S("local"))] } else { vec![] };
+            for sf in [1023.0, 2.0, 640.0, 36.0] {
+                sent(q, r, &mut |q, r| call(q, r, "client_init_send", &[E(pl), F(sf)], &set, 1, false));
+            }
+        }
+        for server in [&mut *q, &mut *r] {
+            for name in ["rm_active", "g_buttons_hookuse_swap", "client_button_atck2_busy", "g_recoil_extra", "sv_notification_type"] {
+                let at = server.vm.progs.global(name).unwrap().ofs as usize;
+                server.vm.globals[at] = 0;
+            }
+        }
         // Each player's animations set up again from its model's files.
         for &pl in &players {
             for server in [&mut *q, &mut *r] {
@@ -2542,6 +2566,46 @@ mod real {
                     let sent = [&mut *q, &mut *r].map(|server| std::mem::take(&mut server.engine.clients[slot].connection.as_mut().unwrap().channel.reliable));
                     assert_eq!(String::from_utf8_lossy(&sent[0]), String::from_utf8_lossy(&sent[1]), "sent to the client after {line}");
                 }
+            }
+            if k == 0 {
+                for server in [&mut *q, &mut *r] {
+                    server.engine.clients[slot].connection = None;
+                    server.engine.clients[slot].bot = true;
+                }
+            }
+        }
+        // The commands a client sends, as the first player given a
+        // connection (and so taken for a person; what is sent back
+        // compared each time), then as the second, a bot.
+        let commands: &[&'static str] = &[
+            "autoswitch 1", "autoswitch 0", "sentcvar cl_autoswitch 1", "sentcvar cl_gunalpha", "selectteam red", "ready", "ready",
+            "maplist", "lsmaps", "lsmaps2", "records", "voice taunt", "voice taunt hello there", "say hello world", "say_team hi team",
+            "say", "tell 2 hi", "tell #99 hi", "tell", "teamstatus", "cvar_changes", "menu_select x 2", "mylocation",
+            "recordlistchunk 0 0", "recordlistchunk 33 0", "recordlistchunk 1", "name NNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNN", "name Bob", "name ^1A_very_long_name_that_goes_past_the_forty_eight_limit_of_it",
+            "color 4", "foo bar", "", "spectate", "join", "selectteam auto", "kill",
+        ];
+        for (k, &pl) in players.iter().take(2).enumerate() {
+            let slot = pl as usize - 1;
+            if k == 0 {
+                for server in [&mut *q, &mut *r] {
+                    server.engine.clients[slot].connection = Some(Box::new(crate::net::Connection::new("127.0.0.1:1".parse().unwrap(), 0.0, 15.0)));
+                    server.engine.clients[slot].bot = false;
+                }
+            }
+            for &command in commands {
+                for server in [&mut *q, &mut *r] {
+                    let at = server.vm.progs.global("self").unwrap().ofs as usize;
+                    server.vm.globals[at] = pl;
+                }
+                // Not flooding (nine in a frame), tested last.
+                call(q, r, "SV_ParseClientCommand", &[S(command)], &[(pl, "cmd_floodtime", F(-1.0))], 1, false);
+                if k == 0 {
+                    let sent = [&mut *q, &mut *r].map(|server| std::mem::take(&mut server.engine.clients[slot].connection.as_mut().unwrap().channel.reliable));
+                    assert_eq!(String::from_utf8_lossy(&sent[0]), String::from_utf8_lossy(&sent[1]), "sent to the client after {command}");
+                }
+            }
+            for _ in 0..10 {
+                call(q, r, "SV_ParseClientCommand", &[S("mylocation")], &[], 1, false);
             }
             if k == 0 {
                 for server in [&mut *q, &mut *r] {
@@ -3396,6 +3460,8 @@ mod real {
                 "game_status_send",
                 "warpzone_send",
                 "score_info_send",
+                "client_init_send",
+                "SV_ParseClientCommand",
                 "colormap_palette_color",
                 "target_location_find_nearest",
                 // Markers and random helpers the games do not reach,

@@ -643,8 +643,14 @@ checked for its own function only.
     teleporters and jump pads to predict (`teleport_prediction_send`,
     `trigger_push_prediction_send`), the game status line
     (`game_status_send`), warpzones (`warpzone_send`) and the score
-    columns (`score_info_send`) sent to the
-    clients' CSQC, for each client that sees them. Default `1`; `0` leaves them to the QuakeC.
+    columns (`score_info_send`), the server's settings for a new client
+    (`client_init_send`) sent to the clients' CSQC, for each
+    client that sees them. Default `1`; `0` leaves them to the QuakeC.
+  - `sv_rust_client_cmd`: the commands clients send
+    (`SV_ParseClientCommand`): flood checks, settings, spectating and
+    joining, teams, ready, map lists, records, voice messages, chat,
+    names checked before the engine's commands, others refused. Default
+    `1`; `0` leaves them to the QuakeC.
   - `sv_rust_map_finish`: the end of a match (`map_finish`): ranks,
     the winner announced, the intermission, the map change's delay, the
     game-over message and `sv_hook_gameend`. Default `1`; `0` leaves it

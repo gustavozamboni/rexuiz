@@ -60,6 +60,7 @@ mod score;
 mod spawnpoint;
 mod client;
 mod clientcvars;
+mod cmd;
 mod send;
 mod func;
 mod matchflow;
@@ -624,6 +625,8 @@ pub static RULES: &[Rule] = &[
     send::GAME_STATUS_SEND,
     send::WARPZONE_SEND,
     send::SCORE_INFO_SEND,
+    send::CLIENT_INIT_SEND,
+    cmd::SV_PARSECLIENTCOMMAND,
     trigger::TRIGGER_HURT_TOUCH,
     trigger::TELEPORT_FINDTARGET,
     client::CLIENT_CHECK_SPECTATOR_BLOCK,
