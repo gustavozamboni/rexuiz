@@ -2405,7 +2405,7 @@ mod real {
         // first player (teleported, client animated, bouncing, on the
         // ground, team, turned, sized, coloured, music script). The bytes
         // written are compared.
-        let mut sent = |q: &mut Server, r: &mut Server, call: &mut dyn FnMut(&mut Server, &mut Server)| {
+        let sent = |q: &mut Server, r: &mut Server, call: &mut dyn FnMut(&mut Server, &mut Server)| {
             call(q, r);
             let bytes = [&mut *q, &mut *r].map(|server| std::mem::take(&mut server.engine.entity_message));
             assert_eq!(bytes[0], bytes[1], "the bytes sent");
@@ -2425,6 +2425,13 @@ mod real {
             for sf in [15.0, 1.0, 8.0] {
                 sent(q, r, &mut |q, r| call(q, r, "model_client_send", &[E(1), F(sf)], &[], 1, false));
             }
+            for function in ["effect_model_send", "teleport_prediction_send", "trigger_push_prediction_send", "warpzone_send"] {
+                sent(q, r, &mut |q, r| call(q, r, function, &[E(1), F(1.0)], &[], 1, false));
+            }
+            for sf in [3.0, 1.0, 2.0] {
+                sent(q, r, &mut |q, r| call(q, r, "game_status_send", &[E(1), F(sf)], &[], 1, false));
+            }
+            sent(q, r, &mut |q, r| call(q, r, "score_info_send", &[E(1), F(1.0)], &[], 1, false));
         }
         let pl = players[0];
         for server in [&mut *q, &mut *r] {
@@ -2443,6 +2450,24 @@ mod real {
             vec![(pl, "angles", V([1.0, 0.0, -3.0])), (pl, "solid", F(2.0)), (pl, "mins", V([0.0; 3])), (pl, "maxs", V([0.0, 0.0, 4.0])), (pl, "colormap", F(1030.0))],
             vec![(pl, "mins", V([-1.0, 0.0, 0.0])), (pl, "maxs", V([0.0; 3])), (pl, "bgmscript", S("music")), (pl, "bgmscriptattack", F(0.33)), (pl, "bgmscriptdecay", F(1.0)), (pl, "bgmscriptsustain", F(0.5)), (pl, "bgmscriptrelease", F(2.0)), (pl, "movedir", V([3.0, 2.0, 1.0])), (pl, "lip", F(0.77))],
         ];
+        let other = players[1];
+        let more: Vec<Vec<(u32, &str, A)>> = vec![
+            vec![(pl, "enemy", E(other)), (pl, "classname", S("trigger_push_velocity")), (pl, "spawnflags", F(2.0)), (pl, "count", F(3.0)), (pl, "speed", F(700.0)), (pl, "speed_str", S("700")), (pl, "height", F(90.0)), (pl, "velocity", V([0.0, 0.0, 5.0])), (pl, "avelocity", V([1.0, 2.0, 3.0])), (pl, "dmg", F(0.3)), (pl, "fade_time", F(1.27)), (pl, "alpha", F(0.6)), (other, "mins", V([-16.3, -16.1, -24.7])), (other, "maxs", V([16.1, 16.7, 45.3]))],
+            vec![(pl, "enemy", E(other)), (pl, "classname", S("trigger_push")), (pl, "spawnflags", F(1.0)), (pl, "speed_str", S("")), (pl, "velocity", V([0.0; 3])), (pl, "avelocity", V([0.0; 3])), (pl, "angles", V([0.0; 3]))],
+            vec![(pl, "enemy", E(other)), (pl, "spawnflags", F(0.0)), (pl, "speed_str", S("300")), (pl, "speed", F(300.0))],
+        ];
+        let more_status: Vec<Vec<(u32, &str, A)>> = vec![
+            vec![(pl, "message", S("Round 2")), (pl, "target", S("red")), (pl, "target2", S("")), (pl, "target3", S("blue")), (pl, "alpha", F(0.75)), (pl, "scale", F(40.0)), (pl, "warpzone_origin", V([1.0, 2.0, 3.0])), (pl, "warpzone_targetangles", V([0.0, 90.0, 0.0]))],
+            vec![(pl, "alpha", F(0.0)), (pl, "scale", F(0.01))],
+        ];
+        for set in more.iter().chain(&more_status) {
+            for function in ["effect_model_send", "teleport_prediction_send", "trigger_push_prediction_send", "warpzone_send"] {
+                sent(q, r, &mut |q, r| call(q, r, function, &[E(1), F(1.0)], set, 1, false));
+            }
+            for sf in [3.0, 1.0, 2.0] {
+                sent(q, r, &mut |q, r| call(q, r, "game_status_send", &[E(1), F(sf)], set, 1, false));
+            }
+        }
         for set in &cases {
             for sf in [23.0, 255.0, 1.0] {
                 sent(q, r, &mut |q, r| call(q, r, "projectile_send", &[E(1), F(sf)], set, 1, false));
@@ -3365,6 +3390,12 @@ mod real {
                 "client_cvars_parse",
                 "projectile_send",
                 "model_client_send",
+                "effect_model_send",
+                "teleport_prediction_send",
+                "trigger_push_prediction_send",
+                "game_status_send",
+                "warpzone_send",
+                "score_info_send",
                 "colormap_palette_color",
                 "target_location_find_nearest",
                 // Markers and random helpers the games do not reach,

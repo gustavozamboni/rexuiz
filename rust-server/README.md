@@ -638,9 +638,13 @@ checked for its own function only.
     voice, network rates corrected on the client, its client id (made
     when missing or invalid), voice chat. Default `1`; `0` leaves them to
     the QuakeC.
-  - `sv_rust_send`: projectiles (`projectile_send`) and models
-    (`model_client_send`) sent to the clients' CSQC, for each client that
-    sees them. Default `1`; `0` leaves them to the QuakeC.
+  - `sv_rust_send`: projectiles (`projectile_send`), models
+    (`model_client_send`), model effects (`effect_model_send`),
+    teleporters and jump pads to predict (`teleport_prediction_send`,
+    `trigger_push_prediction_send`), the game status line
+    (`game_status_send`), warpzones (`warpzone_send`) and the score
+    columns (`score_info_send`) sent to the
+    clients' CSQC, for each client that sees them. Default `1`; `0` leaves them to the QuakeC.
   - `sv_rust_map_finish`: the end of a match (`map_finish`): ranks,
     the winner announced, the intermission, the map change's delay, the
     game-over message and `sv_hook_gameend`. Default `1`; `0` leaves it

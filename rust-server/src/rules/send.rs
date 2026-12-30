@@ -236,3 +236,286 @@ pub(super) const MODEL_CLIENT_SEND: Rule = Rule {
         Ok(Some(arg(1.0)))
     }),
 };
+
+/// `effect_model_send(to, sf)` (`server/effect.qc`): model effect `self`
+/// sent whole: `NET_CSQC_MODELEFFECT` (16), which motions follow (1
+/// moving, 2 turned, 4 spinning), its model, skin, frame and origin,
+/// those motions, then its scale and growth (`dmg`) in 256ths, its
+/// teleport and fade times in hundredths, its alpha in 255ths.
+pub(super) const EFFECT_MODEL_SEND: Rule = Rule {
+    function: "effect_model_send",
+    cvar: "sv_rust_send",
+    code: 0x9a84882623d27170,
+    parms: &[1, 1],
+    returns: 1,
+    fields: &["velocity", "angles", "avelocity", "modelindex", "skin", "frame", "origin", "scale", "dmg", "teleport_time", "fade_time", "alpha"],
+    globals: &["self", "MSG_ENTITY"],
+    calls: &WRITES,
+    strings: &[],
+    run: RuleRun::Acts(|env, _| {
+        const VELOCITY: usize = 0;
+        const ANGLES: usize = 1;
+        const AVELOCITY: usize = 2;
+        const MODELINDEX: usize = 3;
+        const SKIN: usize = 4;
+        const FRAME: usize = 5;
+        const ORIGIN: usize = 6;
+        write(env, WRITE_BYTE, 16f32.to_bits())?;
+        let me = env.global(0);
+        let mut f = 0.0;
+        for (k, bit) in [(VELOCITY, 1), (ANGLES, 2), (AVELOCITY, 4)] {
+            if env.field_vec(me, k)? != [0.0; 3] {
+                f = bitor(f, bit);
+            }
+        }
+        write(env, WRITE_BYTE, f32::to_bits(f))?;
+        write(env, WRITE_SHORT, env.field(me, MODELINDEX)?)?;
+        write(env, WRITE_BYTE, env.field(me, SKIN)?)?;
+        write(env, WRITE_BYTE, env.field(me, FRAME)?)?;
+        for v in env.field_vector(me, ORIGIN)? {
+            write(env, WRITE_COORD, v)?;
+        }
+        for (k, bit) in [(VELOCITY, 1), (ANGLES, 2), (AVELOCITY, 4)] {
+            if bitand(f, bit) != 0.0 {
+                for v in env.field_vector(me, k)? {
+                    write(env, WRITE_COORD, v)?;
+                }
+            }
+        }
+        // `scale`, `dmg`, `teleport_time`, `fade_time`, `alpha`.
+        for (k, kind, unit) in [(7, WRITE_SHORT, 256.0), (8, WRITE_SHORT, 256.0), (9, WRITE_BYTE, 100.0), (10, WRITE_BYTE, 100.0), (11, WRITE_BYTE, 255.0)] {
+            let v: f32 = env.field_float(me, k)? * unit;
+            write(env, kind, v.to_bits())?;
+        }
+        Ok(Some(arg(1.0)))
+    }),
+};
+
+/// `teleport_prediction_send(to, sf)` (`server/teleport.qc`): teleporter
+/// `self` sent for the client to predict it: `NET_CSQC_TELEPORT_PREDICTION`
+/// (45), its number, model, origin and size, its exit speed (-2 when
+/// keeping speed, `spawnflags & 2`; -1 without `speed`), its target's
+/// origin and pitch and yaw, then the teleport settings
+/// (`g_teleport_keep_velocity`, `_crouch`, `g_teleport_time`); all as
+/// coordinates.
+pub(super) const TELEPORT_PREDICTION_SEND: Rule = Rule {
+    function: "teleport_prediction_send",
+    cvar: "sv_rust_send",
+    code: 0x14fc8afc5e143d49,
+    parms: &[1, 1],
+    returns: 1,
+    fields: &["modelindex", "origin", "mins", "maxs", "spawnflags", "speed_str", "speed", "enemy", "angles"],
+    globals: &["self", "MSG_ENTITY", "g_teleport_keep_velocity", "g_teleport_keep_velocity_crouch", "g_teleport_time"],
+    calls: &["vm_WriteByte", "vm_WriteChar", "vm_WriteShort", "vm_WriteCoord", "vm_WriteAngle", "vm_WriteString", "vm_num_for_edict"],
+    strings: &[],
+    run: RuleRun::Acts(|env, _| {
+        const MODELINDEX: usize = 0;
+        const ORIGIN: usize = 1;
+        const MINS: usize = 2;
+        const MAXS: usize = 3;
+        const SPAWNFLAGS: usize = 4;
+        const SPEED_STR: usize = 5;
+        const SPEED: usize = 6;
+        const ENEMY: usize = 7;
+        const ANGLES: usize = 8;
+        write(env, WRITE_BYTE, 45f32.to_bits())?;
+        let me = env.global(0);
+        let number = env.call(6, &[[me, 0, 0]])?;
+        write(env, WRITE_COORD, number[0])?;
+        write(env, WRITE_COORD, env.field(me, MODELINDEX)?)?;
+        for k in [ORIGIN, MINS, MAXS] {
+            for v in env.field_vector(me, k)? {
+                write(env, WRITE_COORD, v)?;
+            }
+        }
+        let speed = if bitand(env.field_float(me, SPAWNFLAGS)?, 2) != 0.0 {
+            (-2f32).to_bits()
+        } else if env.vm.string(env.field(me, SPEED_STR)? as i32).is_empty() {
+            (-1f32).to_bits()
+        } else {
+            env.field(me, SPEED)?
+        };
+        write(env, WRITE_COORD, speed)?;
+        let enemy = env.field(me, ENEMY)?;
+        for v in env.field_vector(enemy, ORIGIN)? {
+            write(env, WRITE_COORD, v)?;
+        }
+        let angles = env.field_vector(enemy, ANGLES)?;
+        write(env, WRITE_COORD, angles[0])?;
+        write(env, WRITE_COORD, angles[1])?;
+        for g in 2..5 {
+            write(env, WRITE_COORD, env.global(g))?;
+        }
+        Ok(Some(arg(1.0)))
+    }),
+};
+
+/// `trigger_push_prediction_send(to, sf)` (`server/trigger_push.qc`):
+/// jump pad `self` sent for the client to predict it:
+/// `NET_CSQC_TRIGGER_PUSH_PREDICTION` (46), its model, origin and size,
+/// its target's center, its height; for a `trigger_push_velocity` a 1
+/// and its flags, count and speed, otherwise a 0; then
+/// `g_trigger_push_use_trigger_origin`.
+pub(super) const TRIGGER_PUSH_PREDICTION_SEND: Rule = Rule {
+    function: "trigger_push_prediction_send",
+    cvar: "sv_rust_send",
+    code: 0x7bd459a4eb920fc9,
+    parms: &[1, 1],
+    returns: 1,
+    fields: &["modelindex", "origin", "mins", "maxs", "enemy", "height", "classname", "spawnflags", "count", "speed"],
+    globals: &["self", "MSG_ENTITY", "g_trigger_push_use_trigger_origin"],
+    calls: &WRITES,
+    strings: &[],
+    run: RuleRun::Acts(|env, _| {
+        const MODELINDEX: usize = 0;
+        const ORIGIN: usize = 1;
+        const MINS: usize = 2;
+        const MAXS: usize = 3;
+        const ENEMY: usize = 4;
+        const HEIGHT: usize = 5;
+        const CLASSNAME: usize = 6;
+        write(env, WRITE_BYTE, 46f32.to_bits())?;
+        let me = env.global(0);
+        write(env, WRITE_COORD, env.field(me, MODELINDEX)?)?;
+        for k in [ORIGIN, MINS, MAXS] {
+            for v in env.field_vector(me, k)? {
+                write(env, WRITE_COORD, v)?;
+            }
+        }
+        // `enemy.origin + (enemy.mins + enemy.maxs) * 0.5`.
+        let enemy = env.field(me, ENEMY)?;
+        let (origin, mins, maxs) = (env.field_vec(enemy, ORIGIN)?, env.field_vec(enemy, MINS)?, env.field_vec(enemy, MAXS)?);
+        for i in 0..3 {
+            write(env, WRITE_COORD, (origin[i] + (mins[i] + maxs[i]) * 0.5).to_bits())?;
+        }
+        write(env, WRITE_COORD, env.field(me, HEIGHT)?)?;
+        if env.field_is(me, CLASSNAME, b"trigger_push_velocity")? {
+            write(env, WRITE_BYTE, 1f32.to_bits())?;
+            for k in 7..10 {
+                write(env, WRITE_COORD, env.field(me, k)?)?;
+            }
+        } else {
+            write(env, WRITE_BYTE, 0)?;
+        }
+        write(env, WRITE_COORD, env.global(2))?;
+        Ok(Some(arg(1.0)))
+    }),
+};
+
+/// `game_status_send(to, sf)` (`server/game/status.qc`): the game status
+/// line sent: `NET_CSQC_GAMESTATUS` (25), the flags, then for 1 its four
+/// texts (`message`, `target`, `target2`, `target3`), for 2 its alpha in
+/// tenths.
+pub(super) const GAME_STATUS_SEND: Rule = Rule {
+    function: "game_status_send",
+    cvar: "sv_rust_send",
+    code: 0xa720153e1a5b9e1c,
+    parms: &[1, 1],
+    returns: 1,
+    fields: &["message", "target", "target2", "target3", "alpha"],
+    globals: &["self", "MSG_ENTITY"],
+    calls: &WRITES,
+    strings: &[],
+    run: RuleRun::Acts(|env, a| {
+        let sf = f32::from_bits(a[1][0]);
+        write(env, WRITE_BYTE, 25f32.to_bits())?;
+        write(env, WRITE_BYTE, a[1][0])?;
+        let me = env.global(0);
+        if bitand(sf, 1) != 0.0 {
+            for k in 0..4 {
+                write(env, WRITE_STRING, env.field(me, k)?)?;
+            }
+        }
+        if bitand(sf, 2) != 0.0 {
+            write(env, WRITE_BYTE, (env.field_float(me, 4)? * 10.0).to_bits())?;
+        }
+        Ok(Some(arg(1.0)))
+    }),
+};
+
+/// `warpzone_send(to, sf)` (`server/warpzone.qc`): warpzone `self` sent
+/// whole: `NET_CSQC_WARPZONE` (32), its origin, model and size, its
+/// scale in 16ths (`bound(1, …, 255)`), its own and its target's origin
+/// and angles, then its number.
+pub(super) const WARPZONE_SEND: Rule = Rule {
+    function: "warpzone_send",
+    cvar: "sv_rust_send",
+    code: 0x8ef368c4f9b8ebde,
+    parms: &[1, 1],
+    returns: 1,
+    fields: &["origin", "modelindex", "mins", "maxs", "scale", "warpzone_origin", "warpzone_angles", "warpzone_targetorigin", "warpzone_targetangles"],
+    globals: &["self", "MSG_ENTITY"],
+    calls: &["vm_WriteByte", "vm_WriteChar", "vm_WriteShort", "vm_WriteCoord", "vm_WriteAngle", "vm_WriteString", "vm_num_for_edict"],
+    strings: &[],
+    run: RuleRun::Acts(|env, _| {
+        const ORIGIN: usize = 0;
+        const MODELINDEX: usize = 1;
+        const MINS: usize = 2;
+        const MAXS: usize = 3;
+        const SCALE: usize = 4;
+        write(env, WRITE_BYTE, 32f32.to_bits())?;
+        let me = env.global(0);
+        for v in env.field_vector(me, ORIGIN)? {
+            write(env, WRITE_COORD, v)?;
+        }
+        write(env, WRITE_SHORT, env.field(me, MODELINDEX)?)?;
+        for k in [MINS, MAXS] {
+            for v in env.field_vector(me, k)? {
+                write(env, WRITE_COORD, v)?;
+            }
+        }
+        let scale = rexuiz_game::quakec::bound(1.0, env.field_float(me, SCALE)? * 16.0, 255.0);
+        write(env, WRITE_BYTE, scale.to_bits())?;
+        for k in 5..9 {
+            for v in env.field_vector(me, k)? {
+                write(env, WRITE_COORD, v)?;
+            }
+        }
+        let number = env.call(6, &[[me, 0, 0]])?;
+        write(env, WRITE_COORD, number[0])?;
+        Ok(Some(arg(1.0)))
+    }),
+};
+
+/// `score_info_send(to, sf)` (`server/score.qc`): the score columns
+/// sent: `NET_CSQC_SCORES_INFO` (2), the game type, then each of the 20
+/// player columns' label and flags (empty and 0 when hidden,
+/// `SCORE_FLAG_HIDDEN` 32), then each of the 2 team columns' label and
+/// flags. The arrays are read through their accessors.
+pub(super) const SCORE_INFO_SEND: Rule = Rule {
+    function: "score_info_send",
+    cvar: "sv_rust_send",
+    code: 0xad6ab05682fd34a9,
+    parms: &[1, 1],
+    returns: 1,
+    fields: &[],
+    globals: &["self", "MSG_ENTITY", "game_type"],
+    calls: &["vm_WriteByte", "vm_WriteChar", "vm_WriteShort", "vm_WriteCoord", "vm_WriteAngle", "vm_WriteString", "score_flags##GET", "score_label##GET", "score_team_label##GET", "score_team_flags##GET"],
+    strings: &[""],
+    run: RuleRun::Acts(|env, _| {
+        const F_FLAGS: usize = 6;
+        const F_LABEL: usize = 7;
+        const F_TEAM_LABEL: usize = 8;
+        const F_TEAM_FLAGS: usize = 9;
+        write(env, WRITE_BYTE, 2f32.to_bits())?;
+        write(env, WRITE_BYTE, env.global(2))?;
+        for i in 0..20 {
+            let flags = env.call(F_FLAGS, &[arg(i as f32)])?;
+            if bitand(f32::from_bits(flags[0]), 32) != 0.0 {
+                write(env, WRITE_STRING, env.string(0)[0])?;
+                write(env, WRITE_BYTE, 0)?;
+            } else {
+                let label = env.call(F_LABEL, &[arg(i as f32)])?;
+                write(env, WRITE_STRING, label[0])?;
+                write(env, WRITE_BYTE, flags[0])?;
+            }
+        }
+        for i in 0..2 {
+            let label = env.call(F_TEAM_LABEL, &[arg(i as f32)])?;
+            write(env, WRITE_STRING, label[0])?;
+            let flags = env.call(F_TEAM_FLAGS, &[arg(i as f32)])?;
+            write(env, WRITE_BYTE, flags[0])?;
+        }
+        Ok(Some(arg(1.0)))
+    }),
+};
