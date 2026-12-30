@@ -37,11 +37,15 @@ mod buffs;
 mod damage;
 mod frame;
 mod health;
+mod helpers;
 mod door;
 mod doorrot;
+mod doorsecret;
 mod entity;
 mod init;
 mod jumppad;
+mod marker;
+mod random;
 mod mover;
 mod moverspawn;
 mod setup;
@@ -53,6 +57,7 @@ mod physics;
 mod player;
 mod powerup;
 mod score;
+mod spawnpoint;
 mod client;
 mod func;
 mod matchflow;
@@ -64,6 +69,7 @@ mod team;
 mod trigger;
 mod weapons;
 mod weaponspawn;
+mod worldprecache;
 mod world;
 
 use crate::console::Cvars;
@@ -92,6 +98,7 @@ pub static RULES: &[Rule] = &[
     score::SCORE_COMPARE_PLAYERS,
     score::SCORE_COMPARE_TEAMS,
     score::SCORE_PLAYER_STRING,
+    score::SCORE_TEAM_STRING,
     weapons::WEAPON_INFO,
     weapons::AKIMBO_OWNER,
     weapons::AKIMBO_GHOST_GET_IF_EXISTS,
@@ -179,6 +186,7 @@ pub static RULES: &[Rule] = &[
     items::ITEM_SCHEDULE_INITIAL_RESPAWN,
     items::ITEM_RESET,
     trigger::TRIGGER_MULTIPLE_TOUCH,
+    trigger::SPAWNFUNC_TRIGGER_MULTIPLE,
     trigger::TRIGGER_PUSH_TOUCH,
     trigger::TELEPORT_TOUCH,
     trigger::TELEPORT,
@@ -233,6 +241,19 @@ pub static RULES: &[Rule] = &[
     doorrot::FUNC_DOOR_ROTATING_RESET,
     doorrot::FUNC_DOOR_ROTATING_INIT_STARTOPEN,
     doorrot::SPAWNFUNC_FUNC_DOOR_ROTATING,
+    doorsecret::FUNC_DOOR_SECRET_USE,
+    doorsecret::FUNC_DOOR_SECRET_MOVE1,
+    doorsecret::FUNC_DOOR_SECRET_MOVE2,
+    doorsecret::FUNC_DOOR_SECRET_MOVE3,
+    doorsecret::FUNC_DOOR_SECRET_MOVE4,
+    doorsecret::FUNC_DOOR_SECRET_MOVE5,
+    doorsecret::FUNC_DOOR_SECRET_MOVE6,
+    doorsecret::FUNC_DOOR_SECRET_DONE,
+    doorsecret::FUNC_SECRET_BLOCKED,
+    doorsecret::FUNC_SECRET_TOUCH,
+    doorsecret::FUNC_SECRET_RESET,
+    doorsecret::FUNC_DOOR_SECRET_EVENT_DAMAGE,
+    doorsecret::SPAWNFUNC_FUNC_DOOR_SECRET,
     mover::FUNC_BUTTON_WAIT,
     mover::FUNC_BUTTON_DONE,
     mover::FUNC_BUTTON_RETURN,
@@ -508,6 +529,86 @@ pub static RULES: &[Rule] = &[
     arrays::WEAPON_EXTRA_SECONDARY_UP_SET,
     weaponspawn::WEAPON_DEFAULTSPAWNFUNC,
     body::PLAYER_BODY_INIT,
+    body::lod::PLAYER_BODY_SETUP_LOD,
+    body::lod::PLAYER_BODY_MODEL_LIST_ALLOWED,
+    body::lod::PLAYER_BODY_MODEL_ALLOWED,
+    body::lod::PLAYER_BODY_ALLOWED_SKIN,
+    body::lod::PLAYER_BODY_MODEL_CHECK,
+    body::lod::PLAYER_SPECIES_SETUP,
+    worldprecache::WORLD_PRECACHE,
+    worldprecache::WORLD_INIT,
+    marker::MARKER_UPDATE_SPRITES,
+    marker::MARKER_UPDATE_HEALTH,
+    marker::MARKER_UPDATE_MAX_HEALTH,
+    marker::MARKER_UPDATE_BUILD_FINISHED,
+    marker::MARKER_UPDATE_ORIGIN,
+    marker::MARKER_UPDATE_RULE,
+    marker::MARKER_UPDATE_TEAM_RADAR,
+    marker::MARKER_PING,
+    marker::MARKER_FADE_OUT_IN,
+    marker::MARKER_INIT,
+    marker::MARKER_KILL,
+    marker::MARKER_DISOWN,
+    marker::MARKER_THINK,
+    marker::MARKER_VISIBLE_FOR_PLAYER,
+    marker::MARKER_RESET,
+    marker::MARKER_SPAWN,
+    marker::MARKER_SPAWN_FIXED,
+    marker::MARKER_DEPLOY_FIXED,
+    marker::MARKER_DEPLOY_PERSONAL,
+    marker::MARKER_ATTACH,
+    marker::MARKER_ATTACH_CARRIER,
+    marker::MARKER_DETACH_CARRIER,
+    marker::MARKER_CLEAR_PERSONAL,
+    marker::MARKER_CLEAR_OWNED,
+    marker::MARKER_PLAYER_DEAD,
+    marker::MARKER_PLAYER_GONE,
+    random::RANDOM_2,
+    random::RANDOM_SPREAD_VECTOR,
+    random::RANDOM_POS,
+    random::RANDOM_SEED_THINK,
+    random::RANDOM_SEED_SPAWN,
+    random::RANDOM_QUEUE_END,
+    random::RANDOM_QUEUE_START,
+    random::RANDOM_QUEUE_PUSH,
+    random::RANDOM_QUEUE_NEXT,
+    random::RANDOM_QUEUE_NEXT_CIRCLE,
+    random::RANDOM_QUEUE_ENT,
+    random::RANDOM_QUEUE_FLOAT,
+    helpers::FILE_EXISTS,
+    helpers::MATH_CROSS,
+    helpers::ENTITY_FADE_THINK,
+    helpers::ENTITY_FADE_VANISH_OR_REMOVE,
+    helpers::ENTITY_NEAREST_POINT_ON_BOX,
+    helpers::TRIGGER_EXACT_HIT_RECURSE,
+    helpers::TRIGGER_EXACT_HIT,
+    helpers::DEBRIS_THROW,
+    helpers::WEAPON_MODEL_REMOVE,
+    helpers::WEAPON_PORTO_REMOVE,
+    helpers::WEAPON_AMMO_ITEM_CODE,
+    helpers::WEAPON_SHOTGUN_FIRE2_02,
+    helpers::WEAPON_SHOTGUN_FIRE2_03,
+    helpers::CLIENT_PUT,
+    helpers::CLIENT_CONNECT,
+    helpers::WEAPON_SHOW_LIST,
+    helpers::ITEM_SPAWNFUNC_FOR,
+    helpers::CHAT_FORMATMESSAGE,
+    helpers::ENTITY_DROP_ENTITIES,
+    helpers::AKIMBO_WEAPON_THROW,
+    helpers::AKIMBO_WEAPON_GIVE,
+    helpers::WEAPON_THROWN_THINK,
+    helpers::ITEM_COUNTER_FIELD_NAME,
+    helpers::ITEM_COUNTER_FIELD,
+    helpers::ITEM_GENERIC_PICKUPEVALFUNC,
+    helpers::WARPZONE_REFSYS_TRANSFORM_VELOCITY_STUB,
+    helpers::WARPZONE_REFSYS_TRANSFORM_ORIGIN_STUB,
+    helpers::WARPZONE_REFSYS_COPY_STUB,
+    helpers::ENTITY_MOVE_OUT_OF_SOLID_WITH_TYPE,
+    helpers::ENTITY_MOVE_OUT_OF_SOLID_TO,
+    helpers::TARGET_LOCATION_FIND_NEAREST,
+    helpers::COLORMAP_PALETTE_COLOR,
+    helpers::WORLD_GET_MIN_MAX,
+    spawnpoint::SPAWN_RELOCATE,
     trigger::TRIGGER_HURT_TOUCH,
     trigger::TELEPORT_FINDTARGET,
     client::CLIENT_CHECK_SPECTATOR_BLOCK,
@@ -540,6 +641,7 @@ pub static RULES: &[Rule] = &[
     print::STAT_PLAYER_INDEX_BY_ID,
     print::STAT_PLAYER_SCORE,
     print::CHAT_BUBBLE_SPAWN,
+    matchflow::MAP_FINISH,
     matchflow::SCORE_REGISTER,
     matchflow::SCORE_REGISTER_TEAM_SCORE,
     matchflow::SCORE_BASICS,
@@ -1028,6 +1130,16 @@ pub fn listing(vm: &Vm) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Two rules for one function: only the last would run (the VM keeps
+    /// one per function), the other never.
+    #[test]
+    fn one_rule_per_function() {
+        let mut seen = std::collections::HashSet::new();
+        for rule in RULES {
+            assert!(seen.insert(rule.function), "two rules for {}", rule.function);
+        }
+    }
 
     #[test]
     fn every_rule_has_its_cvar() {

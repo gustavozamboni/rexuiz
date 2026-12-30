@@ -383,7 +383,8 @@ checked for its own function only.
     (`player_respawn`) at the modes' spot (`player_spawn_spot`).
     Default `1`; `0` leaves them to the QuakeC.
   - `sv_rust_trigger`: a map's `trigger_multiple` or `trigger_once`
-    touched (`trigger_multiple_touch`, `server/trigger.qc`): by a living
+    spawned (`spawnfunc_trigger_multiple`: its sound, wait, touch or
+    damage) and touched (`trigger_multiple_touch`, `server/trigger.qc`): by a living
     creature not of its team (a player with the player-only flag; anyone
     with the no-creature-only flag), facing its direction if it has one,
     and really inside its brush, it fires; and a jump pad touched
@@ -555,7 +556,9 @@ checked for its own function only.
     (`func_doors_link`) goes with `sv_rust_func_move`. Default `1`; `0`
     leaves them to the QuakeC.
     The rotating doors (`func_door_rotating_*`,
-    `spawnfunc_func_door_rotating`) go with it too.
+    `spawnfunc_func_door_rotating`) and the secret doors
+    (`func_door_secret_*`, `func_secret_*`, `spawnfunc_func_door_secret`)
+    go with it too.
   - `sv_rust_func_mover`: the buttons and platforms at play
     (`server/func.qc`): `func_button_use`, `_touch`, `_damage`, `_fire`,
     `_wait`, `_return`, `_done`, `_reset`; `func_plat_center_touch`,
@@ -590,8 +593,54 @@ checked for its own function only.
     to the QuakeC.
   - `sv_rust_player_body`: the players' bodies at map load
     (`player_body_init`, `server/player/body.qc`): allowed and forced
-    models per team, forced colours, brightness, models loaded. Default
-    `1`; `0` leaves it to the QuakeC.
+    models per team, forced colours, brightness, models loaded; and a
+    player's model (`player_body_setup_lod`: levels of detail, torso and
+    head parts), the allowed models and skins
+    (`player_body_model_list_allowed`, `player_body_model_allowed`,
+    `player_body_allowed_skin`, `player_body_model_check`) and the
+    species read from the models' text files (`player_species_setup`).
+    Default `1`; `0` leaves them to the QuakeC.
+  - `sv_rust_world_precache`: the sounds and models every map loads
+    (`world_precache`, `server/world.qc`). Default `1`; `0` leaves it
+    to the QuakeC.
+  - `sv_rust_world_init`: the world's set-up at each map start
+    (`world_init`, `server/world.qc`): date cvars, light styles, client
+    slots, world box, every subsystem's set-up, stats, the game start
+    hook. Default `1`; `0` leaves it to the QuakeC.
+  - `sv_rust_marker`: the waypoint sprites (`marker_*`,
+    `server/marker.qc`): their texts, health bars, fading, owners, radar
+    icons; their network message stays QuakeC. Default `1`; `0` leaves
+    them to the QuakeC.
+  - `sv_rust_random`: the random helpers (`server/random.qc`):
+    `random_2`, spreads, points in a box, the clients' shared seed, the
+    shuffled queue; each draws as the QuakeC does, in its order. Default
+    `1`; `0` leaves them to the QuakeC.
+  - `sv_rust_helpers`: small helpers every game runs: `file_exists`,
+    `math_cross`, the fades (`entity_fade_think`,
+    `entity_fade_vanish_or_remove`), `entity_nearest_point_on_box`, the
+    exact trigger hits (`trigger_exact_hit`, `_recurse`), `debris_throw`,
+    `weapon_model_remove`, `weapon_porto_remove`,
+    `weapon_ammo_item_code`, `weapon_show_list`, `item_spawnfunc_for`,
+    `chat_formatmessage` (the chat's `%` escapes), `entity_drop_entities`,
+    the akimbo weapons given and thrown, `weapon_thrown_think`, the
+    item counters, the warp zones' stand-ins, moving out of solids,
+    `target_location_find_nearest`, `colormap_palette_color`,
+    `world_get_min_max`,
+    the shotgun's slaps
+    (`weapon_shotgun_fire2_02`, `_03`). Default `1`; `0` leaves them to
+    the QuakeC.
+  - `sv_rust_spawnpoint`: spawn points set up at map load
+    (`spawn_relocate`): nudged off the floor, moved out of solids or
+    aborted, dropped to the floor, their team kept. Default `1`; `0`
+    leaves it to the QuakeC.
+  - `sv_rust_map_finish`: the end of a match (`map_finish`): ranks,
+    the winner announced, the intermission, the map change's delay, the
+    game-over message and `sv_hook_gameend`. Default `1`; `0` leaves it
+    to the QuakeC.
+  - `sv_rust_client_put`: a client connecting (`ClientConnect`: its
+    score, id, announce, settings asked for) and entering the game or
+    respawning (`PutClientInServer`): team, spawn spot or observer,
+    announce and scores. Default `1`; `0` leaves it to the QuakeC.
   - `sv_rust_warpzone`: the warp zones' stand-ins used while a map has
     none (`server/warpzone.qc`): a point carried through one stays put
     (`warpzone_transform_origin_stub`,

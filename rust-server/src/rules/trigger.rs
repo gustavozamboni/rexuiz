@@ -1066,3 +1066,109 @@ fn teleport_findtarget(env: &mut RuleEnv, _: &[[u32; 3]]) -> anyhow::Result<Opti
     }
     Ok(Some([env.vm.globals[0]; 3]))
 }
+
+/// `spawnfunc_trigger_multiple` (`server/trigger.qc`): a trigger that
+/// fires each time it is touched (or shot, with health), after `wait`
+/// seconds (`g_trigger_wait_default` when 0; never again when negative
+/// and `g_trigger_negative_wait_is_never`, as 999999). Without a
+/// `noise`, `sounds` 1 to 3 pick one, precached. With health it takes
+/// damage and is solid as a box (`spawnflags` `TRIGGER_SPAWNFLAG_NOTOUCH`
+/// then aborts the entity); otherwise it is touched unless that flag is
+/// set. Switched by `sv_rust_trigger`.
+pub(super) const SPAWNFUNC_TRIGGER_MULTIPLE: Rule = Rule {
+    function: "spawnfunc_trigger_multiple",
+    cvar: "sv_rust_trigger",
+    code: 0x593a0b624060128f,
+    parms: &[],
+    returns: 0,
+    fields: &["reset", "noise", "sounds", "wait", "use", "team_saved", "team", "health", "spawnflags", "max_health", "event_damage", "takedamage", "solid", "touch", "origin"],
+    globals: &["self", "TRIGGER_SPAWNFLAG_NOTOUCH", "DAMAGE_YES"],
+    calls: &["trigger_multiple_reset", "precache_sound", "cvar", "trigger_multiple_use", "trigger_solid_brush_init", "vm_objerror", "trigger_multiple_eventdamage", "setorigin", "trigger_multiple_touch"],
+    strings: &["misc/strength_respawn.wav", "misc/talk.wav", "misc/menu1.wav", "g_trigger_wait_default", "g_trigger_negative_wait_is_never", "health and notouch don't make sense\n"],
+    run: RuleRun::Acts(spawnfunc_trigger_multiple),
+};
+
+/// `void(void)`.
+fn spawnfunc_trigger_multiple(env: &mut RuleEnv, _: &[[u32; 3]]) -> anyhow::Result<Option<[u32; 3]>> {
+    const RESET: usize = 0;
+    const NOISE: usize = 1;
+    const SOUNDS: usize = 2;
+    const WAIT: usize = 3;
+    const USE: usize = 4;
+    const TEAM_SAVED: usize = 5;
+    const TEAM: usize = 6;
+    const HEALTH: usize = 7;
+    const SPAWNFLAGS: usize = 8;
+    const MAX_HEALTH: usize = 9;
+    const EVENT_DAMAGE: usize = 10;
+    const TAKEDAMAGE: usize = 11;
+    const SOLID: usize = 12;
+    const TOUCH: usize = 13;
+    const ORIGIN: usize = 14;
+    const G_NOTOUCH: usize = 1;
+    const G_DAMAGE_YES: usize = 2;
+    const F_RESET: usize = 0;
+    const F_PRECACHE_SOUND: usize = 1;
+    const F_CVAR: usize = 2;
+    const F_USE: usize = 3;
+    const F_BRUSH_INIT: usize = 4;
+    const F_OBJERROR: usize = 5;
+    const F_EVENTDAMAGE: usize = 6;
+    const F_SETORIGIN: usize = 7;
+    const F_TOUCH: usize = 8;
+    let me = env.global(0);
+    env.set_field(me, RESET, env.function(F_RESET))?;
+    if env.field_is(me, NOISE, b"")? {
+        let k = match env.field_float(me, SOUNDS)? {
+            1.0 => Some(0),
+            2.0 => Some(1),
+            3.0 => Some(2),
+            _ => None,
+        };
+        if let Some(k) = k {
+            env.set_field(me, NOISE, env.string(k)[0])?;
+        }
+    }
+    if !env.field_is(me, NOISE, b"")? {
+        let noise = env.field(me, NOISE)?;
+        env.call(F_PRECACHE_SOUND, &[[noise, 0, 0]])?;
+    }
+    let me = env.global(0);
+    if env.field_float(me, WAIT)? == 0.0 {
+        let name = env.string(3);
+        let wait = env.call(F_CVAR, &[name])?[0];
+        env.set_field(me, WAIT, wait)?;
+    }
+    if env.field_float(me, WAIT)? < 0.0 {
+        let name = env.string(4);
+        if f32::from_bits(env.call(F_CVAR, &[name])?[0]) != 0.0 {
+            env.set_field_float(me, WAIT, 999999.0)?;
+        }
+    }
+    env.set_field(me, USE, env.function(F_USE))?;
+    env.call(F_BRUSH_INIT, &[])?;
+    let me = env.global(0);
+    let team = env.field(me, TEAM)?;
+    env.set_field(me, TEAM_SAVED, team)?;
+    let notouch = bitand(env.field_float(me, SPAWNFLAGS)?, env.global_float(G_NOTOUCH) as i32) != 0.0;
+    if env.field_float(me, HEALTH)? != 0.0 {
+        if notouch {
+            let text = env.string(5);
+            env.call(F_OBJERROR, &[text])?;
+            return Ok(Some([env.vm.globals[0]; 3]));
+        }
+        let health = env.field(me, HEALTH)?;
+        env.set_field(me, MAX_HEALTH, health)?;
+        env.set_field(me, EVENT_DAMAGE, env.function(F_EVENTDAMAGE))?;
+        env.set_field(me, TAKEDAMAGE, env.global(G_DAMAGE_YES))?;
+        // `VM_SOLID_BBOX`.
+        env.set_field_float(me, SOLID, 2.0)?;
+        let origin = env.field_vector(me, ORIGIN)?;
+        env.call(F_SETORIGIN, &[ent(me), origin])?;
+    } else if !notouch {
+        env.set_field(me, TOUCH, env.function(F_TOUCH))?;
+        let origin = env.field_vector(me, ORIGIN)?;
+        env.call(F_SETORIGIN, &[ent(me), origin])?;
+    }
+    Ok(Some([env.vm.globals[0]; 3]))
+}

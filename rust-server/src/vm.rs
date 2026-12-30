@@ -876,6 +876,16 @@ impl Vm {
         &rest[..rest.iter().position(|&b| b == 0).unwrap_or(rest.len())]
     }
 
+    /// Tests: [`Vm::call`] keeping the temporary strings it makes until
+    /// the next outermost call, so that a returned one can be read.
+    #[cfg(test)]
+    pub fn call_keeping_temps(&mut self, function: usize, args: &[[u32; 3]], builtins: &mut dyn Builtins) -> Result<[u32; 3]> {
+        self.acting += 1;
+        let result = self.call(function, args, builtins);
+        self.acting -= 1;
+        result
+    }
+
     /// A temporary string (`PRVM_SetTempString`): valid until the
     /// outermost run that made it returns to the engine.
     pub fn temp_string(&mut self, s: &[u8]) -> i32 {

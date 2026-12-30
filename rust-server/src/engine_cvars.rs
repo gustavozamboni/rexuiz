@@ -443,7 +443,17 @@ pub const ENGINE_CVARS: &[(&str, &str, bool, bool)] = &[
     // `sv_rust_entity_setup` for what map entities' spawn functions share,
     // `sv_rust_field_arrays` for the per-entity arrays' setters,
     // `sv_rust_weapon_spawn` for a weapon's spawn (map or dropped),
-    // `sv_rust_player_body` for the players' bodies at map load,
+    // `sv_rust_player_body` for the players' bodies and models,
+    // `sv_rust_world_precache` for the sounds and models every map loads,
+    // `sv_rust_world_init` for the world's set-up at each map start,
+    // `sv_rust_marker` for the waypoint sprites (`marker_*`),
+    // `sv_rust_random` for the random helpers (`server/random.qc`),
+    // `sv_rust_helpers` for small shared helpers (files, cross product,
+    // fades, exact trigger hits, debris, weapon models),
+    // `sv_rust_client_put` for a client entering the game
+    // (`PutClientInServer`), `sv_rust_map_finish` for the end of a
+    // match (`map_finish`), `sv_rust_spawnpoint` for spawn points set
+    // up at map load (`spawn_relocate`),
     // `sv_rust_obituary` for
     // `player_obituary`, `sv_rust_weapon_clip` for `weapon_clip_reload`
     // `weapon_clip_checkmaxbullets`, `weapon_clip_reloadandready` and
@@ -851,6 +861,14 @@ pub const ENGINE_CVARS: &[(&str, &str, bool, bool)] = &[
     ("sv_rust_field_arrays", "1", false, false),
     ("sv_rust_weapon_spawn", "1", false, false),
     ("sv_rust_player_body", "1", false, false),
+    ("sv_rust_world_precache", "1", false, false),
+    ("sv_rust_world_init", "1", false, false),
+    ("sv_rust_marker", "1", false, false),
+    ("sv_rust_random", "1", false, false),
+    ("sv_rust_helpers", "1", false, false),
+    ("sv_rust_client_put", "1", false, false),
+    ("sv_rust_map_finish", "1", false, false),
+    ("sv_rust_spawnpoint", "1", false, false),
     // Not the engine's: `rexuiz-rs` clients may download the map's packs
     // over the game connection (`Engine::start_download`); 0 turns it off.
     ("sv_rust_packdownloads", "1", false, false),

@@ -443,3 +443,227 @@ pub(super) const WARMUP_PLAYER_EQUIP_HANDLE: Rule = Rule {
         Ok(Some(arg(1.0)))
     }),
 };
+
+/// `map_finish` (`server/map.qc`): the match ends. The stats are shut
+/// down, the ranks given out, the end announced ("Game finished!", and
+/// the winning team or player when there is one, as the modes reword it,
+/// for 30 seconds) with its sound; the intermission starts: clients stop
+/// moving, taking damage and showing their weapons; real ones hear
+/// `sv_intermission_cdtrack`. The map changes after `sv_mapchange_delay`
+/// (at least a frame, or a second with `sv_autoscreenshot`, whose
+/// screenshot comes after 0.8 s) with players, else at once (-1). Votes
+/// are reset, the stats dumped, each winner named, the clients told the
+/// game is over (`NET_TE_CSQC_GAMEOVER`, 113), the campaign told, the
+/// `sv_hook_gameend` alias run and `timelimit` set to -1. Its second
+/// client loop walks with the global `other`, which keeps the entity that
+/// ended it, as the QuakeC. Switched by `sv_rust_map_finish`.
+pub(super) const MAP_FINISH: Rule = Rule {
+    function: "map_finish",
+    cvar: "sv_rust_map_finish",
+    code: 0x0c70c1ebaed1a102,
+    parms: &[],
+    returns: 0,
+    fields: &["netname", "flags", "solid", "movetype", "takedamage", "weaponentity", "effects", "think", "nextthink", "winning"],
+    globals: &[
+        "map_finished", "team_teams", "score_winning_condition_helper_winnerteam", "score_winning_condition_helper_winner", "map_intermission_running", "client_max_count", "DAMAGE_NO", "player_count",
+        "map_intermission_exittime", "time", "map_intermission", "frametime", "other", "MSG_BROADCAST", "SVC_TEMPENTITY", "g_campaign",
+    ],
+    calls: &[
+        "stat_shutdown", "rank_distribute", "team_colored_name", "vm_strcat", "plugin_map_finish_message_mod", "game_status_set", "sound_play2all", "nextent", "vm_num_for_edict", "clienttype",
+        "cvar_string", "stuffcmd", "cvar", "spawn", "map_intermission_think", "defer", "map_intermission_screenshot", "max", "vote_reset", "world_dump_stats", "print_all", "vm_WriteByte",
+        "campaign_preintermission", "localcmd", "cvar_set",
+    ],
+    strings: &[
+        "^2Game finished!", "\n{1}^2 wins!", "\nThe winner is {1}", "", "misc/menu2.wav", "sv_intermission_cdtrack", "\ncd loop ", "\n", "sv_mapchange_delay", "sv_autoscreenshot", "{1} ^7wins.",
+        "\nsv_hook_gameend;", "timelimit", "-1",
+    ],
+    run: RuleRun::Acts(map_finish),
+};
+
+/// `void()`.
+fn map_finish(env: &mut RuleEnv, _: &[[u32; 3]]) -> anyhow::Result<Option<[u32; 3]>> {
+    const NETNAME: usize = 0;
+    const FLAGS: usize = 1;
+    const SOLID: usize = 2;
+    const MOVETYPE: usize = 3;
+    const TAKEDAMAGE: usize = 4;
+    const WEAPONENTITY: usize = 5;
+    const EFFECTS: usize = 6;
+    const THINK: usize = 7;
+    const NEXTTHINK: usize = 8;
+    const WINNING: usize = 9;
+    const G_MAP_FINISHED: usize = 0;
+    const G_TEAM_TEAMS: usize = 1;
+    const G_WINNERTEAM: usize = 2;
+    const G_WINNER: usize = 3;
+    const G_RUNNING: usize = 4;
+    const G_CLIENT_MAX: usize = 5;
+    const G_DAMAGE_NO: usize = 6;
+    const G_PLAYER_COUNT: usize = 7;
+    const G_EXITTIME: usize = 8;
+    const G_TIME: usize = 9;
+    const G_INTERMISSION: usize = 10;
+    const G_FRAMETIME: usize = 11;
+    const G_OTHER: usize = 12;
+    const G_MSG_BROADCAST: usize = 13;
+    const G_SVC_TEMPENTITY: usize = 14;
+    const G_CAMPAIGN: usize = 15;
+    const F_STAT_SHUTDOWN: usize = 0;
+    const F_RANK_DISTRIBUTE: usize = 1;
+    const F_TEAM_COLORED_NAME: usize = 2;
+    const F_STRCAT: usize = 3;
+    const F_MESSAGE_MOD: usize = 4;
+    const F_GAME_STATUS_SET: usize = 5;
+    const F_SOUND_PLAY2ALL: usize = 6;
+    const F_NEXTENT: usize = 7;
+    const F_NUM_FOR_EDICT: usize = 8;
+    const F_CLIENTTYPE: usize = 9;
+    const F_CVAR_STRING: usize = 10;
+    const F_STUFFCMD: usize = 11;
+    const F_CVAR: usize = 12;
+    const F_SPAWN: usize = 13;
+    const F_INTERMISSION_THINK: usize = 14;
+    const F_DEFER: usize = 15;
+    const F_SCREENSHOT: usize = 16;
+    const F_MAX: usize = 17;
+    const F_VOTE_RESET: usize = 18;
+    const F_DUMP_STATS: usize = 19;
+    const F_PRINT_ALL: usize = 20;
+    const F_WRITEBYTE: usize = 21;
+    const F_CAMPAIGN: usize = 22;
+    const F_LOCALCMD: usize = 23;
+    const F_CVAR_SET: usize = 24;
+    const S_EMPTY: usize = 3;
+    /// `FL_CLIENT`, `VM_EF_NODRAW`, `VM_CLIENTTYPE_REAL`, `PRINT_INFO`.
+    const FL_CLIENT: i32 = 8;
+    const EF_NODRAW: f32 = 16.0;
+    const REAL: f32 = 1.0;
+    const PRINT_INFO: f32 = 1.0;
+    // `CLIENT_FOR_EACH`: the next entity after `e`, and whether it is
+    // still among the clients' slots (0 or past them ends the loop).
+    let step = |env: &mut RuleEnv, e: u32| -> anyhow::Result<(u32, bool)> {
+        let next = env.call(F_NEXTENT, &[ent(e)])?[0];
+        if !Vm::truth(next) {
+            return Ok((next, false));
+        }
+        let num = f32::from_bits(env.call(F_NUM_FOR_EDICT, &[ent(next)])?[0]);
+        Ok((next, num <= env.global_float(G_CLIENT_MAX)))
+    };
+    env.call(F_STAT_SHUTDOWN, &[])?;
+    env.set_global_float(G_MAP_FINISHED, 1.0);
+    env.call(F_RANK_DISTRIBUTE, &[[0; 3]])?;
+    let mut message = env.string(0);
+    let what = if env.global_true(G_TEAM_TEAMS) {
+        let team = [env.global(G_WINNERTEAM), 0, 0];
+        let what = env.call(F_TEAM_COLORED_NAME, &[team])?;
+        if env.global_float(G_WINNERTEAM) > 0.0 {
+            let wins = env.string(1);
+            message = env.call(F_STRCAT, &[message, wins])?;
+        }
+        what
+    } else {
+        let winner = env.global(G_WINNER);
+        let what = [env.field(winner, NETNAME)?, 0, 0];
+        if Vm::truth(env.global(G_WINNER)) {
+            let wins = env.string(2);
+            message = env.call(F_STRCAT, &[message, wins])?;
+        }
+        what
+    };
+    message = env.call(F_MESSAGE_MOD, &[message])?;
+    if env.vm.string(message[0] as i32) != b"" {
+        let empty = env.string(S_EMPTY);
+        env.call(F_GAME_STATUS_SET, &[message, arg(30.0), what, empty, empty])?;
+    }
+    let sound = env.string(4);
+    env.call(F_SOUND_PLAY2ALL, &[sound])?;
+    env.set_global_float(G_RUNNING, 1.0);
+    let mut e = 0;
+    loop {
+        let (next, more) = step(env, e)?;
+        e = next;
+        if !more {
+            break;
+        }
+        if bitand(env.field_float(e, FLAGS)?, FL_CLIENT) == 0.0 {
+            continue;
+        }
+        // `VM_SOLID_NOT`, `VM_MOVETYPE_NONE`.
+        env.set_field_float(e, SOLID, 0.0)?;
+        env.set_field_float(e, MOVETYPE, 0.0)?;
+        env.set_field(e, TAKEDAMAGE, env.global(G_DAMAGE_NO))?;
+        let view = env.field(e, WEAPONENTITY)?;
+        if Vm::truth(view) {
+            env.set_field_float(view, EFFECTS, EF_NODRAW)?;
+            let part = env.field(env.field(e, WEAPONENTITY)?, WEAPONENTITY)?;
+            if Vm::truth(part) {
+                env.set_field_float(part, EFFECTS, EF_NODRAW)?;
+            }
+        }
+        if f32::from_bits(env.call(F_CLIENTTYPE, &[ent(e)])?[0]) == REAL {
+            let name = env.string(5);
+            let track = env.call(F_CVAR_STRING, &[name])?;
+            if env.vm.string(track[0] as i32) != b"" {
+                let (head, tail) = (env.string(6), env.string(7));
+                let command = env.call(F_STRCAT, &[head, track, tail])?;
+                env.call(F_STUFFCMD, &[ent(e), command])?;
+            }
+        }
+    }
+    if env.global_float(G_PLAYER_COUNT) > 0.0 {
+        let name = env.string(8);
+        let delay = f32::from_bits(env.call(F_CVAR, &[name])?[0]);
+        env.set_global_float(G_EXITTIME, env.global_float(G_TIME) + delay);
+    } else {
+        env.set_global_float(G_EXITTIME, -1.0);
+    }
+    let intermission = env.call(F_SPAWN, &[])?[0];
+    env.set_global(G_INTERMISSION, intermission);
+    env.set_field(intermission, THINK, env.function(F_INTERMISSION_THINK))?;
+    let name = env.string(9);
+    let screenshot = f32::from_bits(env.call(F_CVAR, &[name])?[0]) != 0.0;
+    if screenshot {
+        let shot = env.function(F_SCREENSHOT);
+        env.call(F_DEFER, &[arg(0.8), [shot, 0, 0]])?;
+    }
+    let intermission = env.global(G_INTERMISSION);
+    let name = env.string(8);
+    let delay = env.call(F_CVAR, &[name])?;
+    let least = if screenshot { arg(1.0) } else { [env.global(G_FRAMETIME), 0, 0] };
+    let wait = f32::from_bits(env.call(F_MAX, &[least, delay])?[0]);
+    env.set_field_float(intermission, NEXTTHINK, env.global_float(G_TIME) + wait)?;
+    env.call(F_VOTE_RESET, &[])?;
+    env.call(F_DUMP_STATS, &[arg(1.0)])?;
+    env.set_global(G_OTHER, 0);
+    loop {
+        let other = env.global(G_OTHER);
+        let next = env.call(F_NEXTENT, &[ent(other)])?[0];
+        env.set_global(G_OTHER, next);
+        if !Vm::truth(next) {
+            break;
+        }
+        let other = env.global(G_OTHER);
+        if !(f32::from_bits(env.call(F_NUM_FOR_EDICT, &[ent(other)])?[0]) <= env.global_float(G_CLIENT_MAX)) {
+            break;
+        }
+        let other = env.global(G_OTHER);
+        if bitand(env.field_float(other, FLAGS)?, FL_CLIENT) == 0.0 || !env.field_true(other, WINNING)? {
+            continue;
+        }
+        let name = [env.field(other, NETNAME)?, 0, 0];
+        let (text, empty) = (env.string(10), env.string(S_EMPTY));
+        env.call(F_PRINT_ALL, &[arg(PRINT_INFO), text, name, empty, empty])?;
+    }
+    let broadcast = [env.global(G_MSG_BROADCAST), 0, 0];
+    env.call(F_WRITEBYTE, &[broadcast, [env.global(G_SVC_TEMPENTITY), 0, 0]])?;
+    let broadcast = [env.global(G_MSG_BROADCAST), 0, 0];
+    env.call(F_WRITEBYTE, &[broadcast, arg(113.0)])?;
+    if env.global_true(G_CAMPAIGN) {
+        env.call(F_CAMPAIGN, &[])?;
+    }
+    let command = env.string(11);
+    env.call(F_LOCALCMD, &[command])?;
+    let (name, value) = (env.string(12), env.string(13));
+    env.call(F_CVAR_SET, &[name, value])?;
+    Ok(Some([env.vm.globals[0]; 3]))
+}

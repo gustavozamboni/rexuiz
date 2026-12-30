@@ -2102,11 +2102,589 @@ mod real {
         assert!(rust.vm.rules.iter().filter(|r| r.rule.function.contains("##")).all(|r| r.rust > 0), "an accessor never ran in Rust");
     }
 
+    /// The random helpers (`server/random.qc`) in QuakeC and in Rust:
+    /// numbers, spreads and points drawn many times (the same draws in
+    /// the same order: the same results), the clients' seed, a shuffled
+    /// queue of every size up to 12 walked through and around, ended and
+    /// its entries gone the next frame.
+    #[test]
+    #[ignore = "needs Rexuiz's data in ~/Rexuiz/data"]
+    fn rust_random_helpers_match() {
+        let (mut quakec, mut rust) = lockstep_pair("rm 1");
+        let globals = compared_globals(&quakec.vm);
+        let f = |x: f32| [x.to_bits(), 0, 0];
+        let v = |x: [f32; 3]| x.map(f32::to_bits);
+        let mut n = 0;
+        let mut call = |quakec: &mut Server, rust: &mut Server, function: &str, args: &[[u32; 3]], me: u32, frames: u32| -> [u32; 3] {
+            let mut out = [[0u32; 3]; 2];
+            for (i, server) in [&mut *quakec, &mut *rust].into_iter().enumerate() {
+                let at = server.vm.progs.global("self").unwrap().ofs as usize;
+                server.vm.globals[at] = me;
+                let func = server.vm.progs.function(function).unwrap_or_else(|| panic!("no function {function}"));
+                out[i] = server.vm.call(func, args, &mut server.engine).unwrap_or_else(|e| panic!("{function}: {e:#}"));
+            }
+            let what = format!("call {n}, {function}");
+            n += 1;
+            // A vector's 3 slots, else the first (`RETURN` copies 3, the
+            // others unread).
+            let slots = if matches!(function, "random_spread_vector" | "random_pos") { 3 } else { 1 };
+            assert_eq!(out[0][..slots], out[1][..slots], "{what}: result");
+            assert_same_games(quakec, rust, &globals, &what);
+            for frame in 0..frames {
+                quakec.frame(1.0 / 60.0).unwrap();
+                rust.frame(1.0 / 60.0).unwrap();
+                assert_same_games(quakec, rust, &globals, &format!("{what}, frame {frame}"));
+            }
+            out[0]
+        };
+        let (q, r) = (&mut quakec, &mut rust);
+        for k in 0..200 {
+            call(q, r, "random_2", &[], 0, 0);
+            let side = (k % 7) as f32 * 10.0 - 20.0;
+            call(q, r, "random_spread_vector", &[f(side), f(300.0), f(if k % 2 == 0 { 300.0 } else { -50.0 }), f(10.0)], 0, 0);
+            call(q, r, "random_pos", &[v([-50.0, -50.0, -20.0]), v([50.0, side, 50.0])], 0, 0);
+        }
+        let seed_ofs = q.vm.progs.global("randomseed").unwrap().ofs as usize;
+        let seed = q.vm.globals[seed_ofs];
+        for _ in 0..20 {
+            call(q, r, "RandomSeed_Think", &[], seed, 1);
+        }
+        for size in 0..=12u32 {
+            call(q, r, "random_queue_start", &[], 0, 0);
+            for k in 0..size {
+                let text = [q.vm.alloc_string(format!("e{k}").as_bytes()) as u32, 0, 0];
+                let text_r = [r.vm.alloc_string(format!("e{k}").as_bytes()) as u32, 0, 0];
+                assert_eq!(text, text_r, "string numbers");
+                call(q, r, "random_queue_push", &[[k + 1, 0, 0], f(k as f32 * 1.5), text], 0, 0);
+            }
+            for _ in 0..size * 2 + 2 {
+                call(q, r, "random_queue_next_circle", &[], 0, 0);
+                call(q, r, "random_queue_ent", &[], 0, 0);
+                call(q, r, "random_queue_float", &[], 0, 0);
+            }
+            for _ in 0..size + 2 {
+                call(q, r, "random_queue_next", &[], 0, 0);
+            }
+            call(q, r, "random_queue_end", &[], 0, 2);
+        }
+        let unused: Vec<_> = rust.vm.rules.iter().filter(|r| r.rule.cvar == "sv_rust_random" && r.rust == 0 && r.rule.function != "random_seed_spawn").map(|r| r.rule.function).collect();
+        eprintln!("{n} calls");
+        assert!(unused.is_empty(), "never ran in Rust: {unused:?}");
+    }
+
+    /// Small helpers (`rules/helpers.rs`) in QuakeC and in Rust: the chat
+    /// escapes on players with various states and targets, the items'
+    /// spawn functions by name, the weapons' ammo, cross products,
+    /// nearest points of boxes and files that exist or not. The same
+    /// results (strings by content) and games after each call.
+    #[test]
+    #[ignore = "needs Rexuiz's data in ~/Rexuiz/data"]
+    fn rust_small_helpers_match() {
+        let (mut quakec, mut rust) = lockstep_pair("rm 1");
+        for _ in 0..600 {
+            quakec.frame(1.0 / 60.0).unwrap();
+            rust.frame(1.0 / 60.0).unwrap();
+        }
+        let globals = compared_globals(&quakec.vm);
+        #[derive(Clone, Copy)]
+        enum A {
+            F(f32),
+            E(u32),
+            V([f32; 3]),
+            S(&'static str),
+        }
+        use A::*;
+        let mut n = 0;
+        let mut call = |quakec: &mut Server, rust: &mut Server, function: &str, args: &[A], set: &[(u32, &str, A)], slots: usize, text: bool| {
+            let mut out = [[0u32; 3]; 2];
+            let mut texts = [Vec::new(), Vec::new()];
+            for (i, server) in [&mut *quakec, &mut *rust].into_iter().enumerate() {
+                let value = |server: &mut Server, a: A| -> [u32; 3] {
+                    match a {
+                        F(x) => [x.to_bits(), 0, 0],
+                        E(e) => [e, 0, 0],
+                        V(v) => v.map(f32::to_bits),
+                        S(t) => [server.vm.alloc_string(t.as_bytes()) as u32, 0, 0],
+                    }
+                };
+                for &(e, field, v) in set {
+                    let v = value(server, v);
+                    let def = server.vm.progs.field(field).unwrap_or_else(|| panic!("no field {field}"));
+                    let (ofs, width) = (def.ofs, if def.kind == crate::progs::Type::Vector { 3 } else { 1 });
+                    for k in 0..width {
+                        server.vm.set_field_int(e, ofs + k, v[k as usize] as i32);
+                    }
+                }
+                let args: Vec<_> = args.iter().map(|&a| value(server, a)).collect();
+                let func = server.vm.progs.function(function).unwrap_or_else(|| panic!("no function {function}"));
+                out[i] = if text { server.vm.call_keeping_temps(func, &args, &mut server.engine) } else { server.vm.call(func, &args, &mut server.engine) }.unwrap_or_else(|e| panic!("{function}: {e:#}"));
+                if text {
+                    texts[i] = server.vm.string(out[i][0] as i32).to_vec();
+                }
+            }
+            let what = format!("call {n}, {function}");
+            n += 1;
+            if !text && std::env::var_os("REXUIZ_SHOW").is_some_and(|f| function.contains(f.to_str().unwrap_or("-"))) {
+                eprintln!("{function}: {:?}", out[0].map(f32::from_bits));
+            }
+            if text && std::env::var_os("REXUIZ_SHOW").is_some() {
+                eprintln!("{function}: {:?} / {:?} ({:?})", String::from_utf8_lossy(&texts[0]), String::from_utf8_lossy(&texts[1]), out);
+            }
+            if text {
+                assert_eq!(String::from_utf8_lossy(&texts[0]), String::from_utf8_lossy(&texts[1]), "{what}: text");
+            } else {
+                assert_eq!(out[0][..slots], out[1][..slots], "{what}: result");
+            }
+            assert_same_games(quakec, rust, &globals, &what);
+        };
+        let (q, r) = (&mut quakec, &mut rust);
+        let classname = q.vm.progs.field("classname").unwrap().ofs;
+        let players: Vec<u32> = (1..=8).filter(|&e| q.vm.string(q.vm.field_int(e, classname)) == b"player").collect();
+        assert!(players.len() >= 2, "players: {players:?}");
+        let messages = [
+            "plain", "%", "%%", "\\", "\\\\", "a\\nb", "%a/%h", "%l %y %d", "speed %s", "%w with %W", "%x and %p", "%z %q %", "%a%h%a%h%a%h%a%h%a",
+            "\\n%n\\%", "%%a", "50%", "end\\",
+        ];
+        for (k, &pl) in players.iter().enumerate() {
+            let other = players[(k + 1) % players.len()];
+            for (j, msg) in messages.iter().enumerate() {
+                let target = match j % 3 { 0 => 0, 1 => other, _ => 1 + players.len() as u32 * 2 };
+                let items = [0.0, 256.0, 512.0, 1024.0, 2048.0, 3840.0][j % 6];
+                let set = [
+                    (pl, "cursor_trace_ent", E(target)),
+                    (pl, "items", F(items)),
+                    (pl, "health", F(37.6 + j as f32)),
+                    (pl, "armorvalue", F(j as f32 * 7.3)),
+                    (pl, "weapon", F([0.0, 3.0, 0.0][j % 3])),
+                    (pl, "switchweapon", F([0.0, 0.0, 5.0][j % 3])),
+                    (pl, "cursor_trace_endpos", V([j as f32 * 40.0, -100.0, 20.0])),
+                    (pl, "death_origin", V([-300.0, j as f32 * 25.0, 0.0])),
+                ];
+                call(q, r, "chat_formatmessage", &[E(pl), S(msg)], &set, 1, true);
+            }
+        }
+        // A target named by an empty string, not a null one: `%x` gives
+        // it (`!replacement` only tests for null).
+        let (pl, other) = (players[0], players[1]);
+        call(q, r, "chat_formatmessage", &[E(pl), S("[%x] [%p]")], &[(pl, "cursor_trace_ent", E(other)), (other, "netname", S(""))], 1, true);
+        for name in ["health_small", "health_medium", "health_large", "health_mega", "armor_small", "armor_medium", "armor_big", "armor_large", "bullets", "nails", "cells", "rockets", "shells", "strength", "invincible", "invisibility", "speed", "akimbo", "unknown", ""] {
+            call(q, r, "item_spawnfunc_for", &[S(name)], &[], 1, false);
+        }
+        for w in 0..=24 {
+            call(q, r, "weapon_ammo_item_code", &[F(w as f32)], &[], 1, false);
+        }
+        for k in 0..40 {
+            let x = k as f32 * 0.37 - 5.0;
+            call(q, r, "math_cross", &[V([x, -x * 2.0, 1.5]), V([0.0, x, -3.0])], &[], 3, false);
+            call(q, r, "entity_nearest_point_on_box", &[E(players[k % players.len()]), V([x * 100.0, -x * 50.0, x * 20.0])], &[], 3, false);
+        }
+        for path in ["maps/rm.bsp", "default.cfg", "no/such/file.txt", "sound/misc/hit.wav"] {
+            call(q, r, "file_exists", &[S(path)], &[], 1, false);
+        }
+        for it in [0.0, 1.0, 256.0, 512.0, 1024.0, 2048.0, 4096.0, 8192.0, 32768.0, 768.0] {
+            call(q, r, "item_counter_field_name", &[F(it)], &[], 1, false);
+            call(q, r, "item_counter_field", &[F(it)], &[], 1, false);
+        }
+        for e in 0..40 {
+            call(q, r, "item_generic_pickupevalfunc", &[E(players[0]), E(e)], &[], 1, false);
+        }
+        call(q, r, "warpzone_refsys_transform_velocity_stub", &[E(1), E(2), V([1.0, -2.0, 3.5])], &[], 3, false);
+        call(q, r, "warpzone_refsys_transform_origin_stub", &[E(1), E(2), V([-7.0, 0.25, 9.0])], &[], 3, false);
+        call(q, r, "warpzone_refsys_copy_stub", &[E(1), E(2)], &[], 0, false);
+        // Akimbo weapons for each player (allowed or not, akimbo on for
+        // some weapons and extra weapons), then thrown by each in turn as
+        // `self`.
+        for server in [&mut *q, &mut *r] {
+            for (name, value) in [("g_akimbo_weapons", 0b1010_1110_1010 as f32), ("g_akimbo_weapons_extra", 0b0110 as f32)] {
+                let at = server.vm.progs.global(name).unwrap().ofs as usize;
+                server.vm.globals[at] = value.to_bits();
+            }
+        }
+        for (k, &pl) in players.iter().enumerate() {
+            for w in 1..=12 {
+                call(q, r, "akimbo_weapon_give", &[E(pl), F(w as f32), S("gun")], &[], 1, false);
+            }
+            let set_self = |server: &mut Server| {
+                let at = server.vm.progs.global("self").unwrap().ofs as usize;
+                server.vm.globals[at] = pl;
+            };
+            for w in 1..=12 {
+                set_self(q);
+                set_self(r);
+                call(q, r, "akimbo_weapon_throw", &[F(((w + k) % 13) as f32)], &[], 1, false);
+            }
+        }
+        // Players freed from solids: in place, sunk into the floor, then
+        // put far away (walls, below the map).
+        for (k, &pl) in players.iter().enumerate() {
+            call(q, r, "entity_move_out_of_solid_with_type", &[E(pl), F(0.0)], &[], 1, false);
+            // Sunk into the floor below its spawn spot: only up frees it.
+            let origin = q.vm.progs.field("origin").unwrap().ofs;
+            let spawn = q.vm.field_vector(pl, origin);
+            let set = [(pl, "origin", V([spawn[0], spawn[1], spawn[2] - 20.0]))];
+            call(q, r, "entity_move_out_of_solid_with_type", &[E(pl), F(0.0)], &set, 1, false);
+            let at = [(k as f32 - 3.0) * 900.0, (k as f32) * -700.0, -40.0 + k as f32 * 300.0];
+            call(q, r, "entity_move_out_of_solid_with_type", &[E(pl), F(k as f32 % 3.0)], &[(pl, "origin", V(at))], 1, false);
+        }
+        // The nearest spawn spots (by class name) seen from points around
+        // the map, flat or squashed vertically.
+        let classname_field = q.vm.progs.field("classname").unwrap().ofs;
+        for k in 0..30 {
+            let point = [(k % 6) as f32 * 300.0 - 900.0, (k / 6) as f32 * 300.0 - 600.0, 64.0 + (k % 4) as f32 * 40.0];
+            for class in ["info_player_deathmatch", "info_player_start", "item_health_mega", "light", "none"] {
+                let axis = if k % 2 == 0 { [1.0, 1.0, 1.0] } else { [1.0, 1.0, 0.25] };
+                call(q, r, "target_location_find_nearest", &[V(point), E(classname_field), S(class), V(axis)], &[], 1, false);
+            }
+        }
+        // The palette's colours, the cycling one at various times.
+        let time_at = q.vm.progs.global("time").unwrap().ofs as usize;
+        for k in 0..40 {
+            let t = k as f32 * 13.37 + 0.5;
+            for server in [&mut *q, &mut *r] {
+                server.vm.globals[time_at] = t.to_bits();
+            }
+            call(q, r, "colormap_palette_color", &[F((k % 18) as f32 - 1.0), F((k % 2) as f32)], &[], 3, false);
+            call(q, r, "colormap_palette_color", &[F(15.0), F(((k + 1) % 2) as f32)], &[], 3, false);
+        }
+        // The world's bounds, from its box, then narrowed by traces.
+        for mode in [1.0, 0.0, 1.0] {
+            call(q, r, "world_get_min_max", &[F(mode)], &[], 0, false);
+        }
+        // Spawn points set up again (`spawn_relocate`): in place, sunk
+        // into the floor (moved out, or put back and aborted), deep below
+        // the map, each way of handling them in solids and dropping them.
+        let spots: Vec<u32> = (1..q.engine.num_edicts).filter(|&e| q.vm.string(q.vm.field_int(e, classname)) == b"info_player_deathmatch").take(6).collect();
+        assert!(!spots.is_empty(), "no spawn points");
+        let origin_field = q.vm.progs.field("origin").unwrap().ofs;
+        for (k, settings) in ["set g_spawnpoints_auto_move_out_of_solid 1; set g_spawnpoints_autodrop 0", "set g_spawnpoints_auto_move_out_of_solid 1; set g_spawnpoints_autodrop 1", "set g_spawnpoints_auto_move_out_of_solid 0; set g_spawnpoints_autodrop 0"].iter().enumerate() {
+            for server in [&mut *q, &mut *r] {
+                server.engine.console.add_text(settings);
+                server.run_console();
+            }
+            for (j, &spot) in spots.iter().enumerate() {
+                if q.vm.string(q.vm.field_int(spot, classname)) != b"info_player_deathmatch" {
+                    continue;
+                }
+                let at = q.vm.field_vector(spot, origin_field);
+                let to = match (j + k) % 3 {
+                    0 => at,
+                    1 => [at[0], at[1], at[2] - 30.0],
+                    _ => [at[0], at[1], at[2] - 5000.0],
+                };
+                for server in [&mut *q, &mut *r] {
+                    let at = server.vm.progs.global("self").unwrap().ofs as usize;
+                    server.vm.globals[at] = spot;
+                }
+                call(q, r, "spawn_relocate", &[], &[(spot, "origin", V(to))], 0, false);
+            }
+        }
+        // Everything standing on the world (and following it) let go.
+        call(q, r, "entity_drop_entities", &[E(0)], &[], 0, false);
+        for &pl in &players {
+            call(q, r, "entity_drop_entities", &[E(pl)], &[(players[0], "groundentity", E(pl)), (players[0], "flags", F(512.0 + 8.0))], 0, false);
+        }
+        let tested = [
+            "chat_formatmessage", "item_spawnfunc_for", "weapon_ammo_item_code", "math_cross", "entity_nearest_point_on_box", "file_exists", "item_counter_field_name", "item_counter_field",
+            "item_generic_pickupevalfunc", "warpzone_refsys_transform_velocity_stub", "warpzone_refsys_transform_origin_stub", "warpzone_refsys_copy_stub", "akimbo_weapon_give", "akimbo_weapon_throw",
+            "entity_move_out_of_solid_with_type", "entity_move_out_of_solid_to", "entity_drop_entities", "target_location_find_nearest",
+            "colormap_palette_color", "world_get_min_max", "spawn_relocate",
+        ];
+        let unused: Vec<_> = rust.vm.rules.iter().filter(|r| tested.contains(&r.rule.function) && r.rust == 0).map(|r| r.rule.function).collect();
+        eprintln!("{n} calls");
+        assert!(unused.is_empty(), "never ran in Rust: {unused:?}");
+    }
+
+    /// The waypoint sprites (`marker_*`) in QuakeC and in Rust: spawned
+    /// for and around players, their texts, health bars, build times,
+    /// moves, teams, radar icons, pings, fades, visibility to players and
+    /// observers, deployed, personal, attached and carrier markers,
+    /// disowned and removed; the same results and games after each call
+    /// and over the frames after.
+    #[test]
+    #[ignore = "needs Rexuiz's data in ~/Rexuiz/data"]
+    fn rust_markers_match() {
+        let (mut quakec, mut rust) = lockstep_pair("rm 1");
+        let globals = compared_globals(&quakec.vm);
+        /// An argument: a float, an entity, a vector, a new string, a
+        /// field (its offset), the last marker made.
+        #[derive(Clone, Copy)]
+        enum A {
+            F(f32),
+            E(u32),
+            V([f32; 3]),
+            S(&'static str),
+            Field(&'static str),
+            Last,
+        }
+        use A::*;
+        let mut last = [0u32; 2];
+        let mut n = 0;
+        let mut call = |quakec: &mut Server, rust: &mut Server, me: A, other: u32, function: &str, args: &[A], set: &[(A, &str, A)], frames: u32| {
+            let mut out = [0u32; 2];
+            for (i, server) in [&mut *quakec, &mut *rust].into_iter().enumerate() {
+                let value = |server: &mut Server, a: A| -> [u32; 3] {
+                    match a {
+                        F(x) => [x.to_bits(), 0, 0],
+                        E(e) => [e, 0, 0],
+                        V(v) => v.map(f32::to_bits),
+                        S(t) => [server.vm.alloc_string(t.as_bytes()) as u32, 0, 0],
+                        Field(name) => [server.vm.progs.field(name).unwrap_or_else(|| panic!("no field {name}")).ofs, 0, 0],
+                        Last => [last[i], 0, 0],
+                    }
+                };
+                for &(e, field, v) in set {
+                    let e = value(server, e)[0];
+                    let v = value(server, v);
+                    let ofs = server.vm.progs.field(field).unwrap_or_else(|| panic!("no field {field}")).ofs;
+                    for k in 0..if matches!(v, _ if field == "color" || field == "origin") { 3 } else { 1 } {
+                        server.vm.set_field_int(e, ofs + k, v[k as usize] as i32);
+                    }
+                }
+                let args: Vec<[u32; 3]> = args.iter().map(|&a| value(server, a)).collect();
+                let me = value(server, me)[0];
+                for (name, v) in [("self", me), ("other", other)] {
+                    let at = server.vm.progs.global(name).unwrap().ofs as usize;
+                    server.vm.globals[at] = v;
+                }
+                let f = server.vm.progs.function(function).unwrap_or_else(|| panic!("no function {function}"));
+                server.vm.call(f, &args, &mut server.engine).unwrap_or_else(|e| panic!("{function}: {e:#}"));
+                out[i] = server.vm.globals[1];
+            }
+            let what = format!("step {n}, {function}");
+            n += 1;
+            if function.starts_with("marker_Spawn") || function.starts_with("marker_Deploy") || function.starts_with("marker_Attach") {
+                last = out;
+            }
+            assert_eq!(out[0], out[1], "{what}: result");
+            assert_same_games(quakec, rust, &globals, &what);
+            for frame in 0..frames {
+                quakec.frame(1.0 / 60.0).unwrap();
+                rust.frame(1.0 / 60.0).unwrap();
+                assert_same_games(quakec, rust, &globals, &format!("{what}, frame {frame}"));
+            }
+        };
+        let q = &mut quakec;
+        let r = &mut rust;
+        call(q, r, E(0), 0, "marker_Init", &[], &[], 0);
+        call(q, r, E(1), 0, "marker_Spawn", &[S("spr"), F(5.0), F(100.0), E(1), V([0.0, 0.0, 30.0]), E(0), F(0.0), E(1), Field("waypointsprite_attached"), F(1.0)], &[], 2);
+        for (a, b, c) in [("a", "b", "c"), ("a", "b", "c"), ("x", "b", ""), ("", "", "")] {
+            call(q, r, E(0), 0, "marker_UpdateSprites", &[Last, S(a), S(b), S(c)], &[], 0);
+        }
+        for (function, v) in [("marker_UpdateHealth", 50.0), ("marker_UpdateMaxHealth", 100.0), ("marker_UpdateHealth", 50.0), ("marker_UpdateHealth", 50.0), ("marker_UpdateHealth", 150.0), ("marker_UpdateHealth", -5.0), ("marker_UpdateBuildFinished", 7.0), ("marker_UpdateBuildFinished", 7.0), ("marker_UpdateHealth", 20.0), ("marker_UpdateMaxHealth", 100.0)] {
+            call(q, r, E(0), 0, function, &[Last, F(v)], &[], 0);
+        }
+        call(q, r, E(0), 0, "marker_UpdateOrigin", &[Last, V([1.0, 2.0, 3.0])], &[], 0);
+        call(q, r, E(0), 0, "marker_UpdateOrigin", &[Last, V([1.0, 2.0, 3.0])], &[], 0);
+        call(q, r, E(0), 0, "marker_UpdateRule", &[Last, F(5.0)], &[], 0);
+        call(q, r, E(0), 0, "marker_UpdateTeamRadar", &[Last, F(300.0), V([1.0, 0.0, 0.5])], &[], 0);
+        call(q, r, E(0), 0, "marker_Ping", &[Last], &[], 0);
+        call(q, r, E(0), 0, "marker_FadeOutIn", &[Last, F(10.0)], &[], 0);
+        call(q, r, E(0), 0, "marker_FadeOutIn", &[Last, F(1.0)], &[], 0);
+        // Seen by: its target only; team markers by side, text and colour;
+        // an observer without a team.
+        for (enemy, team, texts, color, who, their_team, class, other) in [
+            (0u32, 0.0f32, ("a", "b", "c"), [0.0f32; 3], 1u32, 0.0f32, "player", 0u32),
+            (2, 0.0, ("a", "b", "c"), [0.0; 3], 1, 0.0, "player", 1),
+            (2, 0.0, ("a", "b", "c"), [0.0; 3], 1, 0.0, "player", 2),
+            (0, 5.0, ("", "b", "c"), [0.0; 3], 1, 14.0, "player", 0),
+            (0, 5.0, ("", "b", "c"), [1.0, 0.0, 0.0], 1, 14.0, "player", 0),
+            (0, 5.0, ("a", "", ""), [1.0, 0.0, 0.0], 1, 5.0, "player", 0),
+            (0, 5.0, ("a", "", "c"), [1.0, 0.0, 0.0], 1, 5.0, "player", 0),
+            (0, 5.0, ("a", "b", ""), [0.0; 3], 1, 0.0, "observer", 0),
+            (0, 5.0, ("a", "b", "c"), [0.0; 3], 1, -1.0, "observer", 0),
+            (0, 5.0, ("a", "b", "c"), [0.0; 3], 1, 5.0, "observer", 0),
+        ] {
+            let set = [(Last, "enemy", E(enemy)), (Last, "team", F(team)), (Last, "target", S(texts.0)), (Last, "target2", S(texts.1)), (Last, "target3", S(texts.2)), (Last, "color", V(color)), (E(who), "team", F(their_team)), (E(who), "classname", S(class))];
+            call(q, r, Last, other, "marker_visible_for_player", &[E(who)], &set, 0);
+        }
+        call(q, r, E(1), 0, "marker_Spawn", &[S("follow"), F(0.0), F(0.0), E(1), V([0.0, 0.0, 30.0]), E(0), F(5.0), E(2), Field("waypointsprite_deployed_fixed"), F(0.0)], &[(E(1), "classname", S("player"))], 0);
+        call(q, r, Last, 0, "marker_Think", &[], &[], 30);
+        call(q, r, Last, 0, "marker_Reset", &[], &[], 0);
+        call(q, r, E(0), 0, "marker_Disown", &[Last, F(0.5)], &[], 60);
+        call(q, r, E(0), 0, "marker_Kill", &[E(0)], &[], 0);
+        call(q, r, E(0), 0, "marker_Disown", &[E(0), F(1.0)], &[], 0);
+        // A player's own markers, in a team game and not.
+        for teams in [0.0f32, 2.0] {
+            let set = [(E(0), "team", F(0.0))];
+            let at = |server: &mut Server| {
+                let at = server.vm.progs.global("team_teams").unwrap().ofs as usize;
+                server.vm.globals[at] = teams.to_bits();
+            };
+            at(q);
+            at(r);
+            call(q, r, E(1), 0, "marker_DeployFixed", &[S("fixed"), F(1.0), V([10.0, 10.0, 10.0])], &set, 0);
+            call(q, r, E(1), 0, "marker_DeployFixed", &[S("fixed2"), F(0.0), V([10.0, 0.0, 10.0])], &[], 0);
+            call(q, r, E(1), 0, "marker_DeployPersonal", &[S("personal"), V([0.0, 5.0, 0.0])], &[], 0);
+            call(q, r, E(1), 0, "marker_Attach", &[S("attached"), F(0.0)], &[], 0);
+            call(q, r, E(1), 0, "marker_Attach", &[S("attached2"), F(1.0)], &[], 5);
+            call(q, r, E(1), 0, "marker_AttachCarrier", &[S("carrier"), E(2)], &[], 0);
+            call(q, r, E(2), 0, "marker_Attach", &[S("on a carrier"), F(0.0)], &[], 0);
+            call(q, r, E(1), 0, "marker_DetachCarrier", &[E(2)], &[], 0);
+            call(q, r, E(1), 0, "marker_PlayerDead", &[], &[], 0);
+            call(q, r, E(1), 0, "marker_ClearPersonal", &[], &[], 0);
+            call(q, r, E(1), 0, "marker_ClearOwned", &[], &[], 0);
+            call(q, r, E(1), 0, "marker_DeployFixed", &[S("fixed3"), F(0.0), V([1.0, 1.0, 1.0])], &[], 0);
+            call(q, r, E(1), 0, "marker_DeployPersonal", &[S("personal2"), V([0.0, 0.0, 0.0])], &[], 0);
+            call(q, r, E(1), 0, "marker_Attach", &[S("attached3"), F(0.0)], &[], 0);
+            call(q, r, E(2), 0, "marker_AttachCarrier", &[S("carrier2"), E(1)], &[], 0);
+            call(q, r, E(1), 0, "marker_PlayerGone", &[], &[], 0);
+            call(q, r, E(1), 0, "marker_SpawnFixed", &[S("spawned fixed"), V([5.0, 5.0, 5.0]), E(1), Field("waypointsprite_deployed_fixed")], &[], 0);
+            call(q, r, E(1), 0, "marker_SpawnFixed", &[S("spawned fixed again"), V([5.0, 5.0, 6.0]), E(1), Field("waypointsprite_deployed_fixed")], &[], 0);
+            call(q, r, E(1), 0, "marker_ClearOwned", &[], &[], 180);
+        }
+        let unused: Vec<_> = rust.vm.rules.iter().filter(|r| r.rule.function.starts_with("marker_") && r.rule.function != "marker_SendEntity" && r.rust == 0).map(|r| r.rule.function).collect();
+        let ran: u64 = rust.vm.rules.iter().filter(|r| r.rule.function.starts_with("marker_")).map(|r| r.rust).sum();
+        eprintln!("{ran} marker calls in Rust");
+        assert!(unused.is_empty(), "never ran in Rust: {unused:?}");
+    }
+
+    /// The players' allowed models and skins
+    /// (`player_body_model_list_allowed`, `player_body_model_allowed`,
+    /// `player_body_allowed_skin`, `player_body_model_check`) in QuakeC
+    /// and in Rust: for allowed lists with and without folders, skins,
+    /// extensions, `nexus`, blanks; in a team game or not, for each team
+    /// with its own list; for model names of every such kind, the same
+    /// text returned and the same games after.
+    #[test]
+    #[ignore = "needs Rexuiz's data in ~/Rexuiz/data"]
+    fn rust_player_models_match() {
+        let (mut quakec, mut rust) = lockstep_pair("rm 1");
+        let globals = compared_globals(&quakec.vm);
+        let lists = [
+            "",
+            "carni.zym",
+            "models/player/carni.zym crash.zym:1 grunt.zym:2",
+            "rexus.dpm marine.zym",
+            "models/player/nexus.zym:3 lurk.iqm",
+            "  ",
+            "a:b c",
+            "crash.zym:1 crash.zym:2 models/player/crash.zym:0",
+        ];
+        let models = [
+            "",
+            "carni.zym",
+            "models/player/carni.zym",
+            "models/player/crash.zym",
+            "crash.zym",
+            "models/player/crash.md3",
+            "nexus.zym",
+            "models/player/nexus.dpm",
+            "lurk.zym",
+            "x",
+            "../evil.zym",
+            "models/player/grunt.zym",
+            "models/player/rexus.dpm",
+            "a",
+        ];
+        let set_string = |server: &mut Server, name: &str, text: &str| {
+            let at = server.vm.progs.global(name).unwrap_or_else(|| panic!("no global {name}")).ofs as usize;
+            server.vm.globals[at] = server.vm.alloc_string(text.as_bytes()) as u32;
+        };
+        let mut calls = 0;
+        for (n, list) in lists.iter().enumerate() {
+            for (teams, team) in [(0.0, 0.0), (2.0, 5.0), (2.0, 14.0), (2.0, 13.0), (2.0, 10.0), (2.0, 0.0)] {
+                for server in [&mut quakec, &mut rust] {
+                    set_string(server, "g_player_allowed_models", list);
+                    // Red's list the next one, blue's empty (the general
+                    // list then), yellow's and pink's the last ones.
+                    set_string(server, "g_player_allowed_models_red", lists[(n + 1) % lists.len()]);
+                    set_string(server, "g_player_allowed_models_blue", "");
+                    set_string(server, "g_player_allowed_models_yellow", lists[lists.len() - 1]);
+                    set_string(server, "g_player_allowed_models_pink", lists[lists.len() - 2]);
+                    let at = server.vm.progs.global("team_teams").unwrap().ofs as usize;
+                    server.vm.globals[at] = f32::to_bits(teams);
+                    let ofs = server.vm.progs.field("team").unwrap().ofs;
+                    server.vm.set_field_float(1, ofs, team);
+                    let at = server.vm.progs.global("self").unwrap().ofs as usize;
+                    server.vm.globals[at] = 1;
+                }
+                let what = format!("allowed {list:?}, teams {teams}, team {team}");
+                let call = |quakec: &mut Server, rust: &mut Server, function: &str, args: &dyn Fn(&mut Server) -> Vec<[u32; 3]>, case: &str| {
+                    let mut out = vec![];
+                    for server in [&mut *quakec, &mut *rust] {
+                        let args = args(server);
+                        let f = server.vm.progs.function(function).unwrap();
+                        server.vm.call(f, &args, &mut server.engine).unwrap_or_else(|e| panic!("{what}, {function}({case}): {e:#}"));
+                        out.push(server.vm.globals[1]);
+                    }
+                    let kind = if function == "player_body_allowed_skin" { "skin" } else { "text" };
+                    if kind == "skin" {
+                        assert_eq!(out[0], out[1], "{what}, {function}({case})");
+                    } else {
+                        assert_eq!(quakec.vm.string(out[0] as i32), rust.vm.string(out[1] as i32), "{what}, {function}({case})");
+                    }
+                    assert_same_games(quakec, rust, &globals, &format!("{what}, {function}({case})"));
+                };
+                call(&mut quakec, &mut rust, "player_body_model_list_allowed", &|_| vec![], "");
+                for model in models {
+                    let text = |server: &mut Server| [server.vm.alloc_string(model.as_bytes()) as u32, 0, 0];
+                    call(&mut quakec, &mut rust, "player_body_model_allowed", &|s| vec![text(s)], model);
+                    call(&mut quakec, &mut rust, "player_body_model_check", &|s| vec![text(s)], model);
+                    for skin in [0.0f32, 1.0, 2.0, 3.0] {
+                        call(&mut quakec, &mut rust, "player_body_allowed_skin", &|s| vec![text(s), [skin.to_bits(), 0, 0]], &format!("{model}, {skin}"));
+                    }
+                    calls += 7;
+                }
+            }
+        }
+        // Players 1 and 2 asking for models and skins (their body set up
+        // again, species and colours with it), in a team game and not,
+        // with lists and without.
+        // Two players with a body (the clients' slots, `player` class),
+        // once the bots have joined.
+        let players = |server: &Server| -> Vec<u32> {
+            let vm = &server.vm;
+            (1..server.engine.num_edicts)
+                .filter(|&e| !server.engine.is_free(e) && vm.string(vm.field_int(e, vm.progs.field("classname").unwrap().ofs)) == b"player" && vm.field_int(e, vm.progs.field("body").unwrap().ofs) != 0)
+                .take(2)
+                .collect()
+        };
+        for _ in 0..1200 {
+            if players(&quakec).len() == 2 {
+                break;
+            }
+            quakec.frame(1.0 / 60.0).unwrap();
+            rust.frame(1.0 / 60.0).unwrap();
+        }
+        assert_same_games(&quakec, &rust, &globals, "bots in");
+        let with_body = players(&quakec);
+        assert_eq!(with_body.len(), 2, "two players with a body");
+        for (teams, list) in [(0.0, ""), (2.0, ""), (2.0, lists[2]), (0.0, lists[4])] {
+            for (model, skin) in [("carni.zym", "1"), ("models/player/crash.zym", ""), ("nexus.zym", "4"), ("", "2"), ("grunt.zym", "0"), ("carni.zym", "1"), ("models/player/lurk.zym", "7"), ("x", "")] {
+                for &player in &with_body {
+                    for server in [&mut quakec, &mut rust] {
+                        set_string(server, "g_player_allowed_models", list);
+                        let at = server.vm.progs.global("team_teams").unwrap().ofs as usize;
+                        server.vm.globals[at] = f32::to_bits(teams);
+                        let at = server.vm.progs.global("self").unwrap().ofs as usize;
+                        server.vm.globals[at] = player;
+                        for (field, text) in [("playermodel", model), ("playerskin", skin)] {
+                            let ofs = server.vm.progs.field(field).unwrap().ofs;
+                            let v = server.vm.alloc_string(text.as_bytes());
+                            server.vm.set_field_int(player, ofs, v);
+                        }
+                        let f = server.vm.progs.function("player_body_model_setup").unwrap();
+                        server.vm.call(f, &[], &mut server.engine).unwrap_or_else(|e| panic!("model {model}, skin {skin}: {e:#}"));
+                    }
+                    assert_same_games(&quakec, &rust, &globals, &format!("teams {teams}, allowed {list:?}, player {player}: model {model:?}, skin {skin:?}"));
+                    calls += 1;
+                }
+            }
+        }
+        for name in ["player_body_model_list_allowed", "player_body_model_allowed", "player_body_allowed_skin", "player_body_model_check", "player_body_model_setup", "player_body_setup_lod", "player_species_setup"] {
+            let r = rust.vm.rules.iter().find(|r| r.rule.function == name);
+            let n = r.map_or(0, |r| r.rust);
+            eprintln!("{name}: {n} calls in Rust of {}, {} given up, {:?}", r.map_or(0, |r| r.calls), r.map_or(0, |r| r.invalid), r.map(|r| r.mode));
+            assert!(n > 0, "{name} never ran in Rust");
+        }
+        eprintln!("{calls} cases");
+    }
+
     #[test]
     #[ignore = "needs Rexuiz's data in ~/Rexuiz/data"]
     fn rust_doors_keep_games_identical() {
         let only = std::env::var("REXUIZ_TEST_ONLY").ok();
-        for map in ["ruiner", "reslimed", "accident"] {
+        for map in ["ruiner", "reslimed", "accident", "dum2m1_beta"] {
             if only.as_deref().is_some_and(|o| !o.split(',').any(|w| map.contains(w))) {
                 continue;
             }
@@ -2145,6 +2723,38 @@ mod real {
             };
             let f = |x: f32| [x.to_bits(), 0, 0];
             let e = |x: u32| [x, 0, 0];
+            // Secret doors (class `door` too, but used as secret doors):
+            // reset; used (back, aside, its wait, aside back, forward);
+            // used while moving (nothing); touched by player 1 with a
+            // message, again at once, by the world; blocked twice; shot
+            // open with `SECRET_OPEN_ONCE | SECRET_1ST_LEFT`; reset; used
+            // first down (`SECRET_1ST_DOWN`) with its width measured
+            // again; done when shootable.
+            let secret_use = quakec.vm.progs.function("func_door_secret_use").expect("func_door_secret_use");
+            let uses = |server: &Server, door: u32| server.vm.field_int(door, field(&server.vm, "use")) as usize == secret_use;
+            let secrets: Vec<u32> = doors.iter().copied().filter(|&d| uses(&quakec, d)).collect();
+            for &door in &secrets {
+                step(&mut quakec, &mut rust, "secret, reset", &[], "func_secret_reset", (door, 0, 0), &[], 1);
+                step(&mut quakec, &mut rust, "secret, used", &[(door, "wait", 1.0)], "func_door_secret_use", (door, 0, 1), &[], 30);
+                step(&mut quakec, &mut rust, "secret, used moving", &[], "func_door_secret_use", (door, 0, 1), &[], 900);
+                for server in [&mut quakec, &mut rust] {
+                    let ofs = field(&server.vm, "message");
+                    let text = server.vm.progs.string_constant_value(b"door").expect("a string");
+                    server.vm.set_field_int(door, ofs, text as i32);
+                }
+                step(&mut quakec, &mut rust, "secret, touched", &[(door, "attack_finished_single", 0.0)], "func_secret_touch", (door, 1, 0), &[], 1);
+                step(&mut quakec, &mut rust, "secret, touched again", &[], "func_secret_touch", (door, 1, 0), &[], 1);
+                step(&mut quakec, &mut rust, "secret, touched by the world", &[(door, "attack_finished_single", 0.0)], "func_secret_touch", (door, 0, 0), &[], 1);
+                step(&mut quakec, &mut rust, "secret, blocked", &[(door, "attack_finished_single", 0.0)], "func_secret_blocked", (door, 2, 0), &[], 1);
+                step(&mut quakec, &mut rust, "secret, blocked again", &[], "func_secret_blocked", (door, 2, 0), &[], 1);
+                step(&mut quakec, &mut rust, "secret, shot, open once, left", &[(door, "spawnflags", 19.0), (door, "t_width", 0.0), (door, "t_length", 0.0)], "func_door_secret_event_damage", (door, 0, 0), &[e(1), e(1), f(10.0), f(1.0), [0; 3], [0; 3]], 900);
+                step(&mut quakec, &mut rust, "secret, reset open", &[], "func_secret_reset", (door, 0, 0), &[], 1);
+                step(&mut quakec, &mut rust, "secret, used, first down", &[(door, "spawnflags", 4.0), (door, "t_width", 0.0)], "func_door_secret_use", (door, 0, 1), &[], 900);
+                step(&mut quakec, &mut rust, "secret, done, shootable", &[(door, "spawnflags", 16.0), (door, "health", 1.0), (door, "takedamage", 0.0)], "func_door_secret_done", (door, 0, 0), &[], 1);
+                step(&mut quakec, &mut rust, "secret, reset at last", &[(door, "spawnflags", 0.0)], "func_secret_reset", (door, 0, 0), &[], 1);
+            }
+            let doors: Vec<u32> = doors.into_iter().filter(|d| !secrets.contains(d)).collect();
+            eprintln!("{map}: {} secret doors", secrets.len());
             for &door in &doors {
                 // A rotating door: reset (closed), then its start-open swap
                 // and back.
@@ -2408,7 +3018,7 @@ mod real {
         let games = [
             ("rm 1; g_buffs 1", 1800, false),
             // Friendly fire, and part of it mirrored back.
-            ("_gametype tdm; g_friendlyfire 0.5; g_friendlyfire_force 0.5; g_mirrordamage 0.5; g_mirrorforce 0.5; g_teamdamage_threshold 10", 3600, false),
+            ("_gametype tdm; g_friendlyfire 0.5; g_friendlyfire_force 0.5; g_mirrordamage 0.5; g_mirrorforce 0.5; g_teamdamage_threshold 10; set g_player_allowed_models_red \"models/player/carni.zym models/player/crash.zym:1\"; set g_player_allowed_models_blue grunt.zym", 3600, false),
             // Minstagib sets the plugins' hooks (health and armour mods).
             ("g_minstagib 1", 900, false),
             // Weapons switched at once, the laser's plugin taking the
@@ -2442,7 +3052,11 @@ mod real {
             ("g_walljump 1; g_doublejump 1; g_pogostick 0", 1800, false),
             ("g_cpmdoublejump 1; g_jumpvelocity_nodecrease 1", 900, false),
             ("g_nofriction_cpm_hacks 1; g_score_damage 1", 900, false),
-            ("g_jumpvelocity_nodecrease 1; g_jumpvelocity_noincrease 1", 900, false),
+            ("g_jumpvelocity_nodecrease 1; g_jumpvelocity_noincrease 1; set g_dm_timelimit 0.2; set g_timelimit 0.2", 900, false),
+            // A team match's end: the first frag reaches the score limit
+            // (a tie at a time limit would go to overtime), then the
+            // intermission.
+            ("_gametype tdm; set g_tdm_scorelimit 1; set g_scorelimit 1", 3600, false),
             // A player's frame: steps of 8 ms, walking along slopes, the
             // view lowered under ceilings, CPMA's frictionless landing
             // after skimming, water friction by depth, dodging.
@@ -2542,9 +3156,61 @@ mod real {
             // sees them (the `*_customize` functions): the rare cases
             // call those for each kind of viewer.
             let unused = [
-                // Doors (rotating ones on `accident`), buttons, platforms,
+                // Doors (rotating ones on `accident`, secret ones on
+                // `dum2m1_beta`), buttons, platforms,
                 // hurt triggers and velocity pads set going by
                 // `rust_doors_keep_games_identical`.
+                // Helpers the games do not reach (nearest locations, the
+                // palette), called by `rust_small_helpers_match`.
+                "colormap_palette_color",
+                "target_location_find_nearest",
+                // Markers and random helpers the games do not reach,
+                // called by `rust_markers_match` and
+                // `rust_random_helpers_match`.
+                "marker_Attach",
+                "marker_AttachCarrier",
+                "marker_ClearOwned",
+                "marker_ClearPersonal",
+                "marker_DeployFixed",
+                "marker_DeployPersonal",
+                "marker_FadeOutIn",
+                "marker_PlayerGone",
+                "marker_Reset",
+                "marker_SpawnFixed",
+                "marker_UpdateHealth",
+                "marker_UpdateMaxHealth",
+                "marker_UpdateRule",
+                "marker_UpdateSprites",
+                "marker_visible_for_player",
+                "marker_PlayerDead",
+                "marker_Disown",
+                "marker_DetachCarrier",
+                "marker_UpdateBuildFinished",
+                "marker_UpdateTeamRadar",
+                "marker_Ping",
+                "marker_Kill",
+                "random_queue_end",
+                "random_queue_start",
+                "random_queue_push",
+                "random_queue_next",
+                "random_queue_next_circle",
+                "random_queue_ent",
+                "random_queue_float",
+                "random_pos",
+                "random_spread_vector",
+                "func_door_secret_use",
+                "func_door_secret_move1",
+                "func_door_secret_move2",
+                "func_door_secret_move3",
+                "func_door_secret_move4",
+                "func_door_secret_move5",
+                "func_door_secret_move6",
+                "func_door_secret_done",
+                "func_secret_blocked",
+                "func_secret_touch",
+                "func_secret_reset",
+                "func_door_secret_event_damage",
+                "spawnfunc_func_door_secret",
                 "func_door_rotating_go_down",
                 "func_door_rotating_go_up",
                 "func_door_rotating_hit_bottom",

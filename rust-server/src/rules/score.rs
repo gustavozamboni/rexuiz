@@ -129,6 +129,89 @@ fn score_player_string(env: &mut RuleEnv, a: &[[u32; 3]]) -> anyhow::Result<Opti
     Ok(Some(out))
 }
 
+/// `score_team_string(tm, shortString)` (`server/score.qc`): a team's
+/// scores (`tm` 1 to 16) or, for 0, the team fields' labels, as a
+/// status string. Its tests read `flags & MASK == PRIO` as FTEQCC
+/// compiles them, `flags & (MASK == PRIO)`: the primary and secondary
+/// parts AND with 0 and add nothing, the third (`shortString` 0) ANDs
+/// with 1 twice: fields with flag 1 (lower is better). Labels go over
+/// `SCORE_FILEDS_MAX` (20) team fields, past the 2 there are, through
+/// the arrays' getters as the QuakeC (what they read there is theirs);
+/// scores over `SCORE_TEAM_FIELDS_MAX` (2). The getters, `ftos`,
+/// `strcat` and the labels are called in the QuakeC's order, the last
+/// comma cut. `sv_rust_score_strings`.
+pub(super) const SCORE_TEAM_STRING: Rule = Rule {
+    function: "score_team_string",
+    cvar: "sv_rust_score_strings",
+    code: 0x5d6edd2b5273c17a,
+    parms: &[1, 1],
+    returns: 1,
+    fields: &[],
+    globals: &[],
+    calls: &["score_team_flags##GET", "score_team_label##GET", "score_teem_keepers##GET", "scores##GETFP", "score_log_label", "vm_ftos", "vm_strcat", "vm_strlen", "vm_substring"],
+    strings: &["", ","],
+    run: RuleRun::Acts(score_team_string),
+};
+
+/// `string(float tm, float shortString)`.
+fn score_team_string(env: &mut RuleEnv, a: &[[u32; 3]]) -> anyhow::Result<Option<[u32; 3]>> {
+    const F_FLAGS: usize = 0;
+    const F_LABEL: usize = 1;
+    const F_KEEPERS: usize = 2;
+    const F_SCORES: usize = 3;
+    const F_LOG_LABEL: usize = 4;
+    const F_FTOS: usize = 5;
+    const F_STRCAT: usize = 6;
+    const F_STRLEN: usize = 7;
+    const F_SUBSTRING: usize = 8;
+    let (tm, short) = (f32::from_bits(a[0][0]), f32::from_bits(a[1][0]));
+    let comma = env.string(1);
+    let mut out = env.string(0);
+    let flags = |env: &mut RuleEnv, i: usize| -> anyhow::Result<f32> { Ok(f32::from_bits(env.call(F_FLAGS, &[[(i as f32).to_bits(), 0, 0]])?[0])) };
+    let (count, keeper) = if tm == 0.0 {
+        (FIELDS, None)
+    } else {
+        let sk = env.call(F_KEEPERS, &[[(tm - 1.0).to_bits(), 0, 0]])?[0];
+        if !Vm::truth(sk) {
+            return Ok(Some(out));
+        }
+        (TEAM_FIELDS, Some(sk))
+    };
+    // The primary part, then the secondary unless `shortString` is 2 or
+    // more: each field's flags read, ANDed with 0.
+    for part in 0..2 {
+        if part == 1 && short >= 2.0 {
+            continue;
+        }
+        for i in 0..count {
+            let _ = bitand(flags(env, i)?, 0);
+        }
+    }
+    if short < 1.0 {
+        for i in 0..count {
+            if bitand(flags(env, i)?, 1) == 0.0 || bitand(flags(env, i)?, 1) == 0.0 {
+                continue;
+            }
+            let piece = match keeper {
+                None => {
+                    let f = flags(env, i)?;
+                    let label = env.call(F_LABEL, &[[(i as f32).to_bits(), 0, 0]])?;
+                    env.call(F_LOG_LABEL, &[label, [f.to_bits(), 0, 0]])?
+                }
+                Some(sk) => {
+                    let field = env.call(F_SCORES, &[[(i as f32).to_bits(), 0, 0]])?[0];
+                    let Some(score) = env.field_by_ofs(sk, field)? else { return Ok(None) };
+                    env.call(F_FTOS, &[[score, 0, 0]])?
+                }
+            };
+            out = env.call(F_STRCAT, &[out, piece, comma])?;
+        }
+    }
+    let length = f32::from_bits(env.call(F_STRLEN, &[out])?[0]);
+    out = env.call(F_SUBSTRING, &[out, [0.0f32.to_bits(), 0, 0], [(length - 1.0).to_bits(), 0, 0]])?;
+    Ok(Some(out))
+}
+
 /// `world_winners_clear` (`server/world.qc`): before the winners are
 /// marked, no client (`FL_CLIENT`, among the first `client_max_count`
 /// entities in use) is one (`winning` 0). Switched by
