@@ -809,3 +809,752 @@ pub(super) const MAP_INFO_CACHE_RETRIEVE: Rule = Rule {
         Ok(Some(arg(1.0)))
     }),
 };
+
+/// `map_info_get_by_name(file, allow_generate, game_type)`: map `file`'s
+/// information read into the `map_info_map_*` globals, from the cache
+/// (without `game_type`) or its `maps/FILE.mapinfo`; 1 if read, 2 if
+/// the file had to be generated first (with `allow_generate`), 0 if it
+/// cannot be read or supports no game type. Its image is the first of
+/// `maps/`, `levelshots/`, `gfx/…_mini` that exists, else
+/// `gfx/m_nomap`.
+///
+/// Lines: comments (`#`, `//`, `_`) and empty ones skipped; `title`,
+/// `description`, `author`, `has weapons`, `hidden`, `forbidden`,
+/// `frustrating`, `type` or `gametype` (with the `g_*_use_*_maps`
+/// switches), `size` (checked, told if wrong). Only while the map's
+/// settings load (`map_info_load_map_settings_processing`):
+/// `settemp_for_type` and `clientsettemp_for_type` for `all` or the
+/// types of `game_type`, `require_dlc`, `fog` and `cdtrack`.
+///
+/// Compatibility: `fog` and `cdtrack` check the safety of their keyword
+/// rather than their value, as the QuakeC does, so they always pass.
+/// With `game_type` the map must support it, or the program stops
+/// (`error`). A generated file picks a random track; a list that
+/// excludes every track loops in the QuakeC until its runaway limit,
+/// here an error after a million draws.
+pub(super) const MAP_INFO_GET_BY_NAME: Rule = Rule {
+    function: "map_info_get_by_name",
+    cvar: "sv_rust_map_info",
+    code: 0xde7e513b6258aceb,
+    parms: &[1, 1, 1],
+    returns: 1,
+    fields: &[],
+    globals: &[
+        "map_info_map_bspname",
+        "map_info_map_image",
+        "map_info_map_title",
+        "map_info_map_description",
+        "map_info_map_author",
+        "map_info_map_worldspawn_music",
+        "map_info_map_supported_features",
+        "map_info_map_flags",
+        "map_info_map_supported_game_types",
+        "map_info_map_clientstuff",
+        "map_info_map_fog",
+        "map_info_map_mins",
+        "map_info_map_maxs",
+        "map_info_load_map_settings_processing",
+        "MAP_INFO_FEATURE_WEAPONS",
+        "MAP_INFO_FLAG_HIDDEN",
+        "MAP_INFO_FLAG_FORBIDDEN",
+        "MAP_INFO_FLAG_FRUSTRATING",
+        "MAP_INFO_TYPE_DEATHMATCH",
+        "MAP_INFO_TYPE_TEAM_DEATHMATCH",
+        "MAP_INFO_TYPE_DOMINATION",
+        "MAP_INFO_TYPE_CTF",
+        "MAP_INFO_TYPE_KEYHUNT",
+        "MAP_INFO_TYPE_RACE",
+        "MAP_INFO_TYPE_ONSLAUGHT",
+        "MAP_INFO_TYPE_NEXBALL",
+        "MAP_INFO_TYPE_CTS",
+    ],
+    calls: &[
+        "cvar_string",
+        "vm_strstrofs",
+        "print",
+        "map_info_cache_retrieve",
+        "vm_strcat",
+        "file_exists",
+        "file_exists_image",
+        "fopen",
+        "map_info_map_reset",
+        "map_info_generate",
+        "fputs",
+        "vm_strlen",
+        "vm_substring",
+        "fclose",
+        "error",
+        "fgets",
+        "str_car",
+        "str_cdr",
+        "game_type_from_name",
+        "map_info_type_from_game_type",
+        "cvar",
+        "vm_stof",
+        "map_info_parse_set_temp",
+        "cvar_value_issafe",
+        "cvar_set",
+        "vm_ftos",
+        "map_info_cache_store",
+        "tokenize_console",
+        "random",
+        "floor",
+        "argv",
+    ],
+    strings: &[
+        "g_mapinfo_settemp_acl",
+        "",
+        "/",
+        "Invalid character in map name, ignored\n",
+        "maps/",
+        ".bsp",
+        ".mapinfo",
+        "title ",
+        "\n",
+        "description ",
+        "author ",
+        ".wav",
+        ".ogg",
+        "cdtrack ",
+        "g_cdtracks_remaplist",
+        "g_cdtracks_dontusebydefault",
+        " ",
+        "has weapons\n",
+        "// uncomment this if you added weapon pickups: has weapons\n",
+        "frustrating\n",
+        "type dm 30 20\n",
+        "type tdm 50 20 2\n",
+        "type dom 200 20\n",
+        "type ctf 300 20 10\n",
+        "type kh 1000 20 3\n",
+        "type rc 20 5 7 15\n",
+        "type ons 20\n",
+        "type nexball 5 20\n",
+        "type cts 20 -1\n",
+        "// optional: fog density red green blue alpha mindist maxdist\n",
+        "// optional: settemp_for_type (all|gametypename) cvarname value\n",
+        "// optional: clientsettemp_for_type (all|gametypename) cvarname value\n",
+        "// optional: size mins_x mins_y mins_z maxs_x maxs_y maxs_z\n",
+        "// optional: hidden\n",
+        "... but I just wrote it!",
+        "#",
+        "//",
+        "_",
+        "title",
+        "description",
+        "author",
+        "has",
+        "weapons",
+        "hidden",
+        "forbidden",
+        "frustrating",
+        "type",
+        "gametype",
+        "g_tdm_use_dm_maps",
+        "g_cts_use_race_maps",
+        "g_tdm_use_ctf_maps",
+        "g_dm_use_tdm_maps",
+        "g_kh_use_tdm_maps",
+        "size",
+        "Map ",
+        " contains an incorrect size line (not enough params), syntax: size mins_x mins_y mins_z maxs_x maxs_y maxs_z\n",
+        " contains an incorrect size line (too many params), syntax: size mins_x mins_y mins_z maxs_x maxs_y maxs_z\n",
+        " contains an incorrect size line, mins have to be < maxs\n",
+        "settemp_for_type",
+        "all",
+        "clientsettemp_for_type",
+        "cl_cmd settemp \"",
+        "\" \"",
+        "\"\n",
+        " contains a potentially harmful client setting, ignored\n",
+        "require_dlc",
+        "_map_dlc",
+        "fog",
+        " contains a potentially harmful fog setting, ignored\n",
+        "cdtrack",
+        "cd loop \"",
+        " contains a potentially harmful cdtrack, ignored\n",
+        "map_info_map_supported_game_types = ",
+        "pGametypeToSet = ",
+        "Can't select the requested game type. Bailing out.",
+        "levelshots/",
+        "gfx/",
+        "_mini",
+        "gfx/m_nomap",
+    ],
+    run: RuleRun::Acts(map_info_get_by_name),
+};
+
+fn map_info_get_by_name(env: &mut RuleEnv, a: &[[u32; 3]]) -> anyhow::Result<Option<[u32; 3]>> {
+    // Globals.
+    const BSPNAME: usize = 0;
+    const IMAGE: usize = 1;
+    const TITLE: usize = 2;
+    const DESCRIPTION: usize = 3;
+    const AUTHOR: usize = 4;
+    const MUSIC: usize = 5;
+    const FEATURES: usize = 6;
+    const FLAGS: usize = 7;
+    const TYPES: usize = 8;
+    const CLIENTSTUFF: usize = 9;
+    const FOG: usize = 10;
+    const MINS: usize = 11;
+    const MAXS: usize = 12;
+    const PROCESSING: usize = 13;
+    const WEAPONS: usize = 14;
+    const HIDDEN: usize = 15;
+    const FORBIDDEN: usize = 16;
+    const FRUSTRATING: usize = 17;
+    const DM: usize = 18;
+    const TDM: usize = 19;
+    const CTF: usize = 21;
+    const KH: usize = 22;
+    const RACE: usize = 23;
+    const CTS: usize = 26;
+    // `FILE_READ` and `FILE_WRITE`: unnamed constants in the program.
+    const FILE_READ: f32 = 0.0;
+    const FILE_WRITE: f32 = 2.0;
+    // Calls.
+    const CVAR_STRING: usize = 0;
+    const STRSTROFS: usize = 1;
+    const PRINT: usize = 2;
+    const CACHE_RETRIEVE: usize = 3;
+    const STRCAT: usize = 4;
+    const FILE_EXISTS: usize = 5;
+    const IMAGE_EXISTS: usize = 6;
+    const FOPEN: usize = 7;
+    const MAP_RESET: usize = 8;
+    const GENERATE: usize = 9;
+    const FPUTS: usize = 10;
+    const STRLEN: usize = 11;
+    const SUBSTRING: usize = 12;
+    const FCLOSE: usize = 13;
+    const ERROR: usize = 14;
+    const FGETS: usize = 15;
+    const CAR: usize = 16;
+    const CDR: usize = 17;
+    const FROM_NAME: usize = 18;
+    const TYPE_FROM: usize = 19;
+    const CVAR: usize = 20;
+    const STOF: usize = 21;
+    const PARSE_SET_TEMP: usize = 22;
+    const ISSAFE: usize = 23;
+    const CVAR_SET: usize = 24;
+    const FTOS: usize = 25;
+    const CACHE_STORE: usize = 26;
+    const TOKENIZE: usize = 27;
+    const RANDOM: usize = 28;
+    const FLOOR: usize = 29;
+    const ARGV: usize = 30;
+
+    let (file, allow, kind) = (a[0], a[1][0], f32::from_bits(a[2][0]));
+    let text = |env: &RuleEnv, v: [u32; 3]| env.vm.string(v[0] as i32).to_vec();
+    let is = |env: &RuleEnv, v: [u32; 3], k: usize| env.vm.string(v[0] as i32) == env.vm.string(env.string(k)[0] as i32);
+    let float = |v: [u32; 3]| f32::from_bits(v[0]);
+    let g = |env: &RuleEnv, k: usize| [env.global(k), 0, 0];
+    let name = env.string(0);
+    let acl = env.call(CVAR_STRING, &[name])?;
+    if text(env, file).is_empty() {
+        return Ok(Some(arg(0.0)));
+    }
+    let slash = env.string(2);
+    if float(env.call(STRSTROFS, &[file, slash, arg(0.0)])?) >= 0.0 {
+        let message = env.string(3);
+        env.call(PRINT, &[message])?;
+        return Ok(Some(arg(0.0)));
+    }
+    if kind == 0.0 && Vm::truth(env.call(CACHE_RETRIEVE, &[file])?[0]) {
+        return Ok(Some(arg(1.0)));
+    }
+    let mut r = 1.0f32;
+    env.set_global(BSPNAME, file[0]);
+    let (maps, bsp) = (env.string(4), env.string(5));
+    let path = env.call(STRCAT, &[maps, file, bsp])?;
+    if !Vm::truth(env.call(FILE_EXISTS, &[path])?[0]) {
+        return Ok(Some(arg(0.0)));
+    }
+    // The image: the first that exists.
+    let image = env.call(STRCAT, &[maps, g(env, BSPNAME)])?;
+    env.set_global(IMAGE, image[0]);
+    if !Vm::truth(env.call(IMAGE_EXISTS, &[g(env, IMAGE)])?[0]) {
+        let shots = env.string(75);
+        let image = env.call(STRCAT, &[shots, g(env, BSPNAME)])?;
+        env.set_global(IMAGE, image[0]);
+        if !Vm::truth(env.call(IMAGE_EXISTS, &[g(env, IMAGE)])?[0]) {
+            let (gfx, mini) = (env.string(76), env.string(77));
+            let image = env.call(STRCAT, &[gfx, g(env, BSPNAME), mini])?;
+            env.set_global(IMAGE, image[0]);
+            if !Vm::truth(env.call(IMAGE_EXISTS, &[g(env, IMAGE)])?[0]) {
+                env.set_global(IMAGE, env.string(78)[0]);
+            }
+        }
+    }
+    let mapinfo = env.string(6);
+    let path = env.call(STRCAT, &[maps, file, mapinfo])?;
+    let mut fh = float(env.call(FOPEN, &[path, arg(FILE_READ)])?);
+    if fh < 0.0 {
+        if !Vm::truth(allow) {
+            return Ok(Some(arg(0.0)));
+        }
+        env.call(MAP_RESET, &[])?;
+        r = float(env.call(GENERATE, &[file])?);
+        if !Vm::truth(r.to_bits()) {
+            return Ok(Some(arg(0.0)));
+        }
+        fh = float(env.call(FOPEN, &[path, arg(FILE_WRITE)])?);
+        let put = |env: &mut RuleEnv, line: [u32; 3]| -> anyhow::Result<()> {
+            env.call(FPUTS, &[arg(fh), line])?;
+            Ok(())
+        };
+        let newline = env.string(8);
+        for (head, value) in [(7, TITLE), (9, DESCRIPTION), (10, AUTHOR)] {
+            let head = env.string(head);
+            let line = env.call(STRCAT, &[head, g(env, value), newline])?;
+            put(env, line)?;
+        }
+        let cdtrack = env.string(13);
+        if !text(env, g(env, MUSIC)).is_empty() {
+            let ext = |env: &mut RuleEnv| -> anyhow::Result<[u32; 3]> {
+                let length = float(env.call(STRLEN, &[g(env, MUSIC)])?);
+                env.call(SUBSTRING, &[g(env, MUSIC), arg(length - 4.0), arg(4.0)])
+            };
+            let wav = ext(env)?;
+            let known = is(env, wav, 11) || {
+                let ogg = ext(env)?;
+                is(env, ogg, 12)
+            };
+            let line = if known {
+                let length = float(env.call(STRLEN, &[g(env, MUSIC)])?);
+                let stem = env.call(SUBSTRING, &[g(env, MUSIC), arg(0.0), arg(length - 4.0)])?;
+                env.call(STRCAT, &[cdtrack, stem, newline])?
+            } else {
+                env.call(STRCAT, &[cdtrack, g(env, MUSIC), newline])?
+            };
+            put(env, line)?;
+        } else {
+            let name = env.string(14);
+            let list = env.call(CVAR_STRING, &[name])?;
+            let n = float(env.call(TOKENIZE, &[list])?);
+            let (name, space) = (env.string(15), env.string(16));
+            let unused = env.call(CVAR_STRING, &[name])?;
+            let unused = env.call(STRCAT, &[space, unused, space])?;
+            let mut draws = 0u32;
+            let i = loop {
+                draws += 1;
+                anyhow::ensure!(draws <= 1_000_000, "map_info_get_by_name: no track left to pick");
+                let x = float(env.call(RANDOM, &[])?);
+                let i = float(env.call(FLOOR, &[arg(x * n)])?);
+                let word = env.call(ARGV, &[arg(i)])?;
+                let word = env.call(STRCAT, &[space, word, space])?;
+                if float(env.call(STRSTROFS, &[unused, word, arg(0.0)])?) < 0.0 {
+                    break i;
+                }
+            };
+            let number = env.call(FTOS, &[arg(i + 1.0)])?;
+            let line = env.call(STRCAT, &[cdtrack, number, newline])?;
+            put(env, line)?;
+        }
+        let has = if bitand(env.global_float(FEATURES), env.global_float(WEAPONS) as i32) != 0.0 { 17 } else { 18 };
+        let line = env.string(has);
+        put(env, line)?;
+        if bitand(env.global_float(FLAGS), env.global_float(FRUSTRATING) as i32) != 0.0 {
+            let line = env.string(19);
+            put(env, line)?;
+        }
+        for (k, ty) in (20..29).zip(DM..DM + 9) {
+            if bitand(env.global_float(TYPES), env.global_float(ty) as i32) != 0.0 {
+                let line = env.string(k);
+                put(env, line)?;
+            }
+        }
+        for k in 29..34 {
+            let line = env.string(k);
+            put(env, line)?;
+        }
+        env.call(FCLOSE, &[arg(fh)])?;
+        r = 2.0;
+        fh = float(env.call(FOPEN, &[path, arg(FILE_READ)])?);
+        if fh < 0.0 {
+            let message = env.string(34);
+            env.call(ERROR, &[message])?;
+        }
+    }
+    env.call(MAP_RESET, &[])?;
+    let bit_or = |env: &mut RuleEnv, target: usize, flag: usize| env.set_global_float(target, bitor(env.global_float(target), env.global_float(flag) as i32));
+    let has_bit = |env: &RuleEnv, flag: usize| bitand(env.global_float(TYPES), env.global_float(flag) as i32) != 0.0;
+    // A map line told as wrong.
+    let tell = |env: &mut RuleEnv, k: usize| -> anyhow::Result<()> {
+        let (head, tail) = (env.string(54), env.string(k));
+        env.call(PRINT, &[head, file, tail])?;
+        Ok(())
+    };
+    // The next word of `s`: `(word, rest)`.
+    let split = |env: &mut RuleEnv, s: [u32; 3]| -> anyhow::Result<([u32; 3], [u32; 3])> {
+        let word = env.call(CAR, &[s])?;
+        let rest = env.call(CDR, &[s])?;
+        Ok((word, rest))
+    };
+    // `t` names `all` with a game type, or one of `kind`'s.
+    let for_type = |env: &mut RuleEnv, t: [u32; 3]| -> anyhow::Result<bool> {
+        if is(env, t, 59) && kind != 0.0 {
+            return Ok(true);
+        }
+        let game = env.call(FROM_NAME, &[t])?;
+        let types = float(env.call(TYPE_FROM, &[game])?);
+        Ok(bitand(types, kind as i32) != 0.0)
+    };
+    let safe = |env: &mut RuleEnv, v: [u32; 3]| -> anyhow::Result<bool> { Ok(Vm::truth(env.call(ISSAFE, &[v])?[0])) };
+    loop {
+        let line = env.call(FGETS, &[arg(fh)])?;
+        if !Vm::truth(line[0]) {
+            break;
+        }
+        if text(env, line).is_empty() {
+            continue;
+        }
+        let mut skip = false;
+        for (length, mark) in [(1.0, 35), (2.0, 36), (1.0, 37)] {
+            let head = env.call(SUBSTRING, &[line, arg(0.0), arg(length)])?;
+            if is(env, head, mark) {
+                skip = true;
+                break;
+            }
+        }
+        if skip {
+            continue;
+        }
+        let (t, mut s) = split(env, line)?;
+        if is(env, t, 38) {
+            env.set_global(TITLE, s[0]);
+        } else if is(env, t, 39) {
+            env.set_global(DESCRIPTION, s[0]);
+        } else if is(env, t, 40) {
+            env.set_global(AUTHOR, s[0]);
+        } else if is(env, t, 41) {
+            let (t, _) = split(env, s)?;
+            if is(env, t, 42) {
+                bit_or(env, FEATURES, WEAPONS);
+            }
+        } else if is(env, t, 43) {
+            bit_or(env, FLAGS, HIDDEN);
+        } else if is(env, t, 44) {
+            bit_or(env, FLAGS, FORBIDDEN);
+        } else if is(env, t, 45) {
+            bit_or(env, FLAGS, FRUSTRATING);
+        } else if is(env, t, 46) || is(env, t, 47) {
+            let (t, _) = split(env, s)?;
+            let game = env.call(FROM_NAME, &[t])?;
+            let f = float(env.call(TYPE_FROM, &[game])?);
+            env.set_global_float(TYPES, bitor(env.global_float(TYPES), f as i32));
+            for (when, switch, add) in [(DM, 48, TDM), (RACE, 49, CTS), (CTF, 50, TDM), (TDM, 51, DM), (TDM, 52, KH)] {
+                if has_bit(env, when) {
+                    let name = env.string(switch);
+                    if Vm::truth(env.call(CVAR, &[name])?[0]) {
+                        bit_or(env, TYPES, add);
+                    }
+                }
+            }
+        } else if is(env, t, 53) {
+            let mut v = [0.0f32; 6];
+            for x in v.iter_mut().take(5) {
+                let (t, rest) = split(env, s)?;
+                s = rest;
+                *x = float(env.call(STOF, &[t])?);
+            }
+            if text(env, s).is_empty() {
+                tell(env, 55)?;
+            } else {
+                let (t, rest) = split(env, s)?;
+                s = rest;
+                v[5] = float(env.call(STOF, &[t])?);
+                if !text(env, s).is_empty() {
+                    tell(env, 56)?;
+                } else if v[0] >= v[3] || v[1] >= v[4] || v[2] >= v[5] {
+                    tell(env, 57)?;
+                } else {
+                    let (mins, maxs) = (env.global_ofs(MINS), env.global_ofs(MAXS));
+                    for k in 0..3 {
+                        env.vm.globals[mins + k] = v[k].to_bits();
+                        env.vm.globals[maxs + k] = v[k + 3].to_bits();
+                    }
+                }
+            }
+        } else if env.global_true(PROCESSING) {
+            if is(env, t, 58) {
+                let (t, s) = split(env, s)?;
+                if for_type(env, t)? {
+                    env.call(PARSE_SET_TEMP, &[file, acl, s, arg(1.0)])?;
+                }
+            } else if is(env, t, 60) {
+                let (t, s) = split(env, s)?;
+                if for_type(env, t)? {
+                    let (t, s) = split(env, s)?;
+                    if !safe(env, t)? || !safe(env, s)? {
+                        tell(env, 64)?;
+                    } else {
+                        let (open, middle, close) = (env.string(61), env.string(62), env.string(63));
+                        let stuff = env.call(STRCAT, &[g(env, CLIENTSTUFF), open, t, middle, s, close])?;
+                        env.set_global(CLIENTSTUFF, stuff[0]);
+                    }
+                }
+            } else if is(env, t, 65) {
+                let name = env.string(66);
+                env.call(CVAR_SET, &[name, s])?;
+            } else if is(env, t, 67) {
+                if !safe(env, t)? {
+                    tell(env, 68)?;
+                } else {
+                    env.set_global(FOG, s[0]);
+                }
+            } else if is(env, t, 69) && Vm::truth(kind.to_bits()) {
+                if !safe(env, t)? {
+                    tell(env, 71)?;
+                } else {
+                    let (open, close) = (env.string(70), env.string(63));
+                    let stuff = env.call(STRCAT, &[g(env, CLIENTSTUFF), open, s, close])?;
+                    env.set_global(CLIENTSTUFF, stuff[0]);
+                }
+            }
+        }
+    }
+    env.call(FCLOSE, &[arg(fh)])?;
+    if Vm::truth(kind.to_bits()) && bitand(env.global_float(TYPES), kind as i32) == 0.0 {
+        let newline = env.string(8);
+        let types = env.call(FTOS, &[g(env, TYPES)])?;
+        let head = env.string(72);
+        env.call(PRINT, &[head, types, newline])?;
+        let wanted = env.call(FTOS, &[arg(kind)])?;
+        let head = env.string(73);
+        env.call(PRINT, &[head, wanted, newline])?;
+        let message = env.string(74);
+        env.call(ERROR, &[message])?;
+    }
+    env.call(CACHE_STORE, &[])?;
+    Ok(Some(arg(if env.global_float(TYPES) != 0.0 { r } else { 0.0 })))
+}
+
+/// `map_info_matchacl(acl, name)`: the verdict of the first entry of the
+/// space-separated `acl` that matches `name`: 1 (`name` or `+name`), -1
+/// (`-name`), 0 when none does.
+///
+/// Compatibility: an entry ending in `*` compares its prefix with the
+/// start of the previous entry's compared text (empty at first), not of
+/// `name`, as Rexuiz's QuakeC does: only a bare `*` (or `+*`, `-*`)
+/// matches anything, at the first entry.
+pub(super) const MAP_INFO_MATCHACL: Rule = Rule {
+    function: "map_info_matchacl",
+    cvar: "sv_rust_map_info",
+    code: 0xe93b6e392e8f1c66,
+    parms: &[1, 1],
+    returns: 1,
+    fields: &[],
+    globals: &[],
+    calls: &["str_car", "str_cdr", "vm_substring", "vm_strlen"],
+    strings: &["", "-", "+", "*"],
+    run: RuleRun::Acts(|env, a| {
+        const CAR: usize = 0;
+        const CDR: usize = 1;
+        const SUBSTRING: usize = 2;
+        const STRLEN: usize = 3;
+        let (mut acl, name) = (a[0], a[1]);
+        let mut s = env.string(0);
+        let is = |env: &RuleEnv, v: [u32; 3], k: usize| env.vm.string(v[0] as i32) == env.vm.string(env.string(k)[0] as i32);
+        let float = |v: [u32; 3]| f32::from_bits(v[0]);
+        while !env.vm.string(acl[0] as i32).is_empty() {
+            let mut t = env.call(CAR, &[acl])?;
+            acl = env.call(CDR, &[acl])?;
+            let mut verdict = 1.0;
+            // The sign: `-` denies, `+` allows, as no sign does.
+            let first = env.call(SUBSTRING, &[t, arg(0.0), arg(1.0)])?;
+            let signed = if is(env, first, 1) {
+                verdict = -1.0;
+                true
+            } else {
+                let first = env.call(SUBSTRING, &[t, arg(0.0), arg(1.0)])?;
+                is(env, first, 2)
+            };
+            if signed {
+                let length = float(env.call(STRLEN, &[t])?);
+                t = env.call(SUBSTRING, &[t, arg(1.0), arg(length - 1.0)])?;
+            }
+            let last = env.call(SUBSTRING, &[t, arg(-1.0), arg(1.0)])?;
+            if is(env, last, 3) {
+                let length = float(env.call(STRLEN, &[t])?);
+                t = env.call(SUBSTRING, &[t, arg(0.0), arg(length - 1.0)])?;
+                let length = float(env.call(STRLEN, &[t])?);
+                s = env.call(SUBSTRING, &[s, arg(0.0), arg(length)])?;
+            } else {
+                s = name;
+            }
+            if env.vm.string(s[0] as i32) == env.vm.string(t[0] as i32) {
+                return Ok(Some(arg(verdict)));
+            }
+        }
+        Ok(Some(arg(0.0)))
+    }),
+};
+
+/// `map_info_unquote(s)`: `s` without the spaces and double quotes at
+/// either end; `""` when it holds nothing else.
+pub(super) const MAP_INFO_UNQUOTE: Rule = Rule {
+    function: "map_info_unquote",
+    cvar: "sv_rust_map_info",
+    code: 0x1747d547ea66ce69,
+    parms: &[1],
+    returns: 1,
+    fields: &[],
+    globals: &[],
+    calls: &["vm_strlen", "vm_substring"],
+    strings: &[" ", "\"", ""],
+    run: RuleRun::Acts(|env, a| {
+        const STRLEN: usize = 0;
+        const SUBSTRING: usize = 1;
+        let s = a[0];
+        let float = |v: [u32; 3]| f32::from_bits(v[0]);
+        // Neither a space nor a quote: each test as the QuakeC's.
+        let kept = |env: &RuleEnv, ch: [u32; 3]| {
+            let text = env.vm.string(ch[0] as i32);
+            text != env.vm.string(env.string(0)[0] as i32) && text != env.vm.string(env.string(1)[0] as i32)
+        };
+        let l = float(env.call(STRLEN, &[s])?);
+        let mut i = 0.0f32;
+        while i < l {
+            let ch = env.call(SUBSTRING, &[s, arg(i), arg(1.0)])?;
+            if kept(env, ch) {
+                let mut j = float(env.call(STRLEN, &[s])?) - i - 1.0;
+                while j > 0.0 {
+                    let ch = env.call(SUBSTRING, &[s, arg(i + j), arg(1.0)])?;
+                    if kept(env, ch) {
+                        return Ok(Some(env.call(SUBSTRING, &[s, arg(i), arg(j + 1.0)])?));
+                    }
+                    j -= 1.0;
+                }
+                return Ok(Some(env.call(SUBSTRING, &[s, arg(i), arg(1.0)])?));
+            }
+            i += 1.0;
+        }
+        Ok(Some(env.string(2)))
+    }),
+};
+
+/// `map_info_parse_set_temp(map, acl, line, depth)`: a map setting
+/// (`name value`) set until the map changes (`cvar_settemp`), or the
+/// lines of the file `#include FILE` names, read as settings, while
+/// `depth` allows (comments and empty lines skipped). A setting is
+/// refused, and told, when its name or value is unsafe, its name starts
+/// with `g_mapinfo_`, or `acl` does not allow it
+/// ([`MAP_INFO_MATCHACL`]). With `g_mapinfo_settemp_force`, a `g_` name
+/// but `g_profile…` sets `force_NAME`.
+pub(super) const MAP_INFO_PARSE_SET_TEMP: Rule = Rule {
+    function: "map_info_parse_set_temp",
+    cvar: "sv_rust_map_info",
+    code: 0xc19100a2d78ae3a0,
+    parms: &[1, 1, 1, 1],
+    returns: 0,
+    fields: &[],
+    globals: &[],
+    calls: &["str_car", "str_cdr", "fopen", "print", "fgets", "vm_substring", "map_info_parse_set_temp", "fclose", "cvar_value_issafe", "map_info_matchacl", "cvar", "vm_strcat", "cvar_settemp"],
+    strings: &[
+        "#include",
+        "Map ",
+        " references not existing config file ",
+        "\n",
+        " uses too many levels of inclusion\n",
+        " contains a potentially harmful setting, ignored\n",
+        "g_mapinfo_",
+        " contains a denied setting, ignored\n",
+        "g_mapinfo_settemp_force",
+        "g_",
+        "g_profile",
+        "force_",
+        "",
+        "#",
+        "//",
+        "_",
+    ],
+    run: RuleRun::Acts(|env, a| {
+        const CAR: usize = 0;
+        const CDR: usize = 1;
+        const FOPEN: usize = 2;
+        const PRINT: usize = 3;
+        const FGETS: usize = 4;
+        const SUBSTRING: usize = 5;
+        const ITSELF: usize = 6;
+        const FCLOSE: usize = 7;
+        const ISSAFE: usize = 8;
+        const MATCHACL: usize = 9;
+        const CVAR: usize = 10;
+        const STRCAT: usize = 11;
+        const SETTEMP: usize = 12;
+        let (file, acl, line, depth) = (a[0], a[1], a[2], f32::from_bits(a[3][0]));
+        let is = |env: &RuleEnv, v: [u32; 3], k: usize| env.vm.string(v[0] as i32) == env.vm.string(env.string(k)[0] as i32);
+        let float = |v: [u32; 3]| f32::from_bits(v[0]);
+        let tell = |env: &mut RuleEnv, k: usize| -> anyhow::Result<()> {
+            let (head, tail) = (env.string(1), env.string(k));
+            env.call(PRINT, &[head, file, tail])?;
+            Ok(())
+        };
+        let mut t = env.call(CAR, &[line])?;
+        let s = env.call(CDR, &[line])?;
+        if is(env, t, 0) {
+            if depth <= 0.0 {
+                tell(env, 4)?;
+                return Ok(Some([env.vm.globals[0]; 3]));
+            }
+            // `FILE_READ`, an unnamed constant in the program.
+            let fh = float(env.call(FOPEN, &[s, arg(0.0)])?);
+            if fh < 0.0 {
+                let (head, middle, newline) = (env.string(1), env.string(2), env.string(3));
+                env.call(PRINT, &[head, file, middle, s, newline])?;
+                return Ok(Some([env.vm.globals[0]; 3]));
+            }
+            loop {
+                let s = env.call(FGETS, &[arg(fh)])?;
+                if !Vm::truth(s[0]) {
+                    break;
+                }
+                if is(env, s, 12) {
+                    continue;
+                }
+                let mut skip = false;
+                for (length, mark) in [(1.0, 13), (2.0, 14), (1.0, 15)] {
+                    let head = env.call(SUBSTRING, &[s, arg(0.0), arg(length)])?;
+                    if is(env, head, mark) {
+                        skip = true;
+                        break;
+                    }
+                }
+                if !skip {
+                    env.call(ITSELF, &[file, acl, s, arg(depth - 1.0)])?;
+                }
+            }
+            env.call(FCLOSE, &[arg(fh)])?;
+        } else if !Vm::truth(env.call(ISSAFE, &[t])?[0]) || !Vm::truth(env.call(ISSAFE, &[s])?[0]) {
+            tell(env, 5)?;
+        } else if {
+            let head = env.call(SUBSTRING, &[t, arg(0.0), arg(10.0)])?;
+            is(env, head, 6)
+        } {
+            tell(env, 5)?;
+        } else if float(env.call(MATCHACL, &[acl, t])?) <= 0.0 {
+            tell(env, 7)?;
+        } else {
+            let name = env.string(8);
+            let mut force = Vm::truth(env.call(CVAR, &[name])?[0]);
+            if force {
+                let head = env.call(SUBSTRING, &[t, arg(0.0), arg(2.0)])?;
+                force = is(env, head, 9);
+            }
+            if force {
+                let head = env.call(SUBSTRING, &[t, arg(0.0), arg(9.0)])?;
+                force = !is(env, head, 10);
+            }
+            if force {
+                let prefix = env.string(11);
+                t = env.call(STRCAT, &[prefix, t])?;
+            }
+            env.call(SETTEMP, &[t, s])?;
+        }
+        Ok(Some([env.vm.globals[0]; 3]))
+    }),
+};

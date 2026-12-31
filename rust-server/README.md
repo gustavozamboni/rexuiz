@@ -656,8 +656,12 @@ checked for its own function only.
     `0` leaves them to the QuakeC.
   - `sv_rust_map_info`: the maps' information (`map_info_*`,
     `map_is_recent`): the map files found, the filtered list and its
-    sort, flags, recent maps, the cache. Default `1`; `0` leaves them to
-    the QuakeC.
+    sort, flags, recent maps, the cache, a map's `.mapinfo` read (and
+    written when missing), its settings with their access list
+    (`g_mapinfo_settemp_acl`, `#include` files). Default `1`; `0`
+    leaves them to the QuakeC. Kept from Rexuiz's QuakeC: an unknown
+    map name gives the next map in alphabetical order, and an access
+    list's `prefix*` entry only matches as a bare `*`.
   - `sv_rust_map_finish`: the end of a match (`map_finish`): ranks,
     the winner announced, the intermission, the map change's delay, the
     game-over message and `sv_hook_gameend`. Default `1`; `0` leaves it

@@ -2236,6 +2236,7 @@ mod real {
                 assert_eq!(out[0][..slots], out[1][..slots], "{what}: result");
             }
             assert_same_games(quakec, rust, &globals, &what);
+            assert_same_cvars(quakec, rust, &what);
         };
         let (q, r) = (&mut quakec, &mut rust);
         let classname = q.vm.progs.field("classname").unwrap().ofs;
@@ -2998,6 +2999,73 @@ mod real {
         call(q, r, "map_info_shutdown", &[], &[], 1, false);
         call(q, r, "map_info_shutdown", &[], &[], 1, false);
         call(q, r, "map_info_enumerate", &[], &[], 1, false);
+        // A map's information read: names refused or unknown, then a
+        // `.mapinfo` with every kind of line (comments, flags, types
+        // with their switches, wrong and right sizes, the settings only
+        // read while the map's settings load), for no game type and
+        // for the types it supports, the switches off then on.
+        for (map, allow) in [("", 0.0), ("a/b", 0.0), ("nosuchmap", 1.0), ("aggressor", 0.0)] {
+            call(q, r, "map_info_get_by_name", &[S(map), F(allow), F(0.0)], &[], 1, false);
+        }
+        let mapinfo = "// a comment\n# another\n_and another\n\ntitle A test map\ndescription Made for the tests\nauthor Someone\nhas nothing\nhas weapons\nhidden\nforbidden\nfrustrating\ntype dm 30 20\ngametype ctf 300\ntype rc 20\nsize -1 -2 -3 4 5 6\nsize 1 2 3\nsize 1 2 3 4 5 6 7\nsize 9 2 3 4 5 6\nsize 1 2 3 4 5 2\nsettemp_for_type all g_balance_test_a 1\nsettemp_for_type dm g_balance_test_b 2\nsettemp_for_type tdm g_balance_test_c 3\nsettemp_for_type all sv_maxairspeed 310\nsettemp_for_type dm #include maps/test.cfg\nclientsettemp_for_type all cl_test_a 1\nclientsettemp_for_type dm cl_test_b x;y\nclientsettemp_for_type dm cl_test_c 2\nclientsettemp_for_type tdm cl_test_d 3\nrequire_dlc somedlc\nfog 0.1 1 1 1\ncdtrack 5\nunknown line\n";
+        // Settings read from a file that includes itself.
+        let settings = "// settings\n# more\n_and more\n\nsv_maxairspeed 300\ng_balance_health_start 120\n#include maps/test.cfg\n";
+        for server in [&mut *q, &mut *r] {
+            server.engine.files.overlay("data/maps/test.cfg", settings.as_bytes().to_vec());
+            server.engine.files.overlay("data/maps/aggressor.mapinfo", mapinfo.as_bytes().to_vec());
+        }
+        let global = |server: &Server, name: &str| server.vm.progs.global(name).unwrap().ofs as usize;
+        let processing = global(q, "map_info_load_map_settings_processing");
+        let kinds = ["MAP_INFO_TYPE_DEATHMATCH", "MAP_INFO_TYPE_CTF", "MAP_INFO_TYPE_RACE"].map(|name| f32::from_bits(q.vm.globals[global(q, name)]));
+        call(q, r, "map_info_cache_destroy", &[], &[], 1, false);
+        for name in ["g_tdm_use_dm_maps", "g_cts_use_race_maps", "g_tdm_use_ctf_maps", "g_dm_use_tdm_maps", "g_kh_use_tdm_maps"] {
+            call(q, r, "registercvar", &[S(name), S("0")], &[], 1, false);
+        }
+        for switches in ["0", "1"] {
+            for name in ["g_tdm_use_dm_maps", "g_cts_use_race_maps", "g_tdm_use_ctf_maps", "g_dm_use_tdm_maps", "g_kh_use_tdm_maps"] {
+                call(q, r, "vm_cvar_set", &[S(name), S(switches)], &[], 1, false);
+            }
+            for settings in [0.0f32, 1.0] {
+                for server in [&mut *q, &mut *r] {
+                    server.vm.globals[processing] = settings.to_bits();
+                }
+                for kind in [0.0].into_iter().chain(kinds) {
+                    // Its temporary strings kept (the title, fog, … it
+                    // sets are words of a line) to be compared: the
+                    // result compared apart, a number.
+                    call(q, r, "map_info_get_by_name", &[S("aggressor"), F(0.0), F(kind)], &[], 1, true);
+                    assert_eq!(q.vm.globals[1], r.vm.globals[1], "map_info_get_by_name {kind}: result");
+                }
+            }
+        }
+        for server in [&mut *q, &mut *r] {
+            server.vm.globals[processing] = 0;
+        }
+        call(q, r, "cvar_settemp_restore", &[], &[], 1, false);
+        call(q, r, "map_info_cache_create", &[], &[], 1, false);
+        // Access lists: the first entry that matches decides; a `*`
+        // entry compares the previous entry's text (Rexuiz's QuakeC).
+        for acl in ["", "g_a", "-g_a", "+g_a", "* -g_a", "-* g_a", "+*", "g_b g_a", "g_* g_a", "-g_a* g_a", "-g_b +g_a", "g_a* *"] {
+            for name in ["g_a", "g_b", "sv_x", ""] {
+                call(q, r, "map_info_matchacl", &[S(acl), S(name)], &[], 1, false);
+            }
+        }
+        for text in ["", " ", "\"\"", "abc", " \"abc\" ", "\"a b\"", "a", " a ", "\"", "a\"", "  \"x", "x\" \" "] {
+            call(q, r, "map_info_unquote", &[S(text)], &[], 1, true);
+        }
+        // Settings: allowed, refused (unsafe, `g_mapinfo_`, denied),
+        // forced, and read from a file that includes itself until the
+        // depth runs out, or from no file.
+        for force in ["0", "1"] {
+            call(q, r, "vm_cvar_set", &[S("g_mapinfo_settemp_force"), S(force)], &[], 1, false);
+            for acl in ["+*", "-g_* *", "sv_maxairspeed"] {
+                for (line, depth) in [("#include maps/test.cfg", 0.0), ("sv_maxairspeed 320", 1.0), ("g_balance_health_start 110", 1.0), ("g_profile_x 1", 1.0), ("g_mapinfo_settemp_acl x", 1.0), ("sv_x;y 1", 1.0), ("sv_maxairspeed 1;quit", 1.0), ("#include maps/test.cfg", 3.0), ("#include maps/nosuch.cfg", 1.0)] {
+                    call(q, r, "map_info_parse_set_temp", &[S("aggressor"), S(acl), S(line), F(depth)], &[], 1, false);
+                }
+                call(q, r, "cvar_settemp_restore", &[], &[], 1, false);
+            }
+        }
+        call(q, r, "vm_cvar_set", &[S("g_mapinfo_settemp_force"), S("0")], &[], 1, false);
         // A client's saved state at connection: parms given, never
         // saved (`parm1` the sentinel), muted, overridden by cvars (for
         // the first client only).
@@ -3649,6 +3717,20 @@ mod real {
 
     /// Panics, naming the first slots that differ, unless both servers'
     /// games are the same ([`game_state`]).
+    /// Every cvar alike on both servers but the Rust rules' switches
+    /// (`sv_rust_*`), which differ on purpose: settings a map or a rule
+    /// sets (`cvar_settemp`, `cvar_set`) leave nothing in the program.
+    fn assert_same_cvars(quakec: &Server, rust: &Server, what: &str) {
+        let (x, y) = (&quakec.engine.console.cvars, &rust.engine.console.cvars);
+        let (mut a, mut b) = (x.names(""), y.names(""));
+        a.retain(|n| !n.starts_with("sv_rust_"));
+        b.retain(|n| !n.starts_with("sv_rust_"));
+        assert_eq!(a, b, "{what}: the cvars differ");
+        for name in a {
+            assert_eq!(x.string(name), y.string(name), "{what}: cvar {name}");
+        }
+    }
+
     fn assert_same_games(quakec: &Server, rust: &Server, globals: &[(usize, String)], what: &str) {
         // The messages too: effects, sounds and casings leave nothing in
         // the fields. (The test clients have no connection: a client's
@@ -3871,6 +3953,7 @@ mod real {
                 "map_info_get_game_types",
                 "map_info_shutdown",
                 "map_info_find_name",
+                "map_info_unquote",
                 "colormap_palette_color",
                 "target_location_find_nearest",
                 // Markers and random helpers the games do not reach,
