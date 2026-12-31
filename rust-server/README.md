@@ -651,6 +651,9 @@ checked for its own function only.
     joining, teams, ready, map lists, records, voice messages, chat,
     names checked before the engine's commands, others refused. Default
     `1`; `0` leaves them to the QuakeC.
+  - `sv_rust_vote`: the vote commands (`vote_cmd`): calling, stopping,
+    master votes and logins, voting yes, no or abstaining. Default `1`;
+    `0` leaves them to the QuakeC.
   - `sv_rust_map_finish`: the end of a match (`map_finish`): ranks,
     the winner announced, the intermission, the map change's delay, the
     game-over message and `sv_hook_gameend`. Default `1`; `0` leaves it

@@ -61,6 +61,7 @@ mod spawnpoint;
 mod client;
 mod clientcvars;
 mod cmd;
+mod vote;
 mod send;
 mod func;
 mod matchflow;
@@ -627,6 +628,28 @@ pub static RULES: &[Rule] = &[
     send::SCORE_INFO_SEND,
     send::CLIENT_INIT_SEND,
     cmd::SV_PARSECLIENTCOMMAND,
+    vote::VOTE_CMD,
+    vote::VOTE_NETNAME,
+    vote::VOTE_CHECK_NASTY,
+    vote::VOTE_PARSE,
+    vote::VOTE_STOP,
+    vote::VOTE_ACCEPT,
+    vote::VOTE_REJECT,
+    vote::VOTE_TIMEOUT,
+    vote::VOTE_COMMAND_IN_LIST,
+    vote::VOTE_ALLOWED,
+    vote::VOTE_RESET,
+    vote::VOTE_CLIENT_CONNECT,
+    vote::VOTE_CLIENT_DISCONNECT,
+    vote::VOTE_NOTE_MESSAGE,
+    vote::VOTE_COUNT,
+    vote::VOTE_SPAM,
+    vote::VOTE_CHECK_DUP_IP,
+    vote::VOTE_VALIDATE_MAP,
+    vote::VOTE_REMAP,
+    vote::VOTE_KICK_VICTIM_GET,
+    vote::VOTE_INIT,
+    vote::VOTE_HELP,
     trigger::TRIGGER_HURT_TOUCH,
     trigger::TELEPORT_FINDTARGET,
     client::CLIENT_CHECK_SPECTATOR_BLOCK,

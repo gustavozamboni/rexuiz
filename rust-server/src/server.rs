@@ -2614,6 +2614,272 @@ mod real {
                 }
             }
         }
+        // Votes, straight through `vote_cmd`: the first player given a
+        // connection (what it is told compared), the second a bot, the
+        // world the server's console; called, voted on, stopped, a
+        // master voted, logged in and doing; refused while a timeout,
+        // a vote, abusers, waits, spectators, the campaign or an
+        // unconnected client, with each switch on and off.
+        let (p0, p1) = (players[0], players[1]);
+        let flags_at = q.vm.progs.field("flags").unwrap().ofs;
+        let flags = [q.vm.field_int(p1, flags_at), r.vm.field_int(p1, flags_at)];
+        for server in [&mut *q, &mut *r] {
+            server.engine.clients[p0 as usize - 1].connection = Some(Box::new(crate::net::Connection::new("127.0.0.1:1".parse().unwrap(), 0.0, 15.0)));
+            server.engine.clients[p0 as usize - 1].bot = false;
+        }
+        for name in ["sv_vote_commands", "sv_vote_override_mostrecent", "sv_vote_call", "sv_vote_master", "sv_vote_master_password", "sv_vote_change", "sv_vote_singlecount", "sv_vote_nospectators", "sv_vote_wait", "sv_vote_timeout"] {
+            call(q, r, "registercvar", &[S(name), S("")], &[], 1, false);
+        }
+        let set_global = |q: &mut Server, r: &mut Server, name: &str, v: f32| {
+            for server in [q, r] {
+                let at = server.vm.progs.global(name).unwrap().ofs as usize;
+                server.vm.globals[at] = v.to_bits();
+            }
+        };
+        let steps: &[(u32, &str, &[(&str, &str)])] = &[
+            (p0, "help", &[("sv_vote_commands", "testvote kick kickban gotomap chmap"), ("sv_vote_call", "1"), ("sv_vote_master", "1"), ("sv_vote_master_password", ""), ("sv_vote_change", "0"), ("sv_vote_singlecount", "0"), ("sv_vote_nospectators", "0"), ("sv_vote_wait", "120"), ("sv_vote_timeout", "30")]),
+            (p0, "say vote", &[]), (p0, "vote", &[]), (p0, "vote help", &[]), (p0, "vote status", &[]), (p0, "vote stop", &[]),
+            (p0, "vote yes", &[]), (p0, "vote no", &[]), (p0, "vote abstain", &[]), (p0, "vote frobnicate", &[]), (p0, "vote login x", &[]),
+            (p0, "vote call", &[]), (p0, "vote call testvote 9;quit", &[]), (p0, "vote call nonsense 3", &[]),
+            (p0, "vote call testvote 20", &[]), (p0, "vote status", &[]), (p1, "vote call testvote 25", &[]),
+            (p0, "vote yes", &[]), (p1, "vote no", &[]), (p1, "vote no", &[]), (p1, "vote yes", &[("sv_vote_change", "1")]),
+            (p1, "vote dontcare", &[("sv_vote_singlecount", "1")]), (0, "vote yes", &[]), (p1, "vote stop", &[]),
+            (p0, "vote stop", &[("sv_vote_change", "0"), ("sv_vote_singlecount", "0")]),
+            (p0, "vote call testvote 30", &[]), (p1, "vote call testvote 30", &[("sv_vote_call", "0")]), (0, "vote call testvote 30", &[]),
+            (0, "vote status", &[]), (0, "vote stop", &[("sv_vote_call", "1")]),
+            (p1, "vote master", &[]), (p1, "vote master", &[]), (p0, "vote yes", &[]), (0, "vote stop", &[]),
+            (p1, "vote master", &[("sv_vote_master", "0")]), (p1, "vote do testvote 25", &[]),
+            (p1, "vote login secret", &[("sv_vote_master_password", "secret")]), (p1, "vote login wrong", &[]), (p1, "vote login secret", &[]),
+            (p1, "vote do", &[]), (p1, "vote do testvote 9;quit", &[]), (p1, "vote do nonsense", &[]), (p1, "vote do testvote 15", &[]), (p1, "vote do kick #99 x", &[]),
+            (p1, "vote stop", &[]), (p0, "vote stop", &[]), (0, "vote do testvote 20", &[]), (0, "vote login secret", &[]),
+            (p0, "vote call testvote 15", &[("sv_vote_nospectators", "1"), ("sv_vote_wait", "0")]), (p0, "vote stop", &[("sv_vote_nospectators", "0")]),
+            // A bot calls, the only person decides (each vote counted, or
+            // not with `sv_vote_singlecount`).
+            (p1, "vote call testvote 26", &[]), (p0, "vote no", &[]), (p0, "vote status", &[]),
+            (p1, "vote call testvote 27", &[]), (p0, "vote abstain", &[]), (p0, "vote yes", &[("sv_vote_change", "1")]), (0, "vote stop", &[]),
+            (p1, "vote call testvote 28", &[("sv_vote_singlecount", "1")]), (p0, "vote yes", &[]), (0, "vote status", &[]), (0, "vote stop", &[("sv_vote_singlecount", "0"), ("sv_vote_change", "0")]),
+            (p1, "vote call testvote 29", &[("sv_vote_singlecount", "1")]), (p0, "vote abstain", &[]), (0, "vote stop", &[("sv_vote_singlecount", "0")]),
+            // Maps (the one played, other ones, none; recent ones refused
+            // unless overridden) and kicks.
+            (p1, "vote call gotomap ruiner", &[]), (0, "vote stop", &[]), (p1, "vote call chmap aggressor", &[]), (0, "vote stop", &[]), (p1, "vote call gotomap aggressor", &[]), (0, "vote stop", &[]),
+            (p1, "vote call gotomap nosuchmap", &[]), (p1, "vote call gotomap", &[]), (p1, "vote call chmap", &[]),
+            (p1, "vote call gotomap ruiner", &[("sv_vote_override_mostrecent", "1")]), (0, "vote stop", &[("sv_vote_override_mostrecent", "0")]),
+            (p1, "vote call kick #1", &[]), (0, "vote stop", &[]), (p1, "vote call kick", &[]), (p1, "vote call kickban #99", &[]),
+            (p1, "vote call kick #2 cheating", &[]), (0, "vote stop", &[]),
+            (p1, "vote call kick #1 ~sneaky", &[]), (0, "vote stop", &[]), (p1, "vote call kick #1 bad\"quote", &[]), (0, "vote stop", &[]),
+            (0, "vote call kickban #2 because", &[]), (0, "vote stop", &[]), (p0, "vote help", &[("sv_vote_master_password", "x"), ("sv_vote_call", "0")]),
+            (p0, "vote help", &[("sv_vote_master_password", ""), ("sv_vote_call", "1"), ("sv_vote_master", "0")]),
+        ];
+        for (k, &(e, command, cvars)) in steps.iter().enumerate() {
+            for &(name, value) in cvars {
+                call(q, r, "vm_cvar_set", &[S(name), S(value)], &[], 1, false);
+            }
+            // The bot's calls at once, whatever it last called.
+            let wait: &[(u32, &str, A)] = if e == p1 && command.starts_with("vote call") { &[(p1, "vote_next", F(0.0))] } else { &[] };
+            call(q, r, "vote_cmd", &[S(command), E(e)], wait, 1, false);
+            if k == 20 {
+                // The same with a timeout on, in the campaign, as an
+                // abuser and as a client not connected.
+                set_global(q, r, "timeout_status", 1.0);
+                call(q, r, "vote_cmd", &[S("vote call testvote 10"), E(p1)], &[], 1, false);
+                set_global(q, r, "timeout_status", 0.0);
+                set_global(q, r, "g_campaign", 1.0);
+                call(q, r, "vote_cmd", &[S("vote status"), E(p1)], &[], 1, false);
+                set_global(q, r, "g_campaign", 0.0);
+                call(q, r, "vote_cmd", &[S("vote stop"), E(p1)], &[(p1, "abuser", F(1.0))], 1, false);
+                call(q, r, "vote_cmd", &[S("vote call testvote 10"), E(p1)], &[], 1, false);
+                call(q, r, "vote_cmd", &[S("vote status"), E(p1)], &[(p1, "abuser", F(0.0)), (p1, "flags", F(0.0))], 1, false);
+                for (server, v) in [&mut *q, &mut *r].into_iter().zip(flags) {
+                    server.vm.set_field_int(p1, flags_at, v);
+                }
+            }
+            let sent = [&mut *q, &mut *r].map(|server| std::mem::take(&mut server.engine.clients[p0 as usize - 1].connection.as_mut().unwrap().channel.reliable));
+            if std::env::var_os("REXUIZ_SHOW_VOTES").is_some() {
+                eprintln!("{k} {e} {command}: {:?}", String::from_utf8_lossy(&sent[0]));
+            }
+            assert_eq!(String::from_utf8_lossy(&sent[0]), String::from_utf8_lossy(&sent[1]), "sent to the client after {command}");
+        }
+        for server in [&mut *q, &mut *r] {
+            server.engine.clients[p0 as usize - 1].connection = None;
+            server.engine.clients[p0 as usize - 1].bot = true;
+        }
+        // The votes' helpers on their own: names (the console's from
+        // `sv_adminnick` or `hostname`), nasty commands, the words
+        // parsed, the lists, a vote accepted, rejected and timed out
+        // (as a master and not, sounds set and not), the note's text
+        // for each vote, the clients connecting and leaving.
+        // The first player a person, so that votes stay open.
+        for server in [&mut *q, &mut *r] {
+            server.engine.clients[p0 as usize - 1].bot = false;
+        }
+        call(q, r, "vote_init", &[], &[], 1, false);
+        // The results told, with fractions (`vote_count` passes whole
+        // numbers only).
+        for (abstain, silent, least, end) in [(1.5, 2.5, 3.2, "yes"), (0.4, 0.6, 0.0, "no"), (1.5, 2.5, -1.0, "timeout"), (-0.5, -1.5, -0.5, "")] {
+            call(q, r, "vote_spam", &[F(abstain), F(silent), F(least), S(end)], &[], 1, false);
+        }
+        call(q, r, "registercvar", &[S("sv_adminnick"), S("")], &[], 1, false);
+        call(q, r, "registercvar", &[S("sv_vote_delay"), S("")], &[], 1, false);
+        for nick in ["", "Admin"] {
+            call(q, r, "vm_cvar_set", &[S("sv_adminnick"), S(nick)], &[], 1, false);
+            for e in [0, p0, p1] {
+                call(q, r, "vote_netname", &[E(e)], &[], 1, true);
+            }
+        }
+        for text in ["testvote 20", "a;b", "a\nb", "a\rb", "g_$x", "", ";"] {
+            call(q, r, "vote_check_nasty", &[S(text)], &[], 1, false);
+        }
+        for (text, argc) in [("vote call testvote 20", 4.0), ("vote call", 2.0), ("vote do  g_x   \"two words\"  ", 4.0), ("vote call x", 2.9), ("vote call x", 3.0)] {
+            call(q, r, "tokenize_console", &[S(text)], &[], 1, false);
+            call(q, r, "vote_parse", &[S(text), F(argc)], &[], 1, true);
+        }
+        for (cmd, list) in [("kick", "restart kick testvote"), ("kic", "kick"), ("gotomap", "chmap"), ("chmap", "gotomap x"), ("gotomap", "x"), ("", "a  b"), ("a b", "x a b y")] {
+            call(q, r, "vote_command_in_list", &[S(cmd), S(list)], &[], 1, false);
+        }
+        call(q, r, "registercvar", &[S("sv_vote_commands"), S("")], &[], 1, false);
+        call(q, r, "registercvar", &[S("sv_vote_master_commands"), S("")], &[], 1, false);
+        call(q, r, "registercvar", &[S("sv_vote_only_commands"), S("")], &[], 1, false);
+        call(q, r, "vm_cvar_set", &[S("sv_vote_master_commands"), S("kick")], &[], 1, false);
+        call(q, r, "vm_cvar_set", &[S("sv_vote_only_commands"), S("endmatch")], &[], 1, false);
+        for cmd in ["testvote", "kick", "endmatch", "quit"] {
+            for tag in ["vcall", "vdo"] {
+                call(q, r, "vote_allowed", &[S(cmd), S(tag)], &[], 1, false);
+            }
+        }
+        for (k, end) in ["vote_accept", "vote_reject", "vote_timeout", "vote_accept"].into_iter().enumerate() {
+            for sounds in [false, true] {
+                call(q, r, "vm_cvar_set", &[S("sv_vote_call"), S("1")], &[], 1, false);
+                call(q, r, "vm_cvar_set", &[S("sv_vote_wait"), S("0")], &[], 1, false);
+                call(q, r, "vote_cmd", &[S(if k == 3 { "vote master" } else { "vote call testvote 21" }), E(p1)], &[(p1, "vote_next", F(0.0))], 1, false);
+                for server in [&mut *q, &mut *r] {
+                    for (name, text) in [("sv_announcer_extra_vote_passed", "misc/talk.wav"), ("sv_announcer_extra_vote_failed", "misc/talk.wav")] {
+                        let at = server.vm.progs.global(name).unwrap().ofs as usize;
+                        server.vm.globals[at] = if sounds { server.vm.alloc_string(text.as_bytes()) as u32 } else { 0 };
+                    }
+                }
+                // The note's text for each vote, the vote under way.
+                let note_at = q.vm.progs.global("vote_note").unwrap().ofs as usize;
+                let votes: &[f32] = if q.vm.globals[note_at] == 0 { &[] } else { &[1.0, -1.0, -2.0, 0.0] };
+                for &vote in votes {
+                    for server in [&mut *q, &mut *r] {
+                        let at = server.vm.progs.global("vote_note").unwrap().ofs as usize;
+                        let note = server.vm.globals[at];
+                        let at = server.vm.progs.global("self").unwrap().ofs as usize;
+                        server.vm.globals[at] = note;
+                        let at = server.vm.progs.global("other").unwrap().ofs as usize;
+                        server.vm.globals[at] = p1;
+                    }
+                    call(q, r, "vote_note_message", &[], &[(p1, "vote_vote", F(vote))], 1, false);
+                }
+                call(q, r, end, &[], &[], 1, false);
+                for server in [&mut *q, &mut *r] {
+                    let at = server.vm.progs.global("self").unwrap().ofs as usize;
+                    server.vm.globals[at] = p1;
+                }
+                call(q, r, "vote_client_connect", &[], &[], 1, false);
+                call(q, r, "vm_cvar_set", &[S("sv_vote_delay"), S("7")], &[], 1, false);
+                call(q, r, "vote_client_connect", &[], &[], 1, false);
+                call(q, r, "vote_cmd", &[S("vote call testvote 22"), E(p1)], &[(p1, "vote_next", F(0.0))], 1, false);
+                for me in [p0, p1] {
+                    for server in [&mut *q, &mut *r] {
+                        let at = server.vm.progs.global("self").unwrap().ofs as usize;
+                        server.vm.globals[at] = me;
+                    }
+                    call(q, r, "vote_client_disconnect", &[], &[], 1, false);
+                }
+                call(q, r, "vote_reset", &[], &[], 1, false);
+                let at = q.vm.progs.global("vote_was_rejected").unwrap().ofs as usize;
+                for server in [&mut *q, &mut *r] {
+                    server.vm.globals[at] = 0;
+                }
+            }
+        }
+        // Votes counted with the players taken for people (a vote
+        // called from the console each time): passed, failed, pending,
+        // over (non-voters abstaining or not, the simple majority or
+        // not), master votes alone, spectators left out or not, one
+        // vote per address.
+        for &pl in &players {
+            for server in [&mut *q, &mut *r] {
+                server.engine.clients[pl as usize - 1].bot = false;
+            }
+        }
+        call(q, r, "registercvar", &[S("sv_vote_players_auto_abstain"), S("")], &[], 1, false);
+        call(q, r, "registercvar", &[S("sv_vote_majority_factor"), S("")], &[], 1, false);
+        call(q, r, "registercvar", &[S("sv_vote_simple_majority_factor"), S("")], &[], 1, false);
+        call(q, r, "registercvar", &[S("sv_vote_limit_from_single_address"), S("")], &[], 1, false);
+        call(q, r, "vm_cvar_set", &[S("sv_vote_singlecount"), S("1")], &[], 1, false);
+        for (name, value) in [("sv_vote_master", "1"), ("sv_vote_call", "1"), ("sv_vote_wait", "0")] {
+            call(q, r, "vm_cvar_set", &[S(name), S(value)], &[], 1, false);
+        }
+        call(q, r, "vm_cvar_set", &[S("sv_vote_majority_factor"), S("0.5")], &[], 1, false);
+        type Case = (&'static [f32], bool, &'static [(&'static str, &'static str)]);
+        let cases: &[Case] = &[
+            (&[1.0, 1.0], false, &[]),
+            (&[-1.0, 0.0], false, &[]),
+            (&[1.0, 0.0], false, &[]),
+            (&[1.0, 0.0], true, &[("sv_vote_simple_majority_factor", "0")]),
+            (&[1.0, 0.0], true, &[("sv_vote_simple_majority_factor", "0.5")]),
+            (&[1.0, -1.0], true, &[]),
+            (&[-2.0, -2.0], true, &[]),
+            (&[0.0, 0.0], true, &[("sv_vote_players_auto_abstain", "1")]),
+            (&[0.0, 0.0], true, &[("sv_vote_players_auto_abstain", "0")]),
+            (&[0.0, 0.0], true, &[("sv_vote_simple_majority_factor", "0")]),
+            (&[1.0, 0.0, 0.0, -1.0], false, &[("sv_vote_majority_factor", "0.3"), ("sv_vote_simple_majority_factor", "0.6")]),
+            (&[1.0, 1.0, -1.0], true, &[("sv_vote_majority_factor", "1.5"), ("sv_vote_players_auto_abstain", "0.5")]),
+            (&[1.0, -2.0, 1.0], false, &[("sv_vote_limit_from_single_address", "1")]),
+            (&[1.0, -2.0, 1.0], false, &[("sv_vote_limit_from_single_address", "0"), ("sv_vote_nospectators", "1")]),
+            (&[0.0, -1.0], true, &[]),
+        ];
+        let finished_at = q.vm.progs.global("vote_finished").unwrap().ofs as usize;
+        let called_at = q.vm.progs.global("vote_called").unwrap().ofs as usize;
+        let time_at = q.vm.progs.global("time").unwrap().ofs as usize;
+        for (k, &(votes, over, cvars)) in cases.iter().enumerate() {
+            for &(name, value) in cvars {
+                call(q, r, "vm_cvar_set", &[S(name), S(value)], &[], 1, false);
+            }
+            call(q, r, "vote_cmd", &[S(if k % 3 == 2 { "vote master" } else { "vote call testvote 30" }), E(if k % 3 == 2 { p1 } else { 0 })], &[(p1, "vote_next", F(0.0))], 1, false);
+            if q.vm.globals[called_at] == 0 {
+                continue;
+            }
+            // The last case, a spectator in no team.
+            let mut set: Vec<(u32, &str, A)> = players.iter().enumerate().map(|(i, &pl)| (pl, "vote_vote", F(votes.get(i).copied().unwrap_or(0.0)))).collect();
+            if k + 1 == cases.len() {
+                set.extend([(p1, "classname", S("spectator")), (p1, "team", F(-1.0))]);
+            }
+            for server in [&mut *q, &mut *r] {
+                let time = f32::from_bits(server.vm.globals[time_at]);
+                server.vm.globals[finished_at] = (if over { time - 1.0 } else { time + 10.0 }).to_bits();
+            }
+            call(q, r, "vote_count", &[], &set, 1, false);
+            if k + 1 == cases.len() {
+                call(q, r, "vote_count", &[], &[(p1, "classname", S("player")), (p1, "team", F(0.0))], 1, false);
+            }
+            if q.vm.globals[called_at] != 0 {
+                call(q, r, "vote_stop", &[E(0)], &[], 1, false);
+            }
+            // A master vote with one person only.
+            if k == 0 {
+                for server in [&mut *q, &mut *r] {
+                    for &pl in &players[1..] {
+                        server.engine.clients[pl as usize - 1].bot = true;
+                    }
+                }
+                call(q, r, "vote_cmd", &[S("vote master"), E(p0)], &[], 1, false);
+                for server in [&mut *q, &mut *r] {
+                    for &pl in &players[1..] {
+                        server.engine.clients[pl as usize - 1].bot = false;
+                    }
+                }
+            }
+        }
+        call(q, r, "vm_cvar_set", &[S("sv_vote_nospectators"), S("0")], &[], 1, false);
+        call(q, r, "vm_cvar_set", &[S("sv_vote_singlecount"), S("0")], &[], 1, false);
+        for &pl in &players {
+            for server in [&mut *q, &mut *r] {
+                server.engine.clients[pl as usize - 1].bot = true;
+            }
+        }
         // A client's saved state at connection: parms given, never
         // saved (`parm1` the sentinel), muted, overridden by cvars (for
         // the first client only).
@@ -3462,6 +3728,26 @@ mod real {
                 "score_info_send",
                 "client_init_send",
                 "SV_ParseClientCommand",
+                "vote_cmd",
+                "vote_accept",
+                "vote_allowed",
+                "vote_check_nasty",
+                "vote_client_connect",
+                "vote_client_disconnect",
+                "vote_command_in_list",
+                "vote_count",
+                "vote_netname",
+                "vote_note_message",
+                "vote_parse",
+                "vote_reject",
+                "vote_stop",
+                "vote_timeout",
+                "vote_spam",
+                "vote_check_dup_ip",
+                "vote_validate_map",
+                "vote_remap",
+                "vote_kick_victim_get",
+                "vote_help",
                 "colormap_palette_color",
                 "target_location_find_nearest",
                 // Markers and random helpers the games do not reach,
