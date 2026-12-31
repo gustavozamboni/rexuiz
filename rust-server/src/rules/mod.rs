@@ -62,6 +62,7 @@ mod client;
 mod clientcvars;
 mod cmd;
 mod vote;
+mod mapinfo;
 mod send;
 mod func;
 mod matchflow;
@@ -650,6 +651,32 @@ pub static RULES: &[Rule] = &[
     vote::VOTE_KICK_VICTIM_GET,
     vote::VOTE_INIT,
     vote::VOTE_HELP,
+    mapinfo::MAP_INFO_FORBIDDEN_FLAGS,
+    mapinfo::MAP_INFO_REQUIRED_FLAGS,
+    mapinfo::MAP_IS_RECENT,
+    mapinfo::MAP_INFO_GLOB_ITEM,
+    mapinfo::MAP_INFO_FILTER_LIST_LOOKUP,
+    mapinfo::MAP_INFO_FILTER_LIST_SWAP,
+    mapinfo::MAP_INFO_FILTER_LIST_CMP,
+    mapinfo::MAP_INFO_BSP_NAME_BY_ID,
+    mapinfo::MAP_INFO_GET_BY_ID,
+    mapinfo::MAP_INFO_CHECK_MAP,
+    mapinfo::MAP_INFO_GET_GAME_TYPES,
+    mapinfo::MAP_INFO_FIX_NAME,
+    mapinfo::MAP_INFO_CLEAR_TEMPS,
+    mapinfo::MAP_INFO_CACHE_DESTROY,
+    mapinfo::MAP_INFO_CACHE_CREATE,
+    mapinfo::MAP_INFO_ENUMERATE,
+    mapinfo::MAP_INFO_FILTER_FREE,
+    mapinfo::MAP_INFO_SHUTDOWN,
+    mapinfo::MAP_INFO_FIND_NAME,
+    mapinfo::MAP_INFO_FILTER_GAME_TYPE,
+    mapinfo::MAP_INFO_CHECK_MAP_KEEP_TEMPS,
+    mapinfo::MAP_INFO_MAP_RESET,
+    mapinfo::MAP_INFO_TYPE_FROM_GAME_TYPE,
+    mapinfo::MAP_INFO_HEAPSORT,
+    mapinfo::MAP_INFO_CACHE_STORE,
+    mapinfo::MAP_INFO_CACHE_RETRIEVE,
     trigger::TRIGGER_HURT_TOUCH,
     trigger::TELEPORT_FINDTARGET,
     client::CLIENT_CHECK_SPECTATOR_BLOCK,

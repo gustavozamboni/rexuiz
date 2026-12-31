@@ -654,6 +654,10 @@ checked for its own function only.
   - `sv_rust_vote`: the vote commands (`vote_cmd`): calling, stopping,
     master votes and logins, voting yes, no or abstaining. Default `1`;
     `0` leaves them to the QuakeC.
+  - `sv_rust_map_info`: the maps' information (`map_info_*`,
+    `map_is_recent`): the map files found, the filtered list and its
+    sort, flags, recent maps, the cache. Default `1`; `0` leaves them to
+    the QuakeC.
   - `sv_rust_map_finish`: the end of a match (`map_finish`): ranks,
     the winner announced, the intermission, the map change's delay, the
     game-over message and `sv_hook_gameend`. Default `1`; `0` leaves it

@@ -2758,12 +2758,11 @@ mod real {
                     }
                 }
                 // The note's text for each vote, the vote under way.
-                let note_at = q.vm.progs.global("vote_note").unwrap().ofs as usize;
-                let votes: &[f32] = if q.vm.globals[note_at] == 0 { &[] } else { &[1.0, -1.0, -2.0, 0.0] };
-                for &vote in votes {
+                // (A note of its own: notes may be off.)
+                call(q, r, "spawn", &[], &[], 1, false);
+                let note = q.vm.globals[1];
+                for vote in [1.0, -1.0, -2.0, 0.0] {
                     for server in [&mut *q, &mut *r] {
-                        let at = server.vm.progs.global("vote_note").unwrap().ofs as usize;
-                        let note = server.vm.globals[at];
                         let at = server.vm.progs.global("self").unwrap().ofs as usize;
                         server.vm.globals[at] = note;
                         let at = server.vm.progs.global("other").unwrap().ofs as usize;
@@ -2771,6 +2770,7 @@ mod real {
                     }
                     call(q, r, "vote_note_message", &[], &[(p1, "vote_vote", F(vote))], 1, false);
                 }
+                call(q, r, "remove", &[E(note)], &[], 1, false);
                 call(q, r, end, &[], &[], 1, false);
                 for server in [&mut *q, &mut *r] {
                     let at = server.vm.progs.global("self").unwrap().ofs as usize;
@@ -2880,6 +2880,124 @@ mod real {
                 server.engine.clients[pl as usize - 1].bot = true;
             }
         }
+        // The maps' information: forbidden and required flags with each
+        // switch, recent maps, the files found and the filtered list
+        // (compared, swapped there and back), maps read, checked and
+        // named, cleared; the cache made again, everything freed and
+        // the files searched again.
+        for name in ["g_maplist_allow_hidden", "g_maplist_allow_frustrating", "_g_maplist_mostrecent"] {
+            call(q, r, "registercvar", &[S(name), S("")], &[], 1, false);
+        }
+        for (hidden, frustrating) in [("0", "0"), ("1", "0"), ("0", "1"), ("1", "2")] {
+            call(q, r, "vm_cvar_set", &[S("g_maplist_allow_hidden"), S(hidden)], &[], 1, false);
+            call(q, r, "vm_cvar_set", &[S("g_maplist_allow_frustrating"), S(frustrating)], &[], 1, false);
+            call(q, r, "map_info_forbidden_flags", &[], &[], 1, false);
+            call(q, r, "map_info_required_flags", &[], &[], 1, false);
+        }
+        call(q, r, "vm_cvar_set", &[S("_g_maplist_mostrecent"), S("aggressor ruiner")], &[], 1, false);
+        for map in ["aggressor", "ruin", "ruiner", ""] {
+            call(q, r, "map_is_recent", &[S(map)], &[], 1, false);
+        }
+        call(q, r, "map_info_enumerate", &[], &[], 1, false);
+        for i in 0..3 {
+            call(q, r, "map_info_glob_item", &[F(i as f32)], &[], 1, true);
+            call(q, r, "map_info_filter_list_lookup", &[F(i as f32)], &[], 1, false);
+            call(q, r, "map_info_bsp_name_by_id", &[F(i as f32)], &[], 1, true);
+            call(q, r, "map_info_get_by_id", &[F(i as f32)], &[], 1, false);
+        }
+        for (i, j) in [(0.0, 1.0), (1.0, 0.0), (2.0, 2.0)] {
+            call(q, r, "map_info_filter_list_cmp", &[F(i), F(j), F(0.0)], &[], 1, false);
+            call(q, r, "map_info_filter_list_swap", &[F(i), F(j), F(0.0)], &[], 1, false);
+            call(q, r, "map_info_bsp_name_by_id", &[F(i)], &[], 1, true);
+            call(q, r, "map_info_filter_list_swap", &[F(i), F(j), F(0.0)], &[], 1, false);
+        }
+        for map in ["aggressor", "AGGRESSOR", "aggres", "nosuchmap", ""] {
+            call(q, r, "map_info_check_map", &[S(map)], &[], 1, false);
+            call(q, r, "map_info_get_game_types", &[S(map)], &[], 1, false);
+            call(q, r, "map_info_fix_name", &[S(map)], &[], 1, true);
+        }
+        for t in (-1..25).map(|t| t as f32).chain([2.5]) {
+            call(q, r, "map_info_type_from_game_type", &[F(t)], &[], 1, false);
+        }
+        // Names: exact, any case, prefixes of one map or more, none,
+        // past the last.
+        let mut names: Vec<String> = Vec::new();
+        for i in 0..3 {
+            call(q, r, "map_info_bsp_name_by_id", &[F(i as f32)], &[], 1, false);
+            let at = q.vm.globals[1] as i32;
+            names.push(String::from_utf8_lossy(q.vm.string(at)).into_owned());
+        }
+        let mut tried: Vec<&'static str> = vec!["aggressor", "AGGRESSOR", "aggres", "a", "zzzz", "", "nosuchmap", "ruiner", "pushchess", "~"];
+        for name in &names {
+            tried.push(Box::leak(name.clone().into_boxed_str()));
+            tried.push(Box::leak(name[..name.len().min(3)].to_string().into_boxed_str()));
+        }
+        // Just before the last map (its last letter one lower, then
+        // `~`), the last two maps and their first letters.
+        let count = f32::from_bits(q.vm.globals[q.vm.progs.global("map_info_count").unwrap().ofs as usize]);
+        for i in [count - 1.0, count - 2.0] {
+            call(q, r, "map_info_bsp_name_by_id", &[F(i)], &[], 1, false);
+            let at = q.vm.globals[1] as i32;
+            let name = String::from_utf8_lossy(q.vm.string(at)).into_owned();
+            if let Some(last) = name.bytes().last().filter(|b| b.is_ascii_alphanumeric()) {
+                let before = format!("{}{}~", &name[..name.len() - 1], (last - 1) as char);
+                tried.push(Box::leak(before.into_boxed_str()));
+            }
+            tried.push(Box::leak(name[..name.len().min(2)].to_string().into_boxed_str()));
+            tried.push(Box::leak(name.into_boxed_str()));
+        }
+        let mask_at = q.vm.progs.global("map_info_filter_mask").unwrap().ofs as usize;
+        let mask = q.vm.globals[mask_at];
+        for &name in &tried {
+            call(q, r, "map_info_find_name", &[S(name)], &[], 1, false);
+            for m in [mask, 0, 32f32.to_bits()] {
+                for server in [&mut *q, &mut *r] {
+                    server.vm.globals[mask_at] = m;
+                }
+                call(q, r, "map_info_check_map_keep_temps", &[S(name)], &[], 1, false);
+            }
+            for server in [&mut *q, &mut *r] {
+                server.vm.globals[mask_at] = mask;
+            }
+        }
+        call(q, r, "map_info_map_reset", &[], &[], 1, false);
+        // The cache: maps kept, read back (known, unknown), kept again
+        // at the same place; none with the cache off.
+        for map in ["aggressor", "nosuchmap", "aggressor"] {
+            call(q, r, "map_info_cache_retrieve", &[S(map)], &[], 1, false);
+            call(q, r, "map_info_get_by_name", &[S(map), F(0.0), F(0.0)], &[], 1, false);
+            call(q, r, "map_info_cache_store", &[], &[], 1, false);
+            call(q, r, "map_info_cache_retrieve", &[S(map)], &[], 1, false);
+        }
+        call(q, r, "map_info_cache_destroy", &[], &[], 1, false);
+        call(q, r, "map_info_cache_store", &[], &[], 1, false);
+        call(q, r, "map_info_cache_retrieve", &[S("aggressor")], &[], 1, false);
+        call(q, r, "map_info_cache_create", &[], &[], 1, false);
+        // The list filtered several ways, then as the game had it.
+        for (kind, required, forbidden, abort) in [(16.0, 0.0, 2.0, 0.0), (16.0, 4.0, 0.0, 0.0), (32.0 + 64.0, 0.0, 3.0, 1.0), (0.0, 0.0, 0.0, 0.0), (16.0, 0.0, 0.0, 0.0)] {
+            call(q, r, "map_info_filter_game_type", &[F(kind), F(required), F(forbidden), F(abort)], &[], 1, false);
+            call(q, r, "map_info_find_name", &[S("aggressor")], &[], 1, false);
+        }
+        let game = [("game_type_current", 0)].map(|(f, _)| {
+            call(q, r, f, &[], &[], 1, false);
+            f32::from_bits(q.vm.globals[1])
+        })[0];
+        call(q, r, "map_info_type_from_game_type", &[F(game)], &[], 1, false);
+        let kind = f32::from_bits(q.vm.globals[1]);
+        call(q, r, "map_info_required_flags", &[], &[], 1, false);
+        let required = f32::from_bits(q.vm.globals[1]);
+        call(q, r, "map_info_forbidden_flags", &[], &[], 1, false);
+        let forbidden = f32::from_bits(q.vm.globals[1]);
+        call(q, r, "map_info_filter_game_type", &[F(kind), F(required), F(forbidden), F(0.0)], &[], 1, false);
+        call(q, r, "map_info_get_by_id", &[F(0.0)], &[], 1, false);
+        call(q, r, "map_info_clear_temps", &[], &[], 1, false);
+        call(q, r, "map_info_cache_destroy", &[], &[], 1, false);
+        call(q, r, "map_info_cache_destroy", &[], &[], 1, false);
+        call(q, r, "map_info_cache_create", &[], &[], 1, false);
+        call(q, r, "map_info_filter_free", &[], &[], 1, false);
+        call(q, r, "map_info_shutdown", &[], &[], 1, false);
+        call(q, r, "map_info_shutdown", &[], &[], 1, false);
+        call(q, r, "map_info_enumerate", &[], &[], 1, false);
         // A client's saved state at connection: parms given, never
         // saved (`parm1` the sentinel), muted, overridden by cvars (for
         // the first client only).
@@ -3748,6 +3866,11 @@ mod real {
                 "vote_remap",
                 "vote_kick_victim_get",
                 "vote_help",
+                "map_info_filter_free",
+                "map_info_fix_name",
+                "map_info_get_game_types",
+                "map_info_shutdown",
+                "map_info_find_name",
                 "colormap_palette_color",
                 "target_location_find_nearest",
                 // Markers and random helpers the games do not reach,
