@@ -3066,6 +3066,154 @@ mod real {
             }
         }
         call(q, r, "vm_cvar_set", &[S("g_mapinfo_settemp_force"), S("0")], &[], 1, false);
+        // The end of match map vote, with two people (connections, what
+        // they are told compared): started; suggestions refused each way,
+        // accepted, replaced past ten; the maps offered (abstaining, the
+        // details); its commands outside and in the intermission; what
+        // it sends (each flag, pictures); votes by impulse, counted
+        // again, the top two kept, decided (a majority, the time out, a
+        // single map). The map change it queues is compared, not run.
+        {
+            let (p0, p1) = (players[0], players[1]);
+            for server in [&mut *q, &mut *r] {
+                for p in [p0, p1] {
+                    server.engine.clients[p as usize - 1].connection = Some(Box::new(crate::net::Connection::new("127.0.0.1:1".parse().unwrap(), 0.0, 15.0)));
+                    server.engine.clients[p as usize - 1].bot = false;
+                }
+            }
+            let set_global = |q: &mut Server, r: &mut Server, name: &str, v: u32| {
+                for server in [q, r] {
+                    let at = server.vm.progs.global(name).unwrap().ofs as usize;
+                    server.vm.globals[at] = v;
+                }
+            };
+            let told = |q: &mut Server, r: &mut Server, what: &str| {
+                for p in [p0, p1] {
+                    let bytes = [&mut *q, &mut *r].map(|server| server.engine.clients[p as usize - 1].connection.as_mut().map(|c| std::mem::take(&mut c.channel.reliable)).unwrap_or_default());
+                    assert_eq!(bytes[0], bytes[1], "{what}: told to {p}");
+                }
+                let queued = [&mut *q, &mut *r].map(|server| server.engine.console.take_text());
+                assert_eq!(queued[0], queued[1], "{what}: commands queued");
+            };
+            // The names of the maps listed for the vote (leaked: the calls
+            // borrow them for the whole test).
+            // Maps as a game lists them: no flag required (the map info
+            // test above leaves frustrating ones required).
+            for name in ["g_maplist_allow_hidden", "g_maplist_allow_frustrating"] {
+                call(q, r, "vm_cvar_set", &[S(name), S("0")], &[], 1, false);
+            }
+            for name in ["map_vote_run", "map_vote_initialized"] {
+                set_global(q, r, name, 0);
+            }
+            call(q, r, "map_vote_start", &[], &[], 1, false);
+            let count = f32::from_bits(q.vm.globals[q.vm.progs.global("map_info_count").unwrap().ofs as usize]) as usize;
+            assert!(count >= 8, "{count} maps listed");
+            let names: Vec<&'static str> = (0..count.min(14))
+                .map(|i| {
+                    call(q, r, "map_info_bsp_name_by_id", &[F(i as f32)], &[], 1, true);
+                    &*Box::leak(String::from_utf8_lossy(q.vm.string(q.vm.globals[1] as i32)).into_owned().into_boxed_str())
+                })
+                .collect();
+            for (name, value) in [("g_maplist_votable", "6"), ("g_maplist_votable_suggestions", "3"), ("g_maplist_votable_abstain", "1"), ("g_maplist_votable_nodetail", "0"), ("g_maplist_votable_keeptwotime", "10"), ("g_maplist_votable_timeout", "30"), ("g_maplist_votable_override_mostrecent", "0"), ("_g_maplist_mostrecent", "ruiner")] {
+                call(q, r, "vm_cvar_set", &[S(name), S(value)], &[], 1, false);
+            }
+            let list: &'static str = Box::leak(names[..8].join(" ").into_boxed_str());
+            call(q, r, "vm_cvar_set", &[S("g_maplist"), S(list)], &[], 1, false);
+            let time = f32::from_bits(q.vm.globals[q.vm.progs.global("time").unwrap().ofs as usize]);
+            for round in 0..6 {
+                for name in ["map_vote_run", "map_vote_initialized", "map_vote_suggestion_ptr", "map_already_changed", "map_vote_nextthink", "map_intermission_running"] {
+                    set_global(q, r, name, 0);
+                }
+                set_global(q, r, "self", p0);
+                call(q, r, "map_vote_client_command", &[S("mv_getpic")], &[], 1, false);
+                call(q, r, "map_vote_start", &[], &[], 1, false);
+                call(q, r, "map_vote_start", &[], &[], 1, false);
+                // Suggestions: none, unknown, recent, duplicates, then
+                // more than ten (random replacements).
+                call(q, r, "vm_cvar_set", &[S("g_maplist_votable_suggestions"), S("0")], &[], 1, false);
+                call(q, r, "map_vote_suggest", &[S("aggressor")], &[], 1, true);
+                call(q, r, "vm_cvar_set", &[S("g_maplist_votable_suggestions"), S("3")], &[], 1, false);
+                for m in ["", "nosuchmap", "ruiner", "aggressor", "aggressor"] {
+                    call(q, r, "map_vote_suggest", &[S(m)], &[], 1, true);
+                }
+                call(q, r, "vm_cvar_set", &[S("g_maplist_votable_override_mostrecent"), S("1")], &[], 1, false);
+                call(q, r, "map_vote_suggest", &[S("ruiner")], &[], 1, true);
+                call(q, r, "vm_cvar_set", &[S("g_maplist_votable_override_mostrecent"), S("0")], &[], 1, false);
+                if round == 1 {
+                    for &m in &names {
+                        call(q, r, "map_vote_suggest", &[S(m)], &[], 1, true);
+                    }
+                }
+                // Round 2 without abstaining nor details, round 3 with a
+                // single map and no suggestion, round 4 with abstaining and
+                // more maps than offered, round 5 with two maps.
+                let (abstain, detail, votable) = match round {
+                    2 => ("0", "1", "12"),
+                    3 => ("1", "0", "1"),
+                    4 => ("1", "0", "12"),
+                    5 => ("0", "0", "2"),
+                    _ => ("1", "0", "6"),
+                };
+                for (name, value) in [("g_maplist_votable_abstain", abstain), ("g_maplist_votable_nodetail", detail), ("g_maplist_votable", votable)] {
+                    call(q, r, "vm_cvar_set", &[S(name), S(value)], &[], 1, false);
+                }
+                if round >= 3 {
+                    set_global(q, r, "map_vote_suggestion_ptr", 0);
+                }
+                set_global(q, r, "map_intermission_running", 1.0f32.to_bits());
+                set_global(q, r, "time", (time + 1.0).to_bits());
+                call(q, r, "map_vote_think", &[], &[], 1, false);
+                call(q, r, "map_vote_suggest", &[S("aggressor")], &[], 1, true);
+                told(q, r, "started");
+                // What it sends, each flag, to each person.
+                let ent_at = q.vm.progs.global("map_vote_ent").unwrap().ofs as usize;
+                if q.vm.globals[ent_at] != 0 {
+                    for to in [p0, p1] {
+                        for sf in [1.0, 2.0, 3.0, 4.0, 7.0] {
+                            sent(q, r, &mut |q, r| call(q, r, "map_vote_send", &[E(to), F(sf)], &[], 1, false));
+                        }
+                    }
+                }
+                // Its commands: pictures (one out of the list), suggestions.
+                for (line, command) in [("mv_getpic 0", "mv_getpic"), ("mv_getpic 2", "mv_getpic"), ("suggestmap ruiner", "suggestmap"), ("other 1", "other")] {
+                    call(q, r, "tokenize_console", &[S(line)], &[], 1, false);
+                    call(q, r, "map_vote_client_command", &[S(command)], &[], 1, false);
+                }
+                told(q, r, "commands");
+                // Votes: p0 by impulse (out of range, then a map), p1 for
+                // another; the ticks every half second until it ends.
+                // p1 abstains in round 4 ("don't care", the last map).
+                let count = f32::from_bits(q.vm.globals[q.vm.progs.global("map_vote_count").unwrap().ofs as usize]);
+                for (p, impulse) in [(p0, 0.0), (p0, 20.0), (p1, 3.0), (p0, 2.0), (p1, match round { 2 => 2.0, 4 => count, _ => 3.0 })] {
+                    set_global(q, r, "self", p);
+                    call(q, r, "map_vote_impulse", &[], &[(p, "impulse", F(impulse))], 1, false);
+                }
+                for tick in 1..80 {
+                    let at = q.vm.progs.global("map_already_changed").unwrap().ofs as usize;
+                    if q.vm.globals[at] != 0 {
+                        break;
+                    }
+                    set_global(q, r, "time", (time + 1.0 + tick as f32 * 0.5).to_bits());
+                    if tick == 3 {
+                        set_global(q, r, "self", p0);
+                        call(q, r, "map_vote_impulse", &[], &[(p0, "impulse", F(1.0))], 1, false);
+                    }
+                    call(q, r, "map_vote_think", &[], &[], 1, false);
+                    call(q, r, "map_vote_mask", &[], &[], 1, false);
+                }
+                told(q, r, "decided");
+            }
+            for name in ["map_vote_run", "map_vote_initialized", "map_already_changed", "map_intermission_running"] {
+                set_global(q, r, name, 0);
+            }
+            set_global(q, r, "time", time.to_bits());
+            for server in [&mut *q, &mut *r] {
+                for p in [p0, p1] {
+                    server.engine.clients[p as usize - 1].connection = None;
+                    server.engine.clients[p as usize - 1].bot = true;
+                }
+            }
+        }
         // A client's saved state at connection: parms given, never
         // saved (`parm1` the sentinel), muted, overridden by cvars (for
         // the first client only).
@@ -4247,6 +4395,17 @@ mod real {
                 "warmup_player_equip_handle",
                 "warmup_server_frame",
                 "world_winners_add",
+                // No match here ends with the map vote (no real client to
+                // vote, suggest or see it): the small helpers run these.
+                "map_vote_client_command",
+                "map_vote_finished",
+                "map_vote_impulse",
+                "map_vote_mask",
+                "map_vote_send",
+                "map_vote_send_picture",
+                "map_vote_suggest",
+                "map_vote_touch_mask",
+                "map_vote_touch_votes",
             ];
             // The array accessors: `rust_array_accessors_match` calls each.
             if *n == 0 && !unused.contains(function) && !function.contains("##") {

@@ -63,6 +63,7 @@ mod clientcvars;
 mod cmd;
 mod vote;
 mod mapinfo;
+mod mapvote;
 mod send;
 mod func;
 mod matchflow;
@@ -681,6 +682,23 @@ pub static RULES: &[Rule] = &[
     mapinfo::MAP_INFO_MATCHACL,
     mapinfo::MAP_INFO_UNQUOTE,
     mapinfo::MAP_INFO_PARSE_SET_TEMP,
+    mapvote::MAP_VOTE_CLEAR_ALL_VOTES,
+    mapvote::MAP_VOTE_SUGGEST,
+    mapvote::MAP_VOTE_ADD_VOTABLE,
+    mapvote::MAP_VOTE_INIT,
+    mapvote::MAP_VOTE_SEND_PICTURE,
+    mapvote::MAP_VOTE_CLIENT_COMMAND,
+    mapvote::MAP_VOTE_MASK,
+    mapvote::MAP_VOTE_SEND,
+    mapvote::MAP_VOTE_SPAWN,
+    mapvote::MAP_VOTE_TOUCH_MASK,
+    mapvote::MAP_VOTE_TOUCH_VOTES,
+    mapvote::MAP_VOTE_FINISHED,
+    mapvote::MAP_VOTE_CHECK_RULES1,
+    mapvote::MAP_VOTE_CHECK_RULES2,
+    mapvote::MAP_VOTE_TICK,
+    mapvote::MAP_VOTE_IMPULSE,
+    mapvote::MAP_VOTE_START,
     trigger::TRIGGER_HURT_TOUCH,
     trigger::TELEPORT_FINDTARGET,
     client::CLIENT_CHECK_SPECTATOR_BLOCK,

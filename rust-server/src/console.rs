@@ -237,6 +237,14 @@ impl Console {
         self.buffer.extend(split(text));
     }
 
+    /// The commands waiting, taken out of the buffer: for tests, which
+    /// compare what two servers queued (a map change, say) without
+    /// running it.
+    #[cfg(test)]
+    pub(crate) fn take_text(&mut self) -> Vec<String> {
+        self.buffer.drain(..).collect()
+    }
+
     /// `Cbuf_InsertText`: run `text` before what is waiting.
     pub fn insert_text(&mut self, text: &str) {
         for line in split(text).into_iter().rev() {

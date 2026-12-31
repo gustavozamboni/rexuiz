@@ -662,6 +662,10 @@ checked for its own function only.
     leaves them to the QuakeC. Kept from Rexuiz's QuakeC: an unknown
     map name gives the next map in alphabetical order, and an access
     list's `prefix*` entry only matches as a bare `*`.
+  - `sv_rust_map_vote`: the end of match map vote (`map_vote_*`):
+    the maps offered (suggestions, then the map list), the votes, what
+    clients are sent, the top two kept and the winner. Default `1`;
+    `0` leaves it to the QuakeC.
   - `sv_rust_map_finish`: the end of a match (`map_finish`): ranks,
     the winner announced, the intermission, the map change's delay, the
     game-over message and `sv_hook_gameend`. Default `1`; `0` leaves it
