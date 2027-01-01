@@ -85,6 +85,9 @@ pub struct ShaderInfo {
     pub blend: Blend,
     pub alpha_test: bool,
     pub two_sided: bool,
+    /// `nopicmip`: the images keep their full size whatever `gl_picmip`
+    /// (a grating shrunk to one texel would be half transparent).
+    pub no_picmip: bool,
     /// `deformVertexes autosprite`: every 4 vertices form a quad turned to
     /// face the viewer. `autosprite2` (turning around the long axis) is not
     /// read.
@@ -270,9 +273,11 @@ impl ShaderLibrary {
                     "surfaceparm" if depth == 1 => match args.first().map(|a| a.to_ascii_lowercase()).inspect(|p| info.surfaceparms.push(p.clone())).as_deref() {
                         Some("nodraw") => info.nodraw = true,
                         Some("sky") => info.sky = true,
-                        Some("trans") if info.blend == Blend::Opaque => info.blend = Blend::Alpha,
+                        // `trans` is the map compiler's: DarkPlacesRM draws
+                        // the surface as its stages say.
                         _ => {}
                     },
+                    "nopicmip" if depth == 1 => info.no_picmip = true,
                     "dp_camera" if depth == 1 => info.camera = true,
                     "skyparms" if depth == 1 => {
                         info.sky = true;
@@ -333,6 +338,16 @@ impl ShaderLibrary {
 
 #[cfg(test)]
 mod tests {
+    /// `surfaceparm trans` alone does not make a surface transparent.
+    #[test]
+    fn the_stages_decide_the_blending_and_nopicmip_is_kept() {
+        let mut lib = super::ShaderLibrary::default();
+        lib.add_script("t/grate\n{\n\tsurfaceparm trans\n\tnopicmip\n\t{\n\t\tmap t/grate.tga\n\t\tblendfunc blend\n\t}\n}\nt/floor\n{\n\tsurfaceparm trans\n\t{\n\t\tmap t/floor.tga\n\t}\n}\n");
+        let (grate, floor) = (lib.get("t/grate").unwrap(), lib.get("t/floor").unwrap());
+        assert_eq!((grate.blend, grate.no_picmip), (super::Blend::Alpha, true));
+        assert_eq!((floor.blend, floor.no_picmip), (super::Blend::Opaque, false));
+    }
+
     use super::*;
 
     #[test]

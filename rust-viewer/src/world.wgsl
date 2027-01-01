@@ -93,10 +93,13 @@ fn dynamic_light(v: VertexOut) -> vec3<f32> {
     for (var i = 0u; i < count; i = i + 1u) {
         let l = camera.lights[i];
         let to_light = l.origin.xyz - v.world;
-        let dist = length(to_light) / (l.origin.w * 0.9375);
-        if (dist >= 1.0) {
+        // Out of reach, before the square root: most of the screen.
+        let reach = l.origin.w * 0.9375;
+        let squared = dot(to_light, to_light);
+        if (squared >= reach * reach) {
             continue;
         }
+        let dist = sqrt(squared) / reach;
         let atten = min((1.0 - dist) * 2.0 / (1.0 + dist * dist), 255.0 / 256.0);
         var facing = 1.0;
         if (has_normal) {

@@ -23,6 +23,13 @@ struct GpuVertex {
     normal: [f32; 3],
 }
 
+impl GpuVertex {
+    /// A model's vertex as placed, not spinning.
+    fn still(v: &Vertex) -> Self {
+        Self { position: v.position, texcoord: v.texcoord, lightmap_coord: v.lightmap_coord, color: v.color, pivot: [0.0; 4], normal: v.normal }
+    }
+}
+
 /// Dynamic lights drawn at once; more are left out.
 pub const MAX_LIGHTS: usize = 32;
 
@@ -60,7 +67,25 @@ struct GpuMaterial {
     /// Its slot's offset in [`Renderer::transforms`] when the shader
     /// has `tcMod`s (else it binds the identity).
     transform: Option<u64>,
+    /// Its images are not shrunk by picmip (`nopicmip`).
+    full_size: bool,
 }
+
+/// The images a material shows in turn: its frames, else its one image,
+/// else the placeholder.
+fn material_images(material: &Material) -> Vec<Image> {
+    if material.frames.is_empty() { vec![material.image.clone().unwrap_or_else(placeholder)] } else { material.frames.clone() }
+}
+
+/// Whether a material's images keep their full size ([`GpuMaterial`]).
+fn full_size(material: &Material) -> bool {
+    material.info.as_ref().is_some_and(|i| i.no_picmip)
+}
+
+/// The room kept for more model copies, in bytes: a player's three
+/// copies take about 0.5 MB of vertices.
+const SPARE_VERTICES: u64 = 16 << 20;
+const SPARE_INDICES: u64 = 4 << 20;
 
 /// The bytes between two materials' slots in [`Renderer::transforms`]:
 /// a [`TexUniform`] rounded up to the GPU's uniform offset alignment.
@@ -313,6 +338,14 @@ impl ColorControl {
 /// whole run: a game's [`Renderer`] takes it and gives it back
 /// ([`Renderer::into_gpu`]), so the menus keep drawing between games.
 pub struct Gpu {
+    /// Whether frames wait for the screen, and the ways of showing them
+    /// the surface offers ([`present_mode`]).
+    vsync: bool,
+    present_modes: Vec<wgpu::PresentMode>,
+    /// The next frame when [`Gpu::prepare`] got it ahead, and how long
+    /// that took. First, to be dropped before its surface.
+    prepared: Option<Frame>,
+    prepare_wait: std::time::Duration,
     pub window: Arc<Window>,
     pub surface: wgpu::Surface<'static>,
     pub device: wgpu::Device,
@@ -335,6 +368,33 @@ pub struct Gpu {
     /// to the next: a game built again on images that still live (the
     /// map editor's change) uploads nothing twice.
     textures: std::cell::RefCell<TextureCache>,
+    /// The world's pipelines, kept the same way: they only change with the
+    /// multisampling and the surface's format.
+    pipelines: std::cell::RefCell<Option<Pipelines>>,
+}
+
+/// The pipelines of the world's passes, each two-sided then one-sided
+/// (`true`), and the sky's, for a multisample count and frame format.
+#[derive(Clone)]
+struct Pipelines {
+    made_for: (u32, wgpu::TextureFormat),
+    world: Vec<(Pass, bool, wgpu::RenderPipeline)>,
+    sky: wgpu::RenderPipeline,
+}
+
+/// How frames are shown. Without `vsync`, full screen: at once, as
+/// DarkPlaces (`vid_vsync 0`, it can tear). Mailbox kept nearly half the
+/// frames waiting for the screen there (UHD 630, X11, 2560x1440 at 60 Hz:
+/// 65 frames a second instead of 74, in steps of 16.7 ms). In a window,
+/// where the desktop composes the frames, mailbox: showing at once gave
+/// 30% fewer on the same computer. Else what the surface offers.
+fn present_mode(vsync: bool, fullscreen: bool, offered: &[wgpu::PresentMode]) -> wgpu::PresentMode {
+    use wgpu::PresentMode::{AutoNoVsync, AutoVsync, Immediate, Mailbox};
+    if vsync {
+        return AutoVsync;
+    }
+    let order = if fullscreen { [Immediate, Mailbox] } else { [Mailbox, Immediate] };
+    order.into_iter().find(|m| offered.contains(m)).unwrap_or(AutoNoVsync)
 }
 
 /// A frame being drawn: the surface texture and a view of it.
@@ -497,17 +557,7 @@ impl Gpu {
         if let Some(format) = caps.formats.iter().find(|f| f.remove_srgb_suffix() == **f) {
             config.format = *format;
         }
-        // Without vsync, mailbox where offered: the GPU never waits for
-        // the screen and the newest frame is shown whole, without
-        // tearing (immediate presents made the GPU wait: 30% fewer frames
-        // on a UHD 630 under X11). Else immediate, else FIFO.
-        config.present_mode = if vsync {
-            wgpu::PresentMode::AutoVsync
-        } else if caps.present_modes.contains(&wgpu::PresentMode::Mailbox) {
-            wgpu::PresentMode::Mailbox
-        } else {
-            wgpu::PresentMode::AutoNoVsync
-        };
+        config.present_mode = present_mode(vsync, window.fullscreen().is_some(), &caps.present_modes);
         // Screenshots copy the frame out, where the surface allows it.
         if caps.usages.contains(wgpu::TextureUsages::COPY_SRC) {
             config.usage |= wgpu::TextureUsages::COPY_SRC;
@@ -520,13 +570,14 @@ impl Gpu {
             .into_iter()
             .filter(|&n| (specific || n == 4) && color.sample_count_supported(n) && depth.sample_count_supported(n) && color.contains(wgpu::TextureFormatFeatureFlags::MULTISAMPLE_RESOLVE))
             .collect();
-        Ok(Self { window, surface, device, queue, config, adapter_name, indirect_execution, multisample, instance, screenshot: std::cell::Cell::new(None), textures: Default::default() })
+        Ok(Self { vsync, present_modes: caps.present_modes, prepared: None, prepare_wait: std::time::Duration::ZERO, window, surface, device, queue, config, adapter_name, indirect_execution, multisample, instance, screenshot: std::cell::Cell::new(None), textures: Default::default(), pipelines: Default::default() })
     }
 
     /// Make the surface again on the same window, at its size now: on
     /// Android the window's native surface goes while the app is in the
     /// background (`suspended`) and a new one comes when it returns.
     pub fn recreate_surface(&mut self) -> anyhow::Result<()> {
+        self.prepared = None;
         self.surface = self.instance.create_surface(self.window.clone())?;
         let size = self.window.inner_size();
         if size.width > 0 && size.height > 0 {
@@ -542,14 +593,37 @@ impl Gpu {
         if width == 0 || height == 0 {
             return;
         }
+        // A surface is not configured with a frame of it out.
+        self.prepared = None;
+        self.config.present_mode = present_mode(self.vsync, self.window.fullscreen().is_some(), &self.present_modes);
         self.config.width = width;
         self.config.height = height;
         self.surface.configure(&self.device, &self.config);
     }
 
+    /// Wait for the next frame now, for [`Gpu::frame`] to give at once.
+    /// The wait (a busy GPU, the screen with vsync) then comes before the
+    /// mouse and the keys are read rather than between them and the
+    /// drawing, where it showed every frame that much late. Nothing when
+    /// one is ready; a surface to configure again is left to `frame`.
+    pub fn prepare(&mut self) {
+        if self.prepared.is_some() {
+            return;
+        }
+        let start = std::time::Instant::now();
+        if let wgpu::CurrentSurfaceTexture::Success(texture) = self.surface.get_current_texture() {
+            let view = texture.texture.create_view(&Default::default());
+            self.prepared = Some(Frame { texture, view });
+        }
+        self.prepare_wait = start.elapsed();
+    }
+
     /// The next frame to draw, or `None` when the surface cannot give one
     /// now (it is then reconfigured for the window's size).
     pub fn frame(&mut self) -> Option<Frame> {
+        if let Some(frame) = self.prepared.take() {
+            return Some(frame);
+        }
         let texture = match self.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(t) | wgpu::CurrentSurfaceTexture::Suboptimal(t) => t,
             wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
@@ -662,6 +736,10 @@ pub struct Renderer {
     /// First vertex of each part of each model copy, in instance order,
     /// to replace the vertices of animated copies.
     instance_parts: Vec<Vec<u32>>,
+    /// The bytes of the vertex and index buffers in use, the rest room for
+    /// more copies.
+    vertices_used: u64,
+    indices_used: u64,
     index_buffer: wgpu::Buffer,
     materials: Vec<GpuMaterial>,
     lightmaps: Vec<wgpu::BindGroup>,
@@ -734,17 +812,19 @@ const SKY_COLOR: wgpu::Color = wgpu::Color { r: 0.35, g: 0.45, b: 0.6, a: 1.0 };
 /// row or column.
 fn downsample(image: &Image) -> Image {
     let (w, h) = (image.width.max(2) / 2, image.height.max(2) / 2);
-    let at = |x: u32, y: u32, c: usize| {
-        let (x, y) = (x.min(image.width - 1), y.min(image.height - 1));
-        u32::from(image.rgba[((y * image.width + x) * 4) as usize + c])
-    };
+    let stride = image.width as usize * 4;
+    let row = |y: u32| &image.rgba[y.min(image.height - 1) as usize * stride..][..stride];
     let mut rgba = Vec::with_capacity((w * h * 4) as usize);
     for y in 0..h {
-        for x in 0..w {
-            for c in 0..4 {
-                let sum = at(2 * x, 2 * y, c) + at(2 * x + 1, 2 * y, c) + at(2 * x, 2 * y + 1, c) + at(2 * x + 1, 2 * y + 1, c);
-                rgba.push(((sum + 2) / 4) as u8);
+        let (above, below) = (row(2 * y), row(2 * y + 1));
+        if image.width >= 2 {
+            for (a, b) in above.chunks_exact(8).zip(below.chunks_exact(8)) {
+                let mean = |c: usize| ((u32::from(a[c]) + u32::from(a[c + 4]) + u32::from(b[c]) + u32::from(b[c + 4]) + 2) / 4) as u8;
+                rgba.extend_from_slice(&[mean(0), mean(1), mean(2), mean(3)]);
             }
+        } else {
+            // One column: it stands for both.
+            rgba.extend((0..4).map(|c| ((2 * (u32::from(above[c]) + u32::from(below[c])) + 2) / 4) as u8));
         }
     }
     Image { width: w, height: h, rgba: std::sync::Arc::new(rgba), compressed: None }
@@ -1062,7 +1142,6 @@ impl Renderer {
             })
         };
 
-        let missing = placeholder();
         let gpu_material = |material: &Material, picmip: u32| {
             let tc_mods = material.info.as_ref().map(|i| i.tc_mods.clone()).unwrap_or_default();
             let transform = (!tc_mods.is_empty()).then(|| {
@@ -1071,10 +1150,11 @@ impl Renderer {
                 offset
             });
             let binding = || transform_binding(&transforms, &identity, transform);
-            let first = [material.image.clone().unwrap_or_else(|| missing.clone())];
-            let images = if material.frames.is_empty() { &first[..] } else { &material.frames[..] };
+            let full_size = full_size(material);
+            let picmip = if full_size { 0 } else { picmip };
             GpuMaterial {
-                frames: images.iter().map(|image| material_group(&upload_reduced(image, true, picmip), &repeat, binding())).collect(),
+                full_size,
+                frames: material_images(material).iter().map(|image| material_group(&upload_reduced(image, true, picmip), &repeat, binding())).collect(),
                 frequency: material.info.as_ref().map_or(0.0, |i| i.anim_frequency),
                 tc_mods,
                 transform,
@@ -1195,21 +1275,28 @@ impl Renderer {
                 (lo, vertices[lo as usize..hi as usize].to_vec())
             })
             .collect();
-        let vertex_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("vertices"),
-            contents: bytemuck::cast_slice(&vertices),
-            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-        });
+        // With room for more copies ([`Renderer::add_copies`]): moving the
+        // buffers to longer ones in a game froze it for half a second.
+        let with_room = |label: &str, contents: &[u8], room: u64, usage: wgpu::BufferUsages| {
+            let size = (contents.len() as u64 + room).min(device.limits().max_buffer_size).max(contents.len() as u64);
+            let buffer = device.create_buffer(&wgpu::BufferDescriptor { label: Some(label), size, usage: usage | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC, mapped_at_creation: true });
+            if !contents.is_empty() {
+                buffer.slice(..contents.len() as u64).get_mapped_range_mut().expect("mapped at creation").copy_from_slice(contents);
+            }
+            buffer.unmap();
+            buffer
+        };
+        let vertices_used = std::mem::size_of_val(&vertices[..]) as u64;
+        let vertex_buffer = with_room("vertices", bytemuck::cast_slice(&vertices), SPARE_VERTICES, wgpu::BufferUsages::VERTEX);
         // Uploaded once. Culling only chooses which ranges to draw, so
         // nothing is sent to the GPU when the view changes.
-        let index_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("indices"),
-            contents: bytemuck::cast_slice(if all_indices.is_empty() { &[0u32][..] } else { &all_indices }),
-            usage: wgpu::BufferUsages::INDEX,
-        });
+        let indices_used = std::mem::size_of_val(&all_indices[..]) as u64;
+        let index_buffer = with_room("indices", bytemuck::cast_slice(&all_indices), SPARE_INDICES, wgpu::BufferUsages::INDEX);
         // Opaque surfaces first, then each kind of transparency.
         batches.sort_by_key(|b| b.pass);
 
+        // Compiled once for this format and multisampling.
+        let compile = || {
         let source = format!("{}{GRADE_WGSL}", include_str!("world.wgsl"));
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("world"), source: wgpu::ShaderSource::Wgsl(source.into()) });
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -1301,11 +1388,17 @@ impl Renderer {
         let mut pipelines: Vec<(Pass, bool, wgpu::RenderPipeline)> = passes().into_iter().map(|(p, r)| (p, false, r)).collect();
         one_sided.set(true);
         pipelines.extend(passes().into_iter().map(|(p, r)| (p, true, r)));
+        // The sky is seen from inside: two-sided.
+        one_sided.set(false);
+        let sky = pipeline("fs_sky", None, false, wgpu::CompareFunction::Always);
+        Pipelines { made_for: (samples, config.format), world: pipelines, sky }
+        };
+        let compiled = gpu.pipelines.borrow_mut().take().filter(|p| p.made_for == (samples, config.format)).unwrap_or_else(compile);
+        *gpu.pipelines.borrow_mut() = Some(compiled.clone());
+        let Pipelines { world: pipelines, sky: sky_pipeline, .. } = compiled;
 
         // The sky box surrounds the camera, behind everything: drawn first,
         // without depth, with a view matrix that has no translation.
-        // Seen from inside: two-sided, whatever the last passes were.
-        one_sided.set(false);
         let sky = map.sky_box.as_ref().filter(|_| quality.sky).map(|images| {
             let mut sky_vertices = Vec::with_capacity(24);
             let mut sky_indices: Vec<u32> = Vec::with_capacity(36);
@@ -1347,7 +1440,7 @@ impl Renderer {
                     entries: &[wgpu::BindGroupEntry { binding: 0, resource: camera_view_buffer.as_entire_binding() }],
                 }),
                 camera_view_buffer,
-                pipeline: pipeline("fs_sky", None, false, wgpu::CompareFunction::Always),
+                pipeline: sky_pipeline.clone(),
                 camera_group: device.create_bind_group(&wgpu::BindGroupDescriptor {
                     label: Some("sky camera"),
                     layout: &camera_layout,
@@ -1412,6 +1505,8 @@ impl Renderer {
                 clamp,
                 pipelines,
                 vertex_buffer,
+                vertices_used,
+                indices_used,
                 movers,
                 instance_parts,
                 index_buffer,
@@ -1505,19 +1600,12 @@ impl Renderer {
     pub fn update_instance(&mut self, instance: usize, parts: &[Vec<Vertex>]) {
         let Some(firsts) = self.instance_parts.get(instance) else { return };
         for (&first, vertices) in firsts.iter().zip(parts) {
-            let gpu: Vec<GpuVertex> = vertices
-                .iter()
-                .map(|v| GpuVertex {
-                    position: v.position,
-                    texcoord: v.texcoord,
-                    lightmap_coord: v.lightmap_coord,
-                    color: v.color,
-                    pivot: [0.0; 4],
-                    normal: v.normal,
-                })
-                .collect();
-            let offset = u64::from(first) * std::mem::size_of::<GpuVertex>() as u64;
-            self.queue.write_buffer(&self.vertex_buffer, offset, bytemuck::cast_slice(&gpu));
+            // Straight into the memory the GPU copies from. One write for
+            // all the parts of a frame was tried: slower, with long stalls.
+            const SIZE: usize = std::mem::size_of::<GpuVertex>();
+            let Some(bytes) = std::num::NonZeroU64::new((vertices.len() * SIZE) as u64) else { continue };
+            let Some(mut to) = self.queue.write_buffer_with(&self.vertex_buffer, u64::from(first) * SIZE as u64, bytes) else { continue };
+            to.slice(..).into_chunks::<SIZE>().0.write_iter(vertices.iter().map(|v| bytemuck::cast::<GpuVertex, [u8; SIZE]>(GpuVertex::still(v))));
         }
     }
 
@@ -1532,9 +1620,15 @@ impl Renderer {
     /// texture becomes this one image. A part not drawn is left alone.
     pub fn set_part_image(&mut self, model: usize, part: usize, image: &Image) {
         let Some(&Some(m)) = self.model_materials.get(model).and_then(|p| p.get(part)) else { return };
-        let view = cached_texture(&mut self.textures.borrow_mut(), &self.device, &self.queue, image, true, self.picmip);
-        let transform = transform_binding(&self.transforms, &self.identity, self.materials[m].transform);
-        let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+        let group = self.material_group(image, if self.materials[m].full_size { 0 } else { self.picmip }, self.materials[m].transform);
+        self.materials[m].frames = vec![group];
+    }
+
+    /// What a material binds to draw with `image`, shrunk by `picmip`.
+    fn material_group(&self, image: &Image, picmip: u32, transform: Option<u64>) -> wgpu::BindGroup {
+        let view = cached_texture(&mut self.textures.borrow_mut(), &self.device, &self.queue, image, true, picmip);
+        let transform = transform_binding(&self.transforms, &self.identity, transform);
+        self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: None,
             layout: &self.material_layout,
             entries: &[
@@ -1542,8 +1636,84 @@ impl Renderer {
                 wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.repeat) },
                 wgpu::BindGroupEntry { binding: 2, resource: transform },
             ],
-        });
-        self.materials[m].frames = vec![group];
+        })
+    }
+
+    /// Draw `models` too, after every copy there: more copies of the models
+    /// `sources` (one for each, numbered as in [`Renderer::new`]), in their
+    /// own images. Only the new copies are sent: building the renderer
+    /// again took 0.3 s, and 2.3 s on a map of 485,000 triangles. `false`,
+    /// with nothing changed, when the GPU's buffers cannot be that large.
+    pub fn add_copies(&mut self, models: &[PlacedModel], sources: &[usize]) -> bool {
+        let vertex_size = std::mem::size_of::<GpuVertex>() as u64;
+        let (old_vertices, old_indices) = (self.vertices_used, self.indices_used);
+        let (mut vertices, mut indices): (Vec<GpuVertex>, Vec<u32>) = (Vec::new(), Vec::new());
+        let (mut materials, mut batches) = (Vec::new(), Vec::new());
+        let (mut model_materials, mut instance_parts) = (Vec::new(), Vec::new());
+        for (model, &source) in models.iter().zip(sources) {
+            let first_instance = (self.instance_parts.len() + instance_parts.len()) as u32;
+            let mut placed: Vec<Vec<u32>> = vec![Vec::new(); model.instances.len()];
+            let mut own = vec![None; model.parts.len()];
+            for (p, part) in model.parts.iter().enumerate() {
+                let Some(like) = self.model_materials.get(source).and_then(|m| m.get(p).copied().flatten()) else { continue };
+                let Some(pass) = self.batches.iter().find(|b| b.material == like).map(|b| b.pass) else { continue };
+                let like = &self.materials[like];
+                let picmip = if like.full_size { 0 } else { self.picmip };
+                let frames = material_images(&part.material).iter().map(|image| self.material_group(image, picmip, like.transform)).collect();
+                let material = self.materials.len() + materials.len();
+                materials.push(GpuMaterial { frames, frequency: like.frequency, tc_mods: like.tc_mods.clone(), transform: like.transform, full_size: like.full_size });
+                own[p] = Some(material);
+                let mut parts = Vec::with_capacity(model.instances.len());
+                for (n, instance) in model.instances.iter().enumerate() {
+                    let base = (old_vertices / vertex_size) as u32 + vertices.len() as u32;
+                    vertices.extend(instance.parts[p].iter().map(GpuVertex::still));
+                    let start = (old_indices / 4) as u32 + indices.len() as u32;
+                    indices.extend(part.indices.iter().map(|i| base + i));
+                    parts.push((start..start + part.indices.len() as u32, Cull::Instance(first_instance + n as u32)));
+                    placed[n].push(base);
+                }
+                batches.push(DrawBatch { pass, material, lightmap: self.white_lightmap, parts, runs: Vec::new(), first_indirect: 0, view_model: false, one_sided: false });
+            }
+            model_materials.push(own);
+            instance_parts.append(&mut placed);
+        }
+        let limit = self.device.limits().max_buffer_size;
+        let (new_vertices, new_indices) = (vertices.len() as u64 * vertex_size, indices.len() as u64 * 4);
+        if old_vertices + new_vertices > limit || old_indices + new_indices > limit {
+            return false;
+        }
+        // In the room kept, else in longer buffers.
+        let append = |buffer: &mut wgpu::Buffer, used: &mut u64, added: &[u8], room: u64| {
+            let end = *used + added.len() as u64;
+            if end > buffer.size() {
+                let new = self.device.create_buffer(&wgpu::BufferDescriptor { label: Some("longer"), size: (end + room).min(limit), usage: buffer.usage(), mapped_at_creation: false });
+                let mut encoder = self.device.create_command_encoder(&Default::default());
+                encoder.copy_buffer_to_buffer(buffer, 0, &new, 0, *used);
+                self.queue.submit([encoder.finish()]);
+                *buffer = new;
+            }
+            if !added.is_empty() {
+                self.queue.write_buffer(buffer, *used, added);
+            }
+            *used = end;
+        };
+        append(&mut self.vertex_buffer, &mut self.vertices_used, bytemuck::cast_slice(&vertices), SPARE_VERTICES);
+        append(&mut self.index_buffer, &mut self.indices_used, bytemuck::cast_slice(&indices), SPARE_INDICES);
+        self.materials.extend(materials);
+        self.model_materials.extend(model_materials);
+        self.instance_parts.extend(instance_parts);
+        self.batches.extend(batches);
+        self.batches.sort_by_key(|b| b.pass);
+        // Written whole at the next visible set.
+        if let Some(indirect) = &mut self.indirect {
+            let runs: usize = self.batches.iter().map(|b| b.parts.len()).sum();
+            let size = (runs.max(1) * std::mem::size_of::<wgpu::util::DrawIndexedIndirectArgs>()) as u64;
+            *indirect = self.device.create_buffer(&wgpu::BufferDescriptor { label: Some("indirect draws"), size, usage: indirect.usage(), mapped_at_creation: false });
+        }
+        for batch in &mut self.batches {
+            batch.runs.clear();
+        }
+        true
     }
 
     pub fn move_model(&mut self, index: usize, origin: glam::Vec3, rotation: glam::Mat3) {
@@ -1714,7 +1884,7 @@ impl Renderer {
         let size = (self.gpu.config.width, self.gpu.config.height);
         let acquire = std::time::Instant::now();
         let frame = self.gpu.frame();
-        self.acquire_wait = acquire.elapsed();
+        self.acquire_wait = acquire.elapsed() + std::mem::take(&mut self.gpu.prepare_wait);
         self.draw_parts.clear();
         let mut mark = std::time::Instant::now();
         let mut part = |parts: &mut Vec<(&'static str, std::time::Duration)>, name: &'static str| {
@@ -1894,6 +2064,35 @@ mod tests {
     fn darkplaces(t: f32, gamma: f32, contrast: f32, brightness: f32, boost: f32) -> f32 {
         let t = boost * t / ((boost - 1.0) * t + 1.0);
         (t.powf(1.0 / gamma) * contrast + brightness).clamp(0.0, 1.0)
+    }
+
+    #[test]
+    fn frames_wait_for_the_screen_only_with_vsync() {
+        use wgpu::PresentMode::{AutoNoVsync, AutoVsync, Fifo, Immediate, Mailbox};
+        let all = [Fifo, Mailbox, Immediate];
+        assert_eq!(present_mode(true, true, &all), AutoVsync);
+        assert_eq!(present_mode(false, true, &all), Immediate);
+        assert_eq!(present_mode(false, false, &all), Mailbox);
+        assert_eq!(present_mode(false, true, &[Fifo, Mailbox]), Mailbox);
+        assert_eq!(present_mode(false, true, &[Fifo]), AutoNoVsync);
+    }
+
+    /// Each texel is the mean of four, the last row or column repeated.
+    #[test]
+    fn textures_are_halved_by_their_mean() {
+        for (width, height) in [(4u32, 4u32), (5, 3), (1, 4), (4, 1), (3, 3), (1, 1)] {
+            let rgba: Vec<u8> = (0..width * height * 4).map(|i| (i * 37 % 251) as u8).collect();
+            let image = Image { width, height, rgba: std::sync::Arc::new(rgba), compressed: None };
+            let half = downsample(&image);
+            assert_eq!((half.width, half.height), (width.max(2) / 2, height.max(2) / 2));
+            assert_eq!(half.rgba.len(), (half.width * half.height * 4) as usize);
+            let at = |x: u32, y: u32, c: u32| u32::from(image.rgba[((y.min(height - 1) * width + x.min(width - 1)) * 4 + c) as usize]);
+            for (i, got) in half.rgba.iter().enumerate() {
+                let (c, x, y) = (i as u32 % 4, i as u32 / 4 % half.width, i as u32 / 4 / half.width);
+                let sum = at(2 * x, 2 * y, c) + at(2 * x + 1, 2 * y, c) + at(2 * x, 2 * y + 1, c) + at(2 * x + 1, 2 * y + 1, c);
+                assert_eq!(u32::from(*got), (sum + 2) / 4, "{width}x{height} at {x} {y} {c}");
+            }
+        }
     }
 
     #[test]

@@ -10,6 +10,8 @@ bytemuck = { version = "1.25.2", features = ["derive"] }
 cpal = { version = "0.18.2", optional = true }
 glam = "0.34.3"
 pollster = "1.0.3"
+# A frame's models, posed and lit on every core.
+rayon = "1"
 rexuiz-assets = { version = "0.1.0", path = "../rust-assets" }
 rexuiz-game = { version = "0.1.0", path = "../rust-game" }
 rexuiz-server = { version = "0.1.0", path = "../rust-server" }

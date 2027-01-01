@@ -1598,6 +1598,9 @@ fn graphics_video(ui: &mut egui::Ui, c: &mut crate::config::Config) {
     });
     // `r_bloom` (the Video tab's Advanced): bright parts glow.
     game_check(ui, c, "r_bloom", "Bloom", false);
+    // `r_shadow_realtime_dlight`: explosions, shots and trails light what
+    // is around them, on the graphics chip's time.
+    game_check(ui, c, "r_shadow_realtime_dlight", "Realtime dynamic lighting", false);
 }
 
 /// The display settings: fullscreen, its resolution and the window's size.
@@ -5347,6 +5350,10 @@ impl ApplicationHandler for Shell {
             return;
         }
         event_loop.set_control_flow(winit::event_loop::ControlFlow::Wait);
+        // The mouse's moves during this wait are read before the redraw.
+        if let Some(game) = &mut self.game {
+            game.prepare_frame();
+        }
         if let Some(window) = &self.window {
             window.request_redraw();
         }

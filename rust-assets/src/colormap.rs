@@ -78,23 +78,38 @@ pub fn load_masks(vfs: &Vfs, image_name: &str) -> (Option<Image>, Option<Image>)
 pub fn apply(base: &Image, shirt: Option<&Image>, pants: Option<&Image>, shirt_color: [f32; 3], pants_color: [f32; 3]) -> Image {
     let mut out = base.clone();
     let (w, h) = (base.width as usize, base.height as usize);
+    if w == 0 || h == 0 {
+        return out;
+    }
+    // Once for the whole image: a game paints skins between two frames.
+    let texels = std::sync::Arc::make_mut(&mut out.rgba);
     for (mask, color) in [(shirt, shirt_color), (pants, pants_color)] {
         let Some(mask) = mask else { continue };
         let (mw, mh) = (mask.width as usize, mask.height as usize);
         if mw == 0 || mh == 0 {
             continue;
         }
-        for y in 0..h {
-            let my = y * mh / h;
-            for x in 0..w {
-                let mx = x * mw / w;
-                let m = &mask.rgba[(my * mw + mx) * 4..][..4];
-                let alpha = f32::from(m[3]) / 255.0;
-                let texel = &mut std::sync::Arc::make_mut(&mut out.rgba)[(y * w + x) * 4..][..3];
-                for k in 0..3 {
-                    let added = f32::from(m[k]) * color[k] * alpha;
-                    texel[k] = (f32::from(texel[k]) + added).round().min(255.0) as u8;
+        // What a mask's byte adds, rounded: the same as rounding the sum,
+        // a texel being whole. Ready for solid texels, nearly all.
+        let added = |m: u8, color: f32, alpha: u8| (f32::from(m) * color * (f32::from(alpha) / 255.0) + 0.5) as u8;
+        let solid = color.map(|c| std::array::from_fn::<u8, 256, _>(|m| added(m as u8, c, 255)));
+        for (y, row) in texels.chunks_exact_mut(w * 4).take(h).enumerate() {
+            let from = &mask.rgba[y * mh / h * mw * 4..][..mw * 4];
+            let paint = |texel: &mut [u8], m: &[u8]| {
+                if m[3] == 255 {
+                    for k in 0..3 {
+                        texel[k] = texel[k].saturating_add(solid[k][usize::from(m[k])]);
+                    }
+                } else if m[3] != 0 {
+                    for k in 0..3 {
+                        texel[k] = texel[k].saturating_add(added(m[k], color[k], m[3]));
+                    }
                 }
+            };
+            if mw == w {
+                row.chunks_exact_mut(4).zip(from.chunks_exact(4)).for_each(|(texel, m)| paint(texel, m));
+            } else {
+                row.chunks_exact_mut(4).enumerate().for_each(|(x, texel)| paint(texel, &from[x * mw / w * 4..][..4]));
             }
         }
     }
@@ -119,6 +134,39 @@ mod tests {
         assert!((pants[2] - 220.0 / 255.0).abs() < 1e-6);
         // Only shirt blocks: pants reuse them.
         assert_eq!(Colormap::from_lmp(&data[..96]).pants, Colormap::from_lmp(&data[..96]).shirt);
+    }
+
+    /// Every texel as the sum rounded and clamped, at any transparency.
+    #[test]
+    fn painting_rounds_the_sum() {
+        let image = |seed: u32, w: u32, h: u32| Image { width: w, height: h, rgba: std::sync::Arc::new((0..w * h * 4).map(|i| (i.wrapping_mul(seed) >> 13) as u8).collect()), compressed: None };
+        for (mw, mh) in [(64, 64), (32, 16), (128, 256)] {
+            let (base, mask, color) = (image(2_654_435_761, 64, 64), image(40_503, mw, mh), [0.9, 0.13, 1.0]);
+            let out = apply(&base, Some(&mask), None, color, [0.0; 3]);
+            for i in 0..64 * 64usize {
+                let (x, y) = (i % 64, i / 64);
+                let m = &mask.rgba[(y * mh as usize / 64 * mw as usize + x * mw as usize / 64) * 4..][..4];
+                for k in 0..3 {
+                    let sum = f32::from(base.rgba[i * 4 + k]) + f32::from(m[k]) * color[k] * (f32::from(m[3]) / 255.0);
+                    assert_eq!(out.rgba[i * 4 + k], sum.round().min(255.0) as u8);
+                }
+                assert_eq!(out.rgba[i * 4 + 3], base.rgba[i * 4 + 3]);
+            }
+        }
+    }
+
+    /// Time to paint a 1024 x 1024 skin, as a game does between frames:
+    /// `cargo test --release -p rexuiz-assets painting_time -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "a measure"]
+    fn painting_time() {
+        let noise = |seed: u32| Image { width: 1024, height: 1024, rgba: std::sync::Arc::new((0..1024u32 * 1024 * 4).map(|i| if i % 4 == 3 { 255 } else { (i.wrapping_mul(seed) >> 13) as u8 }).collect()), compressed: None };
+        let (base, mask) = (noise(2_654_435_761), noise(40_503));
+        let start = std::time::Instant::now();
+        for _ in 0..10 {
+            std::hint::black_box(apply(&base, Some(&mask), Some(&mask), [0.9, 0.1, 0.3], [0.2, 0.5, 0.7]));
+        }
+        println!("{:.2} ms a skin", start.elapsed().as_secs_f64() * 100.0);
     }
 
     #[test]

@@ -396,13 +396,22 @@ pub struct Particles {
     /// `cl_particles_quality` (the game's 0.5, DarkPlaces' 1): multiplies
     /// each block's `count` and trail density, not its `countabsolute`.
     pub quality: f32,
+    /// The eye, and `r_drawparticles_drawdistance`: a particle further
+    /// than this many times its size is not drawn (`R_DrawParticles`).
+    pub seen_from: (Vec3, f32),
 }
 
 impl Particles {
+    /// Whether `p`, of `blend`, is near enough to be drawn.
+    fn shown(&self, p: &Particle, blend: Blend) -> bool {
+        let (eye, distance) = self.seen_from;
+        p.blend == blend && p.origin.distance_squared(eye) < (distance * p.size).powi(2)
+    }
+
     /// `tiles` from [`font_tiles`].
     pub fn new(info: EffectInfo, tiles: [[f32; 4]; 64]) -> Self {
         let accumulators = vec![0.0; info.blocks.len()];
-        Self { info, list: Vec::new(), accumulators, tiles, seed: 0x2545_f491, quality: 1.0 }
+        Self { info, list: Vec::new(), accumulators, tiles, seed: 0x2545_f491, quality: 1.0, seen_from: (Vec3::ZERO, f32::INFINITY) }
     }
 
     /// The particles alive.
@@ -580,14 +589,14 @@ impl Particles {
         });
     }
 
-    /// Whether any particle of `blend` is alive.
+    /// Whether any particle of `blend` is drawn.
     pub fn any(&self, blend: Blend) -> bool {
-        self.list.iter().any(|p| p.blend == blend)
+        self.list.iter().any(|p| self.shown(p, blend))
     }
 
     /// The particles of `blend` drawn, at most [`CAPACITY`].
     pub fn live(&self, blend: Blend) -> usize {
-        self.list.iter().filter(|p| p.blend == blend).take(CAPACITY).count()
+        self.list.iter().filter(|p| self.shown(p, blend)).take(CAPACITY).count()
     }
 
     /// The vertices of the quads of `blend` in use, 4 per particle in the
@@ -600,7 +609,7 @@ impl Particles {
     pub fn vertices(&self, blend: Blend, view: View, overbright: f32, clear: usize) -> Vec<Vertex> {
         let mut out = Vec::with_capacity(self.live(blend).max(clear).min(CAPACITY) * 4);
         let byte = |x: f32| (x.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
-        for p in self.list.iter().filter(|p| p.blend == blend).take(CAPACITY) {
+        for p in self.list.iter().filter(|p| self.shown(p, blend)).take(CAPACITY) {
             let (axis_a, axis_b) = match p.orientation {
                 Orientation::Billboard => {
                     let (sin, cos) = p.angle.to_radians().sin_cos();
@@ -894,6 +903,21 @@ lightcolor 6 3 1
         let mut p = particles();
         p.effect("shotgun_impact", Vec3::ZERO, Vec3::X, true);
         assert!(p.list.iter().all(|s| s.tile >= 8));
+    }
+
+    /// `r_drawparticles_drawdistance` times its size, in units.
+    #[test]
+    fn particles_far_for_their_size_are_not_drawn() {
+        let mut p = particles();
+        p.effect("laser_impact", Vec3::ZERO, Vec3::Z * 1000.0, false);
+        let all = p.live(Blend::Add) + p.live(Blend::Alpha);
+        assert!(all > 0);
+        let largest = p.list.iter().map(|q| q.size).fold(0.0, f32::max);
+        p.seen_from = (Vec3::X * (largest * 500.0 + 200.0), 500.0);
+        assert_eq!(p.live(Blend::Add) + p.live(Blend::Alpha), 0);
+        assert!(!p.any(Blend::Add) && !p.any(Blend::Alpha));
+        p.seen_from.1 = 1e6;
+        assert_eq!(p.live(Blend::Add) + p.live(Blend::Alpha), all);
     }
 
     #[test]

@@ -21,6 +21,7 @@ use rexuiz_assets::image::Image;
 use rexuiz_assets::map::Material;
 use rexuiz_assets::shader::{Blend, ShaderInfo};
 use rexuiz_assets::{load_animated_model_skin, load_model_skin, load_vertex_model_skin, skin_count, AnimatedModel, Map, ModelPart, ShaderLibrary, VertexModel, Vfs};
+use rayon::prelude::*;
 use std::collections::HashMap;
 
 /// Copies per model at least, and at most.
@@ -428,6 +429,12 @@ struct StillKey {
     alpha: i32,
 }
 
+impl StillKey {
+    fn new(model: usize, matrix: Affine3A, e: &NetEntity) -> Self {
+        Self { model, matrix, fullbright: e.effects & EF_FULLBRIGHT != 0, alpha: e.alpha }
+    }
+}
+
 /// A still model's copy as last uploaded: its key, its placed vertices
 /// (for the auras) and its bounds.
 struct StillPlaced {
@@ -499,7 +506,9 @@ impl NetModels {
     /// caller builds the renderer again for them to be drawn. A coop map
     /// with many monsters of one kind, or a full server's players on one
     /// model, would otherwise leave some undrawn or in others' colours.
-    pub fn grow(&mut self, models: &mut Vec<crate::render::PlacedModel>) -> usize {
+    ///
+    /// `sources` gets, for each model appended, the one it copies.
+    pub fn grow(&mut self, models: &mut Vec<crate::render::PlacedModel>, sources: &mut Vec<usize>) -> usize {
         let mut added = 0;
         for index in std::mem::take(&mut self.short) {
             let Some(Some(model)) = self.models.get_mut(index) else { continue };
@@ -517,6 +526,7 @@ impl NetModels {
             for &pool in &sets {
                 let first = models.iter().map(|m| m.instances.len()).sum::<usize>();
                 models.push(crate::render::PlacedModel { parts: parts.clone(), instances: copies(pool) });
+                sources.push(source);
                 model.variants.push(Variant { model: models.len() - 1, first, pool, look: Look::default(), ghost: false });
                 added += pool;
             }
@@ -527,6 +537,7 @@ impl NetModels {
                 let first = models.iter().map(|m| m.instances.len()).sum::<usize>();
                 let glow_parts = models[glow_model].parts.clone();
                 models.push(crate::render::PlacedModel { parts: glow_parts, instances: copies(new * AURA_RINGS) });
+                sources.push(glow_model);
                 model.glow.push((models.len() - 1, first, new * AURA_RINGS));
                 added += new * AURA_RINGS;
             }
@@ -780,20 +791,27 @@ impl NetModels {
             }
         }
         // Pose the skeletal entities seen and the parents they hang from.
-        let mut poses: HashMap<u32, Posed> = HashMap::new();
+        // Chosen one by one, then blended on every core.
+        let mut posing = std::collections::BTreeSet::new();
         for &n in candidates.iter().filter(|n| seen.contains(n)) {
             let mut at = Some(n);
             for _ in 0..RECURSION_LIMIT {
                 let Some(k) = at else { break };
                 let Some(e) = entities.get(&k).filter(|e| e.active) else { break };
-                if !poses.contains_key(&k)
-                    && let Some(posed) = self.pose(k, e, time, interval)
-                {
-                    poses.insert(k, posed);
-                }
+                posing.insert(k);
                 at = (e.tag_entity != 0).then_some(e.tag_entity);
             }
         }
+        let posing: Vec<_> = posing.into_iter().filter_map(|k| Some((k, self.pose(k, &entities[&k], time, interval)?))).collect();
+        let models = &self.models;
+        let poses: HashMap<u32, Posed> = posing
+            .into_par_iter()
+            .filter_map(|(k, blend)| {
+                let Some(Some(NetModel { shape: Shape::Animated(model), .. })) = models.get(entities[&k].model as usize) else { return None };
+                let (parts, bones) = model.blend_with_bones(&blend);
+                Some((k, Posed { parts, bones }))
+            })
+            .collect();
         // Where each goes; the first-person weapon (`RENDER_VIEWMODEL`)
         // and your own body (`RENDER_EXTERIORMODEL`), with what hangs
         // from them, are not drawn in the world.
@@ -808,6 +826,46 @@ impl NetModels {
         }
         numbers.sort_unstable();
         let (copies, retextures) = self.assign(entities, &numbers, scores);
+        // The moving ones placed and lit, on every core: each with its
+        // frames to blend when it is a model of whole frames.
+        let mut moving = Vec::new();
+        for (&n, &(index, v, slot)) in numbers.iter().zip(&copies) {
+            if slot == usize::MAX || !seen.contains(&n) {
+                continue;
+            }
+            let (e, Some(Some(model))) = (&entities[&n], self.models.get(index)) else { continue };
+            let blend = match (&model.shape, poses.get(&n)) {
+                (_, Some(_)) => Vec::new(),
+                (Shape::Static(_), None) => {
+                    let key = StillKey::new(index, matrices[&n], e);
+                    if !model.autosprite.contains(&true) && self.still.get(&(model.variants[v].first + slot)).is_some_and(|c| c.key == key) {
+                        continue;
+                    }
+                    Vec::new()
+                }
+                (Shape::Vertex(_), None) => {
+                    let groups = self.started.entry(n).or_insert(FrameGroups::new(e.frame, time));
+                    groups.see(e.frame, time);
+                    groups.blend(time, interval).to_vec()
+                }
+                _ => continue,
+            };
+            moving.push((n, index, blend));
+        }
+        let models = &self.models;
+        let mut ready: HashMap<u32, Vec<Vec<Vertex>>> = moving
+            .into_par_iter()
+            .filter_map(|(n, index, blend)| {
+                let (e, m) = (&entities[&n], matrices[&n]);
+                let parts = match (&models.get(index)?.as_ref()?.shape, poses.get(&n)) {
+                    (_, Some(posed)) => place_entity(map, &posed.parts, e, m),
+                    (Shape::Static(base), None) => place_entity(map, base, e, m),
+                    (Shape::Vertex(vertex), None) => place_entity(map, &vertex.blend(&blend), e, m),
+                    _ => return None,
+                };
+                Some((n, parts))
+            })
+            .collect();
         // Glow copies used so far, by model index.
         let mut glows_used: HashMap<usize, usize> = HashMap::new();
         for (n, (index, v, slot)) in numbers.into_iter().zip(copies) {
@@ -822,7 +880,7 @@ impl NetModels {
             // this copy as it would be placed now: neither placed nor
             // uploaded again. Not for parts turned toward the viewer.
             let still = matches!((&model.shape, poses.get(&n)), (Shape::Static(_), None)) && !model.autosprite.contains(&true);
-            let key = StillKey { model: index, matrix: m, fullbright: e.effects & EF_FULLBRIGHT != 0, alpha: e.alpha };
+            let key = StillKey::new(index, m, e);
             if still && let Some(cached) = self.still.get(&copy).filter(|c| c.key == key) {
                 let (origin, lo, hi) = (Vec3::from(m.translation), cached.lo, cached.hi);
                 out.push((copy, Some((origin, lo, hi))));
@@ -838,15 +896,8 @@ impl NetModels {
                 }
                 continue;
             }
-            let placed = match (&model.shape, poses.get(&n)) {
-                (_, Some(posed)) => place_entity(map, &posed.parts, e, m),
-                (Shape::Static(base), None) => place_entity(map, base, e, m),
-                (Shape::Vertex(vertex), None) => {
-                    let groups = self.started.entry(n).or_insert(FrameGroups::new(e.frame, time));
-                    groups.see(e.frame, time);
-                    place_entity(map, &vertex.blend(&groups.blend(time, interval)), e, m)
-                }
-                (Shape::Animated(_), None) => continue,
+            let placed = match (&model.shape, ready.remove(&n)) {
+                (_, Some(parts)) => parts,
                 (Shape::Sprite(sprite), None) => {
                     let groups = self.started.entry(n).or_insert(FrameGroups::new(e.frame, time));
                     groups.see(e.frame, time);
@@ -854,6 +905,7 @@ impl NetModels {
                     let (scene, seconds, _) = groups.blend(time, interval)[0];
                     sprite.place(m, e.scale as f32 / 16.0, view, scene, seconds, e.alpha.clamp(0, 255) as u8)
                 }
+                _ => continue,
             };
             let mut placed = placed;
             let facing = crate::shots::View { right: -view.left, up: view.up };
@@ -905,13 +957,14 @@ impl NetModels {
 
     /// A skeletal entity's pose at `time`: its frame groups blended,
     /// played from when that frame began.
-    fn pose(&mut self, n: u32, e: &NetEntity, time: f64, interval: f64) -> Option<Posed> {
+    /// That is its frames to blend ([`AnimatedModel::blend_with_bones`]),
+    /// `None` for a model without bones.
+    fn pose(&mut self, n: u32, e: &NetEntity, time: f64, interval: f64) -> Option<Vec<(usize, f32, f32)>> {
         let Some(Some(model)) = self.models.get(e.model as usize) else { return None };
-        let Shape::Animated(m) = &model.shape else { return None };
+        let Shape::Animated(_) = &model.shape else { return None };
         let groups = self.started.entry(n).or_insert(FrameGroups::new(e.frame, time));
         groups.see(e.frame, time);
-        let (parts, bones) = m.blend_with_bones(&groups.blend(time, interval));
-        Some(Posed { parts, bones })
+        Some(groups.blend(time, interval).to_vec())
     }
 
     /// `CL_UpdateNetworkEntity`'s matrix of entity `n` and its render
@@ -1349,7 +1402,7 @@ mod tests {
         models.assign(&many, &numbers, &scores);
         assert!(models.short_of_copies());
         let copies_before: usize = placed.iter().map(|p| p.instances.len()).sum();
-        assert_eq!(models.grow(&mut placed), GROWN_SETS * VARIANT_POOL);
+        assert_eq!(models.grow(&mut placed, &mut Vec::new()), GROWN_SETS * VARIANT_POOL);
         assert!(!models.short_of_copies());
         // The new sets come after every copy there was.
         let grown = models.models[1].as_ref().unwrap();
@@ -1363,7 +1416,7 @@ mod tests {
         // Up to the limit, no further.
         for _ in 0..20 {
             models.short.insert(1);
-            models.grow(&mut placed);
+            models.grow(&mut placed, &mut Vec::new());
         }
         assert_eq!(models.models[1].as_ref().unwrap().opaque_copies(), MAX_POOL);
     }

@@ -1956,6 +1956,10 @@ impl App {
     /// The light flashes, then the lights of the projectiles' trails
     /// (`TR_ROCKET`'s light, set again each frame).
     fn dynamic_lights(&self) -> Vec<render::DynamicLight> {
+        // `r_shadow_realtime_dlight 0`: none (`CL_AllocLightFlash`).
+        if self.config.game_number("r_shadow_realtime_dlight", 1.0) == 0.0 {
+            return Vec::new();
+        }
         let mut lights: Vec<particles::Light> = self.flashes.iter().map(particles::Flash::current).collect();
         if let Some((particles, _)) = &self.particles {
             let underwater = |p: Vec3| self.map.collision.point_contents(p.into()) & (CONTENTS_WATER | CONTENTS_SLIME) != 0;
@@ -3461,6 +3465,14 @@ impl App {
 
 /// The game's side of the window's events, called by [`shell::Shell`].
 impl App {
+    /// Wait for the next frame to draw on ([`render::Gpu::prepare`]),
+    /// before the input it will show is read.
+    pub fn prepare_frame(&mut self) {
+        if let Some(renderer) = &mut self.renderer {
+            renderer.gpu_mut().prepare();
+        }
+    }
+
     /// Make the drawing surface again (Android, back from the
     /// background).
     fn recreate_surface(&mut self) -> anyhow::Result<()> {
@@ -3483,7 +3495,8 @@ impl App {
         }
         self.grown_at = clock;
         let before = self.models.len();
-        let added = net.models.grow(&mut self.models);
+        let mut sources = Vec::new();
+        let added = net.models.grow(&mut self.models, &mut sources);
         if added == 0 {
             return;
         }
@@ -3492,13 +3505,22 @@ impl App {
                 self.instance_bounds.push(instance_bounds_of(&self.map, instance));
             }
         }
-        println!("{added} more model copies");
+        let start = Instant::now();
+        // Beside what is drawn already; the renderer is built again only
+        // when the GPU has no room for that.
+        if let Some(renderer) = &mut self.renderer
+            && renderer.add_copies(&self.models[before..], &sources)
+        {
+            println!("{added} more model copies, in {} ms", start.elapsed().as_millis());
+            return;
+        }
         if let Some(renderer) = self.renderer.take()
             && let Err((gpu, e)) = self.attach(renderer.into_gpu())
         {
             eprintln!("{e:#}");
             let _ = self.attach(*gpu);
         }
+        println!("{added} more model copies, in {} ms", start.elapsed().as_millis());
     }
 
     /// Draw with `quality` from now: the renderer is built again on the
@@ -3927,6 +3949,9 @@ impl App {
                                 cluster < 0 || bsp.visibility.can_see(camera_cluster, cluster)
                             }) && box_in_frustum(&planes, center - Vec3::splat(radius), center + Vec3::splat(radius)))
                     };
+                    // A light that reaches nothing in view costs each pixel
+                    // of the screen a test.
+                    let lights: Vec<_> = lights.iter().filter(|l| point.is_some() || box_in_frustum(&planes, l.origin - Vec3::splat(l.radius), l.origin + Vec3::splat(l.radius))).copied().collect();
                     let net_placed = match &mut self.net {
                         Some(net) => {
                             let s = &net.connection.joined.session;
@@ -3982,6 +4007,9 @@ impl App {
                     });
                     // Cluster visibility and the view frustum change with every
                     // camera move, so the visible set is rebuilt each frame.
+                    if let Some((particles, _)) = &mut self.particles {
+                        particles.seen_from = (self.camera.position, self.config.game_number("r_drawparticles_drawdistance", 2000.0));
+                    }
                     if self.culling {
                         let cluster = self.map.bsp.cluster_at(self.camera.position.into());
                         let planes = frustum_planes(view_proj);
