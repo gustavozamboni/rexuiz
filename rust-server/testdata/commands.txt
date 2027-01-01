@@ -265,3 +265,152 @@ abuser 3
 3 say four
 prvm_edictset server 900 muted 1
 prvm_edictset server 4 nothing 1
+
+g_nadgets 1; g_nadgets_double 1; g_nadgets_type_selectable_primary all; g_nadgets_type_selectable_secondary all; timelimit 0; skill 0; bot_nofire 1
+4 picknade normal napalm
+4 picknade shield plasma
+4 picknade linker linker
+4 picknade random laser
+4 picknade gg nonsense
+@set 4 hg_nadesused 1 ;; @wait 0.1
+4 picknade sentry scan
+4 kill
+@wait 3
+4 picknade magnet raze
+
+g_nadgets 1; g_nadgets_type_selectable "normal napalm shield linker"; timelimit 0; skill 0; bot_nofire 1
+4 picknade napalm
+4 picknade sentry
+4 picknade linker
+4 kill
+@wait 4
+4 picknade normal
+
+g_nadgets 1; g_nadgets_type linker; g_nadgets_linker_sharefactor 0.5; skill 8; timelimit 0
+@wait 40
+
+g_nadgets 1; g_nadgets_type sentry; skill 8; timelimit 0
+@wait 30
+
+g_nadgets 1; g_nadgets_type magnet; skill 8; timelimit 0
+@wait 30
+
+g_nadgets 1; g_nadgets_type gg; skill 8; timelimit 0
+@wait 30
+
+g_nadgets 1; g_nadgets_type raze; _gametype tdm; skill 8; timelimit 0
+@wait 30
+
+extra_weapons; skill 8; timelimit 0; g_use_ammunition 0
+@wait 40
+
+map racetrack; _gametype cts; timelimit 0
+@call 0 race_records_put One||30|900|1000 ;; @call 0 race_records_put Two|0123456789ABCDEF|31|900|1000 ;; @call 0 race_records_put Three||32|900|1000
+sv_cmd link_id_to_name 1 2
+@call 0 race_records_put Zero|FEDCBA9876543210|20|900|1000
+sv_cmd link_id_to_name 3 1
+sv_cmd link_id_to_name 1 3
+sv_cmd link_id_to_name 1 2
+sv_cmd merge_map_records racetrack
+sv_cmd records
+
+g_chess_type 960; _gametype chess; skill 0; timelimit 0
+@wait 12
+4 kill
+@wait 5
+
+sv_maxidle 12; sv_maxidle_forcespec 1; timelimit 0; skill 0; bot_nofire 1
+@set 4 parm_idlesince 0.1 ;; @set 3 parm_idlesince 0.1
+@wait 15
+
+_gametype tdm; g_tdm_teams 4; timelimit 0; skill 0; bot_nofire 1; sv_autotaunt 1; sv_taunt 1
+sv_cmd movetoteam 4 yellow
+sv_cmd movetoteam 3 pink
+sv_cmd movetoteam 3 yellow
+4 sentcvar cl_voice_directional 1
+3 sentcvar cl_voice_directional 1
+3 sentcvar cl_voice_directional_taunt_attenuation 1
+4 voice attack
+@wait 2
+4 voice taunt
+@wait 2
+4 voice teamshoot
+@wait 2
+3 sentcvar cl_voice_directional 2
+4 voice lastattacker
+@set 4 pusher 3 ;; @wait 0.1
+4 voice coverme
+@wait 3
+4 voice taunt
+4 sentcvar cl_autotaunt 1
+@wait 2
+sv_cmd teamstatus
+4 teamstatus
+timelimit -1
+@wait 8
+
+g_maplist_votable 4; g_maplist_votable_abstain 1; g_maplist_votable_timeout 12; g_maplist_votable_nodetail 0; g_maplist_votable_detail 1; g_maplist "aggressor bleach accident fuse"; timelimit 0
+timelimit -1
+@wait 6
+@set 4 impulse 2 ;; @set 3 impulse 2
+@wait 3
+@set 4 impulse 5
+@wait 9
+
+set _override_parm1 5; set _override_parm2 1; set _override_parm3 1; set _override_parm7 1; set _override_parm16 1; timelimit 0; g_weaponreplace_uzi "nex shotgun"; g_weaponreplace_shotgun 0; g_weaponreplace_nex "rocketlauncher laser"; g_weaponreplace_electro random
+@wait 3
+4 kill
+@wait 3
+
+g_weaponarena "nex rocketlauncher"; skill 8; timelimit 0
+@wait 15
+
+g_weapon_stay 1; g_pickup_weapons_anyway 1; skill 8; timelimit 0
+@wait 15
+
+g_start_weapon_all 1; g_use_ammunition 0; sv_stat 1; sv_stat_bots 1; sv_stat_all 1; skill 10; timelimit 1; fraglimit 0
+@wait 62
+@wait 5
+
+map runningmanctf; _gametype ctf; g_ctf_reverse 1; g_ctf_win_mode 1; skill 0; timelimit 0; bot_nofire 1
+@goto 4 ctf_flag_team 1
+@goto 4 ctf_flag_team 2
+4 kill
+@goto 3 ctf_flag_team 2
+@goto 2 ctf_flag_team 2
+@goto 1 ctf_flag_team 2
+@goto 3 ctf_flag_team 1
+@goto 2 ctf_flag_team 1
+@goto 1 ctf_flag_team 1
+
+map runningmanctf; _gametype ctf; g_ctf_win_mode 1; g_ctf_flagscore_return 3; g_ctf_flagpenalty_returned 2; g_ctf_personalpenalty_returned 1; g_ctf_personalscore_return_by_killer 2; g_ctf_flagscore_return_by_killer 2; skill 0; timelimit 0; bot_nofire 1
+@goto 1 ctf_flag_team 1
+@goto 1 ctf_flag_team 2
+1 kill
+@goto 2 ctf_flag_team 2
+@goto 2 ctf_flag_team 1
+@goto 3 ctf_flag_team 2
+@goto 3 ctf_flag_team 1
+@goto 4 ctf_flag_team 2
+@goto 4 ctf_flag_team 1
+
+sv_vote_call 1; sv_vote_nospectators 1; sv_vote_singlecount 0; sv_vote_majority_factor 0.5; sv_vote_change 1; sv_vote_wait 60; sv_vote_timeout 5; sv_vote_commands "fraglimit endmatch"; sv_vote_master 1; sv_vote_master_commands "timelimit"; sv_vote_master_password ""; sv_vote_master_callable 0; sv_vote_master_playerlimit 20; timelimit 0
+4 vote call fraglimit 30
+@wait 7
+4 vote call fraglimit 31
+3 vote call fraglimit 32
+4 vote no
+4 vote no
+3 vote stop
+4 vote login x
+4 vote master
+4 vote do timelimit 2
+4 spectate
+@wait 1
+4 vote call fraglimit 9
+4 vote yes
+sv_cmd vote call fraglimit 12
+sv_cmd vote no
+sv_cmd vote stop
+sv_cmd vote master
+sv_cmd vote stop
