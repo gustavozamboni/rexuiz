@@ -4338,13 +4338,14 @@ mod real {
     /// (`sv_rust_rules 0`), the other with the Rust rules: `aggressor`
     /// with 4 bots and `settings`.
     /// Settings that begin with `map NAME;` play on that map, the others
-    /// on `aggressor`. Both write their files (`server.db`, ...) in one
-    /// new temporary folder, no other game's: pairs may play at once.
+    /// on `aggressor`. Each writes its files (`server.db`, ...) in a
+    /// new temporary folder of its own: pairs may play at once, and the
+    /// second server never reads what the first one just wrote (the
+    /// waypoints' links, computed when no cache of them exists).
     fn lockstep_pair(settings: &str) -> (Server, Server) {
         static PAIRS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let pair = PAIRS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let written = std::env::temp_dir().join(format!("rexuiz-lockstep-{}-{pair}", std::process::id()));
-        std::fs::create_dir_all(&written).unwrap();
         let (map, settings) = match settings.strip_prefix("map ").and_then(|rest| rest.split_once(';')) {
             Some((map, rest)) => (map.trim(), rest.trim()),
             None => ("aggressor", settings),
@@ -4355,6 +4356,8 @@ mod real {
             let mut files = game_files();
             files.mount_cached_map(&rexuiz_assets::default_game_dirs(), map);
             // The last folder mounted is the one written to.
+            let written = written.join(rules);
+            std::fs::create_dir_all(&written).unwrap();
             files.mount_game_dir(&written).unwrap();
             let mut server = Server::new(files, 8).unwrap();
             server.engine.console.add_text(&format!("bot_join_empty 1; bot_number 4; {settings}; sv_rust_rules {rules}"));
@@ -4403,6 +4406,66 @@ mod real {
                 .collect();
             panic!("{what}, QuakeC / Rust:\n{}", differ.join("\n"));
         }
+    }
+
+    /// The rules' calls by function, and the generated ones' names.
+    type Played = (std::collections::HashMap<&'static str, u64>, std::collections::HashSet<&'static str>);
+
+    /// Play each of `games` (its settings, frames, and whether players
+    /// must die in it) on two servers and compare every frame; the calls
+    /// of each rule, and the generated rules' names.
+    fn play_games(games: &[(&str, usize, bool)], only: Option<&str>) -> Played {
+        let mut calls: std::collections::HashMap<&'static str, u64> = std::collections::HashMap::new();
+        // The rules `qc2rs` generated (`build.rs`): many run in no game
+        // here, which checks those that do.
+        let mut generated = std::collections::HashSet::new();
+        // `REXUIZ_TEST_ONLY=a,b`: only the games whose settings hold `a`
+        // or `b` (`akimbo`), printing how often the rules named run in
+        // Rust; the check that every rule ran is then left out.
+        // The games are independent: played on a few threads at once, each
+        // taking the next one left (a failure still names its game).
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let results = std::sync::Mutex::new((&mut calls, &mut generated));
+        let threads = std::thread::available_parallelism().map_or(1, |n| n.get() / 2).clamp(1, 6);
+        let play = || {
+            while let Some(&(settings, frames, deaths)) = games.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
+                if let Some(only) = only
+                    && !only.split(',').any(|w| settings.contains(w))
+                {
+                    continue;
+                }
+                let (mut quakec, mut rust) = lockstep_pair(settings);
+                let globals = compared_globals(&quakec.vm);
+                let deadflag = quakec.vm.progs.field("deadflag").unwrap().ofs;
+                let mut died = false;
+                for frame in 0..frames {
+                    quakec.frame(1.0 / 60.0).unwrap();
+                    rust.frame(1.0 / 60.0).unwrap();
+                    assert_same_games(&quakec, &rust, &globals, &format!("{settings}, frame {frame}"));
+                    died |= (1..=4).any(|e| quakec.vm.field_float(e, deadflag) != 0.0);
+                }
+                assert!(died || !deaths, "{settings}: nobody died");
+                eprintln!("{settings}: {frames} frames identical");
+                let mut results = results.lock().unwrap();
+                for r in &rust.vm.rules {
+                    *results.0.entry(r.rule.function).or_default() += r.calls;
+                    if r.rule.cvar == "sv_rust_generated" {
+                        results.1.insert(r.rule.function);
+                    }
+                    if let Some(only) = only
+                        && only.split(',').any(|w| r.rule.function.contains(w))
+                    {
+                        eprintln!("  {}: {} calls, {} in Rust", r.rule.function, r.calls, r.rust);
+                    }
+                }
+            }
+        };
+        std::thread::scope(|scope| {
+            for _ in 0..threads {
+                scope.spawn(play);
+            }
+        });
+        (calls, generated)
     }
 
     /// The Rust rules change nothing in a game: two servers play the same
@@ -4490,57 +4553,8 @@ mod real {
             // in from the map's settings (`set`: no config has these).
             ("set g_ability_class0_name runner; set g_ability_class0_value \"physics=dodging,walljump,doublejump health=150\"; set g_ability_class1_name climber; set g_ability_class1_value \"physics=climb armor=50\"", 1800, true),
         ];
-        let mut calls: std::collections::HashMap<&str, u64> = std::collections::HashMap::new();
-        // The rules `qc2rs` generated (`build.rs`): many run in no game
-        // here, which checks those that do.
-        let mut generated = std::collections::HashSet::new();
-        // `REXUIZ_TEST_ONLY=a,b`: only the games whose settings hold `a`
-        // or `b` (`akimbo`), printing how often the rules named run in
-        // Rust; the check that every rule ran is then left out.
         let only = std::env::var("REXUIZ_TEST_ONLY").ok();
-        // The games are independent: played on a few threads at once, each
-        // taking the next one left (a failure still names its game).
-        let next = std::sync::atomic::AtomicUsize::new(0);
-        let results = std::sync::Mutex::new((&mut calls, &mut generated));
-        let threads = std::thread::available_parallelism().map_or(1, |n| n.get() / 2).clamp(1, 6);
-        let play = || {
-            while let Some(&(settings, frames, deaths)) = games.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
-                if let Some(only) = &only
-                    && !only.split(',').any(|w| settings.contains(w))
-                {
-                    continue;
-                }
-                let (mut quakec, mut rust) = lockstep_pair(settings);
-                let globals = compared_globals(&quakec.vm);
-                let deadflag = quakec.vm.progs.field("deadflag").unwrap().ofs;
-                let mut died = false;
-                for frame in 0..frames {
-                    quakec.frame(1.0 / 60.0).unwrap();
-                    rust.frame(1.0 / 60.0).unwrap();
-                    assert_same_games(&quakec, &rust, &globals, &format!("{settings}, frame {frame}"));
-                    died |= (1..=4).any(|e| quakec.vm.field_float(e, deadflag) != 0.0);
-                }
-                assert!(died || !deaths, "{settings}: nobody died");
-                eprintln!("{settings}: {frames} frames identical");
-                let mut results = results.lock().unwrap();
-                for r in &rust.vm.rules {
-                    *results.0.entry(r.rule.function).or_default() += r.calls;
-                    if r.rule.cvar == "sv_rust_generated" {
-                        results.1.insert(r.rule.function);
-                    }
-                    if let Some(only) = &only
-                        && only.split(',').any(|w| r.rule.function.contains(w))
-                    {
-                        eprintln!("  {}: {} calls, {} in Rust", r.rule.function, r.calls, r.rust);
-                    }
-                }
-            }
-        };
-        std::thread::scope(|scope| {
-            for _ in 0..threads {
-                scope.spawn(play);
-            }
-        });
+        let (calls, generated) = play_games(&games, only.as_deref());
         if only.is_some() {
             return;
         }
@@ -5532,6 +5546,71 @@ mod real {
         }
         never.sort();
         assert!(never.is_empty(), "never called: {never:?}");
+    }
+
+    /// The game types, monsters, vehicles and turrets, 30 s each on a map
+    /// made for them, as [`rust_rules_keep_games_identical`] plays the
+    /// others: mostly the rules `qc2rs` generated (`build.rs`), which no
+    /// other test reaches. Prints each rule's calls. A map not installed
+    /// is skipped, and said. `REXUIZ_TEST_GAMES=settings|settings`: those
+    /// games instead.
+    #[test]
+    #[ignore = "needs Rexuiz's data in ~/Rexuiz/data"]
+    fn rust_rules_keep_game_types_identical() {
+        let games = [
+            "map accident; _gametype ctf",
+            "map coralctf_nex; _gametype catf",
+            "map basementctf; _gametype ctft",
+            "map aneurysm; _gametype dom",
+            "map bleach; _gametype kh",
+            "map aggressor; _gametype khca",
+            "map aggressor; _gametype khft",
+            "map ons-reborn; _gametype ons",
+            "map tomb; _gametype ons",
+            "map racetrack; _gametype race",
+            "map aggressor; _gametype race",
+            "map cyberparcour01; _gametype cts",
+            "map rink_nexball_hockey_r1; _gametype nexball",
+            "map fuse; _gametype ft",
+            "map drain; _gametype ca",
+            "map toxictf; _gametype conq",
+            "map technophobia; _gametype surv",
+            "map aerowalk_nex; _gametype lms",
+            "map ae1m4; _gametype single",
+            "map dark_cathedral_r3; _gametype coop",
+            "map honeya03; _gametype coop",
+            "map rrrcoopa02; _gametype coop",
+            "map rexsp08_wastefactory_alpha; _gametype coop",
+            "map q2edge-jb-beta9; _gametype jb",
+            "map aggressor; _gametype sr",
+            "map aggressor; _gametype chess",
+            "map turret_test; _gametype tdm",
+            "map facing_worlds_nex3; _gametype ctf",
+            "map minimanq3_double_nex; _gametype tdm",
+            "map bocachica; _gametype tdm",
+        ];
+        let given = std::env::var("REXUIZ_TEST_GAMES").ok();
+        let games: Vec<&str> = given.as_ref().map_or(games.to_vec(), |g| g.split('|').collect());
+        let games: Vec<(&str, usize, bool)> = games
+            .into_iter()
+            .filter(|settings| {
+                let map = settings.strip_prefix("map ").and_then(|s| s.split(';').next()).unwrap_or("aggressor").trim();
+                let mut files = game_files();
+                files.mount_cached_map(&rexuiz_assets::default_game_dirs(), map);
+                let there = files.read(&format!("maps/{map}.bsp")).is_some();
+                if !there {
+                    eprintln!("{settings}: skipped, the map is not installed");
+                }
+                there
+            })
+            .map(|settings| (settings, 1800, false))
+            .collect();
+        let only = std::env::var("REXUIZ_TEST_ONLY").ok();
+        let (calls, generated) = play_games(&games, only.as_deref());
+        for (function, n) in &calls {
+            eprintln!("  {function}: {n} calls in Rust");
+        }
+        eprintln!("{} generated rules, {} of them run", generated.len(), generated.iter().filter(|f| calls[*f] > 0).count());
     }
 
     /// The `damage`, `player_damage` and `damage_radius` cases bots do

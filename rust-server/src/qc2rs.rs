@@ -90,19 +90,20 @@ fn key<T: PartialEq + Clone>(list: &mut Vec<T>, x: &T) -> usize {
     })
 }
 
-/// A Rust string literal of `bytes` (escapes kept).
+/// A Rust string literal of `bytes`, UTF-8 (others are refused before):
+/// by characters, those past ASCII escaped by their code.
 fn rust_str(bytes: &[u8]) -> String {
     let mut s = String::from("\"");
-    for &b in bytes {
-        match b {
-            b'"' => s.push_str("\\\""),
-            b'\\' => s.push_str("\\\\"),
-            b'\n' => s.push_str("\\n"),
-            b'\r' => s.push_str("\\r"),
-            b'\t' => s.push_str("\\t"),
-            0x20..=0x7e => s.push(b as char),
+    for c in String::from_utf8_lossy(bytes).chars() {
+        match c {
+            '"' => s.push_str("\\\""),
+            '\\' => s.push_str("\\\\"),
+            '\n' => s.push_str("\\n"),
+            '\r' => s.push_str("\\r"),
+            '\t' => s.push_str("\\t"),
+            ' '..='~' => s.push(c),
             _ => {
-                let _ = write!(s, "\\u{{{b:x}}}");
+                let _ = write!(s, "\\u{{{:x}}}", u32::from(c));
             }
         }
     }
@@ -116,6 +117,8 @@ pub struct Program<'a> {
     pub progs: &'a Progs,
     names: HashMap<u32, (String, Type)>,
     stored: HashSet<u32>,
+    /// The functions a caller reads a vector from: by number.
+    vectors: HashSet<usize>,
 }
 
 impl<'a> Program<'a> {
@@ -140,7 +143,8 @@ impl<'a> Program<'a> {
                 stored.extend(at..at + width);
             }
         }
-        Program { progs, names, stored }
+        let vectors = vector_functions(progs, &stored);
+        Program { progs, names, stored, vectors }
     }
 
     /// The named global whose slots hold `o`: `(its first slot, o's place
@@ -272,10 +276,11 @@ impl Gen<'_, '_> {
         };
         Ok(Slot::Const(match kind {
             Kind::String | Kind::Other if value != 0 && (kind == Kind::String || (value as usize) < progs.strings.len()) => {
-                // `Rule::strings` are `&str`: the Quake characters past
-                // ASCII would not be found back.
-                if !progs.string(value as i32).is_ascii() {
-                    return Err("a string constant past ASCII".into());
+                // `Rule::strings` are `&str`: bytes that are not UTF-8
+                // (the Quake font's own characters) would not be found
+                // back.
+                if std::str::from_utf8(progs.string(value as i32)).is_err() {
+                    return Err("a string constant that is not UTF-8".into());
                 }
                 format!("env.string({})[0]", key(&mut self.keys.strings, &progs.string(value as i32).to_vec()))
             }
@@ -358,7 +363,7 @@ pub fn generate(program: &Program, function: usize, cvar: &str) -> Result<Genera
     }
     starts.retain(|&s| s < statements.len());
     let starts: Vec<usize> = starts.into_iter().collect();
-    check_definedness(&g, f, first, statements, &starts)?;
+    let defined = check_definedness(&g, f, first, statements, &starts)?;
 
     // The statements as Rust.
     let mut blocks = String::new();
@@ -494,10 +499,33 @@ pub fn generate(program: &Program, function: usize, cvar: &str) -> Result<Genera
                     if at == 0 {
                         "return Ok(Some([env.vm.globals[0]; 3]));".into()
                     } else {
-                        // A vector's 3 slots when it is one; else the value.
-                        let vector = progs.globals.iter().any(|d| d.ofs == at && d.kind == Type::Vector) || vector_result(statements, at);
+                        // The VM copies 3 slots whatever the type: so does
+                        // this where their values are known. A component
+                        // not known is an error in a vector; after a lone
+                        // value it is the compiler's neighbour, never read.
+                        let vector = program.vectors.contains(&function) || progs.globals.iter().any(|d| d.ofs == at && d.kind == Type::Vector);
                         returns = returns.max(if vector { 3 } else { 1 });
-                        if vector { format!("return Ok(Some([{}, {}, {}]));", a!(0), a!(1), a!(2)) } else { format!("return Ok(Some([{}, 0, 0]));", a!(0)) }
+                        let written = |o: u32| defined.get(&k).is_some_and(|set| set.contains(&o));
+                        let tracked = |g: &Gen, o: u32| g.is_local(o) || g.is_temp(o) || (OFS_RETURN as u32..OFS_RETURN as u32 + 3).contains(&o);
+                        if tracked(&g, at) && !written(at) && defined.contains_key(&k) {
+                            return Err("a result returned before it is written".into());
+                        }
+                        let mut rest = Vec::new();
+                        for n in 1..3 {
+                            let o = at + n;
+                            rest.push(if tracked(&g, at) {
+                                match tracked(&g, o) && written(o) {
+                                    true => a!(n),
+                                    false if vector && defined.contains_key(&k) => return Err("a vector returned before it is written".into()),
+                                    false => "0".into(),
+                                }
+                            } else if vector {
+                                a!(n)
+                            } else {
+                                "0".into()
+                            });
+                        }
+                        format!("return Ok(Some([{}, {}, {}]));", a!(0), rest[0], rest[1])
                     }
                 }
                 other => return Err(format!("opcode {other}")),
@@ -562,8 +590,10 @@ pub fn generate(program: &Program, function: usize, cvar: &str) -> Result<Genera
 /// (the parameters at the start; the temporaries forgotten at each call,
 /// which may change them; the call result's slots once a call ran):
 /// `Err` for a read of one not written, or of a parameter slot other
-/// than by a call.
-fn check_definedness(g: &Gen, f: &crate::progs::Function, first: usize, statements: &[crate::progs::Statement], starts: &[usize]) -> Result<(), String> {
+/// than by a call. Else those written by each `RETURN` that can be
+/// reached, by its place among `statements`.
+fn check_definedness(g: &Gen, f: &crate::progs::Function, first: usize, statements: &[crate::progs::Statement], starts: &[usize]) -> Result<HashMap<usize, HashSet<u32>>, String> {
+    let mut returned = HashMap::new();
     let ret = OFS_RETURN as u32..OFS_RETURN as u32 + 3;
     let mut at_start: HashSet<u32> = HashSet::new();
     let mut o = f.parm_start;
@@ -603,7 +633,11 @@ fn check_definedness(g: &Gen, f: &crate::progs::Function, first: usize, statemen
                     next.push(k + 1);
                 }
                 op::GOTO => next.push(st.jump as usize - first),
-                op::RETURN | op::DONE => {}
+                // A block seen again (fewer slots) replaces its set: the
+                // last is what every path wrote.
+                op::RETURN | op::DONE => {
+                    returned.insert(k, set.clone());
+                }
                 _ if k + 1 == last => next.push(k + 1),
                 _ => {}
             }
@@ -625,13 +659,43 @@ fn check_definedness(g: &Gen, f: &crate::progs::Function, first: usize, statemen
             }
         }
     }
-    Ok(())
+    Ok(returned)
 }
 
-/// Whether some statement writes a vector at `at` (a temporary holding
-/// one).
-fn vector_result(statements: &[crate::progs::Statement], at: u32) -> bool {
-    statements.iter().any(|st| matches!(written(st.op), Some((operand, 3)) if [st.a, st.b, st.c][operand] as u32 == at))
+/// The functions whose result some caller reads as a vector: its y or z
+/// read after the call and before the next one, or returned by a
+/// function that is one of these.
+fn vector_functions(progs: &Progs, stored: &HashSet<u32>) -> HashSet<usize> {
+    let mut vectors = HashSet::new();
+    // Each call whose result is returned at once: (caller, called).
+    let mut passed = Vec::new();
+    let firsts: std::collections::BTreeMap<usize, usize> =
+        progs.functions.iter().enumerate().filter_map(|(i, f)| usize::try_from(f.first_statement).ok().filter(|&s| s > 0).map(|s| (s, i))).collect();
+    for (k, st) in progs.statements.iter().enumerate() {
+        let at = st.a as u32;
+        if !matches!(st.op, op::CALL0..=op::CALL8) || stored.contains(&at) {
+            continue;
+        }
+        let Some(called) = progs.initial_globals.get(at as usize).map(|&f| f as usize).filter(|&f| f != 0 && f < progs.functions.len()) else { continue };
+        for st in &progs.statements[k + 1..] {
+            let ops = [st.a as u32, st.b as u32, st.c as u32];
+            let yz = OFS_RETURN as u32 + 1..OFS_RETURN as u32 + 3;
+            if reads(st.op).into_iter().any(|(operand, width)| (ops[operand]..ops[operand] + width).any(|o| yz.contains(&o))) {
+                vectors.insert(called);
+            }
+            if st.op == op::RETURN && ops[0] == OFS_RETURN as u32 {
+                let caller = firsts.range(..=k).next_back().map(|(_, &i)| i);
+                passed.extend(caller.map(|c| (c, called)));
+            }
+            if matches!(st.op, op::CALL0..=op::CALL8 | op::RETURN | op::DONE) {
+                break;
+            }
+        }
+    }
+    while let Some(&(_, called)) = passed.iter().find(|(caller, called)| vectors.contains(caller) && !vectors.contains(called)) {
+        vectors.insert(called);
+    }
+    vectors
 }
 
 /// The helpers generated rules use, once per file.
@@ -749,5 +813,23 @@ mod tests {
         // A parameter slot read other than by a call.
         assert!(refused(vec![st(op::STORE_F, 4, 30, 0), st(op::DONE, 0, 0, 0)], 2).contains("parameter slot"));
         assert_eq!(refused(vec![st(op::STATE, 40, 41, 0), st(op::DONE, 0, 0, 0)], 2), "OP_STATE");
+    }
+
+    /// Characters past ASCII stay the same text: a no-break space is one
+    /// character, not its two bytes.
+    #[test]
+    fn writes_strings_by_characters() {
+        assert_eq!(rust_str("a\u{a0}\u{e0a0}\"\n".as_bytes()), r#""a\u{a0}\u{e0a0}\"\n""#);
+    }
+
+    /// A vector made a component at a time in a local without a name is
+    /// returned whole, as the VM does; a lone value with zeros.
+    #[test]
+    fn returns_every_slot_written() {
+        let made = |statements, locals| generate(&Program::new(&program(statements, locals)), 1, "sv_rust_test").unwrap().source;
+        let whole = made(vec![st(op::STORE_F, 40, 42, 0), st(op::STORE_F, 41, 43, 0), st(op::STORE_F, 40, 44, 0), st(op::RETURN, 42, 0, 0)], 5);
+        assert!(whole.contains("return Ok(Some([l[2], l[3], l[4]]));"), "{whole}");
+        let lone = made(vec![st(op::STORE_F, 40, 42, 0), st(op::RETURN, 42, 0, 0)], 5);
+        assert!(lone.contains("return Ok(Some([l[2], 0, 0]));"), "{lone}");
     }
 }

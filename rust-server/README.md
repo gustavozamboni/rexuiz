@@ -147,8 +147,8 @@ function's fingerprint, so that a rule runs only on the code it was
 made from. It refuses what it cannot keep exactly: a local or a
 temporary read before it is written on some path, a parameter slot
 read other than by a call, `OP_STATE`, more than 8 parameters, a string
-past ASCII, a global whose name `install_rules` would find elsewhere.
-On the 1vs1 program it makes 3,915 of the 3,916 functions.
+that is not UTF-8, a global whose name `install_rules` would find elsewhere.
+On the 1vs1 program it makes all 3,916 functions.
 
 `build.rs` runs it at build time when `REXUIZ_QC2RS_PROGS` names a
 `progs.dat` (for instance `target/progs/1vs1-*/progs.dat` from
