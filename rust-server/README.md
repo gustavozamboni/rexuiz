@@ -794,6 +794,12 @@ checked for its own function only.
     (`cmd modelselect`), the animations read from `.animinfo` lines and
     Quake 3 `.q3animations` files. Default `1`; `0` leaves them to the
     QuakeC.
+  - `sv_rust_weapon_bits`: the weapons' small pieces
+    (`server/weapon/`): the standard weapons' map spawn functions, the
+    axe, the Electro's and Hagar's secondary bursts, the muzzle flashes, the Nex beam's
+    particles, the weapon list and the accuracy sent to clients, the
+    best weapon's score column, the two-weapon mode (`g_twoweapons`).
+    Default `1`; `0` leaves them to the QuakeC.
   - `sv_rust_field_arrays`: the compiler's accessors of arrays
     (`name##GET`, `name##SET` of a global array, `name##GETFP`,
     `name##SETF` of a per-entity one): the weapons' and projectiles'

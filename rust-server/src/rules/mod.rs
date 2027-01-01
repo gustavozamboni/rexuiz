@@ -76,6 +76,7 @@ mod mapinfo;
 mod maplist;
 mod mapvote;
 mod send;
+mod weaponbits;
 mod hook;
 mod hudmsg;
 mod rmfx;
@@ -1545,6 +1546,34 @@ pub static RULES: &[Rule] = &[
     funcents::FUNC_TIMER_USE,
     funcents::FUNC_TIMER_RESET,
     funcents::SPAWNFUNC_FUNC_TIMER,
+    weaponbits::SPAWNFUNC_WEAPON_LASER,
+    weaponbits::SPAWNFUNC_WEAPON_SHOTGUN,
+    weaponbits::SPAWNFUNC_WEAPON_UZI,
+    weaponbits::SPAWNFUNC_WEAPON_GRENADELAUNCHER,
+    weaponbits::SPAWNFUNC_WEAPON_ELECTRO,
+    weaponbits::SPAWNFUNC_WEAPON_CRYLINK,
+    weaponbits::SPAWNFUNC_WEAPON_NEX,
+    weaponbits::SPAWNFUNC_WEAPON_HAGAR,
+    weaponbits::SPAWNFUNC_WEAPON_ROCKETLAUNCHER,
+    weaponbits::SPAWNFUNC_WEAPON_PORTO,
+    weaponbits::SPAWNFUNC_WEAPON_HOOK,
+    weaponbits::SPAWNFUNC_WEAPON_HLAC,
+    weaponbits::SPAWNFUNC_WEAPON_TUBA,
+    weaponbits::SPAWNFUNC_WEAPON_CAMPINGRIFLE,
+    weaponbits::SPAWNFUNC_WEAPON_FIREBALL,
+    weaponbits::WEAPON_AXE,
+    weaponbits::WEAPON_ELECTRO_CHECKATTACK,
+    weaponbits::WEAPON_HAGAR_BURST_3,
+    weaponbits::WEAPON_HAGAR_BURST_2,
+    weaponbits::WEAPON_FLASH_PRECACHE,
+    weaponbits::WEAPON_NEX_BEAM_PARTICLES,
+    weaponbits::WEAPON_INFO_SEND,
+    weaponbits::WEAPON_INFO_BY_NAME,
+    weaponbits::WEAPON_SCORE_SEND,
+    weaponbits::WEAPON_SCORE_SCORE_BASICS_END,
+    weaponbits::WEAPON_SCORE_INIT,
+    weaponbits::WEAPON_TWO_WEAPONS_INIT,
+    weaponbits::WEAPON_TWO_WEAPONS_PLAYER_THINK,
     bodyfiles::PLAYER_BODY_CMD_CLIENT_HANDLE,
     bodyfiles::PLAYER_BODY_GAMEMENU_ADD_ITEMS,
     bodyfiles::PLAYER_BODY_ALL_MODELS_ALLOWED,
