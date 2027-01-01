@@ -933,7 +933,7 @@ impl Engine {
                     if length < 0 {
                         length += len - start + 1;
                     }
-                    let end = (start + length.max(0)).min(len) as usize;
+                    let end = start.saturating_add(length.max(0)).min(len) as usize;
                     let part = s[start as usize..end].to_vec();
                     vm.set_return_string(&part);
                 }
@@ -986,33 +986,13 @@ impl Engine {
             224 => {
                 let (case, alpha, num) = (vm.parm_float(0) as i32, vm.parm_float(1) as i32, vm.parm_float(2) as i32);
                 let mut s = var_string(vm, 3);
-                for c in &mut s {
-                    let base = *c & 0x7f;
-                    let red = *c & 0x80;
-                    let mut b = base;
-                    match case {
-                        1 => b = b.to_ascii_lowercase(),
-                        2 => b = b.to_ascii_uppercase(),
-                        _ => {}
-                    }
-                    let mode = if b.is_ascii_alphabetic() { alpha } else if b.is_ascii_digit() { num } else { 0 };
-                    *c = match mode {
-                        1 => b | 0x80,
-                        2 => b & 0x7f,
-                        3 => b ^ 0x80 ^ red,
-                        _ => b | red,
-                    };
-                }
+                convert_text(&mut s, case, alpha, num);
                 vm.set_return_string(&s);
             }
-            // strpad: left-aligned when negative
+            // strpad(width, text...)
             225 => {
-                let pad = vm.parm_float(0) as i32;
-                let s = var_string(vm, 1);
-                let width = pad.unsigned_abs() as usize;
-                let fill = vec![b' '; width.saturating_sub(s.len())];
-                let out = if pad >= 0 { [fill, s].concat() } else { [s, fill].concat() };
-                vm.set_return_string(&out);
+                let s = pad_text(var_string(vm, 1), vm.parm_float(0) as i32);
+                vm.set_return_string(&s);
             }
             // infoadd, infoget
             226 => {
@@ -1028,7 +1008,8 @@ impl Engine {
             // strncmp, strcasecmp, strncasecmp
             228..=230 => {
                 let (a, b) = (vm.parm_string(0), vm.parm_string(1));
-                let n = if number == 229 { usize::MAX } else { vm.parm_float(2).max(0.0) as usize };
+                // (A negative length is a huge one.)
+                let n = if vm.argc > 2 && vm.parm_float(2) >= 0.0 { vm.parm_float(2) as usize } else { usize::MAX };
                 let fold = |s: &[u8]| -> Vec<u8> { if number == 228 { s.to_vec() } else { s.to_ascii_lowercase() } };
                 let (a, b) = (fold(&a[..a.len().min(n)]), fold(&b[..b.len().min(n)]));
                 vm.set_return_float(match a.cmp(&b) {
@@ -1084,7 +1065,7 @@ impl Engine {
             // ([`rexuiz_assets::effects::effect_names`]): the standard
             // effects, then `effectinfo.txt`'s, then the map's
             // `<map>_effectinfo.txt`'s. Read once per map, at the first
-            // call; 0 for a name in neither.
+            // call; -1 for a name in none, whose particles are not sent.
             335 => {
                 if self.particle_effects.is_empty() {
                     let read = |name: &str| self.files.read(name).map(|d| String::from_utf8_lossy(&d).into_owned()).unwrap_or_default();
@@ -1092,8 +1073,8 @@ impl Engine {
                     self.particle_effects = rexuiz_assets::effects::effect_names(&[&read("effectinfo.txt"), &read(&map)]);
                 }
                 let name = lossy(vm.parm_string(0));
-                let i = self.particle_effects.iter().skip(1).position(|n| *n == name).map_or(0, |i| i + 1);
-                vm.set_return_float(i as f32);
+                let i = self.particle_effects.iter().skip(1).position(|n| *n == name).map_or(-1.0, |i| (i + 1) as f32);
+                vm.set_return_float(i);
             }
             // trailparticles(entity, effect, start, end)
             336 => {
@@ -1263,8 +1244,8 @@ impl Engine {
             }
             // tokenize, tokenize_console, tokenizebyseparator
             441 | 514 => {
-                let text = lossy(vm.parm_string(0));
-                self.tokens = if number == 441 { tokenize_vm(&text) } else { tokenize_console(&text) };
+                let text = vm.parm_string(0);
+                self.tokens = if number == 441 { tokenize_vm(text) } else { tokenize_console(text) };
                 vm.set_return_float(self.tokens.len() as f32);
             }
             479 => {
@@ -1281,7 +1262,7 @@ impl Engine {
                 }
                 let token = usize::try_from(i).ok().and_then(|i| self.tokens.get(i)).cloned();
                 match (number, token) {
-                    (442, Some((t, _, _))) => vm.set_return_string(t.as_bytes()),
+                    (442, Some((t, _, _))) => vm.set_return_string(&t),
                     (442, None) => vm.set_return(0),
                     (515, Some((_, s, _))) => vm.set_return_float(s as f32),
                     (516, Some((_, _, e))) => vm.set_return_float(e as f32),
@@ -1484,9 +1465,7 @@ impl Engine {
                 let n = if n <= 0 { usize::MAX } else { n as usize };
                 let down = vm.parm_float(2) != 0.0;
                 if let Some(b) = self.buffer(vm, 0) {
-                    let key = |s: &Option<Vec<u8>>| s.as_ref().map(|s| s[..s.len().min(n)].to_vec());
-                    // Holes (NULL) sort first going up, as `BufStr_SortStringsUP`.
-                    b.sort_by(|x, y| if down { key(y).cmp(&key(x)) } else { key(x).cmp(&key(y)) });
+                    sort_texts(b, n, down);
                     Self::shrink(b);
                 }
             }
@@ -1710,14 +1689,15 @@ impl Engine {
             }
             // buf_cvarlist(buffer, pattern, antipattern)
             517 => {
-                let (pattern, anti) = (vm.parm_string(1).to_vec(), vm.parm_string(2).to_vec());
+                let pattern = vm.parm_string(1).to_vec();
+                let anti = if vm.argc >= 3 { vm.parm_string(2).to_vec() } else { Vec::new() };
                 let mut names: Vec<Vec<u8>> = self
                     .console
                     .cvars
                     .names("")
                     .into_iter()
                     .map(|n| n.as_bytes().to_vec())
-                    .filter(|n| text::match_pattern(n, &pattern, true) && (anti.is_empty() || !text::match_pattern(n, &anti, true)))
+                    .filter(|n| cvar_name_like(n, &pattern) && (anti.is_empty() || !cvar_name_like(n, &anti)))
                     .collect();
                 names.sort();
                 if let Some(b) = self.buffer(vm, 0) {
@@ -1796,7 +1776,8 @@ fn str_replace(search: &[u8], replace: &[u8], subject: &[u8], insensitive: bool)
         if eq(&subject[i..i + search.len()], search) {
             out.extend_from_slice(replace);
             if search.is_empty() {
-                out.push(subject[i]);
+                // (After the last character too.)
+                out.extend(subject.get(i));
                 i += 1;
             } else {
                 i += search.len();
@@ -1805,122 +1786,200 @@ fn str_replace(search: &[u8], replace: &[u8], subject: &[u8], insensitive: bool)
             out.push(subject[i]);
             i += 1;
         }
-        if search.is_empty() && i == subject.len() {
-            break;
-        }
     }
     out.extend_from_slice(&subject[i.min(subject.len())..]);
     out.truncate(STRING_TEMP_LENGTH - 1);
     out
 }
 
-/// `tokenize` (`COM_ParseToken_VM_Tokenize`): words, quoted strings, and
-/// the characters `{}()':` alone; `//` comments end the text. Each token
-/// keeps where it starts and ends.
-pub fn tokenize_vm(text: &str) -> Vec<(String, usize, usize)> {
-    let b = text.as_bytes();
+/// A word of a text a program split: its characters, and where it starts
+/// and ends in the text.
+pub type Token = (Vec<u8>, usize, usize);
+
+/// The words the engine keeps of a text, and the bytes it reads of it
+/// (`MAX_INPUTLINE / 2`, `MAX_INPUTLINE - 1`).
+const MAX_TOKENS: usize = 8192;
+const MAX_TOKENIZED: usize = 16383;
+
+/// `ISWHITESPACE`: not every control character is one.
+fn white(c: u8) -> bool {
+    matches!(c, 0 | b' ' | b'\t' | b'\r' | b'\n')
+}
+
+/// The words `next` finds in `text`: it gives the one at a place, or past
+/// the comments there, and where it ends. A word after a comment starts
+/// where the comment does, as in the engine.
+fn words_of(text: &[u8], next: fn(&[u8], usize) -> Option<(Vec<u8>, usize)>) -> Vec<Token> {
+    let text = &text[..text.len().min(MAX_TOKENIZED)];
     let mut out = Vec::new();
-    let mut i = 0;
-    while out.len() < 1024 {
-        while i < b.len() && b[i] <= b' ' {
-            i += 1;
-        }
-        if i >= b.len() || (b[i] == b'/' && b.get(i + 1) == Some(&b'/')) {
-            break;
-        }
-        let start = i;
-        let token = if b[i] == b'"' {
-            i += 1;
-            let mut t = Vec::new();
-            while i < b.len() && b[i] != b'"' {
-                if b[i] == b'\\' && i + 1 < b.len() && (b[i + 1] == b'"' || b[i + 1] == b'\\') {
-                    i += 1;
-                }
-                t.push(b[i]);
-                i += 1;
-            }
-            if i < b.len() {
-                i += 1;
-            }
-            t
-        } else if b"{})(':".contains(&b[i]) {
-            i += 1;
-            vec![b[i - 1]]
-        } else {
-            let s = i;
-            while i < b.len() && b[i] > b' ' && !b"{})(':\"".contains(&b[i]) {
-                i += 1;
-            }
-            b[s..i].to_vec()
-        };
-        out.push((String::from_utf8_lossy(&token).into_owned(), start, i));
+    let mut at = 0;
+    while out.len() < MAX_TOKENS {
+        at += text[at..].iter().take_while(|&&c| white(c)).count();
+        let Some((word, end)) = next(text, at) else { break };
+        out.push((word, at, end));
+        at = end;
     }
     out
 }
 
-/// `tokenize_console` (`COM_ParseToken_Console`): words and quoted
-/// strings as the console splits them.
-pub fn tokenize_console(text: &str) -> Vec<(String, usize, usize)> {
-    let b = text.as_bytes();
-    let mut out = Vec::new();
-    let mut i = 0;
-    while out.len() < 1024 {
-        while i < b.len() && b[i] <= b' ' {
-            i += 1;
-        }
-        if i >= b.len() || (b[i] == b'/' && b.get(i + 1) == Some(&b'/')) {
-            break;
-        }
-        let start = i;
-        let mut t = Vec::new();
-        if b[i] == b'"' {
-            i += 1;
-            while i < b.len() && b[i] != b'"' {
-                if b[i] == b'\\' && i + 1 < b.len() && (b[i + 1] == b'"' || b[i + 1] == b'\\') {
-                    i += 1;
-                }
-                t.push(b[i]);
-                i += 1;
-            }
-            if i < b.len() {
-                i += 1;
-            }
+/// `at`, past spaces, `//` comments and, with `blocks`, `/* */` ones;
+/// `None` at the end of `b`.
+fn past_comments(b: &[u8], mut at: usize, blocks: bool) -> Option<usize> {
+    loop {
+        at += b[at..].iter().take_while(|&&c| white(c)).count();
+        let rest = &b[at..];
+        if rest.starts_with(b"//") {
+            at += rest.iter().take_while(|c| !matches!(c, b'\n' | b'\r')).count();
+        } else if blocks && rest.starts_with(b"/*") {
+            at += rest[1..].windows(2).position(|w| w == b"*/").map_or(rest.len(), |i| i + 3);
         } else {
-            while i < b.len() && b[i] > b' ' {
-                t.push(b[i]);
-                i += 1;
-            }
+            return (!rest.is_empty()).then_some(at);
         }
-        out.push((String::from_utf8_lossy(&t).into_owned(), start, i));
     }
-    out
+}
+
+/// `tokenize` (`COM_ParseToken_VM_Tokenize`): words, texts between `"` or
+/// `'` (where `\n`, `\t` and `\` before another character are escapes),
+/// and the characters `{}()[]:,;` alone. Comments are skipped.
+pub fn tokenize_vm(text: &[u8]) -> Vec<Token> {
+    const ALONE: &[u8] = b"{}()[]:,;";
+    words_of(text, |b, at| {
+        let mut at = past_comments(b, at, true)?;
+        let first = b[at];
+        if ALONE.contains(&first) {
+            return Some((vec![first], at + 1));
+        }
+        if !matches!(first, b'"' | b'\'') {
+            let end = at + b[at..].iter().take_while(|&&c| !white(c) && !ALONE.contains(&c)).count();
+            return Some((b[at..end].to_vec(), end));
+        }
+        let mut word = Vec::new();
+        at += 1;
+        while at < b.len() && b[at] != first {
+            if b[at] == b'\\' && at + 1 < b.len() {
+                at += 1;
+                word.push(match b[at] {
+                    b'n' => b'\n',
+                    b't' => b'\t',
+                    c => c,
+                });
+            } else {
+                word.push(b[at]);
+            }
+            at += 1;
+        }
+        Some((word, (at + 1).min(b.len())))
+    })
+}
+
+/// `tokenize_console` (`COM_ParseToken_Console`): words and texts between
+/// `"` (`\"` and `\\` escaped), as the console splits them. Comments are
+/// skipped.
+pub fn tokenize_console(text: &[u8]) -> Vec<Token> {
+    words_of(text, |b, at| {
+        let mut at = past_comments(b, at, false)?;
+        if b[at] != b'"' {
+            let end = at + b[at..].iter().take_while(|&&c| !white(c)).count();
+            return Some((b[at..end].to_vec(), end));
+        }
+        let mut word = Vec::new();
+        at += 1;
+        while at < b.len() && b[at] != b'"' {
+            if b[at] == b'\\' && matches!(b.get(at + 1), Some(b'"' | b'\\')) {
+                at += 1;
+            }
+            word.push(b[at]);
+            at += 1;
+        }
+        Some((word, (at + 1).min(b.len())))
+    })
 }
 
 /// `tokenizebyseparator`: the pieces of `text` between any of the
-/// `separators`, empty ones kept.
-pub fn tokenize_separators(text: &[u8], separators: &[Vec<u8>]) -> Vec<(String, usize, usize)> {
+/// `separators`, empty ones kept but the one after a last separator.
+pub fn tokenize_separators(text: &[u8], separators: &[Vec<u8>]) -> Vec<Token> {
+    let text = &text[..text.len().min(MAX_TOKENIZED)];
     let mut out = Vec::new();
-    let mut i = 0;
-    loop {
-        let start = i;
-        let mut end = text.len();
-        let mut next = text.len();
-        while i < text.len() {
-            if let Some(s) = separators.iter().find(|s| text[i..].starts_with(s)) {
-                end = i;
-                next = i + s.len();
-                break;
-            }
-            i += 1;
-        }
-        let found = next < text.len() || (end < text.len());
-        out.push((String::from_utf8_lossy(&text[start..end.min(text.len())]).into_owned(), start, end.min(text.len())));
-        if !found || out.len() >= 1024 {
+    let mut at = 0;
+    while out.len() < MAX_TOKENS {
+        let found = (at..text.len()).find_map(|i| separators.iter().find(|s| text[i..].starts_with(s)).map(|s| (i, i + s.len())));
+        let (end, next) = found.unwrap_or((text.len(), text.len()));
+        out.push((text[at..end].to_vec(), at, end));
+        at = next;
+        if at >= text.len() {
             break;
         }
-        i = next;
     }
     out
+}
+
+/// `strpad`: `s` filled with spaces to `pad` characters, after it, or
+/// before it when `pad` is negative (`"%*s"` with `-pad`).
+fn pad_text(mut s: Vec<u8>, pad: i32) -> Vec<u8> {
+    // (No longer than a temporary text.)
+    let fill = vec![b' '; (pad.unsigned_abs() as usize).min(STRING_TEMP_LENGTH - 1).saturating_sub(s.len())];
+    if pad < 0 {
+        return [fill, s].concat();
+    }
+    s.extend(fill);
+    s
+}
+
+/// `strconv`: `s` with its letters' case (1 lower, 2 upper), and its
+/// letters' and digits' colour changed (1 white, 2 red, 5 and 6 one in
+/// two; digits also 3 and 4, the special ones), 0 as they are.
+fn convert_text(s: &mut [u8], case: i32, alpha: i32, number: i32) {
+    for (i, c) in s.iter_mut().enumerate() {
+        let (red, low) = (*c & 128, *c & 127);
+        // The special digits are 30 before the others.
+        let digit = |zero: u8| low.checked_sub(zero).filter(|d| *d < 10);
+        if let Some(d) = digit(b'0').or_else(|| digit(b'0' - 30)) {
+            *c = match number {
+                1 => b'0' + d,
+                2 => b'0' + 128 + d,
+                3 => b'0' - 30 + d,
+                4 => b'0' + 128 - 30 + d,
+                _ => *c,
+            };
+        } else if low.is_ascii_alphabetic() {
+            let red = match alpha {
+                1 => 0,
+                2 => 128,
+                5 | 6 => 128 * u8::from((i as i32 & 1) == alpha - 5),
+                _ => red,
+            };
+            *c = red
+                | match case {
+                    1 => low.to_ascii_lowercase(),
+                    2 => low.to_ascii_uppercase(),
+                    _ => low,
+                };
+        } else if low >= 16 {
+            *c = match alpha {
+                1 => low,
+                2 => low | 128,
+                _ => *c,
+            };
+        }
+    }
+}
+
+/// `buf_sort`: a buffer's texts by their first `length` bytes, the empty
+/// ones and the holes last both ways (`BufStr_SortStringsUP`, `DOWN`).
+fn sort_texts(texts: &mut [Option<Vec<u8>>], length: usize, down: bool) {
+    texts.sort_by(|x, y| {
+        let key = |s: &Option<Vec<u8>>| s.as_ref().map_or(Vec::new(), |s| s[..s.len().min(length)].to_vec());
+        let (a, b) = (key(x), key(y));
+        // (Holes after the empty texts, for `shrink` to drop.)
+        a.is_empty().cmp(&b.is_empty()).then(if down { b.cmp(&a) } else { a.cmp(&b) }).then(x.is_none().cmp(&y.is_none()))
+    });
+}
+
+/// Whether `buf_cvarlist`'s `pattern` takes the cvar `name`: with a `*` or
+/// a `?`, the whole name matches it; without, the name begins with it, so
+/// that an empty one takes every cvar. Letter case counts.
+fn cvar_name_like(name: &[u8], pattern: &[u8]) -> bool {
+    if pattern.iter().any(|c| matches!(c, b'*' | b'?')) { text::match_pattern(name, pattern, false) } else { name.starts_with(pattern) }
 }
 
 #[cfg(test)]
@@ -1938,20 +1997,62 @@ mod tests {
     }
 
     #[test]
+    fn empty_texts_sort_last() {
+        let texts = |t: &[&str]| t.iter().map(|t| if *t == "-" { None } else { Some(t.as_bytes().to_vec()) }).collect::<Vec<_>>();
+        let mut t = texts(&["b", "-", "", "a", "ab"]);
+        sort_texts(&mut t, usize::MAX, false);
+        assert_eq!(t, texts(&["a", "ab", "b", "", "-"]));
+        sort_texts(&mut t, usize::MAX, true);
+        assert_eq!(t, texts(&["b", "ab", "a", "", "-"]));
+    }
+
+    #[test]
+    fn cvars_are_listed_by_their_first_letters_or_a_pattern() {
+        assert!(cvar_name_like(b"g_ctf", b"") && cvar_name_like(b"g_ctf", b"g_"));
+        assert!(!cvar_name_like(b"g_ctf", b"_") && !cvar_name_like(b"g_ctf", b"ctf") && !cvar_name_like(b"g_ctf", b"G_"));
+        assert!(cvar_name_like(b"g_ctf", b"*ctf") && !cvar_name_like(b"g_ctf_x", b"*ctf") && cvar_name_like(b"g_ctf", b"g_ct?"));
+    }
+
+    #[test]
     fn tokens_keep_their_places() {
-        let t = tokenize_vm("say \"hi there\" {x}");
-        let words: Vec<&str> = t.iter().map(|w| w.0.as_str()).collect();
-        assert_eq!(words, ["say", "hi there", "{", "x", "}"]);
+        fn words(t: &[Token]) -> Vec<&str> {
+            t.iter().map(|w| std::str::from_utf8(&w.0).unwrap()).collect()
+        }
+        let t = tokenize_vm(b"say \"hi there\" {x}");
+        assert_eq!(words(&t), ["say", "hi there", "{", "x", "}"]);
         assert_eq!((t[1].1, t[1].2), (4, 14));
-        let t = tokenize_separators(b"a:b::c", &[b":".to_vec()]);
-        let words: Vec<&str> = t.iter().map(|w| w.0.as_str()).collect();
-        assert_eq!(words, ["a", "b", "", "c"]);
+        assert_eq!(words(&tokenize_vm(b"a,b;[c] 'd\\n\\'e' /* f\n */ g // h\ni")), ["a", ",", "b", ";", "[", "c", "]", "d\n'e", "g", "i"]);
+        assert_eq!(words(&tokenize_vm(b"a /* b")), ["a"]);
+        let t = tokenize_console(b"a // b\n\"c \\\"d\" e,f // g");
+        assert_eq!(words(&t), ["a", "c \"d", "e,f"]);
+        // (After a comment, from where it starts.)
+        assert_eq!((t[1].1, t[1].2), (2, 14));
+        // Old coloured letters are one byte each, whatever follows them.
+        assert_eq!(tokenize_console(b"\xe1\xe2 x"), [(b"\xe1\xe2".to_vec(), 0, 2), (b"x".to_vec(), 3, 4)]);
+        assert_eq!(words(&tokenize_separators(b"a:b::c", &[b":".to_vec()])), ["a", "b", "", "c"]);
+        assert_eq!(words(&tokenize_separators(b"a:b:", &[b":".to_vec()])), ["a", "b"]);
+        assert_eq!(words(&tokenize_separators(b"", &[b":".to_vec()])), [""]);
+    }
+
+    #[test]
+    fn texts_are_padded_and_coloured() {
+        assert_eq!((pad_text(b"ab".to_vec(), 4), pad_text(b"ab".to_vec(), -4), pad_text(b"ab".to_vec(), 1)), (b"ab  ".to_vec(), b"  ab".to_vec(), b"ab".to_vec()));
+        let convert = |s: &[u8], case, alpha, number| {
+            let mut s = s.to_vec();
+            convert_text(&mut s, case, alpha, number);
+            s
+        };
+        assert_eq!(convert(b"aB1!", 2, 2, 1), b"\xc1\xc21\xa1");
+        assert_eq!(convert(b"\xe1\xc21", 1, 1, 3), b"ab\x13");
+        assert_eq!(convert(b"abcd", 0, 5, 0), b"\xe1b\xe3d");
     }
 
     #[test]
     fn replace_and_dates() {
         assert_eq!(str_replace(b"ab", b"X", b"abcAB", false), b"XcAB");
         assert_eq!(str_replace(b"ab", b"X", b"abcAB", true), b"XcX");
+        assert_eq!(str_replace(b"", b"X", b"ab", false), b"XaXbX");
+        assert_eq!(str_replace(b"", b"X", b"", false), b"X");
         assert_eq!(strftime(b"%Y-%m-%d %H:%M:%S %j %a", 951_782_400), b"2000-02-29 00:00:00 060 Tue");
     }
 }

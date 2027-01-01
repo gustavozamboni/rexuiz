@@ -165,7 +165,7 @@ The ignored lockstep tests build faster with `--profile qc-test`
 release).
 
 `every_rule_answers_like_quakec`, one of them, calls every rule directly,
-with many arguments and entities, in games of 12 kinds, and compares its
+with many arguments and entities, in games of 13 kinds, and compares its
 answer and the game after it with the QuakeC's: it reaches what bots
 never do. It takes about 10 minutes; `REXUIZ_TEST_ONLY=name,name` and
 `REXUIZ_TEST_GAMES=text` limit it to some rules and games, and

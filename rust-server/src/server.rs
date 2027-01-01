@@ -335,7 +335,7 @@ pub struct Engine {
     pub prints: Vec<String>,
     pub(crate) rng: u64,
     /// `tokenize`'s words and where each starts and ends in its text.
-    pub(crate) tokens: Vec<(String, usize, usize)>,
+    pub(crate) tokens: Vec<crate::builtins::Token>,
     pub(crate) model_cache: HashMap<String, Option<Model>>,
     /// Engine strings that stay for the whole run (`PRVM_SetEngineString`),
     /// one per text.
@@ -4334,6 +4334,40 @@ mod real {
         }
     }
 
+    /// The settings of four extra weapons (`g_weapon_extra_*`), which only
+    /// downloaded content defines, every player starting with them: one of
+    /// each kind of ammunition and, between their two fires, every type.
+    fn extra_weapons() -> String {
+        // The model, the ammunition, then each fire's type, effect and impact.
+        let weapons = [
+            ("uzi", "bullets", ["bullet", "bullet", "bullet"], ["bullet", "", "pellet"]),
+            ("nex", "cells", ["rail", "nex_beam", "nex"], ["projectile", "plasma_ball", "plasma"]),
+            ("rl", "rockets", ["projectile_guided", "rocket", "rocket"], ["projectile", "grenade_bouncing", "grenade"]),
+            ("shotgun", "shells", ["bullet", "", "pellet"], ["melee", "", ""]),
+        ];
+        let mut out: Vec<String> = Vec::new();
+        for (i, (model, ammo, first, second)) in weapons.into_iter().enumerate() {
+            let mut set = |name: &str, value: &str| out.push(format!("set g_weapon_extra_{i}_{name} \"{value}\""));
+            set("model", model);
+            set("name", &format!("probe{i}"));
+            set("impulse", "1");
+            set("ammo_type", ammo);
+            set("reloadtime", if i == 0 { "1" } else { "0" });
+            set("magazinecapacity", if i == 0 { "20" } else { "0" });
+            for (fire, [kind, effect, impact]) in [("primary", first), ("secondary", second)] {
+                for (name, value) in [("type", kind), ("effect", effect), ("effect2", "bullet_glowing"), ("impact_type", impact), ("sound", "weapons/uzi_fire.wav"), ("muzzle", "uzi_muzzleflash"), ("bulletconstant", "115")] {
+                    set(&format!("{fire}_{name}"), value);
+                }
+                let numbers = [("damage", 30), ("headshotaddeddamage", 20), ("force", 100), ("refire", 1), ("animtime", 1), ("gravity", i as i32 % 2), ("shots", 1 + i as i32), ("radius", if kind.starts_with("projectile") { 110 } else { 0 }), ("speed", 2000), ("spread", 0), ("ammo", 1), ("bounces", 2), ("up", 100), ("flash", 1), ("lifetime", 3), ("burst", i as i32), ("recoil", 2)];
+                for (name, value) in numbers {
+                    set(&format!("{fire}_{name}"), &value.to_string());
+                }
+            }
+            out.push(format!("set g_start_weapon_probe{i} 1"));
+        }
+        out.join("; ")
+    }
+
     /// Two servers at the same game, one with every rule in QuakeC
     /// (`sv_rust_rules 0`), the other with the Rust rules: `aggressor`
     /// with 4 bots and `settings`.
@@ -4350,6 +4384,7 @@ mod real {
             Some((map, rest)) => (map.trim(), rest.trim()),
             None => ("aggressor", settings),
         };
+        let settings = &settings.replace("extra_weapons", &extra_weapons());
         let start = |rules: &str| {
             // A map only a server's download brought (`dlcache`), mounted
             // as the server would.
@@ -4362,6 +4397,8 @@ mod real {
             let mut server = Server::new(files, 8).unwrap();
             server.engine.console.add_text(&format!("bot_join_empty 1; bot_number 4; {settings}; sv_rust_rules {rules}"));
             server.run_console();
+            // The list of settings changed (`cvar_changes`) does not name it.
+            server.engine.console.cvars.set_default("sv_rust_rules", rules);
             server.spawn(map).unwrap();
             server
         };
@@ -4377,7 +4414,10 @@ mod real {
         static COVERED: std::sync::Mutex<Vec<bool>> = std::sync::Mutex::new(Vec::new());
         let Some(path) = std::env::var_os("REXUIZ_TEST_COVERAGE") else { return };
         let mut covered = COVERED.lock().unwrap();
-        covered.resize(quakec.vm.covered.len(), false);
+        // A game that changed map has a new program, which records nothing:
+        // what ran before stays.
+        let length = covered.len().max(quakec.vm.covered.len());
+        covered.resize(length, false);
         for (all, &ran) in covered.iter_mut().zip(&quakec.vm.covered) {
             *all |= ran;
         }
@@ -5627,6 +5667,7 @@ mod real {
             "map turret_test; _gametype tdm",
             "g_chess_bot_vs_bot 1; _gametype chess",
             "map fuse; _gametype ft; sv_stat 1; sv_stat_bots 1",
+            "map aerowalk_nex; extra_weapons; _gametype dm",
         ];
         let only = std::env::var("REXUIZ_TEST_ONLY").ok();
         let seeds: u32 = std::env::var("REXUIZ_TEST_SEEDS").ok().and_then(|n| n.parse().ok()).unwrap_or(16);
@@ -5666,11 +5707,30 @@ mod real {
             sending: crate::entframes::Sending,
             light_styles: Vec<Vec<u8>>,
             stats: Vec<(i32, i32, u32)>,
-            buffers: usize,
+            buffers: Vec<Option<StringBuffer>>,
+            engine_strings: HashMap<Vec<u8>, i32>,
+            commands: std::collections::VecDeque<String>,
+            extresponses: std::collections::VecDeque<String>,
+            signon: Vec<u8>,
+            server_flags: f32,
+            last_check: (u32, Vec<u8>),
             num_edicts: u32,
             rng: u64,
             program: u64,
             times: [f64; 4],
+            files: std::collections::BTreeMap<std::path::PathBuf, Vec<u8>>,
+        }
+        // The files a server wrote, in its own folder.
+        fn written(dir: &std::path::Path) -> std::collections::BTreeMap<std::path::PathBuf, Vec<u8>> {
+            let mut files = std::collections::BTreeMap::new();
+            for path in std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().path()) {
+                if path.is_dir() {
+                    files.extend(written(&path));
+                } else {
+                    files.insert(path.clone(), std::fs::read(&path).unwrap());
+                }
+            }
+            files
         }
         impl Saved {
             fn of(server: &Server) -> Self {
@@ -5685,11 +5745,18 @@ mod real {
                     sending: e.sending.clone(),
                     light_styles: e.light_styles.clone(),
                     stats: e.stats.clone(),
-                    buffers: e.buffers.len(),
+                    buffers: e.buffers.clone(),
+                    engine_strings: e.engine_strings.clone(),
+                    commands: e.console.buffer.clone(),
+                    extresponses: e.extresponses.clone(),
+                    signon: e.signon.clone(),
+                    server_flags: e.server_flags,
+                    last_check: (e.last_check, e.check_pvs.clone()),
                     num_edicts: e.num_edicts,
                     rng: e.rng,
                     program: e.program,
                     times: [e.time, e.frame_time, e.realtime, e.last_check_time],
+                    files: written(e.files.game_dirs().last().unwrap()),
                 }
             }
             fn restore(&self, server: &mut Server) {
@@ -5705,7 +5772,13 @@ mod real {
                 e.sending.clone_from(&self.sending);
                 e.light_styles.clone_from(&self.light_styles);
                 e.stats.clone_from(&self.stats);
-                e.buffers.truncate(self.buffers);
+                e.buffers.clone_from(&self.buffers);
+                e.engine_strings.clone_from(&self.engine_strings);
+                e.console.buffer.clone_from(&self.commands);
+                e.extresponses.clone_from(&self.extresponses);
+                e.signon.clone_from(&self.signon);
+                e.server_flags = self.server_flags;
+                (e.last_check, e.check_pvs) = self.last_check.clone();
                 (e.num_edicts, e.rng) = (self.num_edicts, self.rng);
                 [e.time, e.frame_time, e.realtime, e.last_check_time] = self.times;
                 (e.touch_depth, e.paused, e.loadgame, e.surface_cache) = (0, false, false, None);
@@ -5713,6 +5786,17 @@ mod real {
                     bytes.clear();
                 }
                 e.open_files.clear();
+                // A call stopped while it writes leaves half a file, not
+                // the same half on both servers.
+                let dir = e.files.game_dirs().last().unwrap().to_path_buf();
+                let now = written(&dir);
+                assert!(dir.starts_with(std::env::temp_dir()), "{}", dir.display());
+                for path in now.keys().filter(|p| !self.files.contains_key(*p)) {
+                    std::fs::remove_file(path).unwrap();
+                }
+                for (path, bytes) in self.files.iter().filter(|(p, bytes)| now.get(*p) != Some(*bytes)) {
+                    std::fs::write(path, bytes).unwrap();
+                }
                 e.searches.clear();
                 e.prints.clear();
             }
@@ -5792,6 +5876,13 @@ mod real {
                     // branches compare with.
                     let words: Vec<&str> = ["1", "0", "red", "player", "2", "-1", "<b>&\"'", "^1x:y/z.1", &printable].into_iter().chain(rule.strings.iter().copied()).collect();
                     let own_texts: Vec<u32> = rule.strings.iter().filter_map(|t| quakec.vm.progs.string_constant_value(t.as_bytes())).collect();
+                    // Files it may open, each line some of its words: under
+                    // the endings it names, and a map's.
+                    let endings: Vec<&str> = rule.strings.iter().copied().filter(|w| w.starts_with('.') && w.len() < 20 && !w.contains(['/', '\\', ' ', '\n'])).chain(["", ".txt"]).collect();
+                    let map_entities = "{\n\"classname\" \"worldspawn\"\n\"message\" \"probe\"\n}\n{\n\"classname\" \"info_player_deathmatch\"\n\"origin\" \"64 0 32\"\n}\n{\n\"classname\" \"weapon_nex\"\n\"origin\" \"-900 800 32\"\n}\n";
+                    // The settings whose names it puts together (`g_x_` and
+                    // a number), the first of them.
+                    let made_cvars: Vec<&str> = quakec.engine.console.cvars.names("").into_iter().filter(|n| rule.strings.iter().any(|p| p.len() > 4 && p.ends_with('_') && n.strip_prefix(p).is_some_and(|rest| rest.starts_with(['0', '1'])))).take(200).map(|n| &*Box::leak(n.to_string().into_boxed_str())).collect();
                     let locals = f.parm_start..f.parm_start + f.locals;
                     let mut numbers: Vec<u32> = [0.0f32, 1.0, 2.0, 3.0, -1.0, 0.5, 5.0, 14.0, 100.0].map(f32::to_bits).to_vec();
                     for st in code.iter().filter(|st| matches!(st.op, op::EQ_F | op::NE_F | op::LE..=op::GT | op::BITAND)) {
@@ -5811,6 +5902,7 @@ mod real {
                     let entity_globals: Vec<usize> = rule.globals.iter().filter(|n| !matches!(**n, "self" | "other" | "world")).filter_map(|n| quakec.vm.progs.global(n)).filter(|d| d.kind == crate::progs::Type::Entity && variable[d.ofs as usize]).map(|d| d.ofs as usize).collect();
                     // The console variables it names.
                     let cvars: Vec<&str> = rule.strings.iter().copied().filter(|n| !n.starts_with("sv_rust") && quakec.engine.console.cvars.get(n).is_some()).collect();
+                    let calls_files = rule.calls.iter().any(|c| c.contains("fopen") || c.contains("file_exists") || c.contains("map_info") || c.starts_with("dlc_") || c.contains("fgets") || c.contains("tokenize"));
                     let nothing = quakec.vm.progs.function("SUB_Null").unwrap_or(0) as u32;
                     // The parameters past the 8th, passed in globals.
                     let past: Vec<usize> = quakec.vm.progs.globals.iter().filter(|d| quakec.vm.progs.string(d.name).starts_with(b"EXTPARM#")).map(|d| d.ofs as usize).collect();
@@ -5846,6 +5938,17 @@ mod real {
                             state ^= state << 5;
                             state % n.max(1)
                         };
+                        if calls_files {
+                            let lines: Vec<String> = (0..40).map(|_| (0..1 + random(5)).map(|_| words[random(words.len() as u32) as usize].replace('\n', " ")).collect::<Vec<_>>().join(" ")).collect();
+                            for dir in [&*quakec, &*rust].map(|s| s.engine.files.game_dirs().last().unwrap().clone()) {
+                                std::fs::create_dir_all(dir.join("maps")).unwrap();
+                                for ending in &endings {
+                                    std::fs::write(dir.join(format!("probe{ending}")), lines.join("\n")).unwrap();
+                                }
+                                std::fs::write(dir.join("maps/probe.ent"), map_entities).unwrap();
+                                std::fs::write(dir.join("maps/probe.bsp"), map_entities).unwrap();
+                            }
+                        }
                         difference = None;
                         agreed = 0;
                         let mut endless = false;
@@ -5871,6 +5974,16 @@ mod real {
                                     let value = match kind {
                                         'e' => entity(&mut random),
                                         'n' => nothing,
+                                        // A file's or a map's name, or lines.
+                                        's' if calls_files && random(3) == 0 => {
+                                            phrases.push(match random(4) {
+                                                0 => "aggressor".into(),
+                                                1 => format!("probe{}", endings[random(endings.len() as u32) as usize]),
+                                                2 => (0..8).map(|_| words[random(words.len() as u32) as usize]).collect::<Vec<_>>().join("\n"),
+                                                _ => "probe".into(),
+                                            });
+                                            PHRASE + phrases.len() as u32 - 1
+                                        }
                                         // Several words, as a command's line.
                                         's' if random(3) == 0 => {
                                             let line: Vec<&str> = std::iter::once(command).chain((0..random(4)).map(|_| words[random(words.len() as u32) as usize])).collect();
@@ -5896,13 +6009,13 @@ mod real {
                             // first two are people.
                             let people = seed % 2 == 1;
                             if seed >= 2 {
-                                let mut targets = vec![who[0]];
+                                let mut targets = vec![who[0], who[1], 1];
                                 targets.extend(kinds.iter().zip(&args).filter(|(k, _)| **k == (1, 'e')).map(|(_, a)| a[0]));
                                 for &(ofs, kind) in &field_kinds {
                                     let value = match kind {
                                         crate::progs::Type::Float if random(3) == 0 => numbers[random(numbers.len() as u32) as usize],
                                         crate::progs::Type::Entity if random(6) == 0 => entity(&mut random),
-                                        crate::progs::Type::String if random(5) == 0 => *own_texts.get(random(own_texts.len() as u32 + 1) as usize).unwrap_or(&texts[0]),
+                                        crate::progs::Type::String if random(3) == 0 => *own_texts.get(random(own_texts.len() as u32 + 1) as usize).unwrap_or(&texts[0]),
                                         _ => continue,
                                     };
                                     let target = targets[random(targets.len() as u32) as usize];
@@ -5918,6 +6031,11 @@ mod real {
                                         set.push((at, entity(&mut random)));
                                     }
                                 }
+                                for name in &made_cvars {
+                                    if random(3) == 0 {
+                                        cvar_values.push((name, words[random(words.len() as u32) as usize]));
+                                    }
+                                }
                                 for name in &cvars {
                                     if random(2) == 0 {
                                         cvar_values.push((name, ["0", "1", "2", "0.5", "10"][random(5) as usize]));
@@ -5928,7 +6046,7 @@ mod real {
                                 server.engine.tokens = line.iter().scan(0, |at, w| {
                                     let from = *at;
                                     *at += w.len() + 1;
-                                    Some((w.to_string(), from, from + w.len()))
+                                    Some((w.as_bytes().to_vec(), from, from + w.len()))
                                 }).collect();
                                 changed.iter().for_each(|&(at, v)| server.vm.fields[at] = v);
                                 set.iter().for_each(|&(at, v)| server.vm.globals[at] = v);
@@ -5936,13 +6054,15 @@ mod real {
                             }
                             let what = format!("{what} with {line:?}, fields {changed:?}, globals {set:?}, cvars {cvar_values:?}, people {people}");
                             running.lock().unwrap().insert(std::thread::current().id(), (what.clone(), std::time::Instant::now()));
+                        let temps = [quakec.vm.temp_strings_len(), rust.vm.temp_strings_len()];
                         let mut answers = [&mut *quakec, &mut *rust].map(|server: &mut Server| {
                                 for (&at, &value) in past.iter().zip(&more) {
                                     server.vm.globals[at..at + 3].copy_from_slice(&[value, 0, 0]);
                                 }
                                 let before = [server.vm.globals[self_], server.vm.globals[other]];
                                 (server.vm.globals[self_], server.vm.globals[other]) = (who[0], who[1]);
-                                server.vm.budget = 20_000;
+                                // (It reads every setting, several calls each.)
+                                server.vm.budget = if rule.function == "cvar_changes_init" { 2_000_000 } else { 20_000 };
                                 let bots: Vec<bool> = server.engine.clients.iter().map(|c| c.bot).collect();
                                 if people {
                                     server.engine.clients.iter_mut().take(2).for_each(|c| c.bot = false);
@@ -5954,19 +6074,20 @@ mod real {
                                         _ => *a,
                                     })
                                     .collect();
-                                let answer = tried(trace, || server.vm.call(function, &args, &mut server.engine));
+                                let answer = tried(trace, || server.vm.call_keeping_temps(function, &args, &mut server.engine));
                                 server.engine.clients.iter_mut().zip(bots).for_each(|(c, bot)| c.bot = bot);
                                 (server.vm.globals[self_], server.vm.globals[other]) = (before[0], before[1]);
                                 (answer.map(|v| v[..rule.returns.min(3)].to_vec()), server.engine.console.take_text())
                             });
                             // A text returned: by its characters.
-                            for (answer, server) in answers.iter_mut().zip([&*quakec, &*rust]) {
+                            for ((answer, server), temps) in answers.iter_mut().zip([&mut *quakec, &mut *rust]).zip(temps) {
                                 if let (Ok(v), 1) = (&mut answer.0, rule.returns)
                                     && v[0] as usize >= server.vm.progs.strings.len()
                                     && f32::from_bits(v[0]).abs() < 1e-30
                                 {
                                     *v = server.vm.string(v[0] as i32).iter().map(|&b| u32::from(b)).collect();
                                 }
+                                server.vm.truncate_temp_strings(temps);
                             }
                             running.lock().unwrap().remove(&std::thread::current().id());
                         let [x, y] = &answers;
@@ -6153,6 +6274,7 @@ mod real {
             "g_start_weapon_hlac 1; g_start_weapon_chainsaw 1; g_start_weapon_crylink 1",
             "g_chess_bot_vs_bot 1; _gametype chess",
             "g_chess_bot_vs_bot 1; g_chess_type 1; _gametype chess",
+            "map aggressor; extra_weapons; skill 8",
             "map racetrack; _gametype race; g_nadgets 1",
             "map accident; _gametype ctf; g_runes 1; g_runes_fixedspawns 0; g_nadgets 1",
             "map tomb; _gametype ons; g_start_weapon_rocketlauncher 1; skill 10",

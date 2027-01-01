@@ -353,20 +353,31 @@ pub struct RuleCtx<'a> {
     /// The fields' offsets, then the globals' slots.
     offsets: &'a [u32],
     fields: usize,
+    /// Fields read since the rule started ([`RuleCtx::readable`]).
+    reads: std::cell::Cell<u32>,
 }
 
 impl RuleCtx<'_> {
+    /// Whether a field of `entity` can be read: not past the entities, and
+    /// not after [`RUNAWAY_JUMPS`] reads, when the rule follows a chain of
+    /// entities that closes on itself. The QuakeC then runs, and stops
+    /// with its own error.
+    fn readable(&self, entity: u32) -> bool {
+        self.reads.set(self.reads.get() + 1);
+        entity < self.vm.max_edicts && self.reads.get() < RUNAWAY_JUMPS
+    }
+
     /// Field `k` of entity `entity` as a float; `None` past the entities,
     /// where the QuakeC code stops with its error.
     pub fn field_float(&self, entity: u32, k: usize) -> Option<f32> {
-        (entity < self.vm.max_edicts).then(|| self.vm.field_float(entity, self.offsets[k]))
+        self.readable(entity).then(|| self.vm.field_float(entity, self.offsets[k]))
     }
 
     /// Field `k` of entity `entity`, its bits (an entity's number, a
     /// string's offset…); `None` past the entities, as
     /// [`RuleCtx::field_float`].
     pub fn field(&self, entity: u32, k: usize) -> Option<u32> {
-        (entity < self.vm.max_edicts).then(|| self.vm.field_int(entity, self.offsets[k]) as u32)
+        self.readable(entity).then(|| self.vm.field_int(entity, self.offsets[k]) as u32)
     }
 
     /// QuakeC's truth of field `k` of `entity` ([`Vm::truth`]).
@@ -394,7 +405,7 @@ impl RuleCtx<'_> {
     /// Element `i` of field array `k` (`.float f[N]`, whose fields follow
     /// the first) of `entity`, as [`RuleCtx::field_float`].
     pub fn field_float_at(&self, entity: u32, k: usize, i: usize) -> Option<f32> {
-        (entity < self.vm.max_edicts).then(|| self.vm.field_float(entity, self.offsets[k] + i as u32))
+        self.readable(entity).then(|| self.vm.field_float(entity, self.offsets[k] + i as u32))
     }
 
     /// Element `i` of global array `k` (`float g[N]`, in the slots after
@@ -800,7 +811,7 @@ impl Vm {
         let RuleRun::Reads(run) = state.rule.run else { return None };
         let args = self.rule_args(state.rule);
         let offsets = self.rule_offsets(i);
-        let ctx = RuleCtx { vm: self, offsets: &offsets, fields: state.rule.fields.len() };
+        let ctx = RuleCtx { vm: self, offsets: &offsets, fields: state.rule.fields.len(), reads: Default::default() };
         run(&ctx, &args[..state.rule.parms.len()])
     }
 
@@ -886,7 +897,7 @@ impl Vm {
             }
         };
         self.rules[i].calls += 1;
-        let ctx = RuleCtx { vm: self, offsets: &self.rules[i].offsets, fields: rule.fields.len() };
+        let ctx = RuleCtx { vm: self, offsets: &self.rules[i].offsets, fields: rule.fields.len(), reads: Default::default() };
         let rust = run(&ctx, &args[..rule.parms.len()]);
         if rust.is_none() {
             self.rules[i].invalid += 1;
@@ -1791,6 +1802,43 @@ mod tests {
         assert!(error.root_cause().to_string().contains("runaway loop"), "{error:#}");
         vm.fields[at] = 0;
         assert!(vm.call(1, &[], &mut Test::default()).is_ok());
+    }
+
+    /// A rule that only reads, following such a chain, gives no result:
+    /// the QuakeC runs instead.
+    #[test]
+    fn reading_rules_following_a_closed_chain_stop() {
+        static CLOSED: &[Rule] = &[Rule {
+            function: "acting",
+            cvar: "",
+            code: ACTING_CODE,
+            parms: &[],
+            returns: 0,
+            fields: &["nextthink"],
+            globals: &[],
+            calls: &[],
+            strings: &[],
+            run: RuleRun::Reads(|ctx, _| {
+                let mut e = 1;
+                while e != 0 {
+                    e = ctx.field(e, 0)?;
+                }
+                Some([0; 3])
+            }),
+        }];
+        let name = b"\0nextthink\0frame\0think\0origin\0self\0time\0".len() as i32;
+        let mut acting = func(1, 40, 0, &[]);
+        acting.name = name;
+        let mut vm = Vm::new(program(vec![st(op::DONE, 0, 0, 0); 2], vec![func(0, 0, 0, &[]), acting], vec![0; 32], b"acting\0"), &[], &[], 4);
+        assert!(vm.install_rules(CLOSED).is_empty());
+        let nextthink = vm.progs.field("nextthink").unwrap().ofs;
+        let at = (vm.entity_fields + nextthink) as usize;
+        vm.fields[at] = 1;
+        vm.call(1, &[], &mut Test::default()).unwrap();
+        assert_eq!((vm.rules[0].rust, vm.rules[0].invalid), (0, 1));
+        vm.fields[at] = 0;
+        vm.call(1, &[], &mut Test::default()).unwrap();
+        assert_eq!((vm.rules[0].rust, vm.rules[0].invalid), (1, 1));
     }
 
     /// A rule calling itself without end stops with the QuakeC's error,

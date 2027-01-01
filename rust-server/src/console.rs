@@ -75,6 +75,14 @@ impl Cvars {
         atof(self.string(name))
     }
 
+    /// Tests: what `name` counts as unchanged at.
+    #[cfg(test)]
+    pub fn set_default(&mut self, name: &str, value: &str) {
+        if let Some(c) = self.vars.get_mut(name) {
+            c.default = value.into();
+        }
+    }
+
     /// `Cvar_Set`: change a cvar, or make it (`set`); a read-only one
     /// keeps its value.
     pub fn set(&mut self, name: &str, value: &str) {
@@ -198,7 +206,7 @@ fn quote(s: &str) -> String {
 pub struct Console {
     pub cvars: Cvars,
     pub aliases: HashMap<String, String>,
-    buffer: VecDeque<String>,
+    pub(crate) buffer: VecDeque<String>,
     /// What it printed (`echo`, warnings), oldest first.
     pub output: Vec<String>,
 }
