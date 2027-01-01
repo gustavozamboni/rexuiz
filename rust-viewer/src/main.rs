@@ -501,7 +501,7 @@ struct App {
     own_gibbed: bool,
     /// Impact particles and the model copies that draw them (additive,
     /// then alpha blended), if the particle font loaded.
-    particles: Option<(particles::Particles, [usize; 2])>,
+    particles: Option<(particles::Particles, [usize; 3])>,
     /// A copy for each beam texture and blend, by [`BEAM_TEXTURES`].
     beam_copies: Vec<(&'static str, beams::Blend, usize)>,
     /// Each weapon's first-person models and their copies: the hand's
@@ -513,7 +513,7 @@ struct App {
     /// centred).
     left_weapons: Vec<Vec<(usize, Option<usize>)>>,
     /// The particle quads sent last frame, per blend ([`place_particles`]).
-    particles_sent: [usize; 2],
+    particles_sent: [usize; 3],
     /// When the server's model copies last grew ([`App::grow_net_models`]),
     /// on the clock of `started`.
     grown_at: f32,
@@ -2247,7 +2247,10 @@ impl App {
                 (t.fraction, Vec3::from(t.end), Vec3::from(t.normal), t.start_solid)
             };
             let in_liquid = |p: Vec3| collision.point_contents(p.into()) & CONTENTS_LIQUID != 0;
-            particles.update(dt, &particle_trace, &in_liquid);
+            let stains = particles.update(dt, &particle_trace, &in_liquid);
+            if let Some((decals, _)) = &mut self.decals {
+                stains.into_iter().for_each(|s| decals.put(s));
+            }
         }
         self.blend.fade(dt);
         self.net_sounds(dt);
@@ -3295,7 +3298,10 @@ impl App {
                         (t.fraction, Vec3::from(t.end), Vec3::from(t.normal), t.start_solid)
                     };
                     let in_liquid = |p: Vec3| collision.point_contents(p.into()) & CONTENTS_LIQUID != 0;
-                    particles.update(step, &particle_trace, &in_liquid);
+                    let stains = particles.update(step, &particle_trace, &in_liquid);
+                    if let Some((decals, _)) = &mut self.decals {
+                        stains.into_iter().for_each(|s| decals.put(s));
+                    }
                 } else {
                     self.arsenal.take_trails();
                     self.portals.take_trails();
@@ -5840,8 +5846,9 @@ fn build_game_with(o: &Options, mut vfs: Vfs, map_name: Option<String>, connecti
             particles::premultiply(std::sync::Arc::<Vec<u8>>::make_mut(&mut image.rgba));
             let layout = vfs.read(&format!("{}.txt", particles::FONT)).map(|d| String::from_utf8_lossy(&d).into_owned());
             let first = models.iter().map(|m| m.instances.len()).sum::<usize>();
-            for blend in [rexuiz_assets::shader::Blend::Additive, rexuiz_assets::shader::Blend::Alpha] {
-                let info = rexuiz_assets::shader::ShaderInfo { name: particles::FONT.into(), blend, two_sided: true, ..Default::default() };
+            for blend in [rexuiz_assets::shader::Blend::Additive, rexuiz_assets::shader::Blend::Alpha, rexuiz_assets::shader::Blend::InverseModulate] {
+                // `gl_picmip` leaves the particle font alone.
+                let info = rexuiz_assets::shader::ShaderInfo { name: particles::FONT.into(), blend, two_sided: true, no_picmip: true, ..Default::default() };
                 let material =
                     rexuiz_assets::Material { name: particles::FONT.into(), info: Some(info), image: Some(image.clone()), frames: Vec::new() };
                 let vertices = vec![rexuiz_assets::bsp::Vertex::default(); particles::CAPACITY * 4];
@@ -5858,7 +5865,7 @@ fn build_game_with(o: &Options, mut vfs: Vfs, map_name: Option<String>, connecti
                     particles::EffectInfo::default()
                 }
             };
-            Some((particles::Particles::new(info, tiles), [first, first + 1], image, tiles))
+            Some((particles::Particles::new(info, tiles), [first, first + 1, first + 2], image, tiles))
         }
         None => {
             eprintln!("impact effects will not be drawn: {} not found", particles::FONT);
@@ -5871,6 +5878,7 @@ fn build_game_with(o: &Options, mut vfs: Vfs, map_name: Option<String>, connecti
             name: particles::FONT.into(),
             blend: rexuiz_assets::shader::Blend::InverseModulate,
             two_sided: true,
+            no_picmip: true,
             ..Default::default()
         };
         let material = rexuiz_assets::Material { name: particles::FONT.into(), info: Some(info), image: Some(image.clone()), frames: Vec::new() };
@@ -6180,7 +6188,7 @@ fn build_game_with(o: &Options, mut vfs: Vfs, map_name: Option<String>, connecti
         view_anims: HashMap::new(),
         left_weapons,
         grown_at: f32::NEG_INFINITY,
-        particles_sent: [0; 2],
+        particles_sent: [0; 3],
         view_auras,
         view_palette: rexuiz_assets::colormap::Colormap::load(&vfs),
         view_masks,
@@ -6442,15 +6450,15 @@ fn place_beams(
 
 /// Rewrite the particle quads, shown only while some are alive.
 fn place_particles(
-    particles: Option<&(particles::Particles, [usize; 2])>,
-    sent: &mut [usize; 2],
+    particles: Option<&(particles::Particles, [usize; 3])>,
+    sent: &mut [usize; 3],
     view: shots::View,
     overbright: f32,
     renderer: &mut Renderer,
     visible: &mut [bool],
 ) {
     let Some((particles, instances)) = particles else { return };
-    for (k, (blend, &instance)) in [particles::Blend::Add, particles::Blend::Alpha].into_iter().zip(instances).enumerate() {
+    for (k, (blend, &instance)) in [particles::Blend::Add, particles::Blend::Alpha, particles::Blend::InvMod].into_iter().zip(instances).enumerate() {
         let alive = particles.any(blend);
         // The quads in use, and those used last time to collapse.
         if alive {

@@ -77,6 +77,22 @@ pub enum Blend {
     Add,
     /// `PBLEND_ALPHA`: mixed by its alpha.
     Alpha,
+    /// `PBLEND_INVMOD`: what is behind is darkened by the colour times the
+    /// alpha, as blood, whose colour is what it takes away.
+    InvMod,
+}
+
+/// The mark a particle leaves where it hits a wall (`staintex`), for
+/// [`crate::decals::Decals::put`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Stain {
+    pub at: Vec3,
+    pub normal: Vec3,
+    /// Half-width in units.
+    pub size: f32,
+    /// 0 to 1, the alpha folded in: what the mark takes away.
+    pub color: Vec3,
+    pub tile: usize,
 }
 
 /// What a block spawns.
@@ -84,7 +100,7 @@ pub enum Blend {
 enum Kind {
     Particles(Orientation, Blend),
     Decal,
-    /// Beams, blood and other types the viewer does not draw.
+    /// Beams and other types the viewer does not draw.
     Unsupported,
 }
 
@@ -117,6 +133,13 @@ struct Block {
     stretch: f32,
     bounce: f32,
     liquid_friction: f32,
+    /// `staintex`: the first mark and one past the last, `None` for none.
+    stain_tiles: Option<(usize, usize)>,
+    /// `staincolor`: 0x808080 keeps the particle's own, `None` too.
+    stain_colors: Option<(u32, u32)>,
+    /// `stainalpha` and `stainsize`: times the particle's own.
+    stain_alpha: (f32, f32),
+    stain_size: (f32, f32),
     /// `lightradius`, `lightradiusfade` (units per second), `lighttime`
     /// and `lightcolor`.
     light_radius: f32,
@@ -150,6 +173,10 @@ impl Default for Block {
             stretch: 1.0,
             bounce: 0.0,
             liquid_friction: 0.0,
+            stain_tiles: None,
+            stain_colors: None,
+            stain_alpha: (1.0, 1.0),
+            stain_size: (2.0, 2.0),
             light_radius: 0.0,
             light_fade: 0.0,
             light_time: 16_777_216.0,
@@ -166,6 +193,7 @@ fn particle_type(name: &str) -> Kind {
         "alphastatic" | "entityparticle" => Kind::Particles(Billboard, Alpha),
         "static" | "smoke" | "snow" | "bubble" => Kind::Particles(Billboard, Add),
         "spark" | "rain" => Kind::Particles(Spark, Add),
+        "blood" => Kind::Particles(Billboard, InvMod),
         "decal" => Kind::Decal,
         _ => Kind::Unsupported,
     }
@@ -245,6 +273,7 @@ impl EffectInfo {
                         b.kind = match args.first().copied() {
                             Some("add") => Kind::Particles(o, Blend::Add),
                             Some("alpha") => Kind::Particles(o, Blend::Alpha),
+                            Some("invmod") => Kind::Particles(o, Blend::InvMod),
                             _ => Kind::Unsupported,
                         };
                     }
@@ -280,6 +309,11 @@ impl EffectInfo {
                 "stretchfactor" => b.stretch = num(0).unwrap_or(1.0),
                 "bounce" => b.bounce = num(0).unwrap_or(0.0),
                 "liquidfriction" => b.liquid_friction = num(0).unwrap_or(0.0),
+                "staintex" => b.stain_tiles = num(0).filter(|n| *n >= 0.0).map(|n| (n as usize, num(1).map_or(n, |n| n) as usize)),
+                "staincolor" => b.stain_colors = hex(0).map(|c| (c, hex(1).unwrap_or(c))),
+                "stainalpha" => b.stain_alpha = (num(0).unwrap_or(1.0), num(1).or(num(0)).unwrap_or(1.0)),
+                "stainsize" => b.stain_size = (num(0).unwrap_or(2.0), num(1).or(num(0)).unwrap_or(2.0)),
+                "stainless" => b.stain_tiles = None,
                 "lightradius" => b.light_radius = num(0).unwrap_or(0.0),
                 "lightradiusfade" => b.light_fade = num(0).unwrap_or(0.0),
                 "lighttime" => b.light_time = num(0).unwrap_or(0.0),
@@ -383,6 +417,8 @@ struct Particle {
     tile: usize,
     orientation: Orientation,
     blend: Blend,
+    /// The mark it leaves on a wall; its place is set there.
+    stain: Option<Stain>,
 }
 
 pub struct Particles {
@@ -460,7 +496,7 @@ impl Particles {
         let trail_dir = (to - from).normalize_or_zero();
         // Particles of each blend, counted once: a long trail such as the
         // nex beam spawns thousands at a time.
-        let mut counts = [Blend::Add, Blend::Alpha].map(|blend| self.list.iter().filter(|q| q.blend == blend).count());
+        let mut counts = [Blend::Add, Blend::Alpha, Blend::InvMod].map(|blend| self.list.iter().filter(|q| q.blend == blend).count());
         for i in indices {
             let b = self.info.blocks[i].clone();
             if (b.underwater && !underwater) || (b.not_underwater && underwater) {
@@ -524,13 +560,28 @@ impl Particles {
     fn spawn(&mut self, b: &Block, tile: usize, pos: Vec3, velocity: Vec3) -> Option<Particle> {
         let Kind::Particles(orientation, blend) = b.kind else { return None };
         let r = self.random_in_sphere();
+        let color = lerp_color(b.colors.0, b.colors.1, self.random());
+        let (alpha, size) = (self.random_range(b.alpha.0, b.alpha.1), self.random_range(b.size.0, b.size.1));
+        let stain = b.stain_tiles.map(|tiles| {
+            // What is left of the light, in the particle's own terms; 128
+            // of 255 in `staincolor` keeps it.
+            let kept = if blend == Blend::InvMod { Vec3::ONE - color } else { color };
+            let kept = b.stain_colors.map_or(color, |(a, z)| (kept * lerp_color(a, z, self.random()) * (255.0 / 128.0)).min(Vec3::ONE));
+            Stain {
+                at: Vec3::ZERO,
+                normal: Vec3::ZERO,
+                size: size * self.random_range(b.stain_size.0, b.stain_size.1),
+                color: (Vec3::ONE - kept) * (alpha * self.random_range(b.stain_alpha.0, b.stain_alpha.1) / 255.0),
+                tile: self.pick_tile(tiles),
+            }
+        });
         Some(Particle {
             origin: pos + b.origin_offset + b.origin_jitter * r,
             velocity: velocity * b.velocity_multiplier + b.velocity_offset + b.velocity_jitter * r,
-            color: lerp_color(b.colors.0, b.colors.1, self.random()),
-            alpha: self.random_range(b.alpha.0, b.alpha.1),
+            color,
+            alpha,
             alpha_fade: b.alpha.2,
-            size: self.random_range(b.size.0, b.size.1),
+            size,
             size_increase: b.size.2,
             air_friction: b.air_friction,
             gravity: b.gravity,
@@ -543,13 +594,15 @@ impl Particles {
             tile,
             orientation,
             blend,
+            stain,
         })
     }
 
     /// Advance by `dt` seconds and remove the dead particles. `trace`
     /// finds walls for bouncing particles, `in_liquid` says whether a point
-    /// is in water, slime or lava.
-    pub fn update(&mut self, dt: f32, trace: &ParticleTrace<'_>, in_liquid: &dyn Fn(Vec3) -> bool) {
+    /// is in water, slime or lava. Returns the marks left on walls.
+    pub fn update(&mut self, dt: f32, trace: &ParticleTrace<'_>, in_liquid: &dyn Fn(Vec3) -> bool) -> Vec<Stain> {
+        let mut stains = Vec::new();
         self.list.retain_mut(|p| {
             p.size += p.size_increase * dt;
             p.alpha -= p.alpha_fade * dt;
@@ -573,6 +626,9 @@ impl Particles {
                 }
                 p.origin = end;
                 if fraction < 1.0 {
+                    if let Some(stain) = p.stain {
+                        stains.push(Stain { at: end, normal, ..stain });
+                    }
                     if p.bounce < 0.0 {
                         return false;
                     }
@@ -587,6 +643,7 @@ impl Particles {
             }
             true
         });
+        stains
     }
 
     /// Whether any particle of `blend` is drawn.
@@ -632,6 +689,11 @@ impl Particles {
             let color = match blend {
                 Blend::Add => {
                     let c = p.color * alpha / overbright.max(1e-3);
+                    [byte(c.x), byte(c.y), byte(c.z), 255]
+                }
+                // Its shader has no overbright.
+                Blend::InvMod => {
+                    let c = p.color * alpha;
                     [byte(c.x), byte(c.y), byte(c.z), 255]
                 }
                 Blend::Alpha => {
@@ -827,6 +889,7 @@ lightcolor 6 3 1
             tile: 63,
             orientation,
             blend: Blend::Add,
+            stain: None,
         }
     }
 
@@ -1174,5 +1237,25 @@ lightcolor 6 3 1
         assert_eq!(names.len(), 39);
         assert_eq!(&names[1], "TE_GUNSHOT");
         assert_eq!(&names[36..], ["bullet_impact", "rocket_trail", "map_fog"]);
+    }
+
+    /// The game's `blood`: red by what it takes away, and a mark of the
+    /// same red where it hits a wall.
+    #[test]
+    fn blood_darkens_and_marks_the_wall() {
+        let text = "effect blood\ncountabsolute 1\ntype spark\nblend invmod\ntex 24 24\nsize 5 5\nalpha 255 255 0\ncolor 0xA8FFFF 0xA8FFFF\nbounce -1\nstaincolor 0x808080 0x808080\nstaintex 16 17\nstainsize 2 2\nvelocitymultiplier 1\n";
+        let mut p = Particles::new(EffectInfo::parse(text), font_tiles(None));
+        p.effect("blood", Vec3::ZERO, Vec3::X * 100.0, false);
+        assert_eq!(p.live(Blend::InvMod), 1);
+        let v = p.vertices(Blend::InvMod, view(), 2.0, 0);
+        assert!((i32::from(v[0].color[0]) - 168).abs() <= 1 && v[0].color[1] >= 254, "{:?}", v[0].color);
+        // A wall at x = 5.
+        let wall = |a: Vec3, b: Vec3| if b.x > 5.0 { ((5.0 - a.x) / (b.x - a.x), Vec3::new(5.0, b.y, b.z), -Vec3::X, false) } else { (1.0, b, Vec3::ZERO, false) };
+        assert!(p.update(0.01, &wall, &|_| false).is_empty());
+        let stains = p.update(0.1, &wall, &|_| false);
+        assert_eq!((stains.len(), p.len()), (1, 0));
+        let s = stains[0];
+        assert_eq!((s.normal, s.size, s.tile, s.at.x), (-Vec3::X, 10.0, 16, 5.0));
+        assert!((s.color - Vec3::new(168.0 / 255.0, 1.0, 1.0)).length() < 0.01, "{}", s.color);
     }
 }

@@ -5,6 +5,10 @@
 //! traces in random directions within `originjitter` units, keeping the
 //! closest wall. The mark is a square of half-width
 //! `size` lying on that wall, turned like `AnglesFromVectors` of its normal.
+//! Particles with a `staintex` (blood) leave theirs where they hit a wall
+//! ([`crate::particles::Stain`]), facing it rather than the particle's
+//! way (`cl_decals_newsystem_bloodsmears`). Every mark has twice its
+//! alpha's strength (`cl_decals_newsystem_intensitymultiplier`).
 //! It darkens what is behind it by the particle font tile times its colour
 //! (`GL_ZERO, GL_ONE_MINUS_SRC_COLOR`), stays `cl_decals_time` (the game's
 //! 2 s, DarkPlaces' 20), then fades over `cl_decals_fadetime` (1 s).
@@ -27,6 +31,8 @@ use crate::particles::DecalRequest;
 pub const CAPACITY: usize = 4096;
 /// `cl_decals_fadetime`, in seconds.
 const FADE: f32 = 1.0;
+/// `cl_decals_newsystem_intensitymultiplier`.
+const INTENSITY: f32 = 2.0;
 
 /// A line trace through the world: `(start, end) -> (fraction, end,
 /// normal)`, the normal being zero when nothing is hit.
@@ -77,6 +83,11 @@ impl Decals {
             }
         }
         let Some((_, at, normal)) = best else { return };
+        self.put(crate::particles::Stain { at, normal, size: r.size, color: r.color, tile: r.tile });
+    }
+
+    /// Leave this mark (`CL_SpawnDecalParticleForSurface`).
+    pub fn put(&mut self, s: crate::particles::Stain) {
         let max = self.max.min(CAPACITY);
         if max == 0 {
             return;
@@ -84,7 +95,8 @@ impl Decals {
         while self.list.len() >= max {
             self.list.remove(0);
         }
-        self.list.push(Decal { origin: at, normal, size: r.size, color: r.color.min(Vec3::ONE), tile: r.tile, age: 0.0 });
+        // The colour's strength is the alpha's: full where it is 1/2.
+        self.list.push(Decal { origin: s.at, normal: s.normal, size: s.size, color: (s.color * INTENSITY).min(Vec3::ONE), tile: s.tile, age: 0.0 });
         self.dirty = true;
     }
 
