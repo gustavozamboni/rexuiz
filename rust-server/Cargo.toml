@@ -2,6 +2,7 @@
 name = "rexuiz-server"
 version = "0.1.0"
 edition = "2024"
+license = "GPL-2.0-or-later"
 description = "A Rexuiz server in Rust that runs the game's own QuakeC (progs.dat)"
 
 [dependencies]
