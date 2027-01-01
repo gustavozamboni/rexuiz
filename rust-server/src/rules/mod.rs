@@ -30,6 +30,7 @@ mod common;
 mod antilag;
 mod arrays;
 mod body;
+mod bodyfiles;
 mod effects;
 mod sound;
 mod bots;
@@ -1544,6 +1545,14 @@ pub static RULES: &[Rule] = &[
     funcents::FUNC_TIMER_USE,
     funcents::FUNC_TIMER_RESET,
     funcents::SPAWNFUNC_FUNC_TIMER,
+    bodyfiles::PLAYER_BODY_CMD_CLIENT_HANDLE,
+    bodyfiles::PLAYER_BODY_GAMEMENU_ADD_ITEMS,
+    bodyfiles::PLAYER_BODY_ALL_MODELS_ALLOWED,
+    bodyfiles::PLAYER_BODY_FIND_MODELS,
+    bodyfiles::PLAYER_BODY_PRECACHE_ALL_MODELS,
+    bodyfiles::PLAYER_BODY_PRECACHE,
+    bodyfiles::PLAYER_BODY_ANIMATION_PARSE_LINE,
+    bodyfiles::PLAYER_BODY_ANIMATION_Q3_LOAD,
     stats::STAT_CLIENT_CONNECT,
     stats::STAT_INIT,
     stats::STAT_PLAYER_ADD,

@@ -1664,6 +1664,10 @@ mod real {
         for dir in rexuiz_assets::default_game_dirs() {
             vfs.mount_game_dir(&dir).unwrap();
         }
+        // Files some cases read (`testdata/`: a Quake 3 model's
+        // animations), over the game's; the program's folder stays the
+        // last, where the games write.
+        vfs.mount_game_dir(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata")).unwrap();
         if let Some(dir) = std::env::var_os("REXUIZ_TEST_PROGS") {
             vfs.mount_game_dir(std::path::Path::new(&dir)).unwrap();
         }
@@ -5441,6 +5445,13 @@ mod real {
                 "stat_player_list",
                 "stat_to_json",
                 "stat_weapon_list",
+                // The player model files' menu, command, search, precache and
+                // Quake 3 animations: real clients' requests and custom models.
+                "player_body_animation_q3_load",
+                "player_body_cmd_client_handle",
+                "player_body_find_models",
+                "player_body_gamemenu_add_items",
+                "player_body_precache_all_models",
             ];
             // The array accessors: `rust_array_accessors_match` calls each.
             if *n == 0 && !unused.contains(function) && !function.contains("##") {
@@ -10073,6 +10084,44 @@ mod real {
             ("stats, off", vec![], Call::Strs("localcmd", 0, &["set sv_stat_debug 0\nset sv_stat 0\n"])),
             ("stats, shut down when off, at once", vec![(0, "stat_db", V::F(-1.0))], Call::OnSelf("stat_shutdown", 0)),
             ("stats, hooks and ids back, at once", vec![(0, "plugin_chain_client_connect", V::Global("stat_client_connect_next")), (0, "sv_stat_bots", V::F(0.0)), (2, "clid", V::Str("")), (3, "clid", V::Str("")), (4, "clid", V::Str(""))], Call::OnSelf("stat_init", 0)),
+            // The players' model files (`server/player/body.qc`): the
+            // model menu (asked, another command passed on), the menu
+            // item (any model or several allowed; one), the lists of
+            // allowed models, the models found (some disabled by path or
+            // name), precached (by name, with a skin, a short name, a
+            // path), player 4's animations read from `.animinfo` lines
+            // (each kind, short, unknown) and a Quake 3 file (the
+            // fixture `testdata/models/player/q3test.md3.q3animations`:
+            // comments, short lines, words, the legs' shift; none for
+            // another model), then set up again from its model.
+            ("body files, the model menu, at once", vec![], Call::Strs("player_body_cmd_client_handle", 2, &["modelselect"])),
+            ("body files, another command, at once", vec![], Call::Strs("player_body_cmd_client_handle", 2, &["ready"])),
+            ("body files, the menu item, at once", vec![(0, "msg_entity", V::Ent(2)), (0, "g_player_allowed_models", V::Str(""))], Call::FnArgs("player_body_gamemenu_add_items", 2, "game_menu_send_item", &[])),
+            ("body files, the menu item for two models, at once", vec![(0, "g_player_allowed_models", V::Str("marine.zym lurk.zym"))], Call::FnArgs("player_body_gamemenu_add_items", 2, "game_menu_send_item", &[])),
+            ("body files, no menu item for one model, at once", vec![(0, "g_player_allowed_models", V::Str("marine.zym"))], Call::FnArgs("player_body_gamemenu_add_items", 2, "game_menu_send_item", &[])),
+            ("body files, all models allowed, none listed, at once", vec![(0, "g_player_allowed_models", V::Str(""))], Call::Strs("player_body_all_models_allowed", 0, &[""])),
+            ("body files, all models allowed, no star, at once", vec![], Call::Strs("player_body_all_models_allowed", 0, &["marine.zym lurk.zym"])),
+            ("body files, all models allowed, a star, at once", vec![], Call::Strs("player_body_all_models_allowed", 0, &["marine.zym *"])),
+            ("body files, all models allowed, a star in a name, at once", vec![], Call::Strs("player_body_all_models_allowed", 0, &["marine*.zym lurk.zym"])),
+            ("body files, the models found, at once", vec![(0, "g_player_disabled_models", V::Str("marine.zym models/player/lurk.zym"))], Call::Strs("player_body_find_models", 0, &["models/player/*.zym"])),
+            ("body files, no model found, at once", vec![(0, "g_player_disabled_models", V::Str(""))], Call::Strs("player_body_find_models", 0, &["models/player/*.none"])),
+            ("body files, models precached, at once", vec![], Call::Strs("player_body_precache", 0, &["marine.zym carni.zym:1 a models/player/lurk.zym"])),
+            ("body files, models precached by a pattern, at once", vec![], Call::Strs("player_body_precache_all_models", 0, &["models/player/c*.zym"])),
+            ("body files, no model for a pattern, at once", vec![], Call::Strs("player_body_precache_all_models", 0, &["models/player/*.none"])),
+            ("body files, a scale, at once", vec![(0, "player_body_animation_parse_line_error", V::F(0.0))], Call::StrAt("player_body_animation_parse_line", 0, &[[E4, 0.0, 0.0]], 1, "scale 1.25")),
+            ("body files, an akimbo shift, at once", vec![], Call::StrAt("player_body_animation_parse_line", 0, &[[E4, 0.0, 0.0]], 1, "akimbo_shift 3")),
+            ("body files, a colour mod, at once", vec![], Call::StrAt("player_body_animation_parse_line", 0, &[[E4, 0.0, 0.0]], 1, "usecolormod 1")),
+            ("body files, the left hand, at once", vec![], Call::StrAt("player_body_animation_parse_line", 0, &[[E4, 0.0, 0.0]], 1, "akimbo_use_left_hand 1 2 3")),
+            ("body files, the left hand short, at once", vec![], Call::StrAt("player_body_animation_parse_line", 0, &[[E4, 0.0, 0.0]], 1, "akimbo_use_left_hand 1 2")),
+            ("body files, a line too short, at once", vec![(0, "player_body_animation_parse_line_error", V::F(0.0))], Call::StrAt("player_body_animation_parse_line", 0, &[[E4, 0.0, 0.0]], 1, "idle")),
+            ("body files, an origin, at once", vec![], Call::StrAt("player_body_animation_parse_line", 0, &[[E4, 0.0, 0.0]], 1, "origin 0 0 2")),
+            ("body files, a run, at once", vec![], Call::StrAt("player_body_animation_parse_line", 0, &[[E4, 0.0, 0.0]], 1, "run 13 1 1.5")),
+            ("body files, a stand, at once", vec![], Call::StrAt("player_body_animation_parse_line", 0, &[[E4, 0.0, 0.0]], 1, "stand 7 2 1")),
+            ("body files, a second melee, at once", vec![], Call::StrAt("player_body_animation_parse_line", 0, &[[E4, 0.0, 0.0]], 1, "melee2 0 1 2")),
+            ("body files, an unknown name, at once", vec![(0, "player_body_animation_parse_line_error", V::F(0.0))], Call::StrAt("player_body_animation_parse_line", 0, &[[E4, 0.0, 0.0]], 1, "fly 1 2 3")),
+            ("body files, a Quake 3 model, at once", vec![(4, "anim_taunt", V::F(0.0))], Call::StrAt("player_body_animation_q3_load", 0, &[[E4, 0.0, 0.0]], 1, "models/player/q3test.md3")),
+            ("body files, no Quake 3 file, at once", vec![], Call::StrAt("player_body_animation_q3_load", 0, &[[E4, 0.0, 0.0]], 1, "models/player/none.md3")),
+            ("body files, player 4's animations back", vec![(0, "player_body_animation_parse_line_error", V::F(0.0)), (0, "g_player_allowed_models", V::Str("")), (0, "g_player_disabled_models", V::Str(""))], Call::OnSelf("player_body_animation_setup", 4)),
             // The world's setup: the dynamic inits again (cvars read
             // back), the static ones (outside and in a campaign), a reset
             // without respawns (one entity's saved team back or not), the
@@ -10858,7 +10907,9 @@ mod real {
                     }
                     Call::StrAt(name, _, args, at, text) => {
                         let mut args: Vec<[u32; 3]> = args.iter().map(|v| v.map(f32::to_bits)).collect();
-                        let text = server.vm.progs.string_constant_value(text.as_bytes()).unwrap_or_else(|| panic!("no string {text:?}"));
+                        // A constant of the program, else the text allocated
+                        // (in both games alike).
+                        let text = server.vm.progs.string_constant_value(text.as_bytes()).unwrap_or_else(|| server.vm.alloc_string(text.as_bytes()) as u32);
                         args.insert(at, [text, 0, 0]);
                         (server.vm.progs.function(name).unwrap_or_else(|| panic!("no function {name}")), args)
                     }

@@ -788,6 +788,12 @@ checked for its own function only.
     accuracy kept during the match, sent as JSON to `sv_stat_url` (or
     printed with `sv_stat_debug`) when the server shuts down. Default
     `1`; `0` leaves them to the QuakeC.
+  - `sv_rust_body_files`: the players' model files
+    (`server/player/body.qc`): the models found, allowed and precached
+    with their levels of detail, parts and sounds, the model menu
+    (`cmd modelselect`), the animations read from `.animinfo` lines and
+    Quake 3 `.q3animations` files. Default `1`; `0` leaves them to the
+    QuakeC.
   - `sv_rust_field_arrays`: the compiler's accessors of arrays
     (`name##GET`, `name##SET` of a global array, `name##GETFP`,
     `name##SETF` of a per-entity one): the weapons' and projectiles'
