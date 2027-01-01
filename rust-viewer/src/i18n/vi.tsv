@@ -454,7 +454,6 @@ Model	Mô hình
 Texture compression	Nén texture
 Fast	Nhanh
 High quality	Chất lượng cao
-Less video memory, on GPUs that support BC compression	Ít bộ nhớ video hơn, trên GPU hỗ trợ nén BC
 4.0 surround	Âm thanh vòm 4.0
 5.1 surround	Âm thanh vòm 5.1
 7.1 surround	Âm thanh vòm 7.1
@@ -492,3 +491,44 @@ V: the view stays put	V: góc nhìn đứng yên
 +1 brush	+1 khối
 −1 brush	−1 khối
 {} changed	{} đã đổi
+Gloss	Độ bóng
+Relief textures	Kết cấu nổi
+Water reflections	Phản chiếu trên nước
+Sets several of the options below at once.	Đặt nhiều tùy chọn bên dưới cùng lúc.
+How sharp players, weapons and items look.	Độ sắc nét của người chơi, vũ khí và vật phẩm.
+How sharp walls and floors look.	Độ sắc nét của tường và sàn.
+How the game talks to the graphics chip. With OpenGL the fps can be held to the screen's rate.	Cách trò chơi giao tiếp với chip đồ họa. Với OpenGL, fps có thể bị giới hạn theo tần số màn hình.
+Smooths jagged edges. FXAA blurs a little; multisampling is sharper.	Làm mịn các cạnh răng cưa. FXAA hơi mờ; đa mẫu sắc nét hơn.
+Smaller textures in video memory, slightly less sharp.	Kết cấu nhỏ hơn trong bộ nhớ video, kém sắc nét đôi chút.
+Keeps floors and walls sharp in the distance.	Giữ sàn và tường sắc nét ở xa.
+The map's detailed light and shadows. Off, the light is coarse.	Ánh sáng và bóng chi tiết của bản đồ. Khi tắt, ánh sáng thô hơn.
+Draws the sky. Off, it is black.	Vẽ bầu trời. Khi tắt, trời màu đen.
+Smoke, sparks, blood and explosions.	Khói, tia lửa, máu và vụ nổ.
+Marks that shots and explosions leave on walls.	Vết do đạn và vụ nổ để lại trên tường.
+How many particles each effect has.	Số hạt trong mỗi hiệu ứng.
+Body parts flying from a killed player. None removes the blood too.	Mảnh văng ra từ người chơi bị hạ. Chọn không có thì máu cũng mất.
+How many body parts are shown at once.	Số mảnh hiển thị cùng lúc.
+Empty cartridges that weapons throw out.	Vỏ đạn rỗng văng ra từ vũ khí.
+How many marks stay at once.	Số vết còn lại cùng lúc.
+How many seconds marks stay.	Số giây các vết còn lại.
+Draws the 3D view with fewer pixels, then enlarges it: less sharp.	Vẽ cảnh 3D với ít điểm ảnh hơn rồi phóng to: kém sắc nét.
+Limits the fps. Fewer keep the computer cooler and quieter.	Giới hạn fps. Ít hơn giúp máy mát và êm hơn.
+Changes the colours of the whole picture.	Thay đổi màu của toàn bộ hình ảnh.
+Light added everywhere, so that dark places are easier to see.	Thêm ánh sáng khắp nơi để dễ nhìn chỗ tối.
+Colours the screen in water, when hurt and with powerups.	Tô màu màn hình khi ở dưới nước, bị thương và có vật tăng lực.
+Blurs the picture when you turn or move fast.	Làm mờ hình khi xoay hoặc di chuyển nhanh.
+Blurs the picture when you are hurt.	Làm mờ hình khi bạn bị thương.
+Makes bright parts glow.	Làm các phần sáng tỏa rạng.
+Explosions and shots light what is around them.	Vụ nổ và phát bắn chiếu sáng xung quanh.
+Metal and polished surfaces shine, on maps made for it.	Kim loại và bề mặt nhẵn sẽ bóng, trên bản đồ có hỗ trợ.
+Bricks, rivets and gaps get real depth.	Gạch, đinh tán và khe hở có chiều sâu thật.
+Water and mirrors show the world around them.	Nước và gương phản chiếu thế giới xung quanh.
+No measurable effect on speed.	Không ảnh hưởng đo được đến tốc độ.
+Turned on: about {} % fewer fps.	Bật: fps giảm khoảng {} %.
+Turned on: about {} % fewer fps while it shows.	Bật: fps giảm khoảng {} % khi hiệu ứng xuất hiện.
+Turned on: about {} % more fps.	Bật: fps tăng khoảng {} %.
+Turned off: about {} % more fps.	Tắt: fps tăng khoảng {} %.
+At its lowest: about {} % more fps.	Ở mức thấp nhất: fps tăng khoảng {} %.
+Changed from neutral: about {} % fewer fps.	Khác giá trị trung tính: fps giảm khoảng {} %.
+Point at an option to see what it does and costs. Measured on an Intel UHD 630 at 2560 × 1440; other graphics chips differ.	Trỏ vào một tùy chọn để xem tác dụng và chi phí. Đo trên Intel UHD 630 ở 2560 × 1440; chip đồ họa khác sẽ khác.
+At 0.5: about {} % more fps.	Ở mức 0.5: fps tăng khoảng {} %.

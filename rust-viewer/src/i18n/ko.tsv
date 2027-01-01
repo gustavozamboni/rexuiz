@@ -454,7 +454,6 @@ Model	모델
 Texture compression	텍스처 압축
 Fast	빠름
 High quality	고품질
-Less video memory, on GPUs that support BC compression	BC 압축을 지원하는 GPU에서 비디오 메모리 절약
 4.0 surround	4.0 서라운드
 5.1 surround	5.1 서라운드
 7.1 surround	7.1 서라운드
@@ -492,3 +491,44 @@ V: the view stays put	V: 시점 고정
 +1 brush	브러시 +1
 −1 brush	브러시 −1
 {} changed	{} 변경
+Gloss	광택
+Relief textures	입체 텍스처
+Water reflections	물 반사
+Sets several of the options below at once.	아래의 여러 설정을 한 번에 바꿉니다.
+How sharp players, weapons and items look.	플레이어, 무기, 아이템의 선명도입니다.
+How sharp walls and floors look.	벽과 바닥의 선명도입니다.
+How the game talks to the graphics chip. With OpenGL the fps can be held to the screen's rate.	게임이 그래픽 칩과 통신하는 방식입니다. OpenGL에서는 fps가 화면 주사율로 제한될 수 있습니다.
+Smooths jagged edges. FXAA blurs a little; multisampling is sharper.	계단 현상을 부드럽게 합니다. FXAA는 약간 흐려지고 멀티샘플링이 더 선명합니다.
+Smaller textures in video memory, slightly less sharp.	비디오 메모리의 텍스처가 작아지고 선명도가 조금 낮아집니다.
+Keeps floors and walls sharp in the distance.	멀리 있는 바닥과 벽을 선명하게 유지합니다.
+The map's detailed light and shadows. Off, the light is coarse.	맵의 세밀한 빛과 그림자입니다. 끄면 조명이 거칠어집니다.
+Draws the sky. Off, it is black.	하늘을 그립니다. 끄면 검게 보입니다.
+Smoke, sparks, blood and explosions.	연기, 불꽃, 피, 폭발입니다.
+Marks that shots and explosions leave on walls.	총격과 폭발이 벽에 남기는 자국입니다.
+How many particles each effect has.	효과마다 나오는 입자 수입니다.
+Body parts flying from a killed player. None removes the blood too.	죽은 플레이어에게서 튀는 조각입니다. 없음으로 하면 피도 사라집니다.
+How many body parts are shown at once.	한 번에 보이는 조각 수입니다.
+Empty cartridges that weapons throw out.	무기에서 튀어나오는 빈 탄피입니다.
+How many marks stay at once.	한 번에 남는 자국 수입니다.
+How many seconds marks stay.	자국이 남는 시간(초)입니다.
+Draws the 3D view with fewer pixels, then enlarges it: less sharp.	3D 화면을 적은 픽셀로 그린 뒤 확대합니다. 덜 선명합니다.
+Limits the fps. Fewer keep the computer cooler and quieter.	fps를 제한합니다. 낮을수록 컴퓨터가 덜 뜨겁고 조용합니다.
+Changes the colours of the whole picture.	화면 전체의 색을 바꿉니다.
+Light added everywhere, so that dark places are easier to see.	어두운 곳이 잘 보이도록 전체에 빛을 더합니다.
+Colours the screen in water, when hurt and with powerups.	물속, 피격 시, 파워업 중에 화면에 색을 입힙니다.
+Blurs the picture when you turn or move fast.	빠르게 돌거나 움직일 때 화면이 흐려집니다.
+Blurs the picture when you are hurt.	피해를 입으면 화면이 흐려집니다.
+Makes bright parts glow.	밝은 부분이 빛나 보이게 합니다.
+Explosions and shots light what is around them.	폭발과 총격이 주변을 밝힙니다.
+Metal and polished surfaces shine, on maps made for it.	지원하는 맵에서 금속과 매끄러운 표면이 빛납니다.
+Bricks, rivets and gaps get real depth.	벽돌, 리벳, 틈에 실제 깊이가 생깁니다.
+Water and mirrors show the world around them.	물과 거울에 주변 세계가 비칩니다.
+No measurable effect on speed.	속도에 측정 가능한 영향이 없습니다.
+Turned on: about {} % fewer fps.	켜면 fps가 약 {}% 줄어듭니다.
+Turned on: about {} % fewer fps while it shows.	켜면 효과가 보이는 동안 fps가 약 {}% 줄어듭니다.
+Turned on: about {} % more fps.	켜면 fps가 약 {}% 늘어납니다.
+Turned off: about {} % more fps.	끄면 fps가 약 {}% 늘어납니다.
+At its lowest: about {} % more fps.	가장 낮추면 fps가 약 {}% 늘어납니다.
+Changed from neutral: about {} % fewer fps.	기본값이 아니면 fps가 약 {}% 줄어듭니다.
+Point at an option to see what it does and costs. Measured on an Intel UHD 630 at 2560 × 1440; other graphics chips differ.	항목에 마우스를 올리면 기능과 부담이 표시됩니다. Intel UHD 630, 2560 × 1440에서 측정했으며 다른 그래픽 칩에서는 다릅니다.
+At 0.5: about {} % more fps.	0.5로 하면 fps가 약 {}% 늘어납니다.

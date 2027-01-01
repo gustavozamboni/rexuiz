@@ -454,7 +454,6 @@ Model	Model
 Texture compression	Doku sıkıştırma
 Fast	Hızlı
 High quality	Yüksek kalite
-Less video memory, on GPUs that support BC compression	BC sıkıştırmayı destekleyen GPU'larda daha az video belleği
 4.0 surround	4.0 surround
 5.1 surround	5.1 surround
 7.1 surround	7.1 surround
@@ -492,3 +491,44 @@ V: the view stays put	V: görünüm yerinde kalır
 +1 brush	+1 fırça
 −1 brush	−1 fırça
 {} changed	{} değişti
+Gloss	Yüzey parlaklığı
+Relief textures	Kabartmalı dokular
+Water reflections	Su yansımaları
+Sets several of the options below at once.	Aşağıdaki birkaç seçeneği birden ayarlar.
+How sharp players, weapons and items look.	Oyuncuların, silahların ve eşyaların netliği.
+How sharp walls and floors look.	Duvarların ve zeminlerin netliği.
+How the game talks to the graphics chip. With OpenGL the fps can be held to the screen's rate.	Oyunun grafik yongasıyla konuşma biçimi. OpenGL ile fps ekran hızıyla sınırlı kalabilir.
+Smooths jagged edges. FXAA blurs a little; multisampling is sharper.	Tırtıklı kenarları yumuşatır. FXAA biraz bulanıklaştırır; çoklu örnekleme daha nettir.
+Smaller textures in video memory, slightly less sharp.	Görüntü belleğinde daha küçük dokular, biraz daha az net.
+Keeps floors and walls sharp in the distance.	Uzaktaki zemin ve duvarları net tutar.
+The map's detailed light and shadows. Off, the light is coarse.	Haritanın ayrıntılı ışık ve gölgeleri. Kapalıyken ışık kabadır.
+Draws the sky. Off, it is black.	Gökyüzünü çizer. Kapalıyken siyahtır.
+Smoke, sparks, blood and explosions.	Duman, kıvılcım, kan ve patlamalar.
+Marks that shots and explosions leave on walls.	Atışların ve patlamaların duvarlarda bıraktığı izler.
+How many particles each effect has.	Her efektteki parçacık sayısı.
+Body parts flying from a killed player. None removes the blood too.	Öldürülen oyuncudan saçılan parçalar. Hiçbiri seçilirse kan da kalkar.
+How many body parts are shown at once.	Aynı anda gösterilen parça sayısı.
+Empty cartridges that weapons throw out.	Silahların attığı boş kovanlar.
+How many marks stay at once.	Aynı anda kalan iz sayısı.
+How many seconds marks stay.	İzlerin kaç saniye kaldığı.
+Draws the 3D view with fewer pixels, then enlarges it: less sharp.	3B görüntüyü daha az pikselle çizip büyütür: daha az net.
+Limits the fps. Fewer keep the computer cooler and quieter.	Fps'yi sınırlar. Düşük değer bilgisayarı daha serin ve sessiz tutar.
+Changes the colours of the whole picture.	Tüm görüntünün renklerini değiştirir.
+Light added everywhere, so that dark places are easier to see.	Karanlık yerler daha iyi görünsün diye her yere eklenen ışık.
+Colours the screen in water, when hurt and with powerups.	Suda, hasar alınca ve güçlendirmelerle ekranı renklendirir.
+Blurs the picture when you turn or move fast.	Hızlı dönünce veya hareket edince görüntüyü bulanıklaştırır.
+Blurs the picture when you are hurt.	Hasar alınca görüntüyü bulanıklaştırır.
+Makes bright parts glow.	Parlak kısımları ışıldatır.
+Explosions and shots light what is around them.	Patlamalar ve atışlar çevrelerini aydınlatır.
+Metal and polished surfaces shine, on maps made for it.	Bunun için yapılmış haritalarda metal ve cilalı yüzeyler parlar.
+Bricks, rivets and gaps get real depth.	Tuğlalar, perçinler ve aralıklar gerçek derinlik kazanır.
+Water and mirrors show the world around them.	Su ve aynalar çevrelerindeki dünyayı gösterir.
+No measurable effect on speed.	Hıza ölçülebilir etkisi yok.
+Turned on: about {} % fewer fps.	Açık: fps yaklaşık %{} azalır.
+Turned on: about {} % fewer fps while it shows.	Açık: göründüğü sürece fps yaklaşık %{} azalır.
+Turned on: about {} % more fps.	Açık: fps yaklaşık %{} artar.
+Turned off: about {} % more fps.	Kapalı: fps yaklaşık %{} artar.
+At its lowest: about {} % more fps.	En düşükte: fps yaklaşık %{} artar.
+Changed from neutral: about {} % fewer fps.	Nötr değerden farklıysa: fps yaklaşık %{} azalır.
+Point at an option to see what it does and costs. Measured on an Intel UHD 630 at 2560 × 1440; other graphics chips differ.	Ne yaptığını ve maliyetini görmek için bir seçeneğin üzerine gelin. Intel UHD 630 ile 2560 × 1440'ta ölçüldü; diğer grafik yongaları farklıdır.
+At 0.5: about {} % more fps.	0.5 değerinde: fps yaklaşık %{} artar.

@@ -454,7 +454,6 @@ Model	Модель
 Texture compression	Сжатие текстур
 Fast	Быстрое
 High quality	Высокое качество
-Less video memory, on GPUs that support BC compression	Меньше видеопамяти на GPU с поддержкой сжатия BC
 4.0 surround	Объёмный 4.0
 5.1 surround	Объёмный 5.1
 7.1 surround	Объёмный 7.1
@@ -492,3 +491,44 @@ V: the view stays put	V: вид остаётся на месте
 +1 brush	+1 браш
 −1 brush	−1 браш
 {} changed	{} изменён
+Gloss	Блеск поверхностей
+Relief textures	Рельефные текстуры
+Water reflections	Отражения в воде
+Sets several of the options below at once.	Задаёт сразу несколько настроек ниже.
+How sharp players, weapons and items look.	Чёткость игроков, оружия и предметов.
+How sharp walls and floors look.	Чёткость стен и полов.
+How the game talks to the graphics chip. With OpenGL the fps can be held to the screen's rate.	Как игра общается с видеочипом. С OpenGL fps может быть ограничен частотой экрана.
+Smooths jagged edges. FXAA blurs a little; multisampling is sharper.	Сглаживает зубчатые края. FXAA слегка размывает; мультисэмплинг чётче.
+Smaller textures in video memory, slightly less sharp.	Текстуры занимают меньше видеопамяти, но чуть менее чёткие.
+Keeps floors and walls sharp in the distance.	Сохраняет чёткость полов и стен вдали.
+The map's detailed light and shadows. Off, the light is coarse.	Подробные свет и тени карты. Без них освещение грубое.
+Draws the sky. Off, it is black.	Рисует небо. Без него оно чёрное.
+Smoke, sparks, blood and explosions.	Дым, искры, кровь и взрывы.
+Marks that shots and explosions leave on walls.	Следы выстрелов и взрывов на стенах.
+How many particles each effect has.	Сколько частиц в каждом эффекте.
+Body parts flying from a killed player. None removes the blood too.	Ошмётки убитого игрока. Полное отключение убирает и кровь.
+How many body parts are shown at once.	Сколько ошмётков видно одновременно.
+Empty cartridges that weapons throw out.	Пустые гильзы, вылетающие из оружия.
+How many marks stay at once.	Сколько следов остаётся одновременно.
+How many seconds marks stay.	Сколько секунд держатся следы.
+Draws the 3D view with fewer pixels, then enlarges it: less sharp.	Рисует 3D-вид меньшим числом пикселей и увеличивает: менее чётко.
+Limits the fps. Fewer keep the computer cooler and quieter.	Ограничивает fps. Чем меньше, тем холоднее и тише компьютер.
+Changes the colours of the whole picture.	Меняет цвета всей картинки.
+Light added everywhere, so that dark places are easier to see.	Добавляет свет повсюду, чтобы лучше видеть тёмные места.
+Colours the screen in water, when hurt and with powerups.	Окрашивает экран в воде, при уроне и с усилениями.
+Blurs the picture when you turn or move fast.	Размывает картинку при быстром повороте или движении.
+Blurs the picture when you are hurt.	Размывает картинку при получении урона.
+Makes bright parts glow.	Заставляет яркие места светиться.
+Explosions and shots light what is around them.	Взрывы и выстрелы освещают всё вокруг.
+Metal and polished surfaces shine, on maps made for it.	Металл и полированные поверхности блестят на картах, где это предусмотрено.
+Bricks, rivets and gaps get real depth.	Кирпичи, заклёпки и щели становятся объёмными.
+Water and mirrors show the world around them.	Вода и зеркала показывают мир вокруг.
+No measurable effect on speed.	На скорость заметно не влияет.
+Turned on: about {} % fewer fps.	Включено: примерно на {} % меньше fps.
+Turned on: about {} % fewer fps while it shows.	Включено: примерно на {} % меньше fps, пока эффект виден.
+Turned on: about {} % more fps.	Включено: примерно на {} % больше fps.
+Turned off: about {} % more fps.	Выключено: примерно на {} % больше fps.
+At its lowest: about {} % more fps.	На минимуме: примерно на {} % больше fps.
+Changed from neutral: about {} % fewer fps.	При отличии от нейтрального: примерно на {} % меньше fps.
+Point at an option to see what it does and costs. Measured on an Intel UHD 630 at 2560 × 1440; other graphics chips differ.	Наведите указатель на настройку, чтобы узнать, что она делает и чего стоит. Измерено на Intel UHD 630 при 2560 × 1440; на других видеочипах иначе.
+At 0.5: about {} % more fps.	При 0.5: примерно на {} % больше fps.

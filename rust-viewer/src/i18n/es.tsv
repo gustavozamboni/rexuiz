@@ -454,7 +454,6 @@ Model	Modelo
 Texture compression	Compresión de texturas
 Fast	Rápida
 High quality	Alta calidad
-Less video memory, on GPUs that support BC compression	Menos memoria de vídeo, en GPU compatibles con la compresión BC
 4.0 surround	Envolvente 4.0
 5.1 surround	Envolvente 5.1
 7.1 surround	Envolvente 7.1
@@ -492,3 +491,44 @@ V: the view stays put	V: la vista se queda quieta
 +1 brush	+1 brush
 −1 brush	−1 brush
 {} changed	{} modificado
+Gloss	Brillo de superficies
+Relief textures	Texturas con relieve
+Water reflections	Reflejos en el agua
+Sets several of the options below at once.	Ajusta varias de las opciones de abajo a la vez.
+How sharp players, weapons and items look.	La nitidez de jugadores, armas y objetos.
+How sharp walls and floors look.	La nitidez de paredes y suelos.
+How the game talks to the graphics chip. With OpenGL the fps can be held to the screen's rate.	Cómo se comunica el juego con la gráfica. Con OpenGL los fps pueden quedar limitados a la frecuencia de la pantalla.
+Smooths jagged edges. FXAA blurs a little; multisampling is sharper.	Suaviza los bordes dentados. FXAA difumina un poco; el multimuestreo es más nítido.
+Smaller textures in video memory, slightly less sharp.	Texturas más pequeñas en la memoria de vídeo, algo menos nítidas.
+Keeps floors and walls sharp in the distance.	Mantiene nítidos los suelos y paredes a lo lejos.
+The map's detailed light and shadows. Off, the light is coarse.	La luz y las sombras detalladas del mapa. Sin ellas, la luz es tosca.
+Draws the sky. Off, it is black.	Dibuja el cielo. Sin él, se ve negro.
+Smoke, sparks, blood and explosions.	Humo, chispas, sangre y explosiones.
+Marks that shots and explosions leave on walls.	Marcas que dejan en las paredes los disparos y explosiones.
+How many particles each effect has.	Cuántas partículas tiene cada efecto.
+Body parts flying from a killed player. None removes the blood too.	Restos que salen de un jugador muerto. Ninguno quita también la sangre.
+How many body parts are shown at once.	Cuántos restos se muestran a la vez.
+Empty cartridges that weapons throw out.	Casquillos vacíos que expulsan las armas.
+How many marks stay at once.	Cuántas marcas permanecen a la vez.
+How many seconds marks stay.	Cuántos segundos permanecen las marcas.
+Draws the 3D view with fewer pixels, then enlarges it: less sharp.	Dibuja la vista 3D con menos píxeles y la amplía: menos nítida.
+Limits the fps. Fewer keep the computer cooler and quieter.	Limita los fps. Con menos, el ordenador se calienta menos y hace menos ruido.
+Changes the colours of the whole picture.	Cambia los colores de toda la imagen.
+Light added everywhere, so that dark places are easier to see.	Luz añadida en todas partes, para ver mejor las zonas oscuras.
+Colours the screen in water, when hurt and with powerups.	Colorea la pantalla en el agua, al recibir daño y con potenciadores.
+Blurs the picture when you turn or move fast.	Difumina la imagen al girar o moverte rápido.
+Blurs the picture when you are hurt.	Difumina la imagen al recibir daño.
+Makes bright parts glow.	Hace brillar las zonas claras.
+Explosions and shots light what is around them.	Las explosiones y los disparos iluminan su alrededor.
+Metal and polished surfaces shine, on maps made for it.	El metal y las superficies pulidas brillan, en los mapas preparados para ello.
+Bricks, rivets and gaps get real depth.	Ladrillos, remaches y ranuras ganan profundidad real.
+Water and mirrors show the world around them.	El agua y los espejos muestran el mundo que los rodea.
+No measurable effect on speed.	Sin efecto medible en la velocidad.
+Turned on: about {} % fewer fps.	Activado: un {} % menos de fps, aproximadamente.
+Turned on: about {} % fewer fps while it shows.	Activado: un {} % menos de fps mientras se ve.
+Turned on: about {} % more fps.	Activado: un {} % más de fps, aproximadamente.
+Turned off: about {} % more fps.	Desactivado: un {} % más de fps, aproximadamente.
+At its lowest: about {} % more fps.	Al mínimo: un {} % más de fps, aproximadamente.
+Changed from neutral: about {} % fewer fps.	Si no está en su valor neutro: un {} % menos de fps.
+Point at an option to see what it does and costs. Measured on an Intel UHD 630 at 2560 × 1440; other graphics chips differ.	Señala una opción para ver qué hace y cuánto cuesta. Medido en una Intel UHD 630 a 2560 × 1440; otras gráficas varían.
+At 0.5: about {} % more fps.	A 0.5: un {} % más de fps, aproximadamente.

@@ -454,7 +454,6 @@ Model	模型
 Texture compression	纹理压缩
 Fast	快速
 High quality	高质量
-Less video memory, on GPUs that support BC compression	在支持 BC 压缩的 GPU 上占用更少显存
 4.0 surround	4.0 环绕声
 5.1 surround	5.1 环绕声
 7.1 surround	7.1 环绕声
@@ -492,3 +491,44 @@ V: the view stays put	V：视角保持不动
 +1 brush	+1 个画刷
 −1 brush	−1 个画刷
 {} changed	{} 已更改
+Gloss	光泽
+Relief textures	浮雕纹理
+Water reflections	水面反射
+Sets several of the options below at once.	一次设置下面的多个选项。
+How sharp players, weapons and items look.	玩家、武器和物品的清晰度。
+How sharp walls and floors look.	墙壁和地面的清晰度。
+How the game talks to the graphics chip. With OpenGL the fps can be held to the screen's rate.	游戏与显卡通信的方式。使用 OpenGL 时，帧率可能受限于屏幕刷新率。
+Smooths jagged edges. FXAA blurs a little; multisampling is sharper.	平滑锯齿边缘。FXAA 会略微模糊；多重采样更清晰。
+Smaller textures in video memory, slightly less sharp.	显存中的纹理更小，清晰度略低。
+Keeps floors and walls sharp in the distance.	让远处的地面和墙壁保持清晰。
+The map's detailed light and shadows. Off, the light is coarse.	地图的精细光影。关闭后光照会很粗糙。
+Draws the sky. Off, it is black.	绘制天空。关闭后天空为黑色。
+Smoke, sparks, blood and explosions.	烟雾、火花、血液和爆炸。
+Marks that shots and explosions leave on walls.	射击和爆炸在墙上留下的痕迹。
+How many particles each effect has.	每个特效的粒子数量。
+Body parts flying from a killed player. None removes the blood too.	玩家被击杀时飞出的碎块。选“无”也会去掉血液。
+How many body parts are shown at once.	同时显示的碎块数量。
+Empty cartridges that weapons throw out.	武器抛出的空弹壳。
+How many marks stay at once.	同时保留的痕迹数量。
+How many seconds marks stay.	痕迹保留的秒数。
+Draws the 3D view with fewer pixels, then enlarges it: less sharp.	用更少的像素绘制 3D 画面再放大：清晰度降低。
+Limits the fps. Fewer keep the computer cooler and quieter.	限制帧率。较低的帧率让电脑更凉、更安静。
+Changes the colours of the whole picture.	改变整个画面的颜色。
+Light added everywhere, so that dark places are easier to see.	到处增加光线，让暗处更容易看清。
+Colours the screen in water, when hurt and with powerups.	在水中、受伤和拥有强化道具时给屏幕着色。
+Blurs the picture when you turn or move fast.	快速转动或移动时使画面模糊。
+Blurs the picture when you are hurt.	受伤时使画面模糊。
+Makes bright parts glow.	让明亮的部分发光。
+Explosions and shots light what is around them.	爆炸和射击会照亮周围。
+Metal and polished surfaces shine, on maps made for it.	金属和光滑表面会发亮，仅限支持的地图。
+Bricks, rivets and gaps get real depth.	砖块、铆钉和缝隙具有真实的深度感。
+Water and mirrors show the world around them.	水面和镜子会映出周围的世界。
+No measurable effect on speed.	对速度没有可测量的影响。
+Turned on: about {} % fewer fps.	开启：帧率约降低 {}%。
+Turned on: about {} % fewer fps while it shows.	开启：出现效果时帧率约降低 {}%。
+Turned on: about {} % more fps.	开启：帧率约提高 {}%。
+Turned off: about {} % more fps.	关闭：帧率约提高 {}%。
+At its lowest: about {} % more fps.	调到最低：帧率约提高 {}%。
+Changed from neutral: about {} % fewer fps.	偏离默认值时：帧率约降低 {}%。
+Point at an option to see what it does and costs. Measured on an Intel UHD 630 at 2560 × 1440; other graphics chips differ.	将鼠标指向选项可查看其作用和代价。数据在 Intel UHD 630、2560 × 1440 下测得；其他显卡会有所不同。
+At 0.5: about {} % more fps.	设为 0.5：帧率约提高 {}%。

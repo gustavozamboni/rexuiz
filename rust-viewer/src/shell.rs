@@ -454,6 +454,12 @@ fn player_settings(ui: &mut egui::Ui, c: &mut crate::config::Config) {
     ui.small(crate::i18n::tr("The name and colours are sent when you next join a server."));
 }
 
+/// The name of the option of cvar `cvar` (already translated), explained
+/// under the mouse.
+fn named(ui: &mut egui::Ui, cvar: &str, label: &str) {
+    explain(ui.label(label), cvar);
+}
+
 /// A slider for the game cvar `name` (its value or the game's default,
 /// else `fallback`); a move sets it.
 fn game_slider(ui: &mut egui::Ui, c: &mut crate::config::Config, name: &str, range: std::ops::RangeInclusive<f32>, step: f64, fallback: f32) {
@@ -463,7 +469,7 @@ fn game_slider(ui: &mut egui::Ui, c: &mut crate::config::Config, name: &str, ran
     if step >= 1.0 {
         slider = slider.fixed_decimals(0);
     }
-    if ui.add(slider).on_hover_text(name).changed() {
+    if explain(ui.add(slider), name).changed() {
         c.set_game(name, format!("{}", (v * 1000.0).round() / 1000.0));
     }
 }
@@ -472,7 +478,7 @@ fn game_slider(ui: &mut egui::Ui, c: &mut crate::config::Config, name: &str, ran
 /// when 0, as the game menu's inverted checkboxes).
 fn game_check(ui: &mut egui::Ui, c: &mut crate::config::Config, name: &str, label: &str, inverted: bool) {
     let mut on = (c.game_number(name, 0.0) != 0.0) != inverted;
-    if ui.checkbox(&mut on, crate::i18n::tr_owned(label)).on_hover_text(name).changed() {
+    if explain(ui.checkbox(&mut on, crate::i18n::tr_owned(label)), name).changed() {
         c.set_game(name, if on != inverted { "1" } else { "0" }.into());
     }
 }
@@ -495,13 +501,14 @@ fn game_choice(ui: &mut egui::Ui, c: &mut crate::config::Config, name: &str, cho
 fn game_float_choice(ui: &mut egui::Ui, c: &mut crate::config::Config, name: &str, choices: &[(&str, &str)], fallback: f32) {
     let now = c.game_number(name, fallback);
     let shown = choices.iter().find(|(_, v)| v.parse::<f32>().is_ok_and(|v| (v - now).abs() < 0.001)).map_or("?", |(t, _)| t);
-    egui::ComboBox::from_id_salt(name).selected_text(crate::i18n::tr_owned(shown)).show_ui(ui, |ui| {
+    let shown = egui::ComboBox::from_id_salt(name).selected_text(crate::i18n::tr_owned(shown)).show_ui(ui, |ui| {
         for (title, value) in choices {
             if ui.selectable_label(shown == *title, crate::i18n::tr_owned(title)).clicked() {
                 c.set_game(name, value.to_string());
             }
         }
     });
+    explain(shown.response, name);
 }
 
 /// A choice among `choices` (title, value) for the game cvar `name`
@@ -1428,6 +1435,7 @@ fn two_columns(ui: &mut egui::Ui, mut part: impl FnMut(&mut egui::Ui, usize)) {
 
 fn graphics_settings(ui: &mut egui::Ui, options: &mut crate::Options, actions: Option<&mut Vec<Action>>) {
     // Left: quality and effects; right: colours and frame rate.
+    ui.small(crate::i18n::tr("Point at an option to see what it does and costs. Measured on an Intel UHD 630 at 2560 × 1440; other graphics chips differ."));
     two_columns(ui, |ui, part| if part == 0 { graphics_quality(ui, options) } else { graphics_video(ui, &mut options.config) });
     match actions {
         Some(actions) => {
@@ -1456,12 +1464,14 @@ fn graphics_quality(ui: &mut egui::Ui, options: &mut crate::Options) {
         n => format!("1/{}", 1u32 << n.min(16)),
     };
     egui::Grid::new("graphics settings").num_columns(2).show(ui, |ui| {
-        ui.label(crate::i18n::tr("Preset"));
+        named(ui, "preset", crate::i18n::tr("Preset"));
         egui::ComboBox::from_id_salt("graphics preset").selected_text(current).show_ui(ui, |ui| {
             for (name, quality, particles, decals) in presets() {
                 if ui.selectable_label(current == name, name).clicked() {
-                    // Antialiasing is chosen on its own.
-                    options.quality = crate::render::Quality { samples: options.quality.samples, ..quality };
+                    // Antialiasing, gloss, relief and reflections are
+                    // chosen on their own.
+                    let now = &options.quality;
+                    options.quality = crate::render::Quality { samples: now.samples, gloss: now.gloss, relief: now.relief, water: now.water, ..quality };
                     options.particles = particles;
                     options.decals = decals;
                 }
@@ -1469,8 +1479,8 @@ fn graphics_quality(ui: &mut egui::Ui, options: &mut crate::Options) {
         });
         ui.end_row();
         let q = &mut options.quality;
-        for (label, value, levels) in [("Model textures", &mut q.picmip, [0, 1, 2, 3, 4]), ("Map textures", &mut q.picmip_world, [0, 1, 2, 3, 16])] {
-            ui.label(crate::i18n::tr(label));
+        for (label, cvar, value, levels) in [("Model textures", "gl_picmip", &mut q.picmip, [0, 1, 2, 3, 4]), ("Map textures", "gl_picmip_world", &mut q.picmip_world, [0, 1, 2, 3, 16])] {
+            named(ui, cvar, crate::i18n::tr(label));
             egui::ComboBox::from_id_salt(label).selected_text(detail(*value)).show_ui(ui, |ui| {
                 for n in levels {
                     ui.selectable_value(value, n, detail(n));
@@ -1482,7 +1492,7 @@ fn graphics_quality(ui: &mut egui::Ui, options: &mut crate::Options) {
         // once), one choice as in the game's menu; only the counts the
         // GPU offers.
         // `viewer_graphics_api`, read when the window opens.
-        ui.label(crate::i18n::tr("Graphics API"));
+        named(ui, "viewer_graphics_api", crate::i18n::tr("Graphics API"));
         let api = crate::render::GraphicsApi::from_cvar(&options.config.game_cvar("viewer_graphics_api").unwrap_or_default());
         ui.horizontal(|ui| {
             egui::ComboBox::from_id_salt("graphics api").selected_text(crate::i18n::tr(api.label())).show_ui(ui, |ui| {
@@ -1495,7 +1505,7 @@ fn graphics_quality(ui: &mut egui::Ui, options: &mut crate::Options) {
             ui.label(crate::i18n::tr("In use: {}").replace("{}", &options.adapter)).on_hover_text(crate::i18n::tr("A change applies at the next start."));
         });
         ui.end_row();
-        ui.label(crate::i18n::tr("Antialiasing"));
+        named(ui, "vid_samples", crate::i18n::tr("Antialiasing"));
         let fxaa = options.config.game_number("r_fxaa", 0.0) != 0.0;
         let shown = match (fxaa, options.quality.samples) {
             (true, _) => "FXAA".to_string(),
@@ -1514,11 +1524,11 @@ fn graphics_quality(ui: &mut egui::Ui, options: &mut crate::Options) {
         });
         ui.end_row();
         // `gl_texturecompression`, from the next map.
-        ui.label(crate::i18n::tr("Texture compression")).on_hover_text(crate::i18n::tr("Less video memory, on GPUs that support BC compression"));
+        named(ui, "gl_texturecompression", crate::i18n::tr("Texture compression"));
         game_float_choice(ui, &mut options.config, "gl_texturecompression", &[("Off", "0"), ("Fast", "1"), ("High quality", "2")], 0.0);
         ui.end_row();
         let q = &mut options.quality;
-        ui.label(crate::i18n::tr("Texture filtering"));
+        named(ui, "gl_texture_anisotropy", crate::i18n::tr("Texture filtering"));
         egui::ComboBox::from_id_salt("anisotropy").selected_text(format!("{}×", q.anisotropy)).show_ui(ui, |ui| {
             for n in [1, 2, 4, 8, 16] {
                 ui.selectable_value(&mut q.anisotropy, n, format!("{n}×"));
@@ -1527,32 +1537,40 @@ fn graphics_quality(ui: &mut egui::Ui, options: &mut crate::Options) {
         ui.end_row();
     });
     ui.horizontal_wrapped(|ui| {
-        ui.checkbox(&mut options.quality.lightmaps, crate::i18n::tr("Lightmaps"));
-        ui.checkbox(&mut options.quality.sky, crate::i18n::tr("Sky"));
-        ui.checkbox(&mut options.particles, crate::i18n::tr("Particles"));
-        ui.checkbox(&mut options.decals, crate::i18n::tr("Scorch marks"));
+        let q = &mut options.quality;
+        for (cvar, value, label) in [
+            ("mod_q3bsp_nolightmaps", &mut q.lightmaps, crate::i18n::tr("Lightmaps")),
+            ("r_sky", &mut q.sky, crate::i18n::tr("Sky")),
+            ("cl_particles", &mut options.particles, crate::i18n::tr("Particles")),
+            ("cl_decals", &mut options.decals, crate::i18n::tr("Scorch marks")),
+            ("r_shadow_gloss", &mut q.gloss, crate::i18n::tr("Gloss")),
+            ("r_glsl_offsetmapping", &mut q.relief, crate::i18n::tr("Relief textures")),
+            ("r_water", &mut q.water, crate::i18n::tr("Water reflections")),
+        ] {
+            explain(ui.checkbox(value, label), cvar);
+        }
     });
     let c = &mut options.config;
     // The Video tab's advanced effect limits, applied at once (fewer is
     // faster on a phone).
     ui.add_space(6.0);
     egui::Grid::new("effect settings").num_columns(2).show(ui, |ui| {
-        ui.label(crate::i18n::tr("Particle quality"));
+        named(ui, "cl_particles_quality", crate::i18n::tr("Particle quality"));
         game_slider(ui, c, "cl_particles_quality", 0.1..=1.0, 0.05, 1.0);
         ui.end_row();
-        ui.label(crate::i18n::tr("Gibs"));
+        named(ui, "cl_nogibs", crate::i18n::tr("Gibs"));
         game_float_choice(ui, c, "cl_nogibs", &[("Lots", "0"), ("Many", "0.5"), ("Few", "0.75"), ("None", "1")], 0.0);
         ui.end_row();
-        ui.label(crate::i18n::tr("Gibs count"));
+        named(ui, "cl_gibs_maxcount", crate::i18n::tr("Gibs count"));
         game_slider(ui, c, "cl_gibs_maxcount", 0.0..=100.0, 10.0, 100.0);
         ui.end_row();
         game_check(ui, c, "cl_casings", "Casings", false);
         game_slider(ui, c, "cl_casings_maxcount", 0.0..=100.0, 10.0, 30.0);
         ui.end_row();
-        ui.label(crate::i18n::tr("Scorch marks"));
+        named(ui, "cl_decals_max", crate::i18n::tr("Scorch marks"));
         game_slider(ui, c, "cl_decals_max", 64.0..=1024.0, 64.0, 4096.0);
         ui.end_row();
-        ui.label(crate::i18n::tr("Marks time"));
+        named(ui, "cl_decals_time", crate::i18n::tr("Marks time"));
         game_slider(ui, c, "cl_decals_time", 1.0..=20.0, 1.0, 20.0);
         ui.end_row();
     });
@@ -1564,10 +1582,10 @@ fn graphics_video(ui: &mut egui::Ui, c: &mut crate::config::Config) {
     egui::Grid::new("video settings").num_columns(2).show(ui, |ui| {
         // Lower draws the 3D view with fewer pixels, stretched to the
         // window: faster on weak GPUs and high-density phone screens.
-        ui.label(crate::i18n::tr("Resolution scale"));
+        named(ui, "r_viewscale", crate::i18n::tr("Resolution scale"));
         game_slider(ui, c, "r_viewscale", 0.1..=1.0, 0.02, 1.0);
         ui.end_row();
-        ui.label(crate::i18n::tr("Max FPS"));
+        named(ui, "cl_maxfps", crate::i18n::tr("Max FPS"));
         ui.horizontal(|ui| {
             let mut fps = c.game_number("cl_maxfps", 0.0);
             let mut unlimited = fps <= 0.0;
@@ -1591,7 +1609,7 @@ fn graphics_video(ui: &mut egui::Ui, c: &mut crate::config::Config) {
             ("Motion blur", "r_motionblur", 0.0..=1.0, 0.1, 0.0),
             ("Damage blur", "r_damageblur", 0.0..=1.0, 0.1, 0.0),
         ] {
-            ui.label(crate::i18n::tr(label));
+            named(ui, name, crate::i18n::tr(label));
             game_slider(ui, c, name, range, step, fallback);
             ui.end_row();
         }
@@ -1644,6 +1662,7 @@ fn display_settings(ui: &mut egui::Ui, window: &Window, display: &mut Display) {
     });
 }
 
+use crate::graphics_help::explain;
 use crate::render::Gpu;
 use crate::serverlist;
 use crate::{App, Options, Start};

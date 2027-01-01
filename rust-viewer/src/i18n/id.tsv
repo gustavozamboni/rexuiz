@@ -454,7 +454,6 @@ Model	Model
 Texture compression	Kompresi tekstur
 Fast	Cepat
 High quality	Kualitas tinggi
-Less video memory, on GPUs that support BC compression	Lebih sedikit memori video, pada GPU yang mendukung kompresi BC
 4.0 surround	Surround 4.0
 5.1 surround	Surround 5.1
 7.1 surround	Surround 7.1
@@ -492,3 +491,44 @@ V: the view stays put	V: tampilan tetap di tempat
 +1 brush	+1 brush
 −1 brush	−1 brush
 {} changed	{} diubah
+Gloss	Kilap
+Relief textures	Tekstur timbul
+Water reflections	Pantulan air
+Sets several of the options below at once.	Mengatur beberapa opsi di bawah sekaligus.
+How sharp players, weapons and items look.	Ketajaman pemain, senjata, dan item.
+How sharp walls and floors look.	Ketajaman dinding dan lantai.
+How the game talks to the graphics chip. With OpenGL the fps can be held to the screen's rate.	Cara game berkomunikasi dengan chip grafis. Dengan OpenGL, fps bisa dibatasi oleh laju layar.
+Smooths jagged edges. FXAA blurs a little; multisampling is sharper.	Menghaluskan tepi bergerigi. FXAA sedikit mengaburkan; multisampling lebih tajam.
+Smaller textures in video memory, slightly less sharp.	Tekstur lebih kecil di memori video, sedikit kurang tajam.
+Keeps floors and walls sharp in the distance.	Menjaga lantai dan dinding tetap tajam di kejauhan.
+The map's detailed light and shadows. Off, the light is coarse.	Cahaya dan bayangan peta yang rinci. Jika mati, cahayanya kasar.
+Draws the sky. Off, it is black.	Menggambar langit. Jika mati, langit hitam.
+Smoke, sparks, blood and explosions.	Asap, percikan, darah, dan ledakan.
+Marks that shots and explosions leave on walls.	Bekas tembakan dan ledakan di dinding.
+How many particles each effect has.	Jumlah partikel pada setiap efek.
+Body parts flying from a killed player. None removes the blood too.	Potongan tubuh pemain yang terbunuh. Tanpa gib, darah juga hilang.
+How many body parts are shown at once.	Jumlah potongan tubuh yang tampil sekaligus.
+Empty cartridges that weapons throw out.	Selongsong kosong yang dilempar senjata.
+How many marks stay at once.	Jumlah bekas yang tersisa sekaligus.
+How many seconds marks stay.	Berapa detik bekas bertahan.
+Draws the 3D view with fewer pixels, then enlarges it: less sharp.	Menggambar tampilan 3D dengan lebih sedikit piksel lalu memperbesarnya: kurang tajam.
+Limits the fps. Fewer keep the computer cooler and quieter.	Membatasi fps. Lebih rendah membuat komputer lebih dingin dan senyap.
+Changes the colours of the whole picture.	Mengubah warna seluruh gambar.
+Light added everywhere, so that dark places are easier to see.	Cahaya tambahan di mana-mana agar tempat gelap lebih mudah terlihat.
+Colours the screen in water, when hurt and with powerups.	Mewarnai layar di air, saat terluka, dan saat memakai powerup.
+Blurs the picture when you turn or move fast.	Mengaburkan gambar saat berputar atau bergerak cepat.
+Blurs the picture when you are hurt.	Mengaburkan gambar saat terluka.
+Makes bright parts glow.	Membuat bagian terang bersinar.
+Explosions and shots light what is around them.	Ledakan dan tembakan menerangi sekitarnya.
+Metal and polished surfaces shine, on maps made for it.	Logam dan permukaan licin berkilau, pada peta yang mendukungnya.
+Bricks, rivets and gaps get real depth.	Bata, paku keling, dan celah tampak benar-benar berkedalaman.
+Water and mirrors show the world around them.	Air dan cermin menampilkan dunia di sekitarnya.
+No measurable effect on speed.	Tidak ada pengaruh terukur pada kecepatan.
+Turned on: about {} % fewer fps.	Aktif: fps turun sekitar {} %.
+Turned on: about {} % fewer fps while it shows.	Aktif: fps turun sekitar {} % saat efeknya terlihat.
+Turned on: about {} % more fps.	Aktif: fps naik sekitar {} %.
+Turned off: about {} % more fps.	Nonaktif: fps naik sekitar {} %.
+At its lowest: about {} % more fps.	Pada nilai terendah: fps naik sekitar {} %.
+Changed from neutral: about {} % fewer fps.	Jika bukan nilai netral: fps turun sekitar {} %.
+Point at an option to see what it does and costs. Measured on an Intel UHD 630 at 2560 × 1440; other graphics chips differ.	Arahkan ke sebuah opsi untuk melihat fungsi dan bebannya. Diukur pada Intel UHD 630 di 2560 × 1440; chip grafis lain berbeda.
+At 0.5: about {} % more fps.	Pada 0.5: fps naik sekitar {} %.

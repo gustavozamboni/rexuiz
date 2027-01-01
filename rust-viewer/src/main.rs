@@ -82,6 +82,7 @@ mod config;
 mod csqc;
 use rexuiz_assets::entframe;
 mod lerp;
+mod graphics_help;
 mod mapvote;
 mod mirror;
 mod markers;

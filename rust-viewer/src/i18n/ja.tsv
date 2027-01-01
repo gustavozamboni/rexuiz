@@ -454,7 +454,6 @@ Model	モデル
 Texture compression	テクスチャ圧縮
 Fast	高速
 High quality	高品質
-Less video memory, on GPUs that support BC compression	BC 圧縮に対応した GPU でビデオメモリを節約
 4.0 surround	4.0サラウンド
 5.1 surround	5.1サラウンド
 7.1 surround	7.1サラウンド
@@ -492,3 +491,44 @@ V: the view stays put	V：ビューを固定
 +1 brush	ブラシ +1
 −1 brush	ブラシ −1
 {} changed	{} を変更
+Gloss	光沢
+Relief textures	凹凸テクスチャ
+Water reflections	水面の反射
+Sets several of the options below at once.	下の複数の設定をまとめて変更します。
+How sharp players, weapons and items look.	プレイヤー、武器、アイテムの鮮明さ。
+How sharp walls and floors look.	壁と床の鮮明さ。
+How the game talks to the graphics chip. With OpenGL the fps can be held to the screen's rate.	ゲームがグラフィックチップとやり取りする方式。OpenGL では fps が画面の更新頻度に制限されることがあります。
+Smooths jagged edges. FXAA blurs a little; multisampling is sharper.	ギザギザの縁を滑らかにします。FXAA は少しぼやけ、マルチサンプリングの方が鮮明です。
+Smaller textures in video memory, slightly less sharp.	ビデオメモリ内のテクスチャが小さくなり、わずかに粗くなります。
+Keeps floors and walls sharp in the distance.	遠くの床や壁を鮮明に保ちます。
+The map's detailed light and shadows. Off, the light is coarse.	マップの細かな光と影。オフにすると光が粗くなります。
+Draws the sky. Off, it is black.	空を描画します。オフでは黒くなります。
+Smoke, sparks, blood and explosions.	煙、火花、血、爆発。
+Marks that shots and explosions leave on walls.	射撃や爆発が壁に残す跡。
+How many particles each effect has.	各エフェクトの粒子の数。
+Body parts flying from a killed player. None removes the blood too.	倒されたプレイヤーから飛び散る肉片。なしにすると血も消えます。
+How many body parts are shown at once.	同時に表示される肉片の数。
+Empty cartridges that weapons throw out.	武器から排出される空の薬莢。
+How many marks stay at once.	同時に残る跡の数。
+How many seconds marks stay.	跡が残る秒数。
+Draws the 3D view with fewer pixels, then enlarges it: less sharp.	3D 画面を少ないピクセルで描いて拡大します。鮮明さは下がります。
+Limits the fps. Fewer keep the computer cooler and quieter.	fps を制限します。低いほどパソコンの熱と音が減ります。
+Changes the colours of the whole picture.	画面全体の色を変えます。
+Light added everywhere, so that dark places are easier to see.	全体に光を足し、暗い場所を見やすくします。
+Colours the screen in water, when hurt and with powerups.	水中、ダメージ時、パワーアップ中に画面に色が付きます。
+Blurs the picture when you turn or move fast.	素早く向きを変えたり動いたりすると画面がぼやけます。
+Blurs the picture when you are hurt.	ダメージを受けると画面がぼやけます。
+Makes bright parts glow.	明るい部分を光らせます。
+Explosions and shots light what is around them.	爆発や射撃が周囲を照らします。
+Metal and polished surfaces shine, on maps made for it.	対応マップで金属や磨かれた表面が光ります。
+Bricks, rivets and gaps get real depth.	レンガ、リベット、溝に本物の奥行きが出ます。
+Water and mirrors show the world around them.	水面や鏡に周りの世界が映ります。
+No measurable effect on speed.	速度への影響は測定できないほど小さいです。
+Turned on: about {} % fewer fps.	オン：fps が約 {}% 下がります。
+Turned on: about {} % fewer fps while it shows.	オン：表示されている間、fps が約 {}% 下がります。
+Turned on: about {} % more fps.	オン：fps が約 {}% 上がります。
+Turned off: about {} % more fps.	オフ：fps が約 {}% 上がります。
+At its lowest: about {} % more fps.	最低にすると fps が約 {}% 上がります。
+Changed from neutral: about {} % fewer fps.	標準値以外では fps が約 {}% 下がります。
+Point at an option to see what it does and costs. Measured on an Intel UHD 630 at 2560 × 1440; other graphics chips differ.	項目にマウスを重ねると効果と負荷が表示されます。Intel UHD 630、2560 × 1440 での測定値で、他のグラフィックチップでは異なります。
+At 0.5: about {} % more fps.	0.5 にすると fps が約 {}% 上がります。

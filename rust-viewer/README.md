@@ -305,6 +305,14 @@ Graphics also has the game's Video settings that apply at once:
   the view's own motion between frames. The world then goes to a
   texture even at full size; the HUD is not blurred.
 
+- Gloss `r_shadow_gloss`, relief textures `r_glsl_offsetmapping` and
+  water reflections `r_water` (all 0, off; off they cost nothing), by
+  DarkPlacesRM's formulas. Gloss and relief need the map's `_norm` or
+  `_bump` and `_gloss` images, and gloss a map with light directions.
+  `r_water` mirrors the world in the one plane covering most of the view,
+  at half the resolution (`src/mirror.rs`); refraction is not drawn.
+- Each option explains itself and its cost when the mouse rests on it:
+  `src/graphics_help.rs` holds the texts and how the costs were measured.
 - Bloom `r_bloom` (0; the game's Ultra preset turns it on), applied at
   once: DarkPlaces' `R_Bloom_MakeTexture` at its defaults, which Rexuiz
   keeps (`src/bloom.rs`): the 3D view scaled down to 640 pixels wide,

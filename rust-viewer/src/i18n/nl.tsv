@@ -454,7 +454,6 @@ Model	Model
 Texture compression	Textuurcompressie
 Fast	Snel
 High quality	Hoge kwaliteit
-Less video memory, on GPUs that support BC compression	Minder videogeheugen, op GPU's met BC-compressie
 4.0 surround	4.0-surround
 5.1 surround	5.1-surround
 7.1 surround	7.1-surround
@@ -492,3 +491,44 @@ V: the view stays put	V: het zicht blijft staan
 +1 brush	+1 brush
 −1 brush	−1 brush
 {} changed	{} gewijzigd
+Gloss	Glans
+Relief textures	Reliëftexturen
+Water reflections	Waterreflecties
+Sets several of the options below at once.	Stelt meerdere opties hieronder tegelijk in.
+How sharp players, weapons and items look.	Hoe scherp spelers, wapens en voorwerpen eruitzien.
+How sharp walls and floors look.	Hoe scherp muren en vloeren eruitzien.
+How the game talks to the graphics chip. With OpenGL the fps can be held to the screen's rate.	Hoe het spel met de grafische chip praat. Met OpenGL kan de fps beperkt zijn tot de schermfrequentie.
+Smooths jagged edges. FXAA blurs a little; multisampling is sharper.	Maakt kartelranden glad. FXAA vervaagt iets; multisampling is scherper.
+Smaller textures in video memory, slightly less sharp.	Kleinere texturen in het videogeheugen, iets minder scherp.
+Keeps floors and walls sharp in the distance.	Houdt vloeren en muren in de verte scherp.
+The map's detailed light and shadows. Off, the light is coarse.	Het gedetailleerde licht en de schaduwen van de kaart. Uit is het licht grof.
+Draws the sky. Off, it is black.	Tekent de lucht. Uit is die zwart.
+Smoke, sparks, blood and explosions.	Rook, vonken, bloed en explosies.
+Marks that shots and explosions leave on walls.	Sporen van schoten en explosies op muren.
+How many particles each effect has.	Hoeveel deeltjes elk effect heeft.
+Body parts flying from a killed player. None removes the blood too.	Lichaamsdelen van een gedode speler. Geen verwijdert ook het bloed.
+How many body parts are shown at once.	Hoeveel lichaamsdelen tegelijk te zien zijn.
+Empty cartridges that weapons throw out.	Lege hulzen die wapens uitwerpen.
+How many marks stay at once.	Hoeveel sporen tegelijk blijven.
+How many seconds marks stay.	Hoeveel seconden sporen blijven.
+Draws the 3D view with fewer pixels, then enlarges it: less sharp.	Tekent het 3D-beeld met minder pixels en vergroot het: minder scherp.
+Limits the fps. Fewer keep the computer cooler and quieter.	Beperkt de fps. Minder houdt de computer koeler en stiller.
+Changes the colours of the whole picture.	Verandert de kleuren van het hele beeld.
+Light added everywhere, so that dark places are easier to see.	Extra licht overal, zodat donkere plekken beter te zien zijn.
+Colours the screen in water, when hurt and with powerups.	Kleurt het scherm in water, bij schade en met powerups.
+Blurs the picture when you turn or move fast.	Vervaagt het beeld als je snel draait of beweegt.
+Blurs the picture when you are hurt.	Vervaagt het beeld als je gewond raakt.
+Makes bright parts glow.	Laat lichte delen gloeien.
+Explosions and shots light what is around them.	Explosies en schoten verlichten hun omgeving.
+Metal and polished surfaces shine, on maps made for it.	Metaal en gepolijste oppervlakken glanzen, op kaarten die ervoor gemaakt zijn.
+Bricks, rivets and gaps get real depth.	Bakstenen, klinknagels en kieren krijgen echte diepte.
+Water and mirrors show the world around them.	Water en spiegels tonen de wereld eromheen.
+No measurable effect on speed.	Geen meetbaar effect op de snelheid.
+Turned on: about {} % fewer fps.	Aan: ongeveer {} % minder fps.
+Turned on: about {} % fewer fps while it shows.	Aan: ongeveer {} % minder fps zolang het te zien is.
+Turned on: about {} % more fps.	Aan: ongeveer {} % meer fps.
+Turned off: about {} % more fps.	Uit: ongeveer {} % meer fps.
+At its lowest: about {} % more fps.	Op de laagste stand: ongeveer {} % meer fps.
+Changed from neutral: about {} % fewer fps.	Anders dan neutraal: ongeveer {} % minder fps.
+Point at an option to see what it does and costs. Measured on an Intel UHD 630 at 2560 × 1440; other graphics chips differ.	Wijs een optie aan om te zien wat die doet en kost. Gemeten op een Intel UHD 630 bij 2560 × 1440; andere grafische chips verschillen.
+At 0.5: about {} % more fps.	Op 0.5: ongeveer {} % meer fps.
