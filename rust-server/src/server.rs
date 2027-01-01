@@ -5808,6 +5808,9 @@ mod real {
                     // and entity fields, its float globals.
                     let field_kinds: Vec<(u32, crate::progs::Type)> = rule.fields.iter().filter_map(|n| quakec.vm.progs.field(n)).map(|d| (d.ofs as u32, d.kind)).collect();
                     let settings: Vec<usize> = rule.globals.iter().filter(|n| !matches!(**n, "time" | "frametime" | "self" | "other" | "world") && !n.starts_with("EXTPARM#")).filter_map(|n| quakec.vm.progs.global(n)).filter(|d| d.kind == crate::progs::Type::Float && variable[d.ofs as usize]).map(|d| d.ofs as usize).collect();
+                    let entity_globals: Vec<usize> = rule.globals.iter().filter(|n| !matches!(**n, "self" | "other" | "world")).filter_map(|n| quakec.vm.progs.global(n)).filter(|d| d.kind == crate::progs::Type::Entity && variable[d.ofs as usize]).map(|d| d.ofs as usize).collect();
+                    // The console variables it names.
+                    let cvars: Vec<&str> = rule.strings.iter().copied().filter(|n| !n.starts_with("sv_rust") && quakec.engine.console.cvars.get(n).is_some()).collect();
                     let nothing = quakec.vm.progs.function("SUB_Null").unwrap_or(0) as u32;
                     // The parameters past the 8th, passed in globals.
                     let past: Vec<usize> = quakec.vm.progs.globals.iter().filter(|d| quakec.vm.progs.string(d.name).starts_with(b"EXTPARM#")).map(|d| d.ofs as usize).collect();
@@ -5888,6 +5891,10 @@ mod real {
                             let line: Vec<&str> = std::iter::once(command).chain((0..random(5)).map(|_| words[random(words.len() as u32) as usize])).collect();
                             let mut changed: Vec<(usize, u32)> = Vec::new();
                             let mut set: Vec<(usize, u32)> = Vec::new();
+                            let mut cvar_values: Vec<(&str, &str)> = Vec::new();
+                            // The players are bots; for half the calls, the
+                            // first two are people.
+                            let people = seed % 2 == 1;
                             if seed >= 2 {
                                 let mut targets = vec![who[0]];
                                 targets.extend(kinds.iter().zip(&args).filter(|(k, _)| **k == (1, 'e')).map(|(_, a)| a[0]));
@@ -5906,6 +5913,16 @@ mod real {
                                         set.push((at, numbers[random(numbers.len() as u32) as usize]));
                                     }
                                 }
+                                for &at in &entity_globals {
+                                    if random(3) == 0 {
+                                        set.push((at, entity(&mut random)));
+                                    }
+                                }
+                                for name in &cvars {
+                                    if random(2) == 0 {
+                                        cvar_values.push((name, ["0", "1", "2", "0.5", "10"][random(5) as usize]));
+                                    }
+                                }
                             }
                             for server in [&mut *quakec, &mut *rust] {
                                 server.engine.tokens = line.iter().scan(0, |at, w| {
@@ -5915,8 +5932,9 @@ mod real {
                                 }).collect();
                                 changed.iter().for_each(|&(at, v)| server.vm.fields[at] = v);
                                 set.iter().for_each(|&(at, v)| server.vm.globals[at] = v);
+                                cvar_values.iter().for_each(|(name, v)| server.engine.console.cvars.set(name, v));
                             }
-                            let what = format!("{what} with {line:?}, fields {changed:?}, globals {set:?}");
+                            let what = format!("{what} with {line:?}, fields {changed:?}, globals {set:?}, cvars {cvar_values:?}, people {people}");
                             running.lock().unwrap().insert(std::thread::current().id(), (what.clone(), std::time::Instant::now()));
                         let mut answers = [&mut *quakec, &mut *rust].map(|server: &mut Server| {
                                 for (&at, &value) in past.iter().zip(&more) {
@@ -5925,6 +5943,10 @@ mod real {
                                 let before = [server.vm.globals[self_], server.vm.globals[other]];
                                 (server.vm.globals[self_], server.vm.globals[other]) = (who[0], who[1]);
                                 server.vm.budget = 20_000;
+                                let bots: Vec<bool> = server.engine.clients.iter().map(|c| c.bot).collect();
+                                if people {
+                                    server.engine.clients.iter_mut().take(2).for_each(|c| c.bot = false);
+                                }
                                 let args: Vec<[u32; 3]> = args
                                     .iter()
                                     .map(|a| match phrases.get(a[0].wrapping_sub(PHRASE) as usize) {
@@ -5933,6 +5955,7 @@ mod real {
                                     })
                                     .collect();
                                 let answer = tried(trace, || server.vm.call(function, &args, &mut server.engine));
+                                server.engine.clients.iter_mut().zip(bots).for_each(|(c, bot)| c.bot = bot);
                                 (server.vm.globals[self_], server.vm.globals[other]) = (before[0], before[1]);
                                 (answer.map(|v| v[..rule.returns.min(3)].to_vec()), server.engine.console.take_text())
                             });
