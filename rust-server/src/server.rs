@@ -5414,6 +5414,12 @@ mod real {
                 "marker_SendEntity",
                 "marker_impulse",
                 "marker_text_update",
+                // Map models: no client, movable, detailed or used model on these maps.
+                "model_client_init",
+                "model_lod_customize",
+                "model_reset",
+                "model_setcolormaptoactivator",
+                "model_setup_no_lod",
             ];
             // The array accessors: `rust_array_accessors_match` calls each.
             if *n == 0 && !unused.contains(function) && !function.contains("##") {
@@ -9879,6 +9885,76 @@ mod real {
             ("waymarker, its colours again, at once", vec![(NEWEST, "SendFlags", V::F(0.0))], Call::EntArgs("marker_text_update", NEWEST, &[[1.0, 0.5, 0.0], [1.0, 0.5, 0.0], [0.0, 0.0, 1.0]])),
             ("waymarker, its last colour, at once", vec![], Call::EntArgs("marker_text_update", NEWEST, &[[1.0, 0.5, 0.0], [1.0, 0.5, 0.0], [0.0, 0.0, 0.5]])),
             ("waymarker, removed, at once", vec![], Call::EntArgs("remove", NEWEST, &[])),
+            // Map models: two entities holding detail levels (taken and
+            // removed by the model), a game model (`model_init`) over the
+            // first teleporter, its detail levels attached (again with a
+            // negative `loddebug`) and chosen per distance, its size
+            // (scaled or not), its solidity, its colours when used (team
+            // or random), dropped by each spawn flag, its delayed setup,
+            // a client model (`model_client_init`: its envelope's
+            // sustain), a movable one (its helper slowing player 4 on the
+            // ground, then putting the model back), removed.
+            ("map model, a level: a new entity, at once", vec![], Call::OnSelf("spawn", 0)),
+            ("map model, a second level: a new entity, at once", vec![(NEWEST, "targetname", V::Str("mm_lod1")), (NEWEST, "model", V::Str("models/items/g_h25.md3"))], Call::OnSelf("spawn", 0)),
+            ("map model: a new entity, at once", vec![(NEWEST, "targetname", V::Str("mm_lod2")), (NEWEST, "model", V::Str("models/items/g_a25.md3"))], Call::OnSelf("spawn", 0)),
+            ("map model, placed, at once", vec![], Call::MoveTo(NEWEST, PORTER | 1, [0.0, 0.0, 100.0])),
+            ("map model, a game model", vec![(NEWEST, "model", V::Str("models/items/g_h50.md3")), (NEWEST, "modelscale", V::F(1.5)), (NEWEST, "lodtarget1", V::Str("mm_lod1")), (NEWEST, "lodtarget2", V::Str("mm_lod2")), (NEWEST, "loddistance2", V::F(3000.0))], Call::Args("model_init", NEWEST, &[[0.0, 0.0, 0.0]])),
+            ("map model, its levels attached, at once", vec![(NEWEST, "lodtarget1", V::Str("mm_lod1")), (NEWEST, "lodtarget2", V::Str("mm_lod2")), (NEWEST, "loddistance1", V::F(0.0))], Call::OnSelf("model_lod_attach", NEWEST)),
+            ("map model, no level to attach, at once", vec![(NEWEST, "lodtarget1", V::Str("")), (NEWEST, "lodtarget2", V::Str("")), (NEWEST, "lodmodel1", V::Str("")), (NEWEST, "lodmodel2", V::Str("")), (NEWEST, "modelindex_lod1", V::F(0.0))], Call::OnSelf("model_lod_attach", NEWEST)),
+            ("map model, one level, at once", vec![(NEWEST, "lodmodel1", V::Str("models/items/g_h25.md3")), (NEWEST, "lodmodel2", V::Str(""))], Call::OnSelf("model_lod_attach", NEWEST)),
+            // `loddebug` is no engine cvar: `set` makes it (the console
+            // runs it at the next frame).
+            ("map model, no levels for loddebug", vec![], Call::Strs("localcmd", 0, &["set loddebug -1\n"])),
+            ("map model, its levels dropped, at once", vec![(NEWEST, "lodmodel1", V::Str("models/items/g_h25.md3")), (NEWEST, "lodmodel2", V::Str("models/items/g_a25.md3"))], Call::OnSelf("model_lod_attach", NEWEST)),
+            ("map model, loddebug back", vec![], Call::Strs("localcmd", 0, &["set loddebug 0\n"])),
+            ("map model, two levels, at once", vec![(NEWEST, "lodmodel1", V::Str("models/items/g_h25.md3")), (NEWEST, "lodmodel2", V::Str("models/items/g_a25.md3")), (NEWEST, "loddistance1", V::F(50.0)), (NEWEST, "loddistance2", V::F(0.0))], Call::OnSelf("model_lod_attach", NEWEST)),
+            ("map model, near, at once", vec![(NEWEST, "loddistance1", V::F(1e6))], Call::TouchBy("model_lod_customize", NEWEST, 2)),
+            ("map model, not so near, at once", vec![(NEWEST, "loddistance1", V::F(0.0)), (NEWEST, "loddistance2", V::F(1e6))], Call::TouchBy("model_lod_customize", NEWEST, 2)),
+            ("map model, far, at once", vec![(NEWEST, "loddistance2", V::F(-1.0))], Call::TouchBy("model_lod_customize", NEWEST, 2)),
+            ("map model, far with one level, at once", vec![(NEWEST, "modelindex_lod2", V::F(0.0))], Call::TouchBy("model_lod_customize", NEWEST, 2)),
+            ("map model, far with a level -0, at once", vec![(NEWEST, "modelindex_lod2", V::Raw(0x8000_0000))], Call::TouchBy("model_lod_customize", NEWEST, 2)),
+            ("map model, its size scaled, at once", vec![(NEWEST, "scale", V::F(2.0)), (NEWEST, "mins", V::F(-4.0)), (NEWEST, "mins_y", V::F(-5.0)), (NEWEST, "mins_z", V::F(-2.0)), (NEWEST, "maxs", V::F(6.0)), (NEWEST, "maxs_y", V::F(7.0)), (NEWEST, "maxs_z", V::F(12.0))], Call::Args("model_setup_size", NEWEST, &[[E2, 0.0, 0.0]])),
+            ("map model, its size unscaled, at once", vec![(NEWEST, "scale", V::F(0.0))], Call::Args("model_setup_size", NEWEST, &[[E3, 0.0, 0.0]])),
+            ("map model, set up without levels, at once", vec![(NEWEST, "scale", V::F(0.5))], Call::OnSelf("model_setup_no_lod", NEWEST)),
+            ("map model, set up without a model, at once", vec![(NEWEST, "model", V::Str("")), (NEWEST, "scale", V::F(0.0))], Call::OnSelf("model_setup_no_lod", NEWEST)),
+            ("map model, not solid, at once", vec![(NEWEST, "model", V::Str("models/items/g_h50.md3")), (NEWEST, "solid", V::F(0.0))], Call::Args("model_init_common", NEWEST, &[[2.0, 0.0, 0.0]])),
+            ("map model, solid below 0, at once", vec![(NEWEST, "solid", V::F(-1.0))], Call::Args("model_init_common", NEWEST, &[[2.0, 0.0, 0.0]])),
+            ("map model, solid -0, at once", vec![(NEWEST, "solid", V::Raw(0x8000_0000))], Call::Args("model_init_common", NEWEST, &[[2.0, 0.0, 0.0]])),
+            ("map model, solid already, at once", vec![(NEWEST, "solid", V::F(3.0))], Call::Args("model_init_common", NEWEST, &[[2.0, 0.0, 0.0]])),
+            ("map model, used by a team player, at once", vec![(0, "team_teams", V::F(1.0)), (0, "activator", V::Ent(2)), (2, "team", V::F(14.0)), (NEWEST, "colormap", V::F(0.0)), (NEWEST, "SendEntity", V::Fn("model_client_send")), (NEWEST, "SendFlags", V::F(0.0))], Call::OnSelf("model_setcolormaptoactivator", NEWEST)),
+            ("map model, used by a player without a team, at once", vec![(2, "team", V::F(0.0))], Call::OnSelf("model_setcolormaptoactivator", NEWEST)),
+            ("map model, used outside teams, at once", vec![(0, "team_teams", V::F(0.0)), (NEWEST, "SendEntity", V::Raw(0)), (NEWEST, "SendFlags", V::F(0.0))], Call::OnSelf("model_setcolormaptoactivator", NEWEST)),
+            ("map model, used outside teams again, at once", vec![], Call::OnSelf("model_setcolormaptoactivator", NEWEST)),
+            ("map model, used outside teams once more, at once", vec![], Call::OnSelf("model_setcolormaptoactivator", NEWEST)),
+            ("map model, used outside teams a fourth time, at once", vec![], Call::OnSelf("model_setcolormaptoactivator", NEWEST)),
+            ("map model, not dropped, at once", vec![(NEWEST, "spawnflags", V::F(4.0)), (NEWEST, "SendEntity", V::Fn("model_client_send")), (NEWEST, "SendFlags", V::F(0.0))], Call::OnSelf("model_dropbyspawnflags", NEWEST)),
+            ("map model, dropped by its origin, at once", vec![(NEWEST, "spawnflags", V::F(5.0)), (NEWEST, "mins_z", V::F(-10.0))], Call::OnSelf("model_dropbyspawnflags", NEWEST)),
+            ("map model, raised again, at once", vec![], Call::MoveTo(NEWEST, PORTER | 1, [0.0, 0.0, 100.0])),
+            ("map model, dropped by its box, at once", vec![(NEWEST, "spawnflags", V::F(2.0)), (NEWEST, "SendEntity", V::Raw(0))], Call::OnSelf("model_dropbyspawnflags", NEWEST)),
+            ("map model, raised once more, at once", vec![], Call::MoveTo(NEWEST, PORTER | 1, [0.0, 0.0, 100.0])),
+            ("map model, dropped by both, at once", vec![(NEWEST, "spawnflags", V::F(3.0)), (NEWEST, "SendEntity", V::Fn("model_client_send"))], Call::OnSelf("model_dropbyspawnflags", NEWEST)),
+            ("map model, its delayed setup, at once", vec![(NEWEST, "spawnflags", V::F(0.0)), (NEWEST, "pushfactor", V::F(0.0)), (NEWEST, "movetype", V::F(0.0)), (NEWEST, "culltracemode", V::F(0.0))], Call::OnSelf("model_init_common_delayed", NEWEST)),
+            ("map model, its delayed setup moving, at once", vec![(NEWEST, "movetype", V::F(7.0)), (NEWEST, "culltracemode", V::F(0.0))], Call::OnSelf("model_init_common_delayed", NEWEST)),
+            ("map model, a client model", vec![(NEWEST, "scale", V::F(0.0)), (NEWEST, "modelscale", V::F(0.75)), (NEWEST, "solid", V::F(0.0)), (NEWEST, "bgmscriptsustain", V::F(0.0))], Call::Args("model_client_init", NEWEST, &[[4.0, 0.0, 0.0]])),
+            ("map model, a client model, no sustain, at once", vec![(NEWEST, "bgmscriptsustain", V::F(-0.5))], Call::Args("model_client_init", NEWEST, &[[4.0, 0.0, 0.0]])),
+            ("map model, a client model, a sustain, at once", vec![(NEWEST, "bgmscriptsustain", V::F(0.25)), (NEWEST, "scale", V::F(1.25))], Call::Args("model_client_init", NEWEST, &[[0.0, 0.0, 0.0]])),
+            ("map model, a client model, sustain -0, at once", vec![(NEWEST, "bgmscriptsustain", V::Raw(0x8000_0000))], Call::Args("model_client_init", NEWEST, &[[0.0, 0.0, 0.0]])),
+            ("map model, not movable, at once", vec![(NEWEST, "pushfactor", V::F(-1.0))], Call::OnSelf("model_movable_init", NEWEST)),
+            // Made movable, the model gets a helper of its own (left to
+            // think each frame). The model kept in the world's `body`
+            // (`BODY | 0`), a helper of the test's thinks and resets it,
+            // then player 4.
+            ("map model, movable", vec![(NEWEST, "pushfactor", V::F(1.5)), (NEWEST, "takedamage", V::F(0.0)), (0, "body", V::Ent(NEWEST))], Call::OnSelf("model_movable_init", NEWEST)),
+            ("map model, a helper: a new entity, at once", vec![], Call::OnSelf("spawn", 0)),
+            ("map model, moved, at once", vec![(NEWEST, "enemy", V::Ent(BODY)), (BODY, "flags", V::F(512.0)), (BODY, "velocity", V::F(200.0)), (BODY, "velocity_z", V::F(30.0)), (BODY, "friction", V::F(2.0)), (BODY, "SendEntity", V::Fn("model_client_send")), (BODY, "pos1", V::F(1.0))], Call::OnSelf("model_think", NEWEST)),
+            ("map model, moved, not sent, at once", vec![(BODY, "SendEntity", V::Raw(0)), (BODY, "pos1", V::F(2.0)), (BODY, "flags", V::F(0.0))], Call::OnSelf("model_think", NEWEST)),
+            ("map model, put back, at once", vec![(NEWEST, "spawnorigin", V::F(150.0)), (NEWEST, "spawnorigin_y", V::F(700.0)), (NEWEST, "spawnorigin_z", V::F(300.0)), (BODY, "velocity", V::F(40.0)), (BODY, "velocity_z", V::F(-5.0))], Call::OnSelf("model_reset", NEWEST)),
+            ("map model, player 4 slowed, at once", vec![(NEWEST, "enemy", V::Ent(4)), (4, "flags", V::F(4616.0)), (4, "velocity", V::F(300.0)), (4, "velocity_y", V::F(-120.0)), (4, "velocity_z", V::F(40.0)), (4, "friction", V::F(3.0)), (4, "pos1", V::F(1.0)), (4, "SendEntity", V::Fn("model_client_send"))], Call::OnSelf("model_think", NEWEST)),
+            ("map model, player 4 not on the ground, at once", vec![(4, "flags", V::F(4104.0))], Call::OnSelf("model_think", NEWEST)),
+            ("map model, player 4 not sent, at once", vec![(4, "SendEntity", V::Copy(3)), (4, "pos1", V::F(2.0)), (4, "friction", V::F(0.0))], Call::OnSelf("model_think", NEWEST)),
+            ("map model, the test's helper removed, at once", vec![(4, "flags", V::F(4616.0))], Call::EntArgs("remove", NEWEST, &[])),
+            ("map model, removed, at once", vec![], Call::EntArgs("remove", BODY, &[])),
+            ("map model, forgotten, at once", vec![(0, "body", V::Raw(0))], Call::Strs("vm_cvar_set", 0, &["loddebug", "0"])),
             // Spawns run out (`world_check_rules_run_out_spawns`): with
             // Breakable brushes on new entities with the first
             // teleporter's brush; their targets used leave a delayed use

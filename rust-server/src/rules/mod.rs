@@ -81,6 +81,7 @@ mod warpzone;
 mod anglestransform;
 mod dlc;
 mod funcents;
+mod models;
 mod hintfog;
 mod tpmisc;
 mod funcextra;
@@ -1540,6 +1541,19 @@ pub static RULES: &[Rule] = &[
     funcents::FUNC_TIMER_USE,
     funcents::FUNC_TIMER_RESET,
     funcents::SPAWNFUNC_FUNC_TIMER,
+    models::MODEL_SETUP_SIZE,
+    models::MODEL_SETUP_NO_LOD,
+    models::MODEL_LOD_CUSTOMIZE,
+    models::MODEL_LOD_ATTACH,
+    models::MODEL_SETCOLORMAPTOACTIVATOR,
+    models::MODEL_DROPBYSPAWNFLAGS,
+    models::MODEL_THINK,
+    models::MODEL_RESET,
+    models::MODEL_MOVABLE_INIT,
+    models::MODEL_INIT_COMMON_DELAYED,
+    models::MODEL_INIT_COMMON,
+    models::MODEL_INIT,
+    models::MODEL_CLIENT_INIT,
     markermore::MARKER_CUSTOMIZE,
     markermore::MARKER_SENDENTITY,
     markermore::MARKER_TEXT_UPDATE,

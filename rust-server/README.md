@@ -763,6 +763,13 @@ checked for its own function only.
     `func_moving_brush_init`, `func_pos_setup`,
     `func_generic_squish_setup`, `trigger_solid_brush_init`,
     `func_door_rm_hack`. Default `1`; `0` leaves them to the QuakeC.
+  - `sv_rust_models`: the map models (`server/model.qc`): their
+    scale, size and solidity, their levels of detail, their drop to
+    the floor by spawn flags, the colours a use gives them, the
+    movable ones (pushed, slowed on the ground, put back on a reset).
+    `model_setup` and `model_client_send` stay under
+    `sv_rust_entity_setup` and `sv_rust_send`. Default `1`; `0` leaves
+    them to the QuakeC.
   - `sv_rust_field_arrays`: the compiler's accessors of arrays
     (`name##GET`, `name##SET` of a global array, `name##GETFP`,
     `name##SETF` of a per-entity one): the weapons' and projectiles'
