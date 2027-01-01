@@ -1410,6 +1410,16 @@ impl Server {
         // and the spawn functions would ignore them.
         crate::rules::set_modes(&mut self.vm, &self.engine.console.cvars);
         self.vm.allow_world_writes = true;
+        // A file beside the map replaces its entities (`sv_entpatch`).
+        let patch = format!("maps/{name}.ent");
+        let replaced = if self.engine.console.cvars.number("sv_entpatch") as i32 != 0 { self.engine.files.read(&patch) } else { None };
+        let entities = match replaced {
+            Some(text) => {
+                self.engine.print(format!("Loaded {patch}\n"));
+                String::from_utf8_lossy(&text).into_owned()
+            }
+            None => entities,
+        };
         let counts = self.load_entities(&entities);
         self.vm.allow_world_writes = false;
         let counts = counts?;
@@ -4384,7 +4394,10 @@ mod real {
             Some((map, rest)) => (map.trim(), rest.trim()),
             None => ("aggressor", settings),
         };
-        let settings = &settings.replace("extra_weapons", &extra_weapons());
+        // A map that does not list the game type would get another.
+        let gametype = settings.split(';').find_map(|s| s.trim().strip_prefix("_gametype ")).map(str::trim);
+        let forced = gametype.map_or(String::new(), |g| format!("; force_gametype {g}"));
+        let settings = &(settings.replace("extra_weapons", &extra_weapons()) + &forced);
         let start = |rules: &str| {
             // A map only a server's download brought (`dlcache`), mounted
             // as the server would.
@@ -4393,6 +4406,19 @@ mod real {
             // The last folder mounted is the one written to.
             let written = written.join(rules);
             std::fs::create_dir_all(&written).unwrap();
+            // Chess needs a board, which no usual map has: one is added to
+            // the map's entities.
+            if settings.contains("_gametype chess") {
+                let own = files.read(&format!("maps/{map}.ent")).map(|t| String::from_utf8_lossy(&t).into_owned());
+                let mut text = own.unwrap_or_else(|| Bsp::parse(&files.read(&format!("maps/{map}.bsp")).unwrap()).unwrap().entities);
+                let model = "models/runematch/rune.mdl";
+                for piece in ["bishop", "knight", "rook", "pawn", "king", "queen"] {
+                    text.push_str(&format!("{{\n\"classname\" \"chess_piece\"\n\"netname\" \"{piece}\"\n\"model\" \"{model}\"\n}}\n"));
+                }
+                text.push_str(&format!("{{\n\"classname\" \"chess_board\"\n\"model\" \"{model}\"\n\"origin\" \"0 0 64\"\n}}\n"));
+                std::fs::create_dir_all(written.join("maps")).unwrap();
+                std::fs::write(written.join(format!("maps/{map}.ent")), text).unwrap();
+            }
             files.mount_game_dir(&written).unwrap();
             let mut server = Server::new(files, 8).unwrap();
             server.engine.console.add_text(&format!("bot_join_empty 1; bot_number 4; {settings}; sv_rust_rules {rules}"));
@@ -4400,6 +4426,12 @@ mod real {
             // The list of settings changed (`cvar_changes`) does not name it.
             server.engine.console.cvars.set_default("sv_rust_rules", rules);
             server.spawn(map).unwrap();
+            if let Some(gametype) = gametype {
+                let (f, name) = (server.vm.progs.function("game_type_from_name").unwrap(), server.vm.alloc_string(gametype.as_bytes()) as u32);
+                let asked = server.vm.call(f, &[[name, 0, 0]], &mut server.engine).unwrap()[0];
+                let played = server.vm.globals[server.vm.progs.global("game_type").unwrap().ofs as usize];
+                assert_eq!(f32::from_bits(asked), f32::from_bits(played), "{map} plays another game type than {gametype}");
+            }
             server
         };
         let (mut quakec, rust) = (start("0"), start("1"));
@@ -5646,6 +5678,267 @@ mod real {
         assert!(never.is_empty(), "never called: {never:?}");
     }
 
+    /// Chess and checkers of each kind played in two games, one with every
+    /// rule in QuakeC and one in Rust: at every turn, whether each piece
+    /// may go to each square must be answered alike, then one of the moves
+    /// allowed is made (castlings, captures "en passant" and promotions
+    /// first, which the bots seldom reach), and the games stay the same.
+    #[test]
+    #[ignore = "needs Rexuiz's data in ~/Rexuiz/data"]
+    fn rust_rules_play_chess_identical() {
+        // (The Russian checkers have no setting: the game's variable.)
+        let kinds = [("classic", None), ("960", None), ("checkers", None), ("checkers", Some(3.0f32))];
+        std::thread::scope(|scope| {
+            for (k, (name, kind)) in kinds.into_iter().enumerate() {
+                let play = move || {
+                    let (mut quakec, mut rust) = lockstep_pair(&format!("_gametype chess; g_chess_type {name}"));
+                    let globals = compared_globals(&quakec.vm);
+                    let global = |name: &str| quakec.vm.progs.global(name).unwrap().ofs as usize;
+                    let field = |name: &str| quakec.vm.progs.field(name).unwrap().ofs as u32;
+                    let function = |name: &str| quakec.vm.progs.function(name).unwrap();
+                    let (g_type, g_turn, g_win, g_promotion, g_passant, g_self) = (global("chess_type"), global("chess_turn"), global("chess_win"), global("chess_promotion"), global("chess_en_passant"), global("self"));
+                    let (classname, team, cnt, pos1, dmg) = (field("classname"), field("team"), field("cnt"), field("pos1"), field("dmg"));
+                    let (legal, perform, select) = (function("chess_move_is_legal"), function("chess_move_perform"), function("chess_promotion_select"));
+                    let (init, remove) = (function(if name == "checkers" { "chess_checkers_board_init" } else { "chess_board_init" }), function("stdproc_remove_entity"));
+                    let allowed = function("chess_checkers_allowed_moves_calculate");
+                    for server in [&mut quakec, &mut rust] {
+                        for _ in 0..120 {
+                            server.frame(1.0 / 60.0).unwrap();
+                        }
+                        if let Some(kind) = kind {
+                            server.vm.globals[g_type] = kind.to_bits();
+                        }
+                    }
+                    // The same call in both, its answer the same.
+                    let both = |quakec: &mut Server, rust: &mut Server, f: usize, args: &[[u32; 3]], what: &str| -> u32 {
+                        let [a, b] = [quakec, rust].map(|server| {
+                            let before = server.vm.globals[g_self];
+                            server.vm.globals[g_self] = 1;
+                            let answer = server.vm.call(f, args, &mut server.engine).unwrap_or_else(|e| panic!("{what}: {e:#}"));
+                            server.vm.globals[g_self] = before;
+                            answer[0]
+                        });
+                        assert_eq!(a, b, "{what}");
+                        a
+                    };
+                    let number = |x: usize| [(x as f32).to_bits(), 0, 0];
+                    let pieces = |server: &Server| -> Vec<u32> {
+                        (1..server.engine.num_edicts).filter(|&e| !server.engine.is_free(e) && server.vm.string(server.vm.field_int(e, classname)) == b"chess_piece").collect()
+                    };
+                    let first = quakec.vm.field_float(pieces(&quakec).into_iter().find(|&e| quakec.vm.field_float(e, pos1 + 1) < 2.0).unwrap_or_else(|| panic!("no piece: {:?}", quakec.engine.prints)), team);
+                    let mut state = 0x9e37_79b9u32.wrapping_mul(k as u32 + 1);
+                    let mut random = |n: usize| {
+                        state ^= state << 13;
+                        state ^= state >> 17;
+                        state ^= state << 5;
+                        state as usize % n
+                    };
+                    let (mut played, mut rare, mut matches) = (0, [0; 3], 1);
+                    for turn in 0..260 {
+                        let what = format!("{name} {kind:?}, turn {turn}");
+                        if quakec.vm.globals[g_promotion] != 0 {
+                            both(&mut quakec, &mut rust, select, &[number(random(4))], &what);
+                            rare[2] += 1;
+                            assert_same_games(&quakec, &rust, &globals, &what);
+                            continue;
+                        }
+                        let black = quakec.vm.float(g_turn) != 0.0;
+                        let mut moves = Vec::new();
+                        for e in pieces(&quakec) {
+                            let (x0, y0) = (quakec.vm.field_float(e, pos1), quakec.vm.field_float(e, pos1 + 1));
+                            for (x, y) in (0..64).map(|i| (i % 8, i / 8)) {
+                                let what = format!("{what}: piece {e} from {x0} {y0} to {x} {y}");
+                                let may = both(&mut quakec, &mut rust, legal, &[[e, 0, 0], number(x), number(y), number(1)], &what) != 0;
+                                if may && (quakec.vm.field_float(e, team) == first) != black && (x0, y0) != (x as f32, y as f32) {
+                                    moves.push((e, x, y));
+                                }
+                            }
+                        }
+                        if moves.is_empty() || quakec.vm.float(g_win) != 0.0 || played >= 90 {
+                            // Another match.
+                            for e in pieces(&quakec) {
+                                both(&mut quakec, &mut rust, remove, &[[e, 0, 0]], &what);
+                            }
+                            for server in [&mut quakec, &mut rust] {
+                                (server.vm.globals[g_turn], server.vm.globals[g_win], server.vm.globals[g_passant]) = (0, 0, 0);
+                            }
+                            both(&mut quakec, &mut rust, init, &[], &what);
+                            if name == "checkers" {
+                                both(&mut quakec, &mut rust, allowed, &[], &what);
+                            }
+                            (played, matches) = (0, matches + 1);
+                        } else {
+                            let vm = &quakec.vm;
+                            let at = |x: usize, y: usize| pieces(&quakec).into_iter().find(|&e| vm.field_float(e, pos1) == x as f32 && vm.field_float(e, pos1 + 1) == y as f32);
+                            // Castling, a pawn taking on an empty square, a
+                            // pawn going on.
+                            let castles = |&(e, x, y): &(u32, usize, usize)| vm.field_float(e, cnt) == 4.0 && vm.field_float(e, dmg) == 0.0 && ((x as f32 - vm.field_float(e, pos1)).abs() == 2.0 || at(x, y).is_some_and(|o| vm.field_float(o, team) == vm.field_float(e, team)));
+                            let passes = |&(e, x, y): &(u32, usize, usize)| vm.field_float(e, cnt) == 0.0 && vm.field_float(e, pos1) != x as f32 && at(x, y).is_none();
+                            let chess = name != "checkers";
+                            let (castling, passing): (Vec<_>, Vec<_>) = (moves.iter().copied().filter(|m| chess && castles(m)).collect(), moves.iter().copied().filter(|m| chess && passes(m)).collect());
+                            let pawns: Vec<_> = moves.iter().copied().filter(|m| vm.field_float(m.0, cnt) == 0.0).collect();
+                            rare[0] += usize::from(!castling.is_empty());
+                            rare[1] += usize::from(castling.is_empty() && !passing.is_empty());
+                            let from = if !castling.is_empty() {
+                                castling
+                            } else if !passing.is_empty() {
+                                passing
+                            } else if !pawns.is_empty() && random(3) == 0 {
+                                pawns
+                            } else {
+                                moves
+                            };
+                            let (e, x, y) = from[random(from.len())];
+                            both(&mut quakec, &mut rust, perform, &[[e, 0, 0], number(x), number(y)], &what);
+                            played += 1;
+                        }
+                        assert_same_games(&quakec, &rust, &globals, &what);
+                        if turn % 20 == 19 {
+                            for server in [&mut quakec, &mut rust] {
+                                server.frame(1.0 / 60.0).unwrap();
+                            }
+                            assert_same_games(&quakec, &rust, &globals, &what);
+                        }
+                    }
+                    add_coverage(&quakec, true);
+                    eprintln!("{name} {kind:?}: {matches} matches identical, {rare:?} castlings, en passant and promotions");
+                };
+                std::thread::Builder::new().stack_size(crate::host::STACK_SIZE).spawn_scoped(scope, play).unwrap();
+            }
+        });
+    }
+
+    /// A map's `.ent` file replaces its entities, unless `sv_entpatch` is 0.
+    #[test]
+    #[ignore = "needs Rexuiz's data in ~/Rexuiz/data"]
+    fn entity_files_replace_a_maps_entities() {
+        let entities = |settings: &str| {
+            let mut server = Server::new(game_files(), 8).unwrap();
+            server.engine.console.add_text(settings);
+            server.run_console();
+            let (spawned, dropped) = server.spawn("aggressor").unwrap();
+            spawned + dropped
+        };
+        // (Two armors more than the map's own.)
+        assert_eq!(entities("sv_entpatch 1"), entities("sv_entpatch 0") + 2);
+    }
+
+    /// The same commands typed in two games, one with every rule in QuakeC
+    /// and one in Rust, which must stay the same, with what they print:
+    /// those that only mean something one after the other (a vote called,
+    /// then answered), which no single call reaches. `4 vote yes` is
+    /// player 4's, a line without a number the server console's.
+    /// `REXUIZ_TEST_GAMES=a`: only the games whose settings hold `a`.
+    #[test]
+    #[ignore = "needs Rexuiz's data in ~/Rexuiz/data"]
+    fn rust_rules_keep_commands_identical() {
+        let games: &[(&str, &[&str])] = &[
+            (
+                "sv_vote_call 1; sv_vote_master 1; sv_vote_change 1; sv_vote_wait 0; sv_vote_master_password probe; sv_vote_commands \"fraglimit kick endmatch extendmatchtime allready\"; sv_vote_master_commands \"fraglimit timelimit\"",
+                &[
+                    "4 vote", "4 vote help", "4 vote status", "4 vote yes", "4 vote stop", "4 vote call", "4 vote call nonsense 1", "4 vote call fraglimit 30;quit", "4 vote call fraglimit 30",
+                    "3 vote status", "3 vote call fraglimit 20", "3 vote stop", "3 vote abstain", "3 vote no", "3 vote yes", "4 vote call fraglimit 35", "3 vote no", "4 vote no", "4 vote call fraglimit 40",
+                    "4 vote stop", "sv_cmd vote yes", "sv_cmd vote call fraglimit 45", "sv_cmd vote status", "sv_cmd vote stop", "4 vote master", "3 vote master", "3 vote yes", "4 vote do fraglimit 25", "4 vote do",
+                    "4 vote do nonsense", "3 vote login wrong", "3 vote login probe", "3 vote do timelimit 15", "3 vote nonsense", "sv_cmd vote help", "sv_cmd vote do fraglimit 22", "4 vote call kick 2", "4 vote call kick nobody",
+                    "4 vhelp", "4 timeout", "4 vote call fraglimit 9", "4 timein", "4 vote call extendmatchtime", "3 vote dontcare",
+                ],
+            ),
+            (
+                "skill 5; g_chat_flood_lmax 20",
+                &[
+                    "sv_cmd help", "sv_cmd printstats", "sv_cmd teamstatus", "sv_cmd cvar_changes", "sv_cmd find player", "sv_cmd records", "sv_cmd cointoss", "sv_cmd cointoss a b", "sv_cmd gettaginfo models/weapons/h_uzi.iqm 0",
+                    "sv_cmd adminmsg 4 hello", "sv_cmd adminmsg 0 hello", "sv_cmd bprint hello", "sv_cmd nospectators", "sv_cmd movetoteam 2 red", "sv_cmd shuffleteams", "sv_cmd extendmatchtime", "sv_cmd reducematchtime",
+                    "sv_cmd increasefraglimit", "sv_cmd decreasefraglimit", "sv_cmd rereadcvars", "sv_cmd savedb probe.db", "sv_cmd dumpdb probe.txt", "sv_cmd loaddb probe.db", "sv_cmd db_query nothing", "sv_cmd stuffcmd 4 \"echo a\"",
+                    "sv_cmd bans", "sv_cmd ban 10.1.2.3 60 test", "sv_cmd bans", "sv_cmd unban 0", "sv_cmd unban 9", "sv_cmd ip2c_status", "sv_cmd ip2c_lookup 1.2.3.4", "sv_cmd radio_play probe.ogg", "sv_cmd radio_queue probe.ogg",
+                    "sv_cmd radio_queue_skip", "sv_cmd radio_stop", "sv_cmd netmusic", "4 say hello", "4 say_team hello", "4 tell 3 hello", "4 say /me waves", "4 maplist", "4 lsmaps", "4 records", "4 teamstatus", "4 cvar_changes",
+                    "4 voice attack", "4 voice nonsense", "4 ready", "4 name probe", "4 hint", "4 mylocation", "4 sentcvar cl_autoswitch 1", "4 autoswitch 1", "4 suggestmap aggressor", "4 spectate", "4 join", "3 selectteam red",
+                    "4 picknade 2", "4 report 3 test", "4 clientversion 20000", "sv_cmd endround", "sv_cmd alltospec", "sv_cmd allready", "sv_cmd nonsense", "4 nonsense",
+                ],
+            ),
+            (
+                "map aggressor; skill 5; timelimit 0",
+                &[
+                    "sv_cmd bot_cmd help", "sv_cmd bot_cmd help pause", "sv_cmd bot_cmd help wait", "sv_cmd bot_cmd help turn", "sv_cmd bot_cmd help moveto", "sv_cmd bot_cmd help cc", "sv_cmd bot_cmd help if", "sv_cmd bot_cmd help aim",
+                    "sv_cmd bot_cmd help presskey", "sv_cmd bot_cmd help impulse", "sv_cmd bot_cmd help barrier", "sv_cmd bot_cmd help console", "sv_cmd bot_cmd help sound", "sv_cmd bot_cmd help nonsense", "sv_cmd bot_cmd 9 pause",
+                    "sv_cmd bot_cmd 1 turn 90", "sv_cmd bot_cmd 1 cc \"say hello\"", "sv_cmd bot_cmd 1 if health>50", "sv_cmd bot_cmd 1 impulse 2", "sv_cmd bot_cmd 1 else", "sv_cmd bot_cmd 1 impulse 3", "sv_cmd bot_cmd 1 fi",
+                    "sv_cmd bot_cmd 1 presskey jump", "sv_cmd bot_cmd 1 presskey forward", "sv_cmd bot_cmd 1 wait 0.2", "sv_cmd bot_cmd 1 releasekey jump", "sv_cmd bot_cmd 1 releasekey all", "sv_cmd bot_cmd 1 presskey attack1",
+                    "sv_cmd bot_cmd 1 releasekey attack1", "sv_cmd bot_cmd 1 aim \"45 10 1\"", "sv_cmd bot_cmd 1 resetaim", "sv_cmd bot_cmd 1 aimtarget probe", "sv_cmd bot_cmd 1 moveto \"'64 0 32'\"", "sv_cmd bot_cmd 1 resetgoal",
+                    "sv_cmd bot_cmd 1 movetotarget probe", "sv_cmd bot_cmd 1 resetgoal", "sv_cmd bot_cmd 1 selectweapon 2", "sv_cmd bot_cmd 1 wait_until 20", "sv_cmd bot_cmd reset", "sv_cmd bot_cmd 1 barrier", "sv_cmd bot_cmd 2 barrier",
+                    "sv_cmd bot_cmd 1 sound \"misc/talk.wav\"", "sv_cmd bot_cmd 1 console \"echo a\"", "sv_cmd bot_cmd 1 pause", "sv_cmd bot_cmd 1 impulse 4", "sv_cmd bot_cmd 1 continue", "sv_cmd bot_cmd 1 nonsense", "sv_cmd bot_cmd reset",
+                ],
+            ),
+            (
+                "map racetrack; _gametype race",
+                &[
+                    "sv_cmd validate", "sv_cmd validate 1", "sv_cmd list_ids", "sv_cmd show_id 1", "sv_cmd show_id 99", "sv_cmd link_id_to_name", "sv_cmd link_id_to_name 1", "sv_cmd link_id_to_name 2 1", "sv_cmd link_id_to_name 99",
+                    "sv_cmd merge_ids", "sv_cmd merge_ids a b", "sv_cmd merge_map_records racetrack", "sv_cmd clear_record 1", "sv_cmd clear_record 99", "sv_cmd clear_records", "sv_cmd clear_records nowhere", "sv_cmd test_html",
+                    "sv_cmd test_html \"<a&b>\"", "4 records", "4 saveposition", "4 restoreposition", "sv_cmd records",
+                ],
+            ),
+            (
+                "map aggressor; g_waypointeditor 1; timelimit 0",
+                &[
+                    "4 waypoint", "4 waypoint spawn", "4 waypoint spawn", "4 waypoint unreachable", "4 waypoint remove", "4 waypoint relinkall", "4 waypoint autogenerate", "4 waypoint saveall", "4 waypoint removeall", "4 waypoint nonsense",
+                    "4 spectate", "4 waypoint remove", "4 waypoint spawn", "4 waypoint remove",
+                ],
+            ),
+        ];
+        let only = std::env::var("REXUIZ_TEST_GAMES").unwrap_or_default();
+        std::thread::scope(|scope| {
+            for &(settings, commands) in games.iter().filter(|(settings, _)| settings.contains(&only)) {
+                let play = move || {
+                    let (mut quakec, mut rust) = lockstep_pair(settings);
+                    let globals = compared_globals(&quakec.vm);
+                    for server in [&mut quakec, &mut rust] {
+                        server.engine.web.offline = true;
+                        for _ in 0..180 {
+                            server.frame(1.0 / 60.0).unwrap();
+                        }
+                        // Players 3 and 4 count as people, never idle.
+                        for name in ["sv_maxidle", "sv_maxidle_forcespec"] {
+                            let at = server.vm.progs.global(name).unwrap().ofs as usize;
+                            server.vm.globals[at] = 0;
+                        }
+                        server.engine.clients[2].bot = false;
+                        server.engine.clients[3].bot = false;
+                    }
+                    for command in commands {
+                        let what = format!("{command:?} in {settings}");
+                        let printed = [&mut quakec, &mut rust].map(|server| {
+                            server.engine.prints.clear();
+                            match command.split_once(' ') {
+                                Some((n, text)) if n.parse::<usize>().is_ok() => {
+                                    let slot = n.parse::<usize>().unwrap() - 1;
+                                    server.engine.typed_command(&mut server.vm, slot, text).unwrap_or_else(|e| panic!("{what}: {e:#}"));
+                                }
+                                _ => {
+                                    server.engine.console.add_text(command);
+                                    server.run_console();
+                                }
+                            }
+                            for frame in 0..20 {
+                                server.frame(1.0 / 60.0).unwrap_or_else(|e| panic!("{what}, frame {frame}: {e:#}"));
+                            }
+                            server.engine.prints.clone()
+                        });
+                        if std::env::var_os("REXUIZ_TEST_TRACE").is_some() {
+                            eprintln!("> {command}: {:?}", printed[0]);
+                        }
+                        // (The engine's answer: the game never saw it.)
+                        let unknown = printed[0].iter().any(|t| t.starts_with("Unknown command"));
+                        assert!(!unknown || command.contains("nonsense"), "{what}: {:?}", printed[0]);
+                        assert_eq!(printed[0], printed[1], "{what}: the prints differ");
+                        assert_same_games(&quakec, &rust, &globals, &what);
+                        assert_same_cvars(&quakec, &rust, &what);
+                    }
+                    add_coverage(&quakec, true);
+                    eprintln!("{settings}: {} commands identical", commands.len());
+                };
+                std::thread::Builder::new().stack_size(crate::host::STACK_SIZE).spawn_scoped(scope, play).unwrap();
+            }
+        });
+    }
+
     /// Every rule, generated ones (`qc2rs`) with them when the build has
     /// them, called as no game would: on many
     /// entities, with many arguments, in games of several types; its
@@ -6360,7 +6653,8 @@ mod real {
             "g_start_weapon_zapper 1; g_start_weapon_campingrifle 1; g_start_weapon_fireball 1",
             "g_start_weapon_hlac 1; g_start_weapon_chainsaw 1; g_start_weapon_crylink 1",
             "g_chess_bot_vs_bot 1; _gametype chess",
-            "g_chess_bot_vs_bot 1; g_chess_type 1; _gametype chess",
+            "g_chess_bot_vs_bot 1; g_chess_type 960; _gametype chess",
+            "g_chess_bot_vs_bot 1; g_chess_type checkers; _gametype chess",
             "map aggressor; extra_weapons; skill 8",
             "map racetrack; _gametype race; g_nadgets 1",
             "map accident; _gametype ctf; g_runes 1; g_runes_fixedspawns 0; g_nadgets 1",

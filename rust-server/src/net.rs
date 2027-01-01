@@ -891,6 +891,25 @@ impl Engine {
         result
     }
 
+    /// A command the client in `slot` typed (`clc_stringcmd`): the sign-on
+    /// steps are the engine's, all others the game's first
+    /// (`SV_ParseClientCommand`, which gives back those it does not know).
+    pub fn typed_command(&mut self, vm: &mut Vm, slot: usize, text: &str) -> Result<()> {
+        let lower = text.to_ascii_lowercase();
+        let sign_on = ["spawn", "begin", "prespawn"].iter().any(|w| lower.starts_with(w));
+        let Some(f) = vm.progs.function("SV_ParseClientCommand").filter(|_| !sign_on) else {
+            return self.client_command(vm, slot, text);
+        };
+        let mark = vm.temp_strings_len();
+        let t = vm.temp_string(text.as_bytes());
+        vm.set_int(crate::progs::OFS_PARM0, t);
+        vm.set_float(self.globals.time as usize, self.time as f32);
+        vm.set_int(self.globals.self_ as usize, slot as i32 + 1);
+        let result = vm.execute(f, self);
+        vm.truncate_temp_strings(mark);
+        result
+    }
+
     /// `Cmd_ExecuteString` for a command from the client in `slot`
     /// (`src_client`): the sign-on steps and the player settings.
     /// Anything else is unknown.
@@ -1291,20 +1310,7 @@ impl Engine {
                         self.clients[slot].os = rexuiz_assets::os::Os::from_client_version(&self.clients[slot].version);
                         self.clients[slot].build = rexuiz_assets::os::build_from_client_version(&self.clients[slot].version);
                     }
-                    if lower.starts_with("spawn") || lower.starts_with("begin") || lower.starts_with("prespawn") {
-                        self.client_command(vm, slot, &text)?;
-                    } else if let Some(f) = vm.progs.function("SV_ParseClientCommand") {
-                        let mark = vm.temp_strings_len();
-                        let t = vm.temp_string(text.as_bytes());
-                        vm.set_int(crate::progs::OFS_PARM0, t);
-                        vm.set_float(self.globals.time as usize, self.time as f32);
-                        vm.set_int(self.globals.self_ as usize, slot as i32 + 1);
-                        let result = vm.execute(f, self);
-                        vm.truncate_temp_strings(mark);
-                        result?;
-                    } else {
-                        self.client_command(vm, slot, &text)?;
-                    }
+                    self.typed_command(vm, slot, &text)?;
                 }
                 clc::DISCONNECT => return self.drop_client(vm, slot, false),
                 clc::MOVE => {

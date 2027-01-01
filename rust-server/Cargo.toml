@@ -10,5 +10,9 @@ anyhow = "1.0.105"
 rexuiz-assets = { version = "0.1.0", path = "../rust-assets" }
 rexuiz-game = { version = "0.1.0", path = "../rust-game" }
 
+# The local time (`strftime`).
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [build-dependencies]
 anyhow = "1.0.105"

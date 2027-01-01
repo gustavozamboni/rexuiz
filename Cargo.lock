@@ -2661,6 +2661,7 @@ name = "rexuiz-server"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "libc",
  "rexuiz-assets",
  "rexuiz-game",
 ]

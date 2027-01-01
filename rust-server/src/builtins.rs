@@ -61,9 +61,32 @@ fn atov(s: &[u8]) -> Vec3 {
     v
 }
 
-/// `strftime`'s fields of a time in seconds since 1970 (UTC: this server
-/// keeps no time zone).
-fn strftime(format: &[u8], unix: i64) -> Vec<u8> {
+/// The local time's seconds ahead of UTC at `unix`, and its zone's name
+/// (`localtime`). Elsewhere than on Unix, UTC's.
+fn local_zone(unix: i64) -> (i64, String) {
+    #[cfg(unix)]
+    {
+        // SAFETY: `localtime_r` fills the `tm` it is given, for which all
+        // zeros are valid, or returns null; `tm_zone` is then a C string
+        // that lives as long as the program's time zone, copied at once.
+        unsafe {
+            let mut tm: libc::tm = std::mem::zeroed();
+            let time = unix as libc::time_t;
+            if !libc::localtime_r(&time, &mut tm).is_null() && !tm.tm_zone.is_null() {
+                let name = std::ffi::CStr::from_ptr(tm.tm_zone).to_string_lossy().into_owned();
+                return (i64::from(tm.tm_gmtoff), name);
+            }
+        }
+    }
+    let _ = unix;
+    (0, "GMT".into())
+}
+
+/// `strftime`'s fields of a time in seconds since 1970, in the zone
+/// `ahead` seconds ahead of UTC named `zone`.
+fn strftime(format: &[u8], unix: i64, (ahead, zone): (i64, &str)) -> Vec<u8> {
+    let utc = unix;
+    let unix = unix + ahead;
     let days = unix.div_euclid(86400);
     let secs = unix.rem_euclid(86400);
     // Howard Hinnant's civil_from_days.
@@ -108,7 +131,9 @@ fn strftime(format: &[u8], unix: i64) -> Vec<u8> {
             Some(b'B') => MONTHS[(month - 1) as usize].into(),
             Some(b'F') => format!("{year}-{month:02}-{day:02}"),
             Some(b'T') => format!("{h:02}:{m:02}:{s:02}"),
-            Some(b's') => unix.to_string(),
+            Some(b's') => utc.to_string(),
+            Some(b'w') => weekday.to_string(),
+            Some(b'Z') => zone.into(),
             Some(b'%') => "%".into(),
             Some(&other) => format!("%{}", other as char),
             None => "%".into(),
@@ -1552,11 +1577,12 @@ impl Engine {
                 let s = text::decolorize(vm.parm_string(0), true);
                 vm.set_return_string(&s);
             }
-            // strftime(local, format...): UTC either way here
+            // strftime(local, format...): else UTC
             478 => {
                 let format = var_string(vm, 1);
                 let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
-                vm.set_return_string(&strftime(&format, now));
+                let (ahead, zone) = if vm.parm_float(0) != 0.0 { local_zone(now) } else { (0, "GMT".into()) };
+                vm.set_return_string(&strftime(&format, now, (ahead, &zone)));
             }
             // strtolower, strtoupper
             480 => {
@@ -2053,6 +2079,7 @@ mod tests {
         assert_eq!(str_replace(b"ab", b"X", b"abcAB", true), b"XcX");
         assert_eq!(str_replace(b"", b"X", b"ab", false), b"XaXbX");
         assert_eq!(str_replace(b"", b"X", b"", false), b"X");
-        assert_eq!(strftime(b"%Y-%m-%d %H:%M:%S %j %a", 951_782_400), b"2000-02-29 00:00:00 060 Tue");
+        assert_eq!(strftime(b"%Y-%m-%d %H:%M:%S %j %a", 951_782_400, (0, "GMT")), b"2000-02-29 00:00:00 060 Tue");
+        assert_eq!(strftime(b"%a %b %e %H:%M:%S %Z %Y %w %s", 951_782_400, (-3600, "AZOT")), b"Mon Feb 28 23:00:00 AZOT 2000 1 951782400");
     }
 }
