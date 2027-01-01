@@ -3,7 +3,7 @@
 //! `sv_rust_func_move`.
 
 use super::{ent, qdiv, vec3};
-use crate::vm::{Rule, RuleEnv, RuleRun};
+use crate::vm::{Rule, RuleEnv, RuleRun, Vm};
 use rexuiz_game::quakec::{add, max, scale, sub, vlen};
 
 /// `func_bobbing_controller_think` (`server/func.qc`): every 0.1 s, the
@@ -271,7 +271,7 @@ pub(super) const FUNC_DOORS_LINK: Rule = Rule {
     returns: 0,
     fields: &["enemy", "owner", "spawnflags", "targetname", "target", "nottargeted", "classname", "health", "items", "takedamage", "event_damage", "trigger_field", "absmin", "absmax", "message"],
     globals: &["self"],
-    calls: &["cvar", "find", "func_door_damage", "func_spawn_field"],
+    calls: &["cvar", "find", "func_door_damage", "func_spawn_field", "func_doors_touching"],
     strings: &["sv_gameplayfix_dontlinkdoors", "trigger_multivibrator", "g_door_shootable"],
     run: RuleRun::Acts(func_doors_link),
 };
@@ -298,6 +298,7 @@ fn func_doors_link(env: &mut RuleEnv, _: &[[u32; 3]]) -> anyhow::Result<Option<[
     const F_FIND: usize = 1;
     const F_DOOR_DAMAGE: usize = 2;
     const F_SPAWN_FIELD: usize = 3;
+    const F_TOUCHING: usize = 4;
     const S_DONTLINK: usize = 0;
     const S_MULTIVIBRATOR: usize = 1;
     const S_SHOOTABLE: usize = 2;
@@ -395,10 +396,8 @@ fn func_doors_link(env: &mut RuleEnv, _: &[[u32; 3]]) -> anyhow::Result<Option<[
             env.set_field(to, TRIGGER_FIELD, field)?;
             break;
         }
-        // `func_doors_touching(self, t)`: the boxes overlap (or touch).
-        let (amin, amax) = (env.field_vec(me, ABSMIN)?, env.field_vec(me, ABSMAX)?);
         let (bmin, bmax) = (env.field_vec(t, ABSMIN)?, env.field_vec(t, ABSMAX)?);
-        if (0..3).all(|i| amin[i] <= bmax[i] && amax[i] >= bmin[i]) {
+        if Vm::truth(env.call(F_TOUCHING, &[ent(me), ent(t)])?[0]) {
             if env.field(t, ENEMY)? != 0 {
                 continue;
             }

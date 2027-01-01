@@ -32,16 +32,18 @@ pub fn status_part(flags: f32, part: usize, short: f32) -> bool {
 
 /// `score_field_compare`: one field's say in a comparison so far,
 /// `previous` (x: the difference, positive when the first player ranks
-/// first; y: the priority that decided it). A field that does not sort,
-/// sorts at a lower priority than the one that decided, or is equal
-/// changes nothing; otherwise it decides at its priority, 0 being worst
-/// for times.
+/// first; y: the priority that decided it). A field that does not sort
+/// or is equal changes nothing; otherwise it decides, 0 being worst for
+/// times.
 pub fn field_compare(first: f32, second: f32, flags: f32, previous: [f32; 3]) -> [f32; 3] {
     let mut previous = previous;
     let priority = bitand(flags, FLAG_SORT_PRIO_MASK);
-    // `fieldflags & SCORE_FLAG_SORT_PRIO_MASK < previous_y`: QuakeC's `&`
-    // binds tighter than `<`.
-    if priority == 0.0 || priority < previous[1] || first == second {
+    // `fieldflags & SCORE_FLAG_SORT_PRIO_MASK < previous_y` compiles as
+    // `fieldflags & (12 < previous_y)`, never true for a priority (12 at
+    // most): a later field decides over an earlier one, whatever their
+    // priorities. Kept so, for the servers to rank players alike.
+    let below = i32::from((FLAG_SORT_PRIO_MASK as f32) < previous[1]);
+    if priority == 0.0 || bitand(flags, below) != 0.0 || first == second {
         return previous;
     }
     previous[1] = priority;
@@ -85,14 +87,14 @@ mod tests {
     const SECONDARY: f32 = 4.0;
 
     #[test]
-    fn the_primary_field_decides_first() {
-        // Frags (primary) against deaths (secondary, lower is better).
+    fn the_last_field_that_differs_decides() {
+        // Frags (primary), then deaths (secondary, lower is better).
         let fields = |a: [f32; 2], b: [f32; 2]| [(a[0], b[0], PRIMARY), (a[1], b[1], SECONDARY + 1.0)].into_iter();
-        assert_eq!(compare_players(fields([10.0, 5.0], [7.0, 0.0])), 3.0);
+        assert_eq!(compare_players(fields([10.0, 5.0], [7.0, 0.0])), -5.0);
         // A tie on frags: fewer deaths first.
         assert_eq!(compare_players(fields([10.0, 5.0], [10.0, 2.0])), -3.0);
         assert_eq!(compare_players(fields([10.0, 2.0], [10.0, 2.0])), 0.0);
-        // A secondary field before the primary is overruled by it.
+        // The games register their primary field last, which decides.
         let fields = [(1.0, 9.0, SECONDARY), (5.0, 4.0, PRIMARY)].into_iter();
         assert_eq!(compare_players(fields), 1.0);
     }

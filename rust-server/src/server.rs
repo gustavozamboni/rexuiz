@@ -5607,7 +5607,8 @@ mod real {
     /// runs. `REXUIZ_TEST_ONLY=a,b`: only the functions whose name holds
     /// `a` or `b`; `REXUIZ_TEST_SEEDS=n`: calls of each in each game (16,
     /// a quarter of them on the large maps);
-    /// `REXUIZ_TEST_GAMES=a`: only the games whose settings hold `a`.
+    /// `REXUIZ_TEST_GAMES=a`: only the games whose settings hold `a`;
+    /// `REXUIZ_TEST_SEED=n`: other arguments (0).
     #[test]
     #[ignore = "needs Rexuiz's data in ~/Rexuiz/data"]
     fn every_rule_answers_like_quakec() {
@@ -5640,6 +5641,9 @@ mod real {
         jobs.sort_by_key(|&(_, _, parts)| std::cmp::Reverse(parts));
         let next = std::sync::atomic::AtomicUsize::new(0);
         // By function: the calls that agreed, and the first difference.
+        let printable: String = (' '..='~').chain('\u{e010}'..='\u{e07f}').collect();
+        // `REXUIZ_TEST_SEED=n`: other arguments.
+        let variant: u32 = std::env::var("REXUIZ_TEST_SEED").ok().and_then(|n| n.parse().ok()).unwrap_or(0);
         let results: std::sync::Mutex<std::collections::BTreeMap<&str, (u64, Option<String>)>> = std::sync::Mutex::default();
         let fresh = |world: &str| {
             let (mut quakec, mut rust) = lockstep_pair(world);
@@ -5734,6 +5738,7 @@ mod real {
         let play = || {
             while let Some(&(world, part, parts)) = jobs.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
                 // Fewer calls on the large maps, where each takes longer.
+                let world_number = worlds.iter().position(|w| *w == world).unwrap_or(0);
                 let seeds = if parts > 1 { seeds.div_ceil(4) } else { seeds };
                 // Each function is called in the same game, put back
                 // before it: what one breaks is not the next one's.
@@ -5785,7 +5790,7 @@ mod real {
                     let texts: Vec<u32> = ["1", "0", "red", "marine", "1 2 3", "yes", "help", "player", ""].iter().filter_map(|t| quakec.vm.progs.string_constant_value(t.as_bytes())).collect();
                     // The function's own words and numbers, which its
                     // branches compare with.
-                    let words: Vec<&str> = ["1", "0", "red", "player", "2"].into_iter().chain(rule.strings.iter().copied()).collect();
+                    let words: Vec<&str> = ["1", "0", "red", "player", "2", "-1", "<b>&\"'", "^1x:y/z.1", &printable].into_iter().chain(rule.strings.iter().copied()).collect();
                     let own_texts: Vec<u32> = rule.strings.iter().filter_map(|t| quakec.vm.progs.string_constant_value(t.as_bytes())).collect();
                     let locals = f.parm_start..f.parm_start + f.locals;
                     let mut numbers: Vec<u32> = [0.0f32, 1.0, 2.0, 3.0, -1.0, 0.5, 5.0, 14.0, 100.0].map(f32::to_bits).to_vec();
@@ -5831,7 +5836,7 @@ mod real {
                         }
                         saved[0].restore(quakec);
                         saved[1].restore(rust);
-                        let mut state = (function as u32).wrapping_mul(2_654_435_761) ^ world.len() as u32;
+                        let mut state = (function as u32).wrapping_mul(2_654_435_761) ^ world.len() as u32 ^ variant.wrapping_mul(40_503);
                         let mut random = |n: u32| {
                             state ^= state << 13;
                             state ^= state >> 17;
@@ -5845,6 +5850,13 @@ mod real {
                             let used: Vec<u32> = (1..quakec.engine.num_edicts).filter(|&n| !quakec.engine.is_free(n)).collect();
                             let entity = |random: &mut dyn FnMut(u32) -> u32| if random(2) == 0 { 1 + random(4) } else { used[random(used.len() as u32) as usize] };
                             let who = [entity(&mut random), entity(&mut random)];
+                            // A command's first word: each of the function's
+                            // own in turn, over the calls and games.
+                            let turn = seed + (world_number * 16 + variant as usize * 192) as u32;
+                            let command = words[if rule.strings.is_empty() { random(words.len() as u32) as usize } else { words.len() - 1 - turn as usize % rule.strings.len() }];
+                            // Texts made for this call, by their place here.
+                            const PHRASE: u32 = 0xfff0_0000;
+                            let mut phrases: Vec<String> = Vec::new();
                             let args: Vec<[u32; 3]> = kinds
                                 .iter()
                                 .map(|&(size, kind)| {
@@ -5856,6 +5868,12 @@ mod real {
                                     let value = match kind {
                                         'e' => entity(&mut random),
                                         'n' => nothing,
+                                        // Several words, as a command's line.
+                                        's' if random(3) == 0 => {
+                                            let line: Vec<&str> = std::iter::once(command).chain((0..random(4)).map(|_| words[random(words.len() as u32) as usize])).collect();
+                                            phrases.push(line.join(" "));
+                                            PHRASE + phrases.len() as u32 - 1
+                                        }
                                         's' if !own_texts.is_empty() && random(2) == 0 => own_texts[random(own_texts.len() as u32) as usize],
                                         's' => texts[random(texts.len() as u32) as usize],
                                         _ => numbers[random(numbers.len() as u32) as usize],
@@ -5864,10 +5882,10 @@ mod real {
                                 })
                                 .collect();
                             let more: Vec<u32> = past.iter().map(|_| texts[random(texts.len() as u32) as usize]).collect();
-                            let what = format!("{} (self {}, other {}, {args:x?}) in {world}, call {seed}", rule.function, who[0], who[1]);
+                            let what = format!("{} (self {}, other {}, {args:x?} {phrases:?}) in {world}, call {seed}", rule.function, who[0], who[1]);
                             // A command's words (`argv`); from the third call
                             // on, other fields and settings too.
-                            let line: Vec<&str> = (0..1 + random(4)).map(|_| words[random(words.len() as u32) as usize]).collect();
+                            let line: Vec<&str> = std::iter::once(command).chain((0..random(5)).map(|_| words[random(words.len() as u32) as usize])).collect();
                             let mut changed: Vec<(usize, u32)> = Vec::new();
                             let mut set: Vec<(usize, u32)> = Vec::new();
                             if seed >= 2 {
@@ -5877,6 +5895,7 @@ mod real {
                                     let value = match kind {
                                         crate::progs::Type::Float if random(3) == 0 => numbers[random(numbers.len() as u32) as usize],
                                         crate::progs::Type::Entity if random(6) == 0 => entity(&mut random),
+                                        crate::progs::Type::String if random(5) == 0 => *own_texts.get(random(own_texts.len() as u32 + 1) as usize).unwrap_or(&texts[0]),
                                         _ => continue,
                                     };
                                     let target = targets[random(targets.len() as u32) as usize];
@@ -5906,6 +5925,13 @@ mod real {
                                 let before = [server.vm.globals[self_], server.vm.globals[other]];
                                 (server.vm.globals[self_], server.vm.globals[other]) = (who[0], who[1]);
                                 server.vm.budget = 20_000;
+                                let args: Vec<[u32; 3]> = args
+                                    .iter()
+                                    .map(|a| match phrases.get(a[0].wrapping_sub(PHRASE) as usize) {
+                                        Some(text) if a[0] >= PHRASE => [server.vm.alloc_string(text.as_bytes()) as u32, 0, 0],
+                                        _ => *a,
+                                    })
+                                    .collect();
                                 let answer = tried(trace, || server.vm.call(function, &args, &mut server.engine));
                                 (server.vm.globals[self_], server.vm.globals[other]) = (before[0], before[1]);
                                 (answer.map(|v| v[..rule.returns.min(3)].to_vec()), server.engine.console.take_text())
