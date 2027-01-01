@@ -11476,7 +11476,8 @@ pub(super) const WEAPON_FIREBALL_EXPLODE: Rule = fireball_rule("weapon_fireball_
                     let dist = f32::from_bits(env.call(F_VLEN, &[vec3([0, 1, 2].map(|k| o[k] - e_o[k]))])?[0]);
                     let root = f32::from_bits(env.call(F_SQRT, &[arg(qdiv(dist, env.global_float(G_S_BFGRADIUS)))])?[0]);
                     let points = 1.0 - root;
-                    if points > 0.0 {
+                    // (`points <= 0` skips it: a NaN does not.)
+                    if !matches!(points.partial_cmp(&0.0), Some(std::cmp::Ordering::Less | std::cmp::Ordering::Equal)) {
                         let dir = env.call(F_NORMALIZE, &[vec3([0, 1, 2].map(|k| e_o[k] - o[k]))])?.map(f32::from_bits);
                         let me = env.global(G_SELF);
                         let deathtype = bitor(bitor(env.field_float(me, DEATHTYPE)?, BOUNCE), SPLASH);
