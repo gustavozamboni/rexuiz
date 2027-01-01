@@ -67,6 +67,7 @@ mod score;
 mod spawnpoint;
 mod client;
 mod clientcvars;
+mod clientsetup;
 mod cmd;
 mod vote;
 mod mapinfo;
@@ -1542,6 +1543,16 @@ pub static RULES: &[Rule] = &[
     funcents::FUNC_TIMER_USE,
     funcents::FUNC_TIMER_RESET,
     funcents::SPAWNFUNC_FUNC_TIMER,
+    clientsetup::CLIENT_KILL,
+    clientsetup::SET_NEW_PARMS,
+    clientsetup::SET_CHANGE_PARMS,
+    clientsetup::CLIENT_ABILITY_HOOKUSESWAP_INIT,
+    clientsetup::CLIENT_INITIALIZE,
+    clientsetup::CLIENT_PRECONNECT_ABORT,
+    clientsetup::CLIENT_CVARS_REQUEST,
+    clientsetup::CLIENT_CVARS_REQUEST_WAIT,
+    clientsetup::CLIENT_ENTITY_FROM_ARGV,
+    clientsetup::CLIENT_WRITE_RECORDMARKER,
     worldinit::WORLD_STATIC_INIT,
     worldinit::WORLD_DYNAMIC_INIT,
     worldinit::WORLD_END_OF_TIME,

@@ -776,6 +776,13 @@ checked for its own function only.
     shutdown, a restored save game, the restart asked after too long a
     run, the wait for a listen server's own client. Default `1`; `0`
     leaves them to the QuakeC.
+  - `sv_rust_client_setup`: the rest of the clients' life
+    (`server/client.qc`): the `kill` command, the level parameters
+    kept across maps, the clients' settings at the world's start, the
+    checks before a connection (bans, connections per address,
+    abusers), the cvars asked of a new client and the waits for its
+    answer, a player named by number or name in a command, a record's
+    demo marker. Default `1`; `0` leaves them to the QuakeC.
   - `sv_rust_field_arrays`: the compiler's accessors of arrays
     (`name##GET`, `name##SET` of a global array, `name##GETFP`,
     `name##SETF` of a per-entity one): the weapons' and projectiles'

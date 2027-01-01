@@ -5427,6 +5427,15 @@ mod real {
                 "world_end_of_time",
                 "world_reset",
                 "world_wait_local_client",
+                // The client setup's kill command, parms, hook/use swap, cvar
+                // requests, entity argument and record marker: only real
+                // clients' commands and connections reach them.
+                "ClientKill",
+                "SetChangeParms",
+                "client_ability_hookuseswap_init",
+                "client_cvars_request_wait",
+                "client_entity_from_argv",
+                "client_write_recordmarker",
             ];
             // The array accessors: `rust_array_accessors_match` calls each.
             if *n == 0 && !unused.contains(function) && !function.contains("##") {
@@ -9962,6 +9971,72 @@ mod real {
             ("map model, the test's helper removed, at once", vec![(4, "flags", V::F(4616.0))], Call::EntArgs("remove", NEWEST, &[])),
             ("map model, removed, at once", vec![], Call::EntArgs("remove", BODY, &[])),
             ("map model, forgotten, at once", vec![(0, "body", V::Raw(0))], Call::Strs("vm_cvar_set", 0, &["loddebug", "0"])),
+            // The clients' setup (`server/client.qc`): the level
+            // parameters, the hook and use swap, the settings at the
+            // world's start (swapped buttons, no fog or abuser name yet),
+            // a player named in a command (by number, `#` alone, not a
+            // number, not a client, by name exactly or without colours,
+            // twice, no one, no word left), the checks before a
+            // connection (player 4's state kept on a helper and put
+            // back), the cvar requests of bots and their waits (chained
+            // helpers, `world.body` the one behind), the kill command
+            // (no delay) then the settings read back.
+            ("client setup, new parms, at once", vec![], Call::OnSelf("SetNewParms", 2)),
+            ("client setup, parms kept, at once", vec![(2, "parm_idlesince", V::F(12.5)), (2, "muted", V::F(3.0)), (2, "ability_class", V::F(2.0))], Call::OnSelf("SetChangeParms", 2)),
+            ("client setup, hook and use swapped for all, at once", vec![(0, "client_ability_hookuseswap", V::F(0.0))], Call::Args("client_ability_hookuseswap_init", 0, &[[0.0; 3], [0.0; 3], [1.0, 0.0, 0.0]])),
+            ("client setup, hook and use swapped for one, at once", vec![(0, "client_ability_hookuseswap", V::F(0.0))], Call::Args("client_ability_hookuseswap_init", 0, &[[E2, 0.0, 0.0], [0.0; 3], [1.0, 0.0, 0.0]])),
+            ("client setup, swapped buttons set", vec![], Call::Strs("localcmd", 0, &["set g_buttons_hookuse_swap 1\n"])),
+            ("client setup, the settings, at once", vec![(0, "client_abuserplayername", V::Raw(0)), (0, "client_fog", V::Str(""))], Call::OnSelf("client_initialize", 0)),
+            ("client setup, swapped buttons unset", vec![], Call::Strs("localcmd", 0, &["set g_buttons_hookuse_swap 0\n"])),
+            ("client setup, the settings with a fog, at once", vec![(0, "client_fog", V::Str("0.1 0.2 0.3 0.4"))], Call::OnSelf("client_initialize", 0)),
+            ("client setup, the settings, the fog back, at once", vec![(0, "client_fog", V::Str(""))], Call::OnSelf("client_initialize", 0)),
+            ("client setup, a player by number: words, at once", vec![(2, "netname", V::Str("alpha")), (3, "netname", V::Str("^1alpha")), (4, "netname", V::Str("beta"))], Call::Strs("tokenize_console", 0, &["#2 hello"])),
+            ("client setup, a player by number, at once", vec![], Call::Args("client_entity_from_argv", 0, &[[2.0, 0.0, 0.0], [0.0; 3]])),
+            ("client setup, a number after #: words, at once", vec![], Call::Strs("tokenize_console", 0, &["# 3 hello"])),
+            ("client setup, a number after #, at once", vec![], Call::Args("client_entity_from_argv", 0, &[[3.0, 0.0, 0.0], [0.0; 3]])),
+            ("client setup, # alone: words, at once", vec![], Call::Strs("tokenize_console", 0, &["#"])),
+            ("client setup, # alone, at once", vec![], Call::Args("client_entity_from_argv", 0, &[[1.0, 0.0, 0.0], [0.0; 3]])),
+            ("client setup, not a number: words, at once", vec![], Call::Strs("tokenize_console", 0, &["#x3"])),
+            ("client setup, not a number, at once", vec![], Call::Args("client_entity_from_argv", 0, &[[1.0, 0.0, 0.0], [0.0; 3]])),
+            ("client setup, not a client: words, at once", vec![], Call::Strs("tokenize_console", 0, &["#100"])),
+            ("client setup, not a client, at once", vec![], Call::Args("client_entity_from_argv", 0, &[[1.0, 0.0, 0.0], [0.0; 3]])),
+            ("client setup, a name: words, at once", vec![], Call::Strs("tokenize_console", 0, &["alpha said"])),
+            ("client setup, a name, at once", vec![], Call::Args("client_entity_from_argv", 0, &[[2.0, 0.0, 0.0], [0.0; 3]])),
+            ("client setup, a name in colour: words, at once", vec![], Call::Strs("tokenize_console", 0, &["^2beta"])),
+            ("client setup, a name in colour, at once", vec![], Call::Args("client_entity_from_argv", 0, &[[1.0, 0.0, 0.0], [0.0; 3]])),
+            ("client setup, a name twice: words, at once", vec![], Call::Strs("tokenize_console", 0, &["^3alpha"])),
+            ("client setup, a name twice, at once", vec![], Call::Args("client_entity_from_argv", 0, &[[1.0, 0.0, 0.0], [0.0; 3]])),
+            ("client setup, no such name: words, at once", vec![], Call::Strs("tokenize_console", 0, &["nobody"])),
+            ("client setup, no such name, at once", vec![], Call::Args("client_entity_from_argv", 0, &[[1.0, 0.0, 0.0], [0.0; 3]])),
+            ("client setup, no word left, at once", vec![], Call::Args("client_entity_from_argv", 0, &[[1.0, 0.0, 0.0], [1.0, 0.0, 0.0]])),
+            ("client setup, the second word: words, at once", vec![], Call::Strs("tokenize_console", 0, &["x beta"])),
+            ("client setup, the second word, at once", vec![], Call::Args("client_entity_from_argv", 0, &[[2.0, 0.0, 0.0], [1.0, 0.0, 0.0]])),
+            ("client setup, a helper: a new entity, at once", vec![], Call::OnSelf("spawn", 0)),
+            ("client setup, connecting again, at once", vec![(NEWEST, "team", V::Copy(4)), (NEWEST, "abuser", V::Copy(4)), (NEWEST, "just_connected", V::Copy(4)), (NEWEST, "netaddress", V::Copy(4)), (4, "just_connected", V::F(1.0))], Call::OnSelf("client_preconnect_abort", 4)),
+            ("client setup, connecting by the abuser's name, at once", vec![(4, "just_connected", V::F(0.0)), (4, "netaddress", V::Str("10.1.2.3")), (0, "sv_maxconnects_per_address", V::F(2.0)), (0, "client_abuserplayername", V::Str("beta"))], Call::OnSelf("client_preconnect_abort", 4)),
+            ("client setup, abusers' nets set", vec![], Call::Strs("localcmd", 0, &["set sv_abuser_nets \"192.  10.1 10.\"\n"])),
+            ("client setup, connecting from an abuser's net, at once", vec![(4, "just_connected", V::F(0.0)), (0, "client_abuserplayername", V::Str("nobody"))], Call::OnSelf("client_preconnect_abort", 4)),
+            ("client setup, connecting from elsewhere, at once", vec![(4, "just_connected", V::F(0.0)), (4, "netaddress", V::Str("172.16.0.1"))], Call::OnSelf("client_preconnect_abort", 4)),
+            ("client setup, abusers' nets unset", vec![], Call::Strs("localcmd", 0, &["set sv_abuser_nets \"\"\n"])),
+            ("client setup, player 4 back, at once", vec![(4, "team", V::Copy(NEWEST)), (4, "abuser", V::Copy(NEWEST)), (4, "just_connected", V::Copy(NEWEST)), (4, "netaddress", V::Copy(NEWEST)), (0, "sv_maxconnects_per_address", V::F(0.0))], Call::EntArgs("remove", NEWEST, &[])),
+            ("client setup, a wait: a new entity, at once", vec![], Call::OnSelf("spawn", 0)),
+            ("client setup, the wait behind, at once", vec![(0, "body", V::Ent(NEWEST))], Call::OnSelf("spawn", 0)),
+            ("client setup, a bot asked for cvars, at once", vec![(BODY, "owner", V::Ent(2)), (NEWEST, "owner", V::Ent(3)), (NEWEST, "enemy", V::Ent(BODY)), (0, "client_cvars_request_wait_chain", V::Ent(NEWEST))], Call::OnSelf("client_cvars_request", 2)),
+            ("client setup, a first wait: a new entity, at once", vec![(0, "body", V::Raw(0))], Call::OnSelf("spawn", 0)),
+            ("client setup, a bot asked first, at once", vec![(NEWEST, "owner", V::Ent(3)), (0, "client_cvars_request_wait_chain", V::Ent(NEWEST))], Call::OnSelf("client_cvars_request", 3)),
+            ("client setup, a bot asked, no wait, at once", vec![], Call::OnSelf("client_cvars_request", 4)),
+            ("client setup, waiting: a new entity, at once", vec![], Call::OnSelf("spawn", 0)),
+            ("client setup, still waiting, at once", vec![(NEWEST, "owner", V::Ent(2)), (NEWEST, "cnt", V::F(3.0)), (2, "clid", V::Str(""))], Call::OnSelf("client_cvars_request_wait", NEWEST)),
+            ("client setup, told to reconnect, at once", vec![(NEWEST, "cnt", V::F(1.0))], Call::OnSelf("client_cvars_request_wait", NEWEST)),
+            ("client setup, given up, at once", vec![(0, "client_cvars_request_wait_chain", V::Ent(NEWEST))], Call::OnSelf("client_cvars_request_wait", NEWEST)),
+            ("client setup, answered: a new entity, at once", vec![], Call::OnSelf("spawn", 0)),
+            ("client setup, answered: another, at once", vec![(0, "body", V::Ent(NEWEST))], Call::OnSelf("spawn", 0)),
+            ("client setup, answered, at once", vec![(BODY, "owner", V::Ent(2)), (BODY, "cnt", V::F(4.0)), (2, "clid", V::Str("someone")), (NEWEST, "enemy", V::Ent(BODY)), (0, "client_cvars_request_wait_chain", V::Ent(NEWEST))], Call::OnSelf("client_cvars_request_wait", BODY)),
+            ("client setup, the last wait removed, at once", vec![(0, "body", V::Raw(0)), (0, "client_cvars_request_wait_chain", V::Raw(0)), (2, "clid", V::Str(""))], Call::EntArgs("remove", NEWEST, &[])),
+            ("client setup, a record's marker, at once", vec![], Call::Args("client_write_recordmarker", 0, &[[E2, 0.0, 0.0], [12.5, 0.0, 0.0], [3.254, 0.0, 0.0]])),
+            ("client setup, the kill command", vec![(0, "g_balance_kill_delay", V::F(0.0))], Call::OnSelf("ClientKill", 3)),
+            ("client setup, player 3 back, at once", vec![(3, "classname", V::Str("player"))], Call::OnSelf("PutClientInServer", 3)),
+            ("client setup, the settings read back, at once", vec![], Call::OnSelf("client_initialize", 0)),
             // The world's setup: the dynamic inits again (cvars read
             // back), the static ones (outside and in a campaign), a reset
             // without respawns (one entity's saved team back or not), the
