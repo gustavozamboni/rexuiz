@@ -2053,7 +2053,8 @@ fn aggregate(env: &mut RuleEnv, mut e: u32, next: u32, any: bool) -> anyhow::Res
             return answer(any);
         }
         match env.field_by_ofs(e, next)? {
-            Some(n) if n != 0 => e = n,
+            // (A float's -0 ends it too, as in the QuakeC.)
+            Some(n) if Vm::truth(n) => e = n,
             Some(_) => return answer(!any),
             None => return Ok(None),
         }

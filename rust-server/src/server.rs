@@ -5653,7 +5653,7 @@ mod real {
     /// must be the QuakeC's. Finds what bots never do (records, chess
     /// moves, commands). Nothing is sent to the web and no queued command
     /// runs. `REXUIZ_TEST_ONLY=a,b`: only the functions whose name holds
-    /// `a` or `b`; `REXUIZ_TEST_SEEDS=n`: calls of each in each game (16,
+    /// `a` or `b`; `REXUIZ_TEST_SEEDS=n`: calls of each in each game (64,
     /// a quarter of them on the large maps);
     /// `REXUIZ_TEST_GAMES=a`: only the games whose settings hold `a`;
     /// `REXUIZ_TEST_SEED=n`: other arguments (0).
@@ -5678,7 +5678,7 @@ mod real {
             "map aerowalk_nex; extra_weapons; _gametype dm",
         ];
         let only = std::env::var("REXUIZ_TEST_ONLY").ok();
-        let seeds: u32 = std::env::var("REXUIZ_TEST_SEEDS").ok().and_then(|n| n.parse().ok()).unwrap_or(16);
+        let seeds: u32 = std::env::var("REXUIZ_TEST_SEEDS").ok().and_then(|n| n.parse().ok()).unwrap_or(64);
                 // A map with many entities takes longer: its rules are shared among
         // several games, the longest first.
         let mut jobs: Vec<(&str, usize, usize)> = Vec::new();
@@ -5858,6 +5858,14 @@ mod real {
                 // `REXUIZ_TEST_TRACE`: errors with the calls they came by.
                 let trace = std::env::var_os("REXUIZ_TEST_TRACE").is_some();
                 let rules: Vec<&'static crate::vm::Rule> = rust.vm.rules.iter().map(|r| r.rule).filter(|r| only.as_ref().is_none_or(|o| o.split(',').any(|w| r.function.contains(w)))).skip(part).step_by(parts).collect();
+                // The texts the fresh game holds (the bot commands' names).
+                let held_texts: Vec<String> = {
+                    let texts = quakec.vm.progs.globals.iter().filter(|d| d.kind == crate::progs::Type::String && variable[d.ofs as usize]);
+                    let mut held: Vec<String> = texts.map(|d| quakec.vm.string(quakec.vm.globals[d.ofs as usize] as i32)).filter(|t| !t.is_empty() && t.len() < 64).map(|t| String::from_utf8_lossy(t).into_owned()).collect();
+                    held.sort_unstable();
+                    held.dedup();
+                    held
+                };
                 for rule in &rules {
                     let began = std::time::Instant::now();
                     let Some(function) = quakec.vm.progs.function(rule.function) else { continue };
@@ -6044,6 +6052,11 @@ mod real {
                                             });
                                             PHRASE + phrases.len() as u32 - 1
                                         }
+                                        // One the game holds (a command's name in a list).
+                                        's' if !held_texts.is_empty() && random(8) == 0 => {
+                                            phrases.push(held_texts[random(held_texts.len() as u32) as usize].clone());
+                                            PHRASE + phrases.len() as u32 - 1
+                                        }
                                         // A few characters of every kind.
                                         's' if random(6) == 0 => {
                                             let from = random(printable.chars().count() as u32) as usize;
@@ -6076,7 +6089,18 @@ mod real {
                             if seed >= 2 {
                                 let mut targets = vec![who[0], who[1], 1];
                                 targets.extend(kinds.iter().zip(&args).filter(|(k, _)| **k == (1, 'e')).map(|(_, a)| a[0]));
-                                for &(ofs, kind) in &field_kinds {
+                                // (What it reaches through a variable or a
+                                // field is varied like the others.)
+                                for &at in &entity_globals {
+                                    if random(3) == 0 {
+                                        let e = entity(&mut random);
+                                        set.push((at, e));
+                                        targets.push(e);
+                                    }
+                                }
+                                let links = field_kinds.iter().filter(|(_, kind)| *kind == crate::progs::Type::Entity);
+                                let others = field_kinds.iter().filter(|(_, kind)| *kind != crate::progs::Type::Entity);
+                                for &(ofs, kind) in links.chain(others) {
                                     let value = match kind {
                                         crate::progs::Type::Float if random(3) == 0 => numbers[random(numbers.len() as u32) as usize],
                                         crate::progs::Type::Entity if random(6) == 0 => entity(&mut random),
@@ -6084,16 +6108,14 @@ mod real {
                                         _ => continue,
                                     };
                                     let target = targets[random(targets.len() as u32) as usize];
+                                    if kind == crate::progs::Type::Entity {
+                                        targets.push(value);
+                                    }
                                     changed.push(((target * quakec.vm.entity_fields + ofs) as usize, value));
                                 }
                                 for &at in &settings {
                                     if random(4) == 0 {
                                         set.push((at, numbers[random(numbers.len() as u32) as usize]));
-                                    }
-                                }
-                                for &at in &entity_globals {
-                                    if random(3) == 0 {
-                                        set.push((at, entity(&mut random)));
                                     }
                                 }
                                 for name in &made_cvars {
