@@ -192,6 +192,88 @@ checked for its own function only.
     `rexuiz_game::buffs`.
   - `sv_rust_buffs_medic`: `rm_buffs_medic_damage`, which acts: a
     Medic's hits on team mates and on himself heal, and hurt foes less.
+  - `sv_rust_buffs_names`: the buffs' names, colours and lists
+    (`client-server/rm/buffs.qc`: `rm_buffs_TypeToName`, `_NameToType`,
+    `_TypeToFullName`, `_NameToFullName`, `_TypeToColor`,
+    `_TypeToIndex`, `_ParseList`, `_TypeToList`,
+    `_TypeToExpandedName`), from the table in `rexuiz_game::buffs`.
+    Default `1`; `0` leaves them to the QuakeC.
+  - `sv_rust_buffs_mods`: the buffs' modifiers on their plugin chains
+    (`server/rm/buffs.qc`): Stealth's alpha (`rm_buffs_player_alpha_mod`,
+    shown again by firing and capturing), Haste's fire rate and speed,
+    Supply's pickups and clips, Wrath's and Supply's nadget factors,
+    Guard's health and armour (`rm_buffs_player_health_armor_mods_set`),
+    the Shiki point at spawn, and Endurance's damage over time
+    (`rm_buffs_endurance_dot_*`). Default `1`; `0` leaves them to the
+    QuakeC.
+  - `sv_rust_buffs_pickup`: the buff pickups (`server/rm/buffs.qc`:
+    `Buffs_BuffPickup_*`, `rm_buffs_set_cooldown`,
+    `rm_buffs_set_initial_cooldown`): who may take one (stacking,
+    replacing), their cooldowns and waypoints, their turn each frame
+    (taken back from an owner who lost the buffs or died), touches with
+    the lock-on, resets and team swaps. Their setup and random spawns
+    stay in QuakeC. Default `1`; `0` leaves them to the QuakeC.
+  - `sv_rust_buffs_give`: the buffs given (`Buffs_Description`,
+    `rm_buffs_notify`, `target_buffs_use`): their coloured descriptions,
+    the announcement to all, the big print and sound for the player, and
+    the `target_buffs` map entity. Default `1`; `0` leaves them to the
+    QuakeC.
+  - `sv_rust_hud_messages`: the messages to a real client's HUD
+    (`server/rm/damage.qc`, `bigprint.qc`, `hud_flash.qc`): the damage
+    numbers (where seen, and taken), the big prints (to a player and its
+    spectators, to all, to players and spectators) and the screen flashes
+    (a colour or the team's, with their defaults). Default `1`; `0` leaves
+    them to the QuakeC.
+  - `sv_rust_heal_effects`: the heal effects (`server/rm.qc`): the
+    particles where a player is healed (not shown to enemies who cannot
+    see it) and the Medic's emitter following its patient. Default `1`;
+    `0` leaves them to the QuakeC.
+  - `sv_rust_random_bits`: `rm_randombit` (one set bit at random, each
+    as likely) and `rm_randombits` (several). Default `1`; `0` leaves
+    them to the QuakeC.
+  - `sv_rust_portals`: the porto's portals (all of `server/portal.qc`):
+    their setup (`portal_init`), spawn where a shot hit, states (waiting,
+    in, out, broken), connection, removal, damage, lifetime, visibility
+    (`portal_customize`), network message, touch and teleport, and the
+    plane and edge helpers. Default `1`; `0` leaves them to the QuakeC.
+  - `sv_rust_warpzones`: the warp zones (`client-server/warpzone.qc`,
+    `server/warpzone.qc`, all of both): their transforms and
+    accumulators, traces (lines, boxes, falls, triangles) through them,
+    finding one from a box or what is near through them, players and
+    projectiles teleported (out of solid on the other side), their
+    shadows, the reference systems of what went through, and the zones'
+    spawn, set-up from their brushes, network messages and DLC.
+    Default `1`; `0` leaves them to the QuakeC.
+  - `sv_rust_angles_transforms`: the angle transforms under the warp
+    zones (`client-server/anglestransform.qc`): turns applied, combined,
+    inverted, normalized and their roll cancelled. Default `1`; `0`
+    leaves them to the QuakeC.
+  - `sv_rust_func_entities`: the effect and special brush entities of
+    `server/func.qc`: stardust, point particles and sparks, rain and
+    snow (set up and sent to clients), ladders, water, no wall jump
+    zones, magic walls (fading out and back when used or touched), the
+    generic squishing of a blocked mover, the fourier and vectormamamam
+    movers and their controllers, the entity movers and timers, and
+    the doors' helpers (trigger field, touching parts, start open,
+    reset, the bots' walk through doors). Default `1`; `0` leaves them
+    to the QuakeC.
+  - `sv_rust_dlc`: the server's DLC code (`server/dlc.qc`, all of
+    it): the DLCs and extra packs a map, its files or the settings need,
+    downloaded (from the first repository that answers) and loaded,
+    their settings files (`require` lines, models, cvars set for the map
+    and put back after it), the list sent to the clients and the
+    `dlc_*` server commands. Default `1`; `0` leaves it to the QuakeC.
+  - `sv_rust_buffs_think`: the buffs on a player each frame
+    (`server/rm/buffs.qc`: `rm_buffs_player_think`, `_player_clear`,
+    `rm_buffs_give`, the model over a player's head `Buffs_Model_Send`,
+    `_Update`, `_Overhead_Customize`, the Medic's team waypoint
+    `Buffs_SetTeamWaypoint`, `_RemoveTeamWaypoint`,
+    `_TeamWaypoint_VisibleForPlayer`): the buffs in effect, what one
+    gained or lost does (Supply's clip and ammunition, Guard's health
+    and armour, the others' states), the Vampire's and Conduit's turns
+    (`Buffs_ApplyVampire`, `Buffs_ApplyConduit`). The notices and the
+    pickups stay in QuakeC. Default `1`; `0` leaves
+    them to the QuakeC.
   - `sv_rust_corpse_damage`: `player_corpse_damage` (`server/player.qc`),
     which acts: corpses take some damage, and gib past
     `g_player_corpse_health_limit`.
@@ -311,6 +393,21 @@ checked for its own function only.
     reset (`item_reset`), and the powerups' countdown before they come
     back with its waypoint (`item_respawn_countdown`). Default `1`; `0`
     leaves them to the QuakeC.
+  - `sv_rust_item_customize`: `item_customize` and
+    `item_glow_customize` (`server/item.qc`), an item as each client
+    sees it: its simple or full model, a powerup's glow. Default `1`;
+    `0` leaves both to the QuakeC.
+  - `sv_rust_item_precache`: `item_precache`, an item's models and
+    sound loaded. Default `1`; `0` leaves it to the QuakeC.
+  - `sv_rust_item_team`: `item_find_team`, one item shown at random of
+    each team of items, the others hidden. Default `1`; `0` leaves it to
+    the QuakeC.
+  - `sv_rust_powerup_init`: `powerup_init`, `powerup_precache` and
+    `powerup_invincible_init`, `_strength_init`, `_akimbo_init`,
+    `_speed_init` and `_invisibility_init` (`server/powerup.qc`), once a
+    map: the powerups' settings, their items precached, their stats,
+    their functions hooked on the plugin chains. Default `1`; `0` leaves
+    them to the QuakeC.
   - `sv_rust_physics_sizes`: a player's box and eye standing and
     crouched (`physics_set_sizes`, `physics_set_view_offsets`, the size
     and eye of the crouch of `self`, as the QuakeC does), its move's
@@ -666,6 +763,10 @@ checked for its own function only.
     the maps offered (suggestions, then the map list), the votes, what
     clients are sent, the top two kept and the winner. Default `1`;
     `0` leaves it to the QuakeC.
+  - `sv_rust_map_list`: the map list and the map change (`map.qc`):
+    `g_maplist` kept filtered in `_g_maplist…`, the next map chosen (in
+    order, at random, shuffled), recent maps, sizes, `nextmap`, the
+    intermission's think. Default `1`; `0` leaves them to the QuakeC.
   - `sv_rust_map_finish`: the end of a match (`map_finish`): ranks,
     the winner announced, the intermission, the map change's delay, the
     game-over message and `sv_hook_gameend`. Default `1`; `0` leaves it
@@ -1158,6 +1259,60 @@ checked for its own function only.
     `weapon_electro_attack2` (`server/weapon/electro.qc`), the electro's
     beam bolt and its bouncing ball (spread at random, shot down, for
     combos). Default `1`; `0` leaves both to the QuakeC.
+  - `sv_rust_weapon_hlac_attack`: `weapon_hlac_attack`,
+    `weapon_hlac_attack2`, `weapon_hlac_attack2f` and
+    `weapon_hlack_fire1_02` (`server/weapon/hlac.qc`), the HLAC's bolts
+    (their spread growing with the burst), its secondary's volley and
+    the burst going on. Default `1`; `0` leaves the four to the QuakeC.
+  - `sv_rust_weapon_campingrifle_attack`: `weapon_campingrifle_fire`,
+    `weapon_campingrifle_attack` and `weapon_campingrifle_attack2`
+    (`server/weapon/campingrifle.qc`), the rifle's bullets (from the eye
+    when zoomed in). As in the program, both use the primary's gravity.
+    Default `1`; `0` leaves the three to the QuakeC.
+  - `sv_rust_weapon_fireball`: the fireball's functions
+    (`server/weapon/fireball.qc`) but its think: the fire mines (their
+    lasers, set on fire what they touch, hot once away from their
+    owner), the fireball (its four barrels' charge, its lasers, its
+    blast hurting what sees it, shot down). Default `1`; `0` leaves them
+    to the QuakeC.
+  - `sv_rust_weapon_melee`: `weapon_melee_attack`,
+    `weapon_melee_attack_think`, `weapon_melee_attack_check` and
+    `weapon_melee_ready` (`server/weapon/melee.qc`), a melee strike or
+    kick (`g_balance_melee`): its ticks tracing ahead of the player and
+    hurting what they hit. Default `1`; `0` leaves the four to the
+    QuakeC.
+  - `sv_rust_hook`: the grappling hook (`server/hook.qc`): thrown with
+    the hook button (`g_grappling_hook` or the `hook` ability) or the
+    hook weapon, caught and followed, hurting what it holds
+    (`g_balance_grapplehook_damage`), shot down, sent to the clients,
+    taken back. Default `1`; `0` leaves its `hook_*` functions to the
+    QuakeC.
+  - `sv_rust_hook_physics`: `physics_hook`, `hook_get`,
+    `hook_pull_aiment`, `hook_physics_pre` and `hook_physics_post`
+    (`client-server/physics/hook.qc`, `server/hook.qc`): the rope's pull
+    on the player (`g_grappling_hook_tarzan` and the
+    `g_balance_grapplehook_*` settings). Default `1`; `0` leaves the
+    five to the QuakeC.
+  - `sv_rust_hook_init`: `hook_init`, `hook_init_common`,
+    `physics_hook_enable` and `hook_ability_init` (`server/hook.qc`):
+    the hook's settings at each map's start, the `hook` ability, and the
+    hook's set up (its pull on the moves, its sender, its precaches, its
+    plugin chains). Default `1`; `0` leaves them to the QuakeC.
+  - `sv_rust_weapon_hook`: `weapon_hook_attack2`, `weapon_hook_touch2`,
+    `weapon_hook_explode2` and `weapon_hook_explode_think`
+    (`server/weapon/hook.qc`): the hook weapon's gravity bomb
+    (`g_balance_hook_secondary_*`), thrown up, going off, its blasts
+    weakening over `_duration`. Default `1`; `0` leaves the four to the
+    QuakeC. The weapon's think (`weapon_hook`) goes with the other
+    weapons' under `sv_rust_weapon_think`.
+  - `sv_rust_weapon_tuba`: `weapon_tuba_note` and `weapon_tuba_attack`
+    (`server/weapon/tuba.qc`): the note picked by the keys, crouch,
+    jump, the attack and the tuba's key, played and hurting around the
+    player. Default `1`; `0` leaves both to the QuakeC.
+  - `sv_rust_weapon_porto`: the port-o-launch's shots
+    (`server/weapon/porto.qc`): shot from the eye, bouncing off slick
+    walls and player clips, making the in- and out-portals or failing,
+    their indicator sent. Default `1`; `0` leaves them to the QuakeC.
   - `sv_rust_weapon_electro_combo`: `weapon_electro_combo_prepare`,
     `weapon_electro_trigger_combo`, `weapon_electro_explode`,
     `weapon_electro_explode_combo`, `weapon_electro_touch`,
@@ -1213,11 +1368,14 @@ checked for its own function only.
   - `sv_rust_weapon_think`: the think request (`WEAPON_REQUEST_THINK`,
     every frame) of `weapon_laser`, `weapon_shotgun`, `weapon_uzi`,
     `weapon_grenadelauncher`, `weapon_electro`, `weapon_crylink`,
-    `weapon_nex`, `weapon_hagar` and `weapon_rocketlauncher`
-    (`server/weapon/*.qc`): the buttons, the refire, the magazines, the
-    rocket detonation. Their other requests (the bots' aim, precaches,
-    cvar caches, death messages) stay in the QuakeC. Default `1`; `0`
-    leaves the nine to the QuakeC.
+    `weapon_nex`, `weapon_hagar`, `weapon_rocketlauncher`,
+    `weapon_hlac`, `weapon_campingrifle`, `weapon_fireball`,
+    `weapon_hook`, `weapon_tuba` and `weapon_porto`
+    (`server/weapon/*.qc`): the buttons, the refire, the
+    magazines, the rocket detonation, the hook's fuel; with most of their
+    other requests (setups, death messages, resets). The bots' aim, the
+    precaches and the cvar caches stay in the QuakeC. Default `1`; `0`
+    leaves them to the QuakeC.
   - `sv_rust_projectile_check`: `projectile_check`
     (`server/projectile.qc`), each frame: every projectile that moved
     sent again to the clients, one stuck to something sending its

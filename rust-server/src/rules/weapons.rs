@@ -3318,7 +3318,7 @@ fn projectile_touch_explode(env: &mut RuleEnv, _: &[[u32; 3]]) -> anyhow::Result
 /// `plugin_chain_projectile_touch_handle`, `setorigin`,
 /// `projectile_no_impact_check`, `stdproc_remove`,
 /// `projectile_update_next_frame`.
-fn projectile_touch(env: &mut RuleEnv) -> anyhow::Result<bool> {
+pub(super) fn projectile_touch(env: &mut RuleEnv) -> anyhow::Result<bool> {
     const OWNER: usize = 0;
     const CLIPGROUP: usize = 1;
     const LASTPUSHTIME: usize = 2;
@@ -10228,3 +10228,2188 @@ pub(super) const AKIMBO_PLAYER_CLEAR: Rule = Rule {
         Ok(Some([env.vm.globals[0]; 3]))
     }),
 };
+
+/// A magazine weapon's `weapon_X_reloadandready` (`fields`: its
+/// ammunition, its magazine; `globals`: its primary's and secondary's
+/// ammunition, its reload time): `weapon_clip_reloadandready` with them.
+/// Switched by `sv_rust_weapon_clip`.
+const fn clip_reloadandready(function: &'static str, code: u64, fields: &'static [&'static str], globals: &'static [&'static str]) -> Rule {
+    Rule {
+        function,
+        cvar: "sv_rust_weapon_clip",
+        code,
+        parms: &[],
+        returns: 0,
+        fields,
+        globals,
+        calls: &["weapon_clip_reloadandready"],
+        strings: &[],
+        run: RuleRun::Acts(|env, _| {
+            let (ammo, clip) = ([env.field_ofs(0), 0, 0], [env.field_ofs(1), 0, 0]);
+            let g = |env: &RuleEnv, k: usize| [env.global(k), 0, 0];
+            env.call(0, &[ammo, clip, g(env, 0), g(env, 1), g(env, 2)])?;
+            Ok(Some([env.vm.globals[0]; 3]))
+        }),
+    }
+}
+
+/// A magazine weapon's `weapon_X_reload` (lists as for
+/// `clip_reloadandready`, `calls.1` its `weapon_X_reloadandready`):
+/// `weapon_clip_reload` with them and the reload sound. Switched by
+/// `sv_rust_weapon_clip`.
+const fn clip_reload(function: &'static str, code: u64, fields: &'static [&'static str], globals: &'static [&'static str], calls: &'static [&'static str]) -> Rule {
+    Rule {
+        function,
+        cvar: "sv_rust_weapon_clip",
+        code,
+        parms: &[],
+        returns: 0,
+        fields,
+        globals,
+        calls,
+        strings: &["weapons/campingrifle_reload.wav"],
+        run: RuleRun::Acts(|env, _| {
+            let (ammo, clip) = ([env.field_ofs(0), 0, 0], [env.field_ofs(1), 0, 0]);
+            let g = |env: &RuleEnv, k: usize| [env.global(k), 0, 0];
+            let then = [env.function(1), 0, 0];
+            env.call(0, &[ammo, clip, g(env, 0), g(env, 1), env.string(0), g(env, 2), then])?;
+            Ok(Some([env.vm.globals[0]; 3]))
+        }),
+    }
+}
+
+pub(super) const WEAPON_UZI_RELOADANDREADY: Rule =
+    clip_reloadandready("weapon_uzi_reloadandready", 0x6ff46caaa7520ebd, &["ammo_nails", "uzi_ammoclip"], &["g_balance_uzi_first_ammo", "g_balance_uzi_sustained_ammo", "g_balance_uzi_reloadtime"]);
+pub(super) const WEAPON_UZI_RELOAD: Rule = clip_reload(
+    "weapon_uzi_reload",
+    0x9a52b5ccdb0dab4b,
+    &["ammo_nails", "uzi_ammoclip"],
+    &["g_balance_uzi_first_ammo", "g_balance_uzi_sustained_ammo", "g_balance_uzi_reloadtime"],
+    &["weapon_clip_reload", "weapon_uzi_reloadandready"],
+);
+pub(super) const WEAPON_NEX_RELOADANDREADY: Rule = clip_reloadandready("weapon_nex_reloadandready", 0x5b0ea2fcb8b758b7, &["ammo_cells", "nex_ammoclip"], &["g_balance_nex_ammo", "g_balance_nex_ammo", "g_balance_nex_reloadtime"]);
+pub(super) const WEAPON_NEX_RELOAD: Rule =
+    clip_reload("weapon_nex_reload", 0xcaceeb5ef85900a, &["ammo_cells", "nex_ammoclip"], &["g_balance_nex_ammo", "g_balance_nex_ammo", "g_balance_nex_reloadtime"], &["weapon_clip_reload", "weapon_nex_reloadandready"]);
+pub(super) const WEAPON_GRENADELAUNCHER_RELOADANDREADY: Rule = clip_reloadandready(
+    "weapon_grenadelauncher_reloadandready",
+    0x2e7a80e31735cd56,
+    &["ammo_rockets", "gl_ammoclip"],
+    &["g_balance_grenadelauncher_primary_ammo", "g_balance_grenadelauncher_secondary_ammo", "g_balance_grenadelauncher_reloadtime"],
+);
+pub(super) const WEAPON_GRENADELAUNCHER_RELOAD: Rule = clip_reload(
+    "weapon_grenadelauncher_reload",
+    0x28b6e676b82b382c,
+    &["ammo_rockets", "gl_ammoclip"],
+    &["g_balance_grenadelauncher_primary_ammo", "g_balance_grenadelauncher_secondary_ammo", "g_balance_grenadelauncher_reloadtime"],
+    &["weapon_clip_reload", "weapon_grenadelauncher_reloadandready"],
+);
+pub(super) const WEAPON_HLAC_RELOADANDREADY: Rule =
+    clip_reloadandready("weapon_hlac_reloadandready", 0x93ddf5fb218bc489, &["ammo_cells", "hlac_ammoclip"], &["g_balance_hlac_primary_ammo", "g_balance_hlac_secondary_ammo", "g_balance_hlac_reloadtime"]);
+pub(super) const WEAPON_HLAC_RELOAD: Rule = clip_reload(
+    "weapon_hlac_reload",
+    0x1292404b11fdb357,
+    &["ammo_cells", "hlac_ammoclip"],
+    &["g_balance_hlac_primary_ammo", "g_balance_hlac_secondary_ammo", "g_balance_hlac_reloadtime"],
+    &["weapon_clip_reload", "weapon_hlac_reloadandready"],
+);
+pub(super) const WEAPON_CAMPINGRIFLE_RELOADANDREADY: Rule = clip_reloadandready(
+    "weapon_campingrifle_reloadandready",
+    0xc434dce2ee2f9cd9,
+    &["ammo_nails", "campingrifle_ammoclip"],
+    &["g_balance_campingrifle_primary_ammo", "g_balance_campingrifle_secondary_ammo", "g_balance_campingrifle_reloadtime"],
+);
+pub(super) const WEAPON_CAMPINGRIFLE_RELOAD: Rule = clip_reload(
+    "weapon_campingrifle_reload",
+    0x5cc9fd0b5612c9f6,
+    &["ammo_nails", "campingrifle_ammoclip"],
+    &["g_balance_campingrifle_primary_ammo", "g_balance_campingrifle_secondary_ammo", "g_balance_campingrifle_reloadtime"],
+    &["weapon_clip_reload", "weapon_campingrifle_reloadandready"],
+);
+
+/// `weapon_shotgun_reload` (`server/weapon/shotgun.qc`): the shotgun's
+/// `weapon_clip_reload`; with `g_balance_shotgun_reloadtime_shell` (a
+/// shell at a time) the magazine keeps its shells meanwhile. Switched by
+/// `sv_rust_weapon_clip`.
+pub(super) const WEAPON_SHOTGUN_RELOAD: Rule = Rule {
+    function: "weapon_shotgun_reload",
+    cvar: "sv_rust_weapon_clip",
+    code: 0xee9dc05fa521bc70,
+    parms: &[],
+    returns: 0,
+    fields: &["ammo_shells", "sg_ammoclip"],
+    globals: &["g_balance_shotgun_primary_ammo", "g_balance_shotgun_secondary_ammo", "g_balance_shotgun_reloadtime", "self", "g_balance_shotgun_reloadtime_shell"],
+    calls: &["weapon_clip_reload", "weapon_shotgun_reloadandready"],
+    strings: &["weapons/campingrifle_reload.wav"],
+    run: RuleRun::Acts(|env, _| {
+        let me = env.global(3);
+        let kept = env.field(me, 1)?;
+        let (ammo, clip) = ([env.field_ofs(0), 0, 0], [env.field_ofs(1), 0, 0]);
+        let g = |env: &RuleEnv, k: usize| [env.global(k), 0, 0];
+        let then = [env.function(1), 0, 0];
+        env.call(0, &[ammo, clip, g(env, 0), g(env, 1), env.string(0), g(env, 2), then])?;
+        if env.global_true(4) {
+            let me = env.global(3);
+            env.set_field(me, 1, kept)?;
+        }
+        Ok(Some([env.vm.globals[0]; 3]))
+    }),
+};
+
+/// The HLAC's rules' fields, globals, functions and strings, in the
+/// order each of them names them.
+mod hlac {
+    pub const FIELDS: &[&str] = &["items", "ammo_cells", "bulletcounter", "crouch", "flags", "velocity", "touch", "think", "nextthink", "hlac_ammoclip", "weapon", "switchweapon"];
+    pub const ITEMS: usize = 0;
+    pub const AMMO_CELLS: usize = 1;
+    pub const BULLETCOUNTER: usize = 2;
+    pub const CROUCH: usize = 3;
+    pub const FLAGS: usize = 4;
+    pub const VELOCITY: usize = 5;
+    pub const TOUCH: usize = 6;
+    pub const THINK: usize = 7;
+    pub const NEXTTHINK: usize = 8;
+    pub const CLIP: usize = 9;
+    pub const WEAPON: usize = 10;
+    pub const SWITCHWEAPON: usize = 11;
+    pub const GLOBALS: &[&str] = &[
+        "self",
+        "time",
+        "v_forward",
+        "weapon_shotorg",
+        "weapon_shotorg_visual",
+        "weapon_shotdir",
+        "g_balance_hlac_magazinecapacity",
+        "hlac_buttonatck1",
+        "g_balance_hlac_primary_ammo",
+        "g_balance_hlac_primary_spread_min",
+        "g_balance_hlac_primary_spread_add",
+        "g_balance_hlac_primary_spread_max",
+        "g_balance_hlac_primary_spread_crouchmod",
+        "g_balance_hlac_primary_recoil",
+        "g_balance_hlac_primary_damage",
+        "g_balance_hlac_primary_edgedamage",
+        "g_balance_hlac_primary_radius",
+        "g_balance_hlac_primary_force",
+        "g_balance_hlac_primary_speed",
+        "g_balance_hlac_primary_lifetime",
+        "g_balance_hlac_primary_premove",
+        "g_balance_hlac_primary_refire",
+        "g_balance_hlac_primary_animtime",
+        "g_balance_hlac_secondary_ammo",
+        "g_balance_hlac_secondary_spread",
+        "g_balance_hlac_secondary_spread_crouchmod",
+        "g_balance_hlac_secondary_recoil",
+        "g_balance_hlac_secondary_damage",
+        "g_balance_hlac_secondary_edgedamage",
+        "g_balance_hlac_secondary_radius",
+        "g_balance_hlac_secondary_force",
+        "g_balance_hlac_secondary_speed",
+        "g_balance_hlac_secondary_lifetime",
+        "g_balance_hlac_secondary_shots",
+    ];
+    pub const G_SELF: usize = 0;
+    pub const G_TIME: usize = 1;
+    pub const G_V_FORWARD: usize = 2;
+    pub const G_SHOTORG: usize = 3;
+    pub const G_SHOTORG_VISUAL: usize = 4;
+    pub const G_SHOTDIR: usize = 5;
+    pub const G_MAGAZINE: usize = 6;
+    pub const G_BUTTON1: usize = 7;
+    pub const G_P_AMMO: usize = 8;
+    pub const G_P_SPREAD_MIN: usize = 9;
+    pub const G_P_SPREAD_ADD: usize = 10;
+    pub const G_P_SPREAD_MAX: usize = 11;
+    pub const G_P_CROUCHMOD: usize = 12;
+    pub const G_P_RECOIL: usize = 13;
+    /// Then `_edgedamage`, `_radius`, `_force`, `_speed`, `_lifetime`.
+    pub const G_P_DAMAGE: usize = 14;
+    pub const G_P_PREMOVE: usize = 20;
+    pub const G_P_REFIRE: usize = 21;
+    pub const G_P_ANIMTIME: usize = 22;
+    pub const G_S_AMMO: usize = 23;
+    pub const G_S_SPREAD: usize = 24;
+    pub const G_S_CROUCHMOD: usize = 25;
+    pub const G_S_RECOIL: usize = 26;
+    /// Then `_edgedamage`, `_radius`, `_force`, `_speed`, `_lifetime`.
+    pub const G_S_DAMAGE: usize = 27;
+    pub const G_S_SHOTS: usize = 33;
+    pub const CALLS: &[&str] = &[
+        "min",
+        "weapon_setup_shotdir",
+        "weapon_shake",
+        "particleeffectnum",
+        "pointparticles",
+        "projectile",
+        "projectile_setup",
+        "randomvec",
+        "weapon_setup_projectile_velocity",
+        "projectile_touch_explode",
+        "stdproc_remove",
+        "projectile_premove",
+        "weapon_hlac_attack2f",
+        "weapon_ready",
+        "player_can_fire",
+        "attack_finished_for##GETFP",
+        "weapon_rate_factor",
+        "weapon_hlac_attack",
+        "weapon_thinkf",
+        "weapon_hlack_fire1_02",
+        "weapon_best",
+        "weapon_switch_force",
+    ];
+    pub const F_MIN: usize = 0;
+    pub const F_SHOTDIR: usize = 1;
+    pub const F_SHAKE: usize = 2;
+    pub const F_EFFECTNUM: usize = 3;
+    pub const F_POINTPARTICLES: usize = 4;
+    pub const F_PROJECTILE: usize = 5;
+    pub const F_SETUP: usize = 6;
+    pub const F_RANDOMVEC: usize = 7;
+    pub const F_SETUP_VELOCITY: usize = 8;
+    pub const F_TOUCH_EXPLODE: usize = 9;
+    pub const F_REMOVE: usize = 10;
+    pub const F_PREMOVE: usize = 11;
+    pub const F_ATTACK2F: usize = 12;
+    pub const F_READY: usize = 13;
+    pub const F_CAN_FIRE: usize = 14;
+    pub const F_FINISHED: usize = 15;
+    pub const F_RATE: usize = 16;
+    pub const F_ATTACK: usize = 17;
+    pub const F_THINKF: usize = 18;
+    pub const F_FIRE1_02: usize = 19;
+    pub const F_BEST: usize = 20;
+    pub const F_SWITCH: usize = 21;
+    pub const STRINGS: &[&str] = &["weapons/lasergun_fire.wav", "laser_muzzleflash"];
+    pub const S_FIRE: usize = 0;
+    pub const S_MUZZLE: usize = 1;
+    /// `ITEM_UNLIMITED_WEAPON_AMMO`, `FLAG_ONGROUND_OR_SLICK`,
+    /// `PROJECTILE_HLAC`, `EFFECT_IMPACT_LASER`, `WEAPON_HLAC`,
+    /// `HITTYPE_SECONDARY`, `VM_MOVETYPE_FLY`, `WEAPON_FIRST`,
+    /// `WEAPON_FRAME_FIRE1`.
+    pub const UNLIMITED_AMMO: i32 = 1;
+    pub const ONGROUND_OR_SLICK: i32 = 524800;
+    pub const PROJECTILE_HLAC: f32 = 14.0;
+    pub const IMPACT_LASER: f32 = 3.0;
+    pub const WEAPON_HLAC: f32 = 13.0;
+    pub const SECONDARY: f32 = 256.0;
+    pub const MOVETYPE_FLY: f32 = 5.0;
+    pub const WEAPON_FIRST: f32 = 1.0;
+    pub const FRAME_FIRE1: f32 = 0.0;
+}
+
+/// A rule of the HLAC's, with the lists of `mod hlac`.
+const fn hlac_rule(function: &'static str, code: u64, run: fn(&mut RuleEnv, &[[u32; 3]]) -> anyhow::Result<Option<[u32; 3]>>) -> Rule {
+    Rule { function, cvar: "sv_rust_weapon_hlac_attack", code, parms: &[], returns: 0, fields: hlac::FIELDS, globals: hlac::GLOBALS, calls: hlac::CALLS, strings: hlac::STRINGS, run: RuleRun::Acts(run) }
+}
+
+/// The spread multiplied by the global `crouchmod` when player `me`
+/// crouches on the ground.
+fn hlac_crouched(env: &RuleEnv, me: u32, spread: f32, crouchmod: usize) -> anyhow::Result<f32> {
+    use hlac::*;
+    if Vm::truth(env.field(me, CROUCH)?) && bitand(env.field_float(me, FLAGS)?, ONGROUND_OR_SLICK) != 0.0 {
+        return Ok(spread * env.global_float(crouchmod));
+    }
+    Ok(spread)
+}
+
+/// An HLAC bolt from player `self` (the shot set up), its numbers from
+/// the global `set` on (`_damage`, `_edgedamage`, `_radius`, `_force`,
+/// `_speed`, `_lifetime`), spread at random by `spread`. Returns it.
+fn hlac_bolt(env: &mut RuleEnv, set: usize, deathtype: f32, spread: f32) -> anyhow::Result<u32> {
+    use hlac::*;
+    let g = |env: &RuleEnv, k: usize| [env.global(k), 0, 0];
+    let me = env.global(G_SELF);
+    let bolt = env.call(F_PROJECTILE, &[arg(1.0), arg(PROJECTILE_HLAC), arg(1.0), ent(me)])?[0];
+    let args = [ent(bolt), vec3(env.global_vec(G_SHOTORG)), arg(IMPACT_LASER), arg(deathtype), g(env, set), g(env, set + 1), g(env, set + 2), g(env, set + 3), arg(0.0), arg(MOVETYPE_FLY)];
+    env.call(F_SETUP, &args)?;
+    let r = env.call(F_RANDOMVEC, &[])?.map(f32::from_bits);
+    let dir = env.global_vec(G_SHOTDIR);
+    let speed = env.global_float(set + 4);
+    env.set_field_vec(bolt, VELOCITY, [0, 1, 2].map(|k| (dir[k] + r[k] * spread) * speed))?;
+    env.call(F_SETUP_VELOCITY, &[ent(bolt)])?;
+    env.set_field(bolt, TOUCH, env.function(F_TOUCH_EXPLODE))?;
+    env.set_field(bolt, THINK, env.function(F_REMOVE))?;
+    env.set_field_float(bolt, NEXTTHINK, env.global_float(G_TIME) + env.global_float(set + 5))?;
+    Ok(bolt)
+}
+
+/// The shot's sound, kick (`recoil`, global) and muzzle flash, for
+/// `shots` bolts.
+fn hlac_shot(env: &mut RuleEnv, recoil: usize, shots: f32) -> anyhow::Result<()> {
+    use hlac::*;
+    let me = env.global(G_SELF);
+    env.call(F_SHOTDIR, &[ent(me), vec3(env.global_vec(G_V_FORWARD)), [env.global(recoil), 0, 0], env.string(S_FIRE), arg(shots)])?;
+    env.call(F_SHAKE, &[arg(1.0)])?;
+    let muzzle = env.call(F_EFFECTNUM, &[env.string(S_MUZZLE)])?;
+    let dir = env.global_vec(G_SHOTDIR).map(|x| x * 1000.0);
+    env.call(F_POINTPARTICLES, &[muzzle, vec3(env.global_vec(G_SHOTORG_VISUAL)), vec3(dir), arg(1.0)])?;
+    Ok(())
+}
+
+/// `weapon_hlac_attack` (`server/weapon/hlac.qc`): a bolt, its spread
+/// growing with the burst (`bulletcounter`) up to its most, less when
+/// crouching; moved ahead by `g_balance_hlac_primary_premove`. Switched
+/// by `sv_rust_weapon_hlac_attack`.
+pub(super) const WEAPON_HLAC_ATTACK: Rule = hlac_rule("weapon_hlac_attack", 0x52d59a061dc613f0, |env, _| {
+    use hlac::*;
+    let me = env.global(G_SELF);
+    if bitand(env.field_float(me, ITEMS)?, UNLIMITED_AMMO) == 0.0 {
+        env.set_field_float(me, AMMO_CELLS, env.field_float(me, AMMO_CELLS)? - env.global_float(G_P_AMMO))?;
+    }
+    let spread = env.global_float(G_P_SPREAD_MIN) + env.global_float(G_P_SPREAD_ADD) * env.field_float(me, BULLETCOUNTER)?;
+    let spread = f32::from_bits(env.call(F_MIN, &[arg(spread), [env.global(G_P_SPREAD_MAX), 0, 0]])?[0]);
+    let me = env.global(G_SELF);
+    let spread = hlac_crouched(env, me, spread, G_P_CROUCHMOD)?;
+    hlac_shot(env, G_P_RECOIL, 1.0)?;
+    let bolt = hlac_bolt(env, G_P_DAMAGE, WEAPON_HLAC, spread)?;
+    if env.global_true(G_P_PREMOVE) {
+        env.call(F_PREMOVE, &[ent(bolt), [env.global(G_P_PREMOVE), 0, 0]])?;
+    }
+    Ok(Some([env.vm.globals[0]; 3]))
+});
+
+/// `weapon_hlac_attack2f`: one bolt of the secondary's (its spread less
+/// when crouching).
+pub(super) const WEAPON_HLAC_ATTACK2F: Rule = hlac_rule("weapon_hlac_attack2f", 0xc45e95e5e343dc66, |env, _| {
+    use hlac::*;
+    let me = env.global(G_SELF);
+    let spread = hlac_crouched(env, me, env.global_float(G_S_SPREAD), G_S_CROUCHMOD)?;
+    hlac_bolt(env, G_S_DAMAGE, WEAPON_HLAC + SECONDARY, spread)?;
+    Ok(Some([env.vm.globals[0]; 3]))
+});
+
+/// `weapon_hlac_attack2`: `g_balance_hlac_secondary_shots` bolts at once
+/// (no more than the magazine holds, taken from it).
+pub(super) const WEAPON_HLAC_ATTACK2: Rule = hlac_rule("weapon_hlac_attack2", 0xc1890d9bb25dee33, |env, _| {
+    use hlac::*;
+    let me = env.global(G_SELF);
+    if bitand(env.field_float(me, ITEMS)?, UNLIMITED_AMMO) == 0.0 {
+        env.set_field_float(me, AMMO_CELLS, env.field_float(me, AMMO_CELLS)? - env.global_float(G_S_AMMO))?;
+    }
+    let n = if env.global_true(G_MAGAZINE) {
+        let n = f32::from_bits(env.call(F_MIN, &[[env.global(G_S_SHOTS), 0, 0], [env.field(me, CLIP)?, 0, 0]])?[0]);
+        let me = env.global(G_SELF);
+        env.set_field_float(me, CLIP, env.field_float(me, CLIP)? - n)?;
+        n
+    } else {
+        env.global_float(G_S_SHOTS)
+    };
+    hlac_shot(env, G_S_RECOIL, n)?;
+    let mut i = n;
+    while i > 0.0 {
+        env.call(F_ATTACK2F, &[])?;
+        i -= 1.0;
+    }
+    Ok(Some([env.vm.globals[0]; 3]))
+});
+
+/// `weapon_hlack_fire1_02`: the primary held, the next bolt of the burst
+/// (from the magazine; the best weapon taken when out of cells), else
+/// the gun ready after its animation.
+pub(super) const WEAPON_HLACK_FIRE1_02: Rule = hlac_rule("weapon_hlack_fire1_02", 0xf8680722ebf41402, |env, _| {
+    use hlac::*;
+    let done = |env: &RuleEnv| Ok(Some([env.vm.globals[0]; 3]));
+    let me = env.global(G_SELF);
+    if env.field_float(me, WEAPON)? != env.field_float(me, SWITCHWEAPON)? || !Vm::truth(env.call(F_CAN_FIRE, &[ent(me), arg(1.0)])?[0]) {
+        env.call(F_READY, &[])?;
+        return done(env);
+    }
+    let me = env.global(G_SELF);
+    if env.global_true(G_MAGAZINE) {
+        if env.field_float(me, CLIP)? <= 0.0 {
+            env.call(F_READY, &[])?;
+            return done(env);
+        }
+        env.set_field_float(me, CLIP, env.field_float(me, CLIP)? - 1.0)?;
+    }
+    let button = env.global(G_BUTTON1);
+    let held = env.field_by_ofs(me, button)?.ok_or_else(|| anyhow::anyhow!("weapon_hlack_fire1_02: field {button} past the entity's"))?;
+    if !Vm::truth(held) {
+        let ready = env.function(F_READY);
+        env.call(F_THINKF, &[arg(FRAME_FIRE1), [env.global(G_P_ANIMTIME), 0, 0], [ready, 0, 0]])?;
+        return done(env);
+    }
+    if bitand(env.field_float(me, ITEMS)?, UNLIMITED_AMMO) == 0.0 && env.field_float(me, AMMO_CELLS)? < env.global_float(G_P_AMMO) {
+        let best = env.call(F_BEST, &[ent(me)])?;
+        let me = env.global(G_SELF);
+        env.call(F_SWITCH, &[ent(me), best])?;
+        env.call(F_READY, &[])?;
+        return done(env);
+    }
+    let ofs = env.call(F_FINISHED, &[arg(env.field_float(me, WEAPON)? - WEAPON_FIRST)])?[0];
+    let rate = f32::from_bits(env.call(F_RATE, &[])?[0]);
+    let t = env.global_float(G_TIME) + env.global_float(G_P_REFIRE) * rate;
+    let me = env.global(G_SELF);
+    env.set_field_by_ofs(me, ofs, t.to_bits())?;
+    env.call(F_ATTACK, &[])?;
+    let me = env.global(G_SELF);
+    env.set_field_float(me, BULLETCOUNTER, env.field_float(me, BULLETCOUNTER)? + 1.0)?;
+    let again = env.function(F_FIRE1_02);
+    env.call(F_THINKF, &[arg(FRAME_FIRE1), [env.global(G_P_REFIRE), 0, 0], [again, 0, 0]])?;
+    done(env)
+});
+
+/// `weapon_hlac` (`server/weapon/hlac.qc`), its think: the magazine, the
+/// burst (its spread grows), the secondary's volley. Switched by
+/// `sv_rust_weapon_think`.
+pub(super) const WEAPON_HLAC: Rule = Rule {
+    function: "weapon_hlac",
+    cvar: "sv_rust_weapon_think",
+    code: 0x9a4c5522333abbda,
+    parms: &[1],
+    returns: 1,
+    fields: &["switchweapon", "weapon", "weaponentity", "state", "ammoclip", "hlac_ammoclip", "bulletcounter", "ammo_cells", "hlac_ammoclip"],
+    globals: &[
+        "self",
+        "g_balance_hlac_magazinecapacity",
+        "hlac_buttonatck1",
+        "hlac_buttonatck2",
+        "g_balance_hlac_primary_refire",
+        "g_balance_hlac_secondary",
+        "g_balance_hlac_secondary_refire",
+        "g_balance_hlac_secondary_animtime",
+        "weapon_deathtype",
+        "weapon_deathtypestring",
+        "g_balance_hlac_magazinecapacity",
+        "g_balance_hlac_primary_ammo",
+        "g_balance_hlac_secondary_ammo",
+    ],
+    calls: &["weapon_prepareattack", "weapon_thinkf", "weapon_ready", "weapon_hlac_reload", "weapon_hlac_attack", "weapon_hlac_attack2", "weapon_clip_setup", "weapon_clip_reset", "weapon_hlack_fire1_02"],
+    strings: &["should have used a smaller gun", "was cut down by"],
+    run: RuleRun::Acts(weapon_hlac),
+};
+
+/// `float(float req)`, `self` the player.
+fn weapon_hlac(env: &mut RuleEnv, args: &[[u32; 3]]) -> anyhow::Result<Option<[u32; 3]>> {
+    if dispatch_death_message(env, args, (8, 0), |kill, _, _, _| if kill { 1 } else { 0 })? {
+        return Ok(Some(arg(1.0)));
+    }
+    // Its other requests: the magazine set up, reloaded, reset for a
+    // new life; nothing to clear.
+    match f32::from_bits(args[0][0]) {
+        1.0 => {
+            let (ammo, clip) = ([env.field_ofs(7), 0, 0], [env.field_ofs(8), 0, 0]);
+            let (capacity, first, second) = ([env.global(10), 0, 0], [env.global(11), 0, 0], [env.global(12), 0, 0]);
+            env.call(6, &[capacity, ammo, clip, first, second])?;
+            return Ok(Some(arg(1.0)));
+        }
+        7.0 => {
+            env.call(3, &[])?;
+            return Ok(Some(arg(1.0)));
+        }
+        8.0 => {
+            let (capacity, clip) = ([env.global(10), 0, 0], [env.field_ofs(8), 0, 0]);
+            env.call(7, &[capacity, clip])?;
+            return Ok(Some(arg(1.0)));
+        }
+        9.0 => return Ok(Some(arg(1.0))),
+        _ => {}
+    }
+    use dispatch::*;
+    const CLIP: usize = 5;
+    const BULLETCOUNTER: usize = 6;
+    const G_MAGAZINE: usize = 1;
+    const G_BUTTON1: usize = 2;
+    const G_BUTTON2: usize = 3;
+    const G_P_REFIRE: usize = 4;
+    const G_SECONDARY: usize = 5;
+    const G_S_REFIRE: usize = 6;
+    const G_S_ANIMTIME: usize = 7;
+    const F_PREPARE: usize = 0;
+    const F_THINKF: usize = 1;
+    const F_READY: usize = 2;
+    const F_RELOAD: usize = 3;
+    const F_ATTACK: usize = 4;
+    const F_ATTACK2: usize = 5;
+    const F_FIRE1_02: usize = 8;
+    if f32::from_bits(args[0][0]) != THINK {
+        return Ok(None);
+    }
+    let held = |env: &RuleEnv| Ok(dispatch_button(env, G_BUTTON1)? || dispatch_button(env, G_BUTTON2)?);
+    dispatch_magazine(env, CLIP, G_MAGAZINE, held, F_RELOAD, |env| {
+        if dispatch_button(env, G_BUTTON1)? && dispatch_prepare(env, F_PREPARE, 0.0, G_P_REFIRE)? {
+            env.set_field_float(env.global(G_SELF), BULLETCOUNTER, 0.0)?;
+            env.call(F_ATTACK, &[])?;
+            dispatch_thinkf(env, F_THINKF, FIRE1, G_P_REFIRE, env.function(F_FIRE1_02))?;
+        }
+        if dispatch_button(env, G_BUTTON2)? && Vm::truth(env.global(G_SECONDARY)) && dispatch_prepare(env, F_PREPARE, 1.0, G_S_REFIRE)? {
+            env.call(F_ATTACK2, &[])?;
+            dispatch_thinkf(env, F_THINKF, FIRE2, G_S_ANIMTIME, env.function(F_READY))?;
+        }
+        Ok(())
+    })?;
+    Ok(Some(arg(1.0)))
+}
+
+/// `weapon_campingrifle_fire` (`server/weapon/campingrifle.qc`), a rifle
+/// bullet: the nails spent, the shot's sound and kick (the secondary's
+/// with `HITTYPE_SECONDARY`), the muzzle flash; zoomed in, the shot
+/// leaves from the eye straight ahead; the casing; a round less in the
+/// magazine. As in the program, both attacks use the primary's gravity.
+/// Switched by `sv_rust_weapon_campingrifle_attack`.
+pub(super) const WEAPON_CAMPINGRIFLE_FIRE: Rule = Rule {
+    function: "weapon_campingrifle_fire",
+    cvar: "sv_rust_weapon_campingrifle_attack",
+    code: 0xaf416af4655dc278,
+    parms: &[1, 1, 1, 1, 1, 1, 1, 1, 1],
+    returns: 0,
+    fields: &["items", "ammo_nails", "button4", "origin", "view_ofs", "campingrifle_ammoclip", "ammo_nails", "campingrifle_ammoclip"],
+    globals: &[
+        "self",
+        "v_forward",
+        "v_right",
+        "v_up",
+        "weapon_shotorg",
+        "weapon_shotorg_visual",
+        "weapon_shotdir",
+        "g_balance_campingrifle_primary_recoil",
+        "g_balance_campingrifle_secondary_recoil",
+        "g_balance_campingrifle_primary_gravityfactor",
+        "g_balance_campingrifle_primary_ammo",
+        "g_balance_campingrifle_secondary_ammo",
+    ],
+    calls: &["particleeffectnum", "bullet_begin", "weapon_setup_shotdir", "pointparticles", "bullet", "bullet_end", "random", "vectoangles", "casing_spawn", "weapon_clip_checkmaxbullets"],
+    strings: &["tr_rifle", "weapons/campingrifle_fire2.wav", "weapons/campingrifle_fire.wav", "shotgun_muzzleflash"],
+    run: RuleRun::Acts(|env, a| {
+        const ITEMS: usize = 0;
+        const AMMO_NAILS: usize = 1;
+        const BUTTON_ZOOM: usize = 2;
+        const ORIGIN: usize = 3;
+        const VIEW_OFS: usize = 4;
+        const CLIP: usize = 5;
+        const G_SELF: usize = 0;
+        const G_V_FORWARD: usize = 1;
+        const G_V_RIGHT: usize = 2;
+        const G_V_UP: usize = 3;
+        const G_SHOTORG: usize = 4;
+        const G_SHOTORG_VISUAL: usize = 5;
+        const G_SHOTDIR: usize = 6;
+        const G_P_RECOIL: usize = 7;
+        const G_S_RECOIL: usize = 8;
+        const G_GRAVITY: usize = 9;
+        const G_P_AMMO: usize = 10;
+        const G_S_AMMO: usize = 11;
+        const F_EFFECTNUM: usize = 0;
+        const F_BEGIN: usize = 1;
+        const F_SHOTDIR: usize = 2;
+        const F_POINTPARTICLES: usize = 3;
+        const F_BULLET: usize = 4;
+        const F_END: usize = 5;
+        const F_RANDOM: usize = 6;
+        const F_VECTOANGLES: usize = 7;
+        const F_CASING: usize = 8;
+        const F_CHECKMAX: usize = 9;
+        const S_TRACER: usize = 0;
+        const S_FIRE2: usize = 1;
+        const S_FIRE: usize = 2;
+        const S_MUZZLE: usize = 3;
+        /// `ITEM_UNLIMITED_WEAPON_AMMO`, `PROJECTILE_BULLET_GLOWING`,
+        /// `EFFECT_IMPACT_BULLET`, `HITTYPE_SECONDARY`.
+        const UNLIMITED_AMMO: i32 = 1;
+        const PROJECTILE_BULLET_GLOWING: f32 = 3.0;
+        const IMPACT_BULLET: f32 = 2.0;
+        const SECONDARY: i32 = 0x100;
+        let p = |k: usize| f32::from_bits(a[k][0]);
+        let (spread, damage, headshot, force, speed, lifetime, ammo, deathtype, constant) = (a[0], a[1], p(2), a[3], a[4], a[5], p(6), a[7], a[8]);
+        let g = |env: &RuleEnv, k: usize| [env.global(k), 0, 0];
+        let random = |env: &mut RuleEnv| -> anyhow::Result<f32> { Ok(f32::from_bits(env.call(F_RANDOM, &[])?[0])) };
+        let me = env.global(G_SELF);
+        if bitand(env.field_float(me, ITEMS)?, UNLIMITED_AMMO) == 0.0 {
+            env.set_field_float(me, AMMO_NAILS, env.field_float(me, AMMO_NAILS)? - ammo)?;
+        }
+        let tracer = env.call(F_EFFECTNUM, &[env.string(S_TRACER)])?;
+        env.call(F_BEGIN, &[speed, arg(PROJECTILE_BULLET_GLOWING), tracer])?;
+        let secondary = bitand(f32::from_bits(deathtype[0]), SECONDARY) != 0.0;
+        let (recoil, sound) = if secondary { (G_S_RECOIL, S_FIRE2) } else { (G_P_RECOIL, S_FIRE) };
+        let me = env.global(G_SELF);
+        env.call(F_SHOTDIR, &[ent(me), vec3(env.global_vec(G_V_FORWARD)), g(env, recoil), env.string(sound), arg(1.0)])?;
+        let muzzle = env.call(F_EFFECTNUM, &[env.string(S_MUZZLE)])?;
+        let dir = env.global_vec(G_SHOTDIR).map(|x| x * 2000.0);
+        env.call(F_POINTPARTICLES, &[muzzle, vec3(env.global_vec(G_SHOTORG_VISUAL)), vec3(dir), arg(1.0)])?;
+        let me = env.global(G_SELF);
+        if Vm::truth(env.field(me, BUTTON_ZOOM)?) {
+            // Zoomed: from the eye, the shot's start brought onto the
+            // view's line.
+            let forward = env.global_vec(G_V_FORWARD);
+            env.set_global_vec(G_SHOTDIR, forward);
+            let (origin, view_ofs) = (env.field_vec(me, ORIGIN)?, env.field_vec(me, VIEW_OFS)?);
+            let eye = [0, 1, 2].map(|k| origin[k] + view_ofs[k]);
+            let shotorg = env.global_vec(G_SHOTORG);
+            let t = [0, 1, 2].map(|k| shotorg[k] - origin[k] - view_ofs[k]);
+            let along = t[0] * forward[0] + t[1] * forward[1] + t[2] * forward[2];
+            env.set_global_vec(G_SHOTORG, [0, 1, 2].map(|k| eye[k] + along * forward[k]));
+        }
+        let ratio = qdiv(headshot, f32::from_bits(damage[0]));
+        let args = [
+            vec3(env.global_vec(G_SHOTORG)),
+            vec3(env.global_vec(G_SHOTORG_VISUAL)),
+            vec3(env.global_vec(G_SHOTDIR)),
+            spread,
+            speed,
+            lifetime,
+            damage,
+            arg(ratio),
+            force,
+            arg(IMPACT_BULLET),
+            deathtype,
+            g(env, G_GRAVITY),
+            constant,
+        ];
+        env.call(F_BULLET, &args)?;
+        env.call(F_END, &[])?;
+        // The casing's velocity, part by part as for the machine gun's.
+        let s = random(env)? * 50.0 + 50.0;
+        let right = env.global_vec(G_V_RIGHT);
+        let mut v = right.map(|x| s * x);
+        let s = random(env)? * 25.0 + 25.0;
+        let forward = env.global_vec(G_V_FORWARD);
+        v = [0, 1, 2].map(|k| v[k] - forward[k] * s);
+        let s = random(env)? * 5.0 - 70.0;
+        let up = env.global_vec(G_V_UP);
+        v = [0, 1, 2].map(|k| v[k] - s * up[k]);
+        let angles = env.call(F_VECTOANGLES, &[vec3(env.global_vec(G_V_FORWARD))])?;
+        let me = env.global(G_SELF);
+        env.call(F_CASING, &[vec3(v), arg(2.0), angles, vec3([0.0, 250.0, 0.0]), arg(100.0), arg(2.0), ent(me)])?;
+        let me = env.global(G_SELF);
+        env.set_field_float(me, CLIP, env.field_float(me, CLIP)? - 1.0)?;
+        let (nails, clip) = ([env.field_ofs(6), 0, 0], [env.field_ofs(7), 0, 0]);
+        env.call(F_CHECKMAX, &[nails, clip, g(env, G_P_AMMO), g(env, G_S_AMMO)])?;
+        Ok(Some([env.vm.globals[0]; 3]))
+    }),
+};
+
+/// `weapon_campingrifle_attack`, the bolt-action shot (with the "more
+/// damage or penetration" buff's hitscan around it), and
+/// `weapon_campingrifle_attack2`, the automatic one: `weapon_campingrifle_fire`
+/// with each one's numbers. Switched by `sv_rust_weapon_campingrifle_attack`.
+pub(super) const WEAPON_CAMPINGRIFLE_ATTACK: Rule = Rule {
+    function: "weapon_campingrifle_attack",
+    cvar: "sv_rust_weapon_campingrifle_attack",
+    code: 0xe49414cb5af025bd,
+    parms: &[],
+    returns: 0,
+    fields: &[],
+    globals: &[
+        "self",
+        "g_balance_campingrifle_primary_spread",
+        "g_balance_campingrifle_primary_damage",
+        "g_balance_campingrifle_primary_headshotaddeddamage",
+        "g_balance_campingrifle_primary_force",
+        "g_balance_campingrifle_primary_speed",
+        "g_balance_campingrifle_primary_lifetime",
+        "g_balance_campingrifle_primary_ammo",
+        "g_balance_campingrifle_primary_bulletconstant",
+    ],
+    calls: &["rm_buffs_meodp_hitscan_begin", "weapon_campingrifle_fire", "rm_buffs_meodp_hitscan_end"],
+    strings: &[],
+    run: RuleRun::Acts(|env, _| {
+        /// `WEAPON_CAMPINGRIFLE`.
+        const WEAPON_CAMPINGRIFLE: f32 = 15.0;
+        let pts = env.call(0, &[ent(env.global(0))])?;
+        let g = |env: &RuleEnv, k: usize| [env.global(k), 0, 0];
+        let args = [g(env, 1), g(env, 2), g(env, 3), g(env, 4), g(env, 5), g(env, 6), g(env, 7), arg(WEAPON_CAMPINGRIFLE), g(env, 8)];
+        env.call(1, &args)?;
+        env.call(2, &[pts])?;
+        Ok(Some([env.vm.globals[0]; 3]))
+    }),
+};
+
+pub(super) const WEAPON_CAMPINGRIFLE_ATTACK2: Rule = Rule {
+    function: "weapon_campingrifle_attack2",
+    cvar: "sv_rust_weapon_campingrifle_attack",
+    code: 0xc466645b35374561,
+    parms: &[],
+    returns: 0,
+    fields: &[],
+    globals: &[
+        "g_balance_campingrifle_secondary_spread",
+        "g_balance_campingrifle_secondary_damage",
+        "g_balance_campingrifle_secondary_headshotaddeddamage",
+        "g_balance_campingrifle_secondary_force",
+        "g_balance_campingrifle_secondary_speed",
+        "g_balance_campingrifle_secondary_lifetime",
+        "g_balance_campingrifle_secondary_ammo",
+        "g_balance_campingrifle_secondary_bulletconstant",
+    ],
+    calls: &["weapon_campingrifle_fire"],
+    strings: &[],
+    run: RuleRun::Acts(|env, _| {
+        /// `WEAPON_CAMPINGRIFLE | HITTYPE_SECONDARY`.
+        const DEATHTYPE: f32 = 271.0;
+        let g = |env: &RuleEnv, k: usize| [env.global(k), 0, 0];
+        let args = [g(env, 0), g(env, 1), g(env, 2), g(env, 3), g(env, 4), g(env, 5), g(env, 6), arg(DEATHTYPE), g(env, 7)];
+        env.call(0, &args)?;
+        Ok(Some([env.vm.globals[0]; 3]))
+    }),
+};
+
+/// `weapon_campingrifle_checkreloadandready`: after a shot, ready (twice
+/// when rounds are left, as the program does), else reloading.
+/// Switched by `sv_rust_weapon_clip`.
+pub(super) const WEAPON_CAMPINGRIFLE_CHECKRELOADANDREADY: Rule = Rule {
+    function: "weapon_campingrifle_checkreloadandready",
+    cvar: "sv_rust_weapon_clip",
+    code: 0xb01b4c9d95466c0b,
+    parms: &[],
+    returns: 0,
+    fields: &["campingrifle_ammoclip"],
+    globals: &["self"],
+    calls: &["weapon_ready", "weapon_campingrifle_reload"],
+    strings: &[],
+    run: RuleRun::Acts(|env, _| {
+        env.call(0, &[])?;
+        if env.field_float(env.global(0), 0)? <= 0.0 {
+            env.call(1, &[])?;
+        } else {
+            env.call(0, &[])?;
+        }
+        Ok(Some([env.vm.globals[0]; 3]))
+    }),
+};
+
+/// `weapon_campingrifle` (`server/weapon/campingrifle.qc`), its think:
+/// the magazine (always on), the shots paced by a burst allowance
+/// (`campingrifle_accumulator`, at most `g_balance_campingrifle_bursttime`
+/// behind), a reload after the last round. Switched by
+/// `sv_rust_weapon_think`.
+pub(super) const WEAPON_CAMPINGRIFLE: Rule = Rule {
+    function: "weapon_campingrifle",
+    cvar: "sv_rust_weapon_think",
+    code: 0x21f128f65cde3cd9,
+    parms: &[1],
+    returns: 1,
+    fields: &["switchweapon", "weapon", "weaponentity", "state", "ammoclip", "campingrifle_ammoclip", "campingrifle_accumulator", "ammo_nails"],
+    globals: &[
+        "self",
+        "time",
+        "cr_buttonatck1",
+        "cr_buttonatck2",
+        "g_balance_campingrifle_magazinecapacity",
+        "g_balance_campingrifle_bursttime",
+        "g_balance_campingrifle_primary_burstcost",
+        "g_balance_campingrifle_primary_refire",
+        "g_balance_campingrifle_primary_animtime",
+        "g_balance_campingrifle_secondary_burstcost",
+        "g_balance_campingrifle_secondary_refire",
+        "g_balance_campingrifle_secondary_animtime",
+        "g_balance_campingrifle_primary_ammo",
+        "g_balance_campingrifle_secondary_ammo",
+        "weapon_deathtype",
+        "weapon_deathtypestring",
+    ],
+    calls: &[
+        "weapon_prepareattack",
+        "weapon_thinkf",
+        "weapon_campingrifle_checkreloadandready",
+        "weapon_campingrifle_reload",
+        "weapon_campingrifle_attack",
+        "weapon_campingrifle_attack2",
+        "weapon_clip_setup",
+        "weapon_clip_reset",
+        "bound",
+    ],
+    strings: &[
+        "shot himself automatically",
+        "sniped himself somehow",
+        "failed to hide from #'s bullet hail",
+        "died in #'s bullet hail",
+        "failed to hide from #'s rifle",
+        "got hit in the head by #",
+        "was sniped by #",
+    ],
+    run: RuleRun::Acts(weapon_campingrifle),
+};
+
+/// `float(float req)`, `self` the player.
+fn weapon_campingrifle(env: &mut RuleEnv, args: &[[u32; 3]]) -> anyhow::Result<Option<[u32; 3]>> {
+    use dispatch::*;
+    const CLIP: usize = 5;
+    const ACCUMULATOR: usize = 6;
+    const AMMO_NAILS: usize = 7;
+    const G_TIME: usize = 1;
+    const G_BUTTON1: usize = 2;
+    const G_BUTTON2: usize = 3;
+    const G_MAGAZINE: usize = 4;
+    const G_BURSTTIME: usize = 5;
+    const G_P_BURSTCOST: usize = 6;
+    const G_P_REFIRE: usize = 7;
+    const G_P_ANIMTIME: usize = 8;
+    const G_S_BURSTCOST: usize = 9;
+    const G_S_REFIRE: usize = 10;
+    const G_S_ANIMTIME: usize = 11;
+    const G_P_AMMO: usize = 12;
+    const G_S_AMMO: usize = 13;
+    const G_DEATHTYPE: usize = 14;
+    const G_DEATHTYPESTRING: usize = 15;
+    const F_PREPARE: usize = 0;
+    const F_THINKF: usize = 1;
+    const F_CHECKRELOAD: usize = 2;
+    const F_RELOAD: usize = 3;
+    const F_ATTACK: usize = 4;
+    const F_ATTACK2: usize = 5;
+    const F_SETUP: usize = 6;
+    const F_RESET: usize = 7;
+    const F_BOUND: usize = 8;
+    let g = |env: &RuleEnv, k: usize| [env.global(k), 0, 0];
+    let req = f32::from_bits(args[0][0]);
+    match req {
+        1.0 => {
+            let (ammo, clip) = ([env.field_ofs(AMMO_NAILS), 0, 0], [env.field_ofs(CLIP), 0, 0]);
+            env.call(F_SETUP, &[g(env, G_MAGAZINE), ammo, clip, g(env, G_P_AMMO), g(env, G_S_AMMO)])?;
+            return Ok(Some(arg(1.0)));
+        }
+        5.0 | 6.0 => {
+            let deathtype = env.global_float(G_DEATHTYPE);
+            let bit = |b: i32| bitand(deathtype, b) != 0.0;
+            let (secondary, bounce, headshot) = (bit(0x100), bit(0x400), bit(0x800));
+            let k = match (req == 6.0, secondary, bounce, headshot) {
+                (false, true, _, _) => 0,
+                (false, false, _, _) => 1,
+                (true, true, true, _) => 2,
+                (true, true, false, _) => 3,
+                (true, false, true, _) => 4,
+                (true, false, false, true) => 5,
+                _ => 6,
+            };
+            env.set_global(G_DEATHTYPESTRING, env.string(k)[0]);
+            return Ok(Some(arg(1.0)));
+        }
+        7.0 => {
+            env.call(F_RELOAD, &[])?;
+            return Ok(Some(arg(1.0)));
+        }
+        8.0 => {
+            let me = env.global(G_SELF);
+            env.set_field_float(me, ACCUMULATOR, env.global_float(G_TIME) - env.global_float(G_BURSTTIME))?;
+            let clip = [env.field_ofs(CLIP), 0, 0];
+            env.call(F_RESET, &[g(env, G_MAGAZINE), clip])?;
+            return Ok(Some(arg(1.0)));
+        }
+        9.0 => return Ok(Some(arg(1.0))),
+        THINK => {}
+        _ => return Ok(None),
+    }
+    let me = env.global(G_SELF);
+    let rounds = env.field(me, CLIP)?;
+    let held = dispatch_button(env, G_BUTTON1)? || dispatch_button(env, G_BUTTON2)?;
+    if f32::from_bits(rounds) < 0.0 || (!Vm::truth(rounds) && held) {
+        if env.field_float(me, SWITCHWEAPON)? == env.field_float(me, WEAPON)? && env.field_float(env.field(me, WEAPONENTITY)?, STATE)? == STATE_READY {
+            env.call(F_RELOAD, &[])?;
+        }
+    } else if f32::from_bits(rounds) > 0.0 {
+        let time = env.global_float(G_TIME);
+        let acc = env.call(F_BOUND, &[arg(time - env.global_float(G_BURSTTIME)), [env.field(me, ACCUMULATOR)?, 0, 0], arg(time)])?[0];
+        env.set_field(me, ACCUMULATOR, acc)?;
+        for (button, cost, secondary, refire, attack, frame, animtime) in
+            [(G_BUTTON1, G_P_BURSTCOST, 0.0, G_P_REFIRE, F_ATTACK, FIRE1, G_P_ANIMTIME), (G_BUTTON2, G_S_BURSTCOST, 1.0, G_S_REFIRE, F_ATTACK2, FIRE2, G_S_ANIMTIME)]
+        {
+            if !dispatch_button(env, button)? {
+                continue;
+            }
+            let me = env.global(G_SELF);
+            if !(env.global_float(G_TIME) >= env.field_float(me, ACCUMULATOR)? + env.global_float(cost)) {
+                continue;
+            }
+            if !dispatch_prepare(env, F_PREPARE, secondary, refire)? {
+                continue;
+            }
+            env.call(attack, &[])?;
+            dispatch_thinkf(env, F_THINKF, frame, animtime, env.function(F_CHECKRELOAD))?;
+            let me = env.global(G_SELF);
+            env.set_field_float(me, ACCUMULATOR, env.field_float(me, ACCUMULATOR)? + env.global_float(cost))?;
+        }
+    }
+    if env.global_true(G_MAGAZINE) {
+        let me = env.global(G_SELF);
+        env.set_field(me, AMMOCLIP, env.field(me, CLIP)?)?;
+        if env.field_float(me, AMMOCLIP)? <= 0.0 {
+            env.set_field_float(me, AMMOCLIP, -1.0)?;
+        }
+    }
+    Ok(Some(arg(1.0)))
+}
+
+/// The fireball's rules' fields, globals, functions and strings, in the
+/// order each of them names them; `PROJECTILE_TOUCH`'s first.
+mod fireball {
+    pub const FIELDS: &[&str] = &[
+        "owner",
+        "clipgroup",
+        "lastpushtime",
+        "velocity",
+        "origin",
+        "solid",
+        "takedamage",
+        "projectiledeathtype",
+        "realowner",
+        "cnt",
+        "pushltime",
+        "nextthink",
+        "waterlevel",
+        "mins",
+        "maxs",
+        "health",
+        "classname",
+        "chain",
+        "fireball_impactvec",
+        "items",
+        "ammo_rockets",
+        "bulletcounter",
+        "use",
+        "think",
+        "team",
+        "event_damage",
+        "damageforcescale",
+        "touch",
+    ];
+    pub const OWNER: usize = 0;
+    pub const VELOCITY: usize = 3;
+    pub const ORIGIN: usize = 4;
+    pub const SOLID: usize = 5;
+    pub const TAKEDAMAGE: usize = 6;
+    pub const DEATHTYPE: usize = 7;
+    pub const REALOWNER: usize = 8;
+    pub const CNT: usize = 9;
+    pub const PUSHLTIME: usize = 10;
+    pub const NEXTTHINK: usize = 11;
+    pub const WATERLEVEL: usize = 12;
+    pub const MINS: usize = 13;
+    pub const MAXS: usize = 14;
+    pub const HEALTH: usize = 15;
+    pub const CLASSNAME: usize = 16;
+    pub const CHAIN: usize = 17;
+    pub const IMPACTVEC: usize = 18;
+    pub const ITEMS: usize = 19;
+    pub const AMMO_ROCKETS: usize = 20;
+    pub const BULLETCOUNTER: usize = 21;
+    pub const USE: usize = 22;
+    pub const THINK: usize = 23;
+    pub const TEAM: usize = 24;
+    pub const EVENT_DAMAGE: usize = 25;
+    pub const DAMAGEFORCESCALE: usize = 26;
+    pub const TOUCH: usize = 27;
+    pub const GLOBALS: &[&str] = &[
+        "self",
+        "other",
+        "time",
+        "trace_plane_normal",
+        "trace_ent",
+        "DAMAGE_AIM",
+        "DAMAGE_YES",
+        "trace_fraction",
+        "trace_endpos",
+        "random_selection_chosen_ent",
+        "v_forward",
+        "v_up",
+        "v_right",
+        "weapon_shotorg",
+        "weapon_shotorg_visual",
+        "weapon_shotdir",
+        "g_balance_fireball_primary_ammo",
+        "g_balance_fireball_primary_damage",
+        "g_balance_fireball_primary_damagetime",
+        "g_balance_fireball_primary_damageforcescale",
+        "g_balance_fireball_primary_laserradius",
+        "g_balance_fireball_primary_laserdamage",
+        "g_balance_fireball_primary_laseredgedamage",
+        "g_balance_fireball_primary_laserburntime",
+        "g_balance_fireball_primary_lifetime",
+        "g_balance_fireball_primary_recoil",
+        "g_balance_fireball_primary_speed",
+        "g_balance_fireball_primary_speed_up",
+        "g_balance_fireball_secondary_ammo",
+        "g_balance_fireball_secondary_animtime",
+        "g_balance_fireball_secondary_bfgdamage",
+        "g_balance_fireball_secondary_bfgforce",
+        "g_balance_fireball_secondary_bfgradius",
+        "g_balance_fireball_secondary_damage",
+        "g_balance_fireball_secondary_edgedamage",
+        "g_balance_fireball_secondary_radius",
+        "g_balance_fireball_secondary_force",
+        "g_balance_fireball_secondary_damageforcescale",
+        "g_balance_fireball_secondary_health",
+        "g_balance_fireball_secondary_laserradius",
+        "g_balance_fireball_secondary_laserdamage",
+        "g_balance_fireball_secondary_laseredgedamage",
+        "g_balance_fireball_secondary_laserburntime",
+        "g_balance_fireball_secondary_lifetime",
+        "g_balance_fireball_secondary_recoil",
+        "g_balance_fireball_secondary_speed",
+    ];
+    pub const G_SELF: usize = 0;
+    pub const G_OTHER: usize = 1;
+    pub const G_TIME: usize = 2;
+    pub const G_TRACE_ENT: usize = 4;
+    pub const G_DAMAGE_AIM: usize = 5;
+    pub const G_DAMAGE_YES: usize = 6;
+    pub const G_TRACE_FRACTION: usize = 7;
+    pub const G_TRACE_ENDPOS: usize = 8;
+    pub const G_CHOSEN: usize = 9;
+    pub const G_V_FORWARD: usize = 10;
+    pub const G_V_UP: usize = 11;
+    pub const G_V_RIGHT: usize = 12;
+    pub const G_SHOTORG: usize = 13;
+    pub const G_SHOTORG_VISUAL: usize = 14;
+    pub const G_SHOTDIR: usize = 15;
+    pub const G_P_AMMO: usize = 16;
+    pub const G_P_DAMAGE: usize = 17;
+    pub const G_P_DAMAGETIME: usize = 18;
+    pub const G_P_FORCESCALE: usize = 19;
+    /// Then `_laserdamage`, `_laseredgedamage`, `_laserburntime`.
+    pub const G_P_LASER: usize = 20;
+    pub const G_P_LIFETIME: usize = 24;
+    pub const G_P_RECOIL: usize = 25;
+    pub const G_P_SPEED: usize = 26;
+    pub const G_P_SPEED_UP: usize = 27;
+    pub const G_S_AMMO: usize = 28;
+    pub const G_S_ANIMTIME: usize = 29;
+    pub const G_S_BFGDAMAGE: usize = 30;
+    pub const G_S_BFGFORCE: usize = 31;
+    pub const G_S_BFGRADIUS: usize = 32;
+    /// Then `_edgedamage`, `_radius`, `_force`.
+    pub const G_S_DAMAGE: usize = 33;
+    pub const G_S_FORCESCALE: usize = 37;
+    pub const G_S_HEALTH: usize = 38;
+    /// Then `_laserdamage`, `_laseredgedamage`, `_laserburntime`.
+    pub const G_S_LASER: usize = 39;
+    pub const G_S_LIFETIME: usize = 43;
+    pub const G_S_RECOIL: usize = 44;
+    pub const G_S_SPEED: usize = 45;
+    pub const CALLS: &[&str] = &[
+        "plugin_chain_projectile_touch_handle",
+        "setorigin",
+        "projectile_no_impact_check",
+        "stdproc_remove",
+        "projectile_update_next_frame",
+        "weapon_fireball_explode",
+        "projectile_explode",
+        "effect_model_spawn",
+        "findradius",
+        "team_is_different_teams",
+        "vm_traceline",
+        "vlen",
+        "sqrt",
+        "normalize",
+        "damage",
+        "particleeffectnum",
+        "pointparticles",
+        "random_selection_init",
+        "random",
+        "fire_is_burning",
+        "random_selection_add",
+        "fire_add_damage",
+        "weapon_fireball_laser_play",
+        "damage_prepare_explosion",
+        "weapon_setup_shotdir",
+        "projectile",
+        "projectile_setup",
+        "weapon_fireball_think",
+        "weapon_fireball_damage",
+        "weapon_setup_projectile_velocity",
+        "weapon_fireball_touchexplode",
+        "weapon_fireball_attack_effect",
+        "weapon_fireball_attack2",
+        "weapon_thinkf",
+        "weapon_ready",
+        "weapon_fireball_attack2_frame1",
+        "weapon_fireball_attack2_frame2",
+        "weapon_fireball_attack2_frame3",
+        "weapon_fireball_attack2_frame4",
+        "vm_sound",
+        "remove",
+        "weapon_score_hits",
+        "math_mod",
+        "weapon_fireball_mine_touch",
+        "weapon_fireball_mine_think",
+    ];
+    pub const F_EXPLODE_SELF: usize = 5;
+    pub const F_PROJECTILE_EXPLODE: usize = 6;
+    pub const F_EFFECT_MODEL: usize = 7;
+    pub const F_FINDRADIUS: usize = 8;
+    pub const F_DIFFERENT_TEAMS: usize = 9;
+    pub const F_TRACELINE: usize = 10;
+    pub const F_VLEN: usize = 11;
+    pub const F_SQRT: usize = 12;
+    pub const F_NORMALIZE: usize = 13;
+    pub const F_DAMAGE: usize = 14;
+    pub const F_EFFECTNUM: usize = 15;
+    pub const F_POINTPARTICLES: usize = 16;
+    pub const F_SELECTION_INIT: usize = 17;
+    pub const F_RANDOM: usize = 18;
+    pub const F_IS_BURNING: usize = 19;
+    pub const F_SELECTION_ADD: usize = 20;
+    pub const F_FIRE_ADD_DAMAGE: usize = 21;
+    pub const F_LASER_PLAY: usize = 22;
+    pub const F_PREPARE_EXPLOSION: usize = 23;
+    pub const F_SHOTDIR: usize = 24;
+    pub const F_PROJECTILE: usize = 25;
+    pub const F_SETUP: usize = 26;
+    pub const F_THINK: usize = 27;
+    pub const F_DAMAGE_EVENT: usize = 28;
+    pub const F_SETUP_VELOCITY: usize = 29;
+    pub const F_TOUCHEXPLODE: usize = 30;
+    pub const F_EFFECT: usize = 31;
+    pub const F_ATTACK2: usize = 32;
+    pub const F_THINKF: usize = 33;
+    pub const F_READY: usize = 34;
+    /// `weapon_fireball_attack2_frame1` to `_frame4`.
+    pub const F_FRAME1: usize = 35;
+    pub const F_SOUND: usize = 39;
+    pub const F_REMOVE: usize = 40;
+    pub const F_SCORE_HITS: usize = 41;
+    pub const F_MOD: usize = 42;
+    pub const F_MINE_TOUCH: usize = 43;
+    pub const F_MINE_THINK: usize = 44;
+    pub const STRINGS: &[&str] = &[
+        "player",
+        "models/sphere/sphere.md3",
+        "fireball_bfgdamage",
+        "fireball_laser",
+        "weapons/fireball_fire2.wav",
+        "fireball_muzzleflash",
+        "",
+        "fireball_preattack_muzzleflash",
+        "weapons/fireball_prefire2.wav",
+        "weapons/fireball_fire.wav",
+    ];
+    pub const S_PLAYER: usize = 0;
+    pub const S_SPHERE: usize = 1;
+    pub const S_BFGDAMAGE: usize = 2;
+    pub const S_LASER: usize = 3;
+    pub const S_FIRE2: usize = 4;
+    pub const S_MUZZLE: usize = 5;
+    pub const S_EMPTY: usize = 6;
+    pub const S_PREATTACK: usize = 7;
+    pub const S_PREFIRE2: usize = 8;
+    pub const S_FIRE: usize = 9;
+    /// `ITEM_UNLIMITED_WEAPON_AMMO`, `HITTYPE_SPLASH`, `_BOUNCE`,
+    /// `_HEADSHOT`, `TRACE_MOVE_NORMAL`, `PROJECTILE_FIREBALL`,
+    /// `PROJECTILE_FIREMINE`, `EFFECT_IMPACT_FIREBALL`, `WEAPON_FIREBALL`,
+    /// `HITTYPE_SECONDARY`, `VM_MOVETYPE_FLY`, `VM_MOVETYPE_BOUNCE`,
+    /// `VM_SOLID_CORPSE`, `WEAPON_FRAME_FIRE1`, `CHAN_WEAPON`,
+    /// `VOL_BASE`, `ATTN_NORM`.
+    pub const UNLIMITED_AMMO: i32 = 1;
+    pub const SPLASH: i32 = 0x200;
+    pub const BOUNCE: i32 = 0x400;
+    pub const HEADSHOT: i32 = 0x800;
+    pub const MOVE_NORMAL: f32 = 0.0;
+    pub const PROJECTILE_FIREBALL: f32 = 8.0;
+    pub const PROJECTILE_FIREMINE: f32 = 9.0;
+    pub const IMPACT_FIREBALL: f32 = 12.0;
+    pub const WEAPON_FIREBALL: f32 = 16.0;
+    pub const SECONDARY: f32 = 256.0;
+    pub const MOVETYPE_FLY: f32 = 5.0;
+    pub const MOVETYPE_BOUNCE: f32 = 10.0;
+    pub const SOLID_CORPSE: f32 = 5.0;
+    pub const FRAME_FIRE1: f32 = 0.0;
+    pub const CHAN_WEAPON: f32 = 1.0;
+    pub const VOL_BASE: f32 = 0.7;
+    pub const ATTN_NORM: f32 = 0.5;
+    /// The lasers' period, in seconds.
+    pub const TICK: f32 = 0.1;
+}
+
+/// A rule of the fireball's, with the lists of `mod fireball`.
+const fn fireball_rule(function: &'static str, code: u64, parms: &'static [u8], run: fn(&mut RuleEnv, &[[u32; 3]]) -> anyhow::Result<Option<[u32; 3]>>) -> Rule {
+    Rule {
+        function,
+        cvar: "sv_rust_weapon_fireball",
+        code,
+        parms,
+        returns: 0,
+        fields: fireball::FIELDS,
+        globals: fireball::GLOBALS,
+        calls: fireball::CALLS,
+        strings: fireball::STRINGS,
+        run: RuleRun::Acts(run),
+    }
+}
+
+/// `ENTITY_CENTER(e)`: its origin and the middle of its box.
+fn fireball_center(env: &RuleEnv, e: u32) -> anyhow::Result<[f32; 3]> {
+    use fireball::*;
+    let (o, a, b) = (env.field_vec(e, ORIGIN)?, env.field_vec(e, MINS)?, env.field_vec(e, MAXS)?);
+    Ok([0, 1, 2].map(|k| o[k] + (a[k] + b[k]) * 0.5))
+}
+
+/// Whether the fire (projectile `self`) may hurt `e` found near it: not
+/// its owner, something to aim at, and not a player of its owner's team.
+fn fireball_target(env: &mut RuleEnv, e: u32) -> anyhow::Result<bool> {
+    use fireball::*;
+    let me = env.global(G_SELF);
+    if e == env.field(me, OWNER)? || env.field_float(e, TAKEDAMAGE)? != env.global_float(G_DAMAGE_AIM) {
+        return Ok(false);
+    }
+    if env.vm.string(env.field(e, CLASSNAME)? as i32) != env.vm.string(env.string(S_PLAYER)[0] as i32) || !Vm::truth(env.field(me, OWNER)?) {
+        return Ok(true);
+    }
+    Ok(Vm::truth(env.call(F_DIFFERENT_TEAMS, &[ent(e), ent(me)])?[0]))
+}
+
+fn fireball_trace(env: &mut RuleEnv, from: [f32; 3], to: [f32; 3]) -> anyhow::Result<()> {
+    use fireball::*;
+    let me = env.global(fireball::G_SELF);
+    env.call(F_TRACELINE, &[vec3(from), vec3(to), arg(MOVE_NORMAL), ent(me)])?;
+    Ok(())
+}
+
+/// `weapon_fireball_explode` (`server/weapon/fireball.qc`), a fireball
+/// exploding: unless it burnt out (`cnt`), a sphere, then each target in
+/// view within `g_balance_fireball_secondary_bfgradius` hurt (less the
+/// farther: one less the root of the distance's share); then its blast
+/// (`projectile_explode`). Switched by `sv_rust_weapon_fireball`.
+pub(super) const WEAPON_FIREBALL_EXPLODE: Rule = fireball_rule("weapon_fireball_explode", 0xd584c11085b0c02a, &[], |env, _| {
+    use fireball::*;
+    let me = env.global(G_SELF);
+    if !Vm::truth(env.field(me, CNT)?) {
+        let o = fireball_center(env, me)?;
+        let zero = vec3([0.0; 3]);
+        let radius = [env.global(G_S_BFGRADIUS), 0, 0];
+        env.call(F_EFFECT_MODEL, &[env.string(S_SPHERE), arg(0.0), arg(0.0), vec3(o), zero, zero, zero, arg(0.0), radius, arg(0.2), arg(0.05), arg(0.25)])?;
+        let mut e = env.call(F_FINDRADIUS, &[vec3(o), [env.global(G_S_BFGRADIUS), 0, 0]])?[0];
+        while Vm::truth(e) {
+            if fireball_target(env, e)? {
+                let e_o = fireball_center(env, e)?;
+                fireball_trace(env, o, e_o)?;
+                let hidden = env.global_float(G_TRACE_FRACTION) != 1.0 && env.global(G_TRACE_ENT) != e;
+                if !hidden {
+                    let dist = f32::from_bits(env.call(F_VLEN, &[vec3([0, 1, 2].map(|k| o[k] - e_o[k]))])?[0]);
+                    let root = f32::from_bits(env.call(F_SQRT, &[arg(qdiv(dist, env.global_float(G_S_BFGRADIUS)))])?[0]);
+                    let points = 1.0 - root;
+                    if points > 0.0 {
+                        let dir = env.call(F_NORMALIZE, &[vec3([0, 1, 2].map(|k| e_o[k] - o[k]))])?.map(f32::from_bits);
+                        let me = env.global(G_SELF);
+                        let deathtype = bitor(bitor(env.field_float(me, DEATHTYPE)?, BOUNCE), SPLASH);
+                        let force = env.global_float(G_S_BFGFORCE);
+                        let args = [ent(e), ent(me), ent(env.field(me, REALOWNER)?), arg(env.global_float(G_S_BFGDAMAGE) * points), arg(deathtype), vec3(e_o), vec3(dir.map(|x| force * x))];
+                        env.call(F_DAMAGE, &args)?;
+                        let effect = env.call(F_EFFECTNUM, &[env.string(S_BFGDAMAGE)])?;
+                        env.call(F_POINTPARTICLES, &[effect, vec3(e_o), vec3(dir.map(|x| -1.0 * x)), arg(1.0)])?;
+                    }
+                }
+            }
+            e = env.field(e, CHAIN)?;
+        }
+    }
+    env.call(F_PROJECTILE_EXPLODE, &[])?;
+    Ok(Some([env.vm.globals[0]; 3]))
+});
+
+/// `weapon_fireball_touchexplode`: `PROJECTILE_TOUCH`, then it explodes.
+pub(super) const WEAPON_FIREBALL_TOUCHEXPLODE: Rule = fireball_rule("weapon_fireball_touchexplode", 0x8d95de1401a22ce2, &[], |env, _| {
+    if projectile_touch(env)? {
+        env.call(fireball::F_EXPLODE_SELF, &[])?;
+    }
+    Ok(Some([env.vm.globals[0]; 3]))
+});
+
+/// `weapon_fireball_laser_play(dt, dist, damage, edgedamage, burntime)`:
+/// one target within `dist` set on fire (`fire_add_damage`), drawn at
+/// random, the nearer and the not yet burning the likelier: a random
+/// point of its box in view, the fire's damage from `damage` (near) to
+/// `edgedamage` (at `dist`) for `burntime` seconds.
+pub(super) const WEAPON_FIREBALL_LASER_PLAY: Rule = fireball_rule("weapon_fireball_laser_play", 0x3a1d516ef2294b59, &[1, 1, 1, 1, 1], |env, a| {
+    use fireball::*;
+    let p = |k: usize| f32::from_bits(a[k][0]);
+    let (dist, damage, edgedamage, burntime) = (p(1), p(2), p(3), p(4));
+    let me = env.global(G_SELF);
+    let o = fireball_center(env, me)?;
+    env.call(F_SELECTION_INIT, &[])?;
+    let mut e = env.call(F_FINDRADIUS, &[vec3(o), a[1]])?[0];
+    while Vm::truth(e) {
+        if fireball_target(env, e)? {
+            let mut q = fireball_center(env, e)?;
+            for k in 0..3 {
+                let low = env.field_vec(e, MINS)?[k];
+                let r = f32::from_bits(env.call(F_RANDOM, &[])?[0]);
+                let size = env.field_vec(e, MAXS)?[k] - env.field_vec(e, MINS)?[k];
+                q[k] += low + r * size;
+            }
+            let d = f32::from_bits(env.call(F_VLEN, &[vec3([0, 1, 2].map(|k| o[k] - q[k]))])?[0]);
+            if d < dist {
+                fireball_trace(env, o, q)?;
+                if !(env.global_float(G_TRACE_FRACTION) < 1.0 && env.global(G_TRACE_ENT) != e) {
+                    env.set_field_vec(e, IMPACTVEC, q)?;
+                    let weight = qdiv(1.0, 1.0 + d);
+                    let burning = Vm::truth(env.call(F_IS_BURNING, &[ent(e)])?[0]);
+                    env.call(F_SELECTION_ADD, &[ent(e), arg(0.0), [0, 0, 0], arg(weight), arg(if burning { 0.0 } else { 1.0 })])?;
+                }
+            }
+        }
+        e = env.field(e, CHAIN)?;
+    }
+    let chosen = env.global(G_CHOSEN);
+    if Vm::truth(chosen) {
+        let at = env.field_vec(chosen, IMPACTVEC)?;
+        let d = f32::from_bits(env.call(F_VLEN, &[vec3([0, 1, 2].map(|k| o[k] - at[k]))])?[0]);
+        let d = damage + (edgedamage - damage) * qdiv(d, dist);
+        let me = env.global(G_SELF);
+        let deathtype = bitor(env.field_float(me, DEATHTYPE)?, BOUNCE);
+        env.call(F_FIRE_ADD_DAMAGE, &[ent(chosen), ent(env.field(me, REALOWNER)?), arg(d * burntime), arg(burntime), arg(deathtype)])?;
+        let effect = env.call(F_EFFECTNUM, &[env.string(S_LASER)])?;
+        let at = env.field_vec(env.global(G_CHOSEN), IMPACTVEC)?;
+        env.call(F_POINTPARTICLES, &[effect, vec3(o), vec3([0, 1, 2].map(|k| at[k] - o[k])), arg(1.0)])?;
+    }
+    Ok(Some([env.vm.globals[0]; 3]))
+});
+
+/// The lasers of a fire at the global `set` on (`_laserradius`,
+/// `_laserdamage`, `_laseredgedamage`, `_laserburntime`), then again in
+/// a tenth of a second.
+fn fireball_lasers(env: &mut RuleEnv, set: usize) -> anyhow::Result<()> {
+    use fireball::*;
+    let g = |env: &RuleEnv, k: usize| [env.global(k), 0, 0];
+    env.call(F_LASER_PLAY, &[arg(TICK), g(env, set), g(env, set + 1), g(env, set + 2), g(env, set + 3)])?;
+    let me = env.global(G_SELF);
+    env.set_field_float(me, NEXTTHINK, env.global_float(G_TIME) + TICK)?;
+    Ok(())
+}
+
+/// `weapon_fireball_think`: past its life, it burns out and explodes;
+/// else its lasers.
+pub(super) const WEAPON_FIREBALL_THINK: Rule = fireball_rule("weapon_fireball_think", 0xbe0b52e7586163e1, &[], |env, _| {
+    use fireball::*;
+    let me = env.global(G_SELF);
+    if env.global_float(G_TIME) > env.field_float(me, PUSHLTIME)? {
+        env.set_field_float(me, CNT, 1.0)?;
+        env.call(F_EXPLODE_SELF, &[])?;
+        return Ok(Some([env.vm.globals[0]; 3]));
+    }
+    fireball_lasers(env, G_S_LASER)?;
+    Ok(Some([env.vm.globals[0]; 3]))
+});
+
+/// `weapon_fireball_damage(inflictor, attacker, damage, deathtype,
+/// hitloc, force)`: a fireball shot at loses health; with none left it
+/// burns out and blows up at the next frame, the attacker's.
+pub(super) const WEAPON_FIREBALL_DAMAGE: Rule = fireball_rule("weapon_fireball_damage", 0x636dabaa4438932b, &[1, 1, 1, 1, 3, 3], |env, a| {
+    use fireball::*;
+    let me = env.global(G_SELF);
+    if env.field_float(me, HEALTH)? <= 0.0 {
+        return Ok(Some([env.vm.globals[0]; 3]));
+    }
+    env.set_field_float(me, HEALTH, env.field_float(me, HEALTH)? - f32::from_bits(a[2][0]))?;
+    if env.field_float(me, HEALTH)? <= 0.0 {
+        env.set_field_float(me, CNT, 1.0)?;
+        let explode = env.function(F_PROJECTILE_EXPLODE);
+        env.call(F_PREPARE_EXPLOSION, &[a[1], [explode, 0, 0]])?;
+    }
+    Ok(Some([env.vm.globals[0]; 3]))
+});
+
+/// `weapon_fireball_attack2`: the fireball, shot straight, its lasers at
+/// once; it can be shot down.
+pub(super) const WEAPON_FIREBALL_ATTACK2: Rule = fireball_rule("weapon_fireball_attack2", 0x440084271720a2f2, &[], |env, _| {
+    use fireball::*;
+    let g = |env: &RuleEnv, k: usize| [env.global(k), 0, 0];
+    let me = env.global(G_SELF);
+    env.call(F_SHOTDIR, &[ent(me), vec3(env.global_vec(G_V_FORWARD)), g(env, G_S_RECOIL), env.string(S_FIRE2), arg(1.0)])?;
+    let muzzle = env.call(F_EFFECTNUM, &[env.string(S_MUZZLE)])?;
+    let dir = env.global_vec(G_SHOTDIR).map(|x| x * 1000.0);
+    env.call(F_POINTPARTICLES, &[muzzle, vec3(env.global_vec(G_SHOTORG_VISUAL)), vec3(dir), arg(1.0)])?;
+    let me = env.global(G_SELF);
+    let proj = env.call(F_PROJECTILE, &[arg(1.0), arg(PROJECTILE_FIREBALL), arg(1.0), ent(me)])?[0];
+    let args = [
+        ent(proj),
+        vec3(env.global_vec(G_SHOTORG)),
+        arg(IMPACT_FIREBALL),
+        arg(WEAPON_FIREBALL + SECONDARY),
+        g(env, G_S_DAMAGE),
+        g(env, G_S_DAMAGE + 1),
+        g(env, G_S_DAMAGE + 2),
+        g(env, G_S_DAMAGE + 3),
+        arg(0.0),
+        arg(MOVETYPE_FLY),
+    ];
+    env.call(F_SETUP, &args)?;
+    let time = env.global_float(G_TIME);
+    env.set_field_float(proj, PUSHLTIME, time + env.global_float(G_S_LIFETIME))?;
+    env.set_field(proj, USE, env.function(F_EXPLODE_SELF))?;
+    env.set_field(proj, THINK, env.function(F_THINK))?;
+    env.set_field_float(proj, NEXTTHINK, time)?;
+    env.set_field(proj, HEALTH, env.global(G_S_HEALTH))?;
+    let me = env.global(G_SELF);
+    env.set_field(proj, TEAM, env.field(me, TEAM)?)?;
+    env.set_field(proj, EVENT_DAMAGE, env.function(F_DAMAGE_EVENT))?;
+    env.set_field(proj, TAKEDAMAGE, env.global(G_DAMAGE_YES))?;
+    env.set_field(proj, DAMAGEFORCESCALE, env.global(G_S_FORCESCALE))?;
+    let speed = env.global_float(G_S_SPEED);
+    env.set_field_vec(proj, VELOCITY, env.global_vec(G_SHOTDIR).map(|x| x * speed))?;
+    env.call(F_SETUP_VELOCITY, &[ent(proj)])?;
+    env.set_field(proj, TOUCH, env.function(F_TOUCHEXPLODE))?;
+    Ok(Some([env.vm.globals[0]; 3]))
+});
+
+/// `weapon_fireball_attack_effect(i, f_diff)`: the shot set up without
+/// sound nor kick, its start moved by `f_diff` (up, right) on the gun's
+/// four barrels, the barrel's flash before the fireball.
+pub(super) const WEAPON_FIREBALL_ATTACK_EFFECT: Rule = fireball_rule("weapon_fireball_attack_effect", 0xe55834b2eccd3232, &[1, 3], |env, a| {
+    use fireball::*;
+    let me = env.global(G_SELF);
+    env.call(F_SHOTDIR, &[ent(me), vec3(env.global_vec(G_V_FORWARD)), arg(0.0), env.string(S_EMPTY), arg(0.0)])?;
+    let (x, y) = (f32::from_bits(a[1][0]), f32::from_bits(a[1][1]));
+    let (up, right, org) = (env.global_vec(G_V_UP), env.global_vec(G_V_RIGHT), env.global_vec(G_SHOTORG));
+    env.set_global_vec(G_SHOTORG, [0, 1, 2].map(|k| org[k] + (x * up[k] + y * right[k])));
+    let flash = env.call(F_EFFECTNUM, &[env.string(S_PREATTACK)])?;
+    let dir = env.global_vec(G_SHOTDIR).map(|x| x * 1000.0);
+    env.call(F_POINTPARTICLES, &[flash, vec3(env.global_vec(G_SHOTORG_VISUAL)), vec3(dir), arg(1.0)])?;
+    Ok(Some([env.vm.globals[0]; 3]))
+});
+
+/// The secondary's frames before the shot: a barrel's flash (`i`,
+/// `f_diff`), then the next frame after `g_balance_fireball_secondary_animtime`.
+fn fireball_frame(env: &mut RuleEnv, i: f32, f_diff: [f32; 3], next: u32) -> anyhow::Result<Option<[u32; 3]>> {
+    use fireball::*;
+    env.call(F_EFFECT, &[arg(i), vec3(f_diff)])?;
+    env.call(F_THINKF, &[arg(FRAME_FIRE1), [env.global(G_S_ANIMTIME), 0, 0], [next, 0, 0]])?;
+    Ok(Some([env.vm.globals[0]; 3]))
+}
+
+/// `weapon_fireball_attack2_frame0`: the rockets spent, a barrel's
+/// flash, the charging sound.
+pub(super) const WEAPON_FIREBALL_ATTACK2_FRAME0: Rule = fireball_rule("weapon_fireball_attack2_frame0", 0x1193beb85bddeee2, &[], |env, _| {
+    use fireball::*;
+    let me = env.global(G_SELF);
+    if bitand(env.field_float(me, ITEMS)?, UNLIMITED_AMMO) == 0.0 {
+        env.set_field_float(me, AMMO_ROCKETS, env.field_float(me, AMMO_ROCKETS)? - env.global_float(G_S_AMMO))?;
+    }
+    env.call(F_EFFECT, &[arg(0.0), vec3([-1.25, -3.75, 0.0])])?;
+    let me = env.global(G_SELF);
+    env.call(F_SOUND, &[ent(me), arg(CHAN_WEAPON), env.string(S_PREFIRE2), arg(VOL_BASE), arg(ATTN_NORM)])?;
+    let next = env.function(F_FRAME1);
+    env.call(F_THINKF, &[arg(FRAME_FIRE1), [env.global(G_S_ANIMTIME), 0, 0], [next, 0, 0]])?;
+    Ok(Some([env.vm.globals[0]; 3]))
+});
+
+pub(super) const WEAPON_FIREBALL_ATTACK2_FRAME1: Rule = fireball_rule("weapon_fireball_attack2_frame1", 0xd14ca0727534e960, &[], |env, _| {
+    let next = env.function(fireball::F_FRAME1 + 1);
+    fireball_frame(env, 1.0, [1.25, -3.75, 0.0], next)
+});
+
+pub(super) const WEAPON_FIREBALL_ATTACK2_FRAME2: Rule = fireball_rule("weapon_fireball_attack2_frame2", 0x377eefc2e8c88bea, &[], |env, _| {
+    let next = env.function(fireball::F_FRAME1 + 2);
+    fireball_frame(env, 0.0, [-1.25, 3.75, 0.0], next)
+});
+
+pub(super) const WEAPON_FIREBALL_ATTACK2_FRAME3: Rule = fireball_rule("weapon_fireball_attack2_frame3", 0xe8e7bb65f9045d97, &[], |env, _| {
+    let next = env.function(fireball::F_FRAME1 + 3);
+    fireball_frame(env, 0.0, [1.25, 3.75, 0.0], next)
+});
+
+/// `weapon_fireball_attack2_frame4`: the fireball, then ready.
+pub(super) const WEAPON_FIREBALL_ATTACK2_FRAME4: Rule = fireball_rule("weapon_fireball_attack2_frame4", 0xfad6bf7bf2e3442, &[], |env, _| {
+    use fireball::*;
+    env.call(F_ATTACK2, &[])?;
+    let ready = env.function(F_READY);
+    env.call(F_THINKF, &[arg(FRAME_FIRE1), [env.global(G_S_ANIMTIME), 0, 0], [ready, 0, 0]])?;
+    Ok(Some([env.vm.globals[0]; 3]))
+});
+
+/// `weapon_fireball_mine_think`: a fire mine gone past its life or in
+/// water; away from its owner for three thinks it may hurt them too;
+/// its lasers.
+pub(super) const WEAPON_FIREBALL_MINE_THINK: Rule = fireball_rule("weapon_fireball_mine_think", 0x6bbb44905849fb2d, &[], |env, _| {
+    use fireball::*;
+    let me = env.global(G_SELF);
+    if env.global_float(G_TIME) > env.field_float(me, PUSHLTIME)? || env.field_float(me, WATERLEVEL)? > 0.0 {
+        env.call(F_REMOVE, &[ent(me)])?;
+        return Ok(Some([env.vm.globals[0]; 3]));
+    }
+    let owner = env.field(me, OWNER)?;
+    if Vm::truth(owner) {
+        let (a, b) = (fireball_center(env, me)?, fireball_center(env, owner)?);
+        let gap = f32::from_bits(env.call(F_VLEN, &[vec3([0, 1, 2].map(|k| a[k] - b[k]))])?[0]);
+        if gap > env.global_float(G_P_LASER) {
+            env.set_field_float(me, CNT, env.field_float(me, CNT)? + 1.0)?;
+            if env.field_float(me, CNT)? == 3.0 {
+                env.set_field(me, OWNER, 0)?;
+            }
+        } else {
+            env.set_field_float(me, CNT, 0.0)?;
+        }
+    }
+    fireball_lasers(env, G_P_LASER)?;
+    Ok(Some([env.vm.globals[0]; 3]))
+});
+
+/// `weapon_fireball_mine_touch`: `PROJECTILE_TOUCH`, then something to
+/// aim at set on fire (the hit counted, the mine gone) unless the fire
+/// refuses; else it bounces (its death type a bounce's).
+pub(super) const WEAPON_FIREBALL_MINE_TOUCH: Rule = fireball_rule("weapon_fireball_mine_touch", 0x97bd728297fa7491, &[], |env, _| {
+    use fireball::*;
+    if !projectile_touch(env)? {
+        return Ok(Some([env.vm.globals[0]; 3]));
+    }
+    let other = env.global(G_OTHER);
+    if env.field_float(other, TAKEDAMAGE)? == env.global_float(G_DAMAGE_AIM) {
+        let me = env.global(G_SELF);
+        let deathtype = bitor(env.field_float(me, DEATHTYPE)?, HEADSHOT);
+        let args = [ent(other), ent(env.field(me, REALOWNER)?), [env.global(G_P_DAMAGE), 0, 0], [env.global(G_P_DAMAGETIME), 0, 0], arg(deathtype)];
+        if f32::from_bits(env.call(F_FIRE_ADD_DAMAGE, &args)?[0]) >= 0.0 {
+            let me = env.global(G_SELF);
+            let args = [ent(env.field(me, REALOWNER)?), ent(env.global(G_OTHER)), [env.field(me, DEATHTYPE)?, 0, 0], arg(1.0), [env.global(G_P_DAMAGE), 0, 0]];
+            env.call(F_SCORE_HITS, &args)?;
+            let me = env.global(G_SELF);
+            env.call(F_REMOVE, &[ent(me)])?;
+            return Ok(Some([env.vm.globals[0]; 3]));
+        }
+    }
+    let me = env.global(G_SELF);
+    env.set_field_float(me, DEATHTYPE, bitor(env.field_float(me, DEATHTYPE)?, BOUNCE))?;
+    Ok(Some([env.vm.globals[0]; 3]))
+});
+
+/// `weapon_fireball_attack1`: a fire mine from one of the four barrels
+/// in turn (a trace to it, from the shot's start), thrown up a little,
+/// bouncing.
+pub(super) const WEAPON_FIREBALL_ATTACK1: Rule = fireball_rule("weapon_fireball_attack1", 0x51ba10a2c4346b27, &[], |env, _| {
+    use fireball::*;
+    let g = |env: &RuleEnv, k: usize| [env.global(k), 0, 0];
+    let me = env.global(G_SELF);
+    if bitand(env.field_float(me, ITEMS)?, UNLIMITED_AMMO) == 0.0 {
+        env.set_field_float(me, AMMO_ROCKETS, env.field_float(me, AMMO_ROCKETS)? - env.global_float(G_P_AMMO))?;
+    }
+    let c = f32::from_bits(env.call(F_MOD, &[[env.field(me, BULLETCOUNTER)?, 0, 0], arg(4.0)])?[0]);
+    let me = env.global(G_SELF);
+    env.set_field_float(me, BULLETCOUNTER, env.field_float(me, BULLETCOUNTER)? + 1.0)?;
+    let f_diff = if c == 0.0 {
+        [-1.25, -3.75]
+    } else if c == 1.0 {
+        [1.25, -3.75]
+    } else if c == 2.0 {
+        [-1.25, 3.75]
+    } else {
+        [1.25, 3.75]
+    };
+    env.call(F_SHOTDIR, &[ent(me), vec3(env.global_vec(G_V_FORWARD)), g(env, G_P_RECOIL), env.string(S_FIRE), arg(1.0)])?;
+    let (up, right, org) = (env.global_vec(G_V_UP), env.global_vec(G_V_RIGHT), env.global_vec(G_SHOTORG));
+    let to = [0, 1, 2].map(|k| (org[k] + f_diff[0] * up[k]) + f_diff[1] * right[k]);
+    fireball_trace(env, org, to)?;
+    env.set_global_vec(G_SHOTORG, env.global_vec(G_TRACE_ENDPOS));
+    let muzzle = env.call(F_EFFECTNUM, &[env.string(S_MUZZLE)])?;
+    let dir = env.global_vec(G_SHOTDIR).map(|x| x * 1000.0);
+    env.call(F_POINTPARTICLES, &[muzzle, vec3(env.global_vec(G_SHOTORG_VISUAL)), vec3(dir), arg(1.0)])?;
+    let me = env.global(G_SELF);
+    let proj = env.call(F_PROJECTILE, &[arg(1.0), arg(PROJECTILE_FIREMINE), arg(1.0), ent(me)])?[0];
+    let args = [ent(proj), vec3(env.global_vec(G_SHOTORG)), arg(0.0), arg(WEAPON_FIREBALL), g(env, G_P_DAMAGE), arg(0.0), arg(0.0), arg(0.0), arg(1.0), arg(MOVETYPE_BOUNCE)];
+    env.call(F_SETUP, &args)?;
+    env.set_field_float(proj, SOLID, SOLID_CORPSE)?;
+    env.set_field(proj, TOUCH, env.function(F_MINE_TOUCH))?;
+    env.set_field(proj, THINK, env.function(F_MINE_THINK))?;
+    let time = env.global_float(G_TIME);
+    env.set_field_float(proj, NEXTTHINK, time)?;
+    env.set_field(proj, DAMAGEFORCESCALE, env.global(G_P_FORCESCALE))?;
+    let (dir, up) = (env.global_vec(G_SHOTDIR), env.global_vec(G_V_UP));
+    let (speed, speed_up) = (env.global_float(G_P_SPEED), env.global_float(G_P_SPEED_UP));
+    env.set_field_vec(proj, VELOCITY, [0, 1, 2].map(|k| dir[k] * speed + up[k] * speed_up))?;
+    env.set_field_float(proj, PUSHLTIME, time + env.global_float(G_P_LIFETIME))?;
+    env.call(F_SETUP_VELOCITY, &[ent(proj)])?;
+    Ok(Some([env.vm.globals[0]; 3]))
+});
+
+/// `weapon_fireball` (`server/weapon/fireball.qc`), its think: the fire
+/// mines, the fireball (its charge, then not again before
+/// `g_balance_fireball_secondary_refire2`). Switched by
+/// `sv_rust_weapon_think`.
+pub(super) const WEAPON_FIREBALL: Rule = Rule {
+    function: "weapon_fireball",
+    cvar: "sv_rust_weapon_think",
+    code: 0x376c1ff1f0496648,
+    parms: &[1],
+    returns: 1,
+    fields: &["bulletcounter", "fireball_secondarytime"],
+    globals: &[
+        "self",
+        "time",
+        "fireball_buttonatck1",
+        "fireball_buttonatck2",
+        "g_balance_fireball_primary_refire",
+        "g_balance_fireball_primary_animtime",
+        "g_balance_fireball_secondary_refire",
+        "g_balance_fireball_secondary_refire2",
+        "weapon_deathtype",
+        "weapon_deathtypestring",
+    ],
+    calls: &["weapon_prepareattack", "weapon_thinkf", "weapon_ready", "weapon_fireball_attack1", "weapon_fireball_attack2_frame0"],
+    strings: &[
+        "should have used a smaller gun",
+        "forgot about some firemine",
+        "could not hide from #'s fireball",
+        "saw the pretty lights of #'s fireball",
+        "got too close to #'s fireball",
+        "tasted #'s fireball",
+        "tried to catch #'s firemine",
+        "fatefully ignored #'s firemine",
+    ],
+    run: RuleRun::Acts(weapon_fireball),
+};
+
+/// `float(float req)`, `self` the player.
+fn weapon_fireball(env: &mut RuleEnv, args: &[[u32; 3]]) -> anyhow::Result<Option<[u32; 3]>> {
+    use dispatch::*;
+    const BULLETCOUNTER: usize = 0;
+    const SECONDARYTIME: usize = 1;
+    const G_TIME: usize = 1;
+    const G_BUTTON1: usize = 2;
+    const G_BUTTON2: usize = 3;
+    const G_P_REFIRE: usize = 4;
+    const G_P_ANIMTIME: usize = 5;
+    const G_S_REFIRE: usize = 6;
+    const G_S_REFIRE2: usize = 7;
+    const G_DEATHTYPE: usize = 8;
+    const G_DEATHTYPESTRING: usize = 9;
+    const F_PREPARE: usize = 0;
+    const F_THINKF: usize = 1;
+    const F_READY: usize = 2;
+    const F_ATTACK1: usize = 3;
+    const F_FRAME0: usize = 4;
+    let req = f32::from_bits(args[0][0]);
+    match req {
+        1.0 => {
+            env.set_field_float(env.global(G_SELF), BULLETCOUNTER, 0.0)?;
+            return Ok(Some(arg(1.0)));
+        }
+        5.0 | 6.0 => {
+            let deathtype = env.global_float(G_DEATHTYPE);
+            let bit = |b: i32| bitand(deathtype, b) != 0.0;
+            let k = match (req == 6.0, bit(0x100), bit(0x400), bit(0x200), bit(0x800)) {
+                (false, true, ..) => 0,
+                (false, false, ..) => 1,
+                (true, true, true, true, _) => 2,
+                (true, true, true, false, _) => 3,
+                (true, true, false, true, _) => 4,
+                (true, true, false, false, _) => 5,
+                (true, false, _, _, true) => 6,
+                _ => 7,
+            };
+            env.set_global(G_DEATHTYPESTRING, env.string(k)[0]);
+            return Ok(Some(arg(1.0)));
+        }
+        7.0 | 9.0 => return Ok(Some(arg(1.0))),
+        8.0 => {
+            env.set_field(env.global(G_SELF), SECONDARYTIME, env.global(G_TIME))?;
+            return Ok(Some(arg(1.0)));
+        }
+        THINK => {}
+        _ => return Ok(None),
+    }
+    if dispatch_button(env, G_BUTTON1)? && dispatch_prepare(env, F_PREPARE, 0.0, G_P_REFIRE)? {
+        env.call(F_ATTACK1, &[])?;
+        dispatch_thinkf(env, F_THINKF, FIRE2, G_P_ANIMTIME, env.function(F_READY))?;
+    }
+    if dispatch_button(env, G_BUTTON2)? && env.global_float(G_TIME) >= env.field_float(env.global(G_SELF), SECONDARYTIME)? && dispatch_prepare(env, F_PREPARE, 1.0, G_S_REFIRE)? {
+        env.call(F_FRAME0, &[])?;
+        let next = env.global_float(G_TIME) + env.global_float(G_S_REFIRE2);
+        env.set_field_float(env.global(G_SELF), SECONDARYTIME, next)?;
+    }
+    Ok(Some(arg(1.0)))
+}
+
+/// `weapon_melee_attack_think` (`server/weapon/melee.qc`), a melee
+/// strike's tick: gone when spent or its player left; a trace ahead of
+/// the player (lag compensated, through warpzones) that hurts what it
+/// hits, a share of the damage each tick (all of it with `_onehit`,
+/// then the strike ends). A kick (`g_balance_melee 2`, no extra damage)
+/// aims with the body's angles and pushes up. Switched by
+/// `sv_rust_weapon_melee`.
+pub(super) const WEAPON_MELEE_ATTACK_THINK: Rule = Rule {
+    function: "weapon_melee_attack_think",
+    cvar: "sv_rust_weapon_melee",
+    code: 0x704959e3f0817ce,
+    parms: &[],
+    returns: 0,
+    fields: &["cnt", "owner", "playerid", "dmg", "angles", "v_angle", "count", "takedamage", "delay", "nextthink"],
+    globals: &[
+        "self",
+        "weapon_shotorg",
+        "weapon_shotdir",
+        "v_forward",
+        "trace_fraction",
+        "trace_ent",
+        "trace_endpos",
+        "warpzone_trace_transform",
+        "g_balance_melee",
+        "g_balance_melee_kick_onehit",
+        "g_balance_melee_kick_force",
+        "g_balance_melee_kick_force_up",
+        "g_balance_melee_kick_damage",
+        "g_balance_melee_onehit",
+        "g_balance_melee_force",
+        "g_balance_melee_damage",
+        "g_balance_melee_distance",
+        "g_balance_melee_ticrate",
+    ],
+    calls: &["remove", "makevectors", "antilag_begin", "weapon_setup_shotdir", "warpzone_trace_line", "antilag_end", "weapon_score_hits", "warpzone_transform_velocity", "damage"],
+    strings: &[""],
+    run: RuleRun::Acts(|env, _| {
+        const CNT: usize = 0;
+        const OWNER: usize = 1;
+        const PLAYERID: usize = 2;
+        const DMG: usize = 3;
+        const ANGLES: usize = 4;
+        const V_ANGLE: usize = 5;
+        const COUNT: usize = 6;
+        const TAKEDAMAGE: usize = 7;
+        const DELAY: usize = 8;
+        const NEXTTHINK: usize = 9;
+        const G_SELF: usize = 0;
+        const G_SHOTORG: usize = 1;
+        const G_SHOTDIR: usize = 2;
+        const G_V_FORWARD: usize = 3;
+        const G_TRACE_FRACTION: usize = 4;
+        const G_TRACE_ENT: usize = 5;
+        const G_TRACE_ENDPOS: usize = 6;
+        const G_TRANSFORM: usize = 7;
+        const G_MELEE: usize = 8;
+        /// `_kick_onehit`, `_kick_force`, `_kick_force_up`, `_kick_damage`.
+        const G_KICK: usize = 9;
+        const G_ONEHIT: usize = 13;
+        const G_FORCE: usize = 14;
+        const G_DAMAGE: usize = 15;
+        const G_DISTANCE: usize = 16;
+        const G_TICRATE: usize = 17;
+        const F_REMOVE: usize = 0;
+        const F_MAKEVECTORS: usize = 1;
+        const F_ANTILAG_BEGIN: usize = 2;
+        const F_SHOTDIR: usize = 3;
+        const F_TRACE: usize = 4;
+        const F_ANTILAG_END: usize = 5;
+        const F_SCORE_HITS: usize = 6;
+        const F_TRANSFORM: usize = 7;
+        const F_DAMAGE: usize = 8;
+        /// `WEAPON_MELEE`, `TRACE_MOVE_NORMAL`.
+        const WEAPON_MELEE: f32 = 19.0;
+        const MOVE_NORMAL: f32 = 0.0;
+        let done = |env: &RuleEnv| Ok(Some([env.vm.globals[0]; 3]));
+        let me = env.global(G_SELF);
+        if env.field_float(me, CNT)? < 0.0 || env.field_float(env.field(me, OWNER)?, PLAYERID)? != env.field_float(me, PLAYERID)? {
+            env.call(F_REMOVE, &[ent(me)])?;
+            return done(env);
+        }
+        env.set_field_float(me, CNT, env.field_float(me, CNT)? - 1.0)?;
+        let (onehit, force, force_up, damage) = if env.global_float(G_MELEE) == 2.0 && !Vm::truth(env.field(me, DMG)?) {
+            env.call(F_MAKEVECTORS, &[vec3(env.field_vec(env.field(me, OWNER)?, ANGLES)?)])?;
+            (env.global_float(G_KICK), env.global_float(G_KICK + 1), env.global_float(G_KICK + 2), env.global_float(G_KICK + 3))
+        } else {
+            env.call(F_MAKEVECTORS, &[vec3(env.field_vec(env.field(me, OWNER)?, V_ANGLE)?)])?;
+            let me = env.global(G_SELF);
+            let damage = if Vm::truth(env.field(me, DMG)?) { env.field_float(me, DMG)? } else { env.global_float(G_DAMAGE) };
+            (env.global_float(G_ONEHIT), env.global_float(G_FORCE), 0.0, damage)
+        };
+        let me = env.global(G_SELF);
+        let factor = if Vm::truth(onehit.to_bits()) { 1.0 } else { qdiv(1.0, env.field_float(me, COUNT)?) };
+        env.call(F_ANTILAG_BEGIN, &[ent(env.field(me, OWNER)?)])?;
+        let me = env.global(G_SELF);
+        let owner = env.field(me, OWNER)?;
+        let shots = if Vm::truth(env.field(me, DMG)?) { 1.0 } else { 0.0 };
+        env.call(F_SHOTDIR, &[ent(owner), vec3(env.global_vec(G_V_FORWARD)), arg(0.0), env.string(0), arg(shots)])?;
+        let (org, dir) = (env.global_vec(G_SHOTORG), env.global_vec(G_SHOTDIR));
+        let distance = env.global_float(G_DISTANCE);
+        let from = [0, 1, 2].map(|k| org[k] - dir[k] * 20.0);
+        let to = [0, 1, 2].map(|k| org[k] + dir[k] * distance);
+        let me = env.global(G_SELF);
+        env.call(F_TRACE, &[vec3(from), vec3(to), arg(MOVE_NORMAL), ent(me)])?;
+        env.call(F_ANTILAG_END, &[])?;
+        let hit = env.global(G_TRACE_ENT);
+        if env.global_float(G_TRACE_FRACTION) < 1.0 && Vm::truth(hit) && Vm::truth(env.field(hit, TAKEDAMAGE)?) {
+            let me = env.global(G_SELF);
+            if Vm::truth(env.field(me, DMG)?) {
+                let owner = env.field(me, OWNER)?;
+                env.call(F_SCORE_HITS, &[ent(owner), ent(env.global(G_TRACE_ENT)), arg(WEAPON_MELEE), arg(1.0), arg(damage * factor)])?;
+            }
+            let me = env.global(G_SELF);
+            let (attacker, inflictor) = (env.field(me, OWNER)?, env.field(me, OWNER)?);
+            let amount = damage * factor;
+            let v = env.call(F_TRANSFORM, &[[env.global(G_TRANSFORM), 0, 0], vec3(env.global_vec(G_SHOTDIR))])?.map(f32::from_bits);
+            let push = [0, 1, 2].map(|k| v[k] * force * factor + [0.0, 0.0, 1.0][k] * force_up * factor);
+            let args = [ent(env.global(G_TRACE_ENT)), ent(attacker), ent(inflictor), arg(amount), arg(WEAPON_MELEE), vec3(env.global_vec(G_TRACE_ENDPOS)), vec3(push)];
+            env.call(F_DAMAGE, &args)?;
+            if Vm::truth(onehit.to_bits()) {
+                let me = env.global(G_SELF);
+                env.call(F_REMOVE, &[ent(me)])?;
+                return done(env);
+            }
+        }
+        let me = env.global(G_SELF);
+        env.set_field_float(me, DELAY, env.field_float(me, DELAY)? + env.global_float(G_TICRATE))?;
+        env.set_field(me, NEXTTHINK, env.field(me, DELAY)?)?;
+        done(env)
+    }),
+};
+
+/// `weapon_melee_attack(melee_type, extradmg, snd)`: a melee strike (a
+/// kick, type 2, once for an akimbo player) by the player (the akimbo
+/// owner): its sound, the strike's entity ticking `g_balance_melee_time`
+/// long from `g_balance_melee_delay` on; a kick shows the player from
+/// behind for its animation. Switched by `sv_rust_weapon_melee`.
+pub(super) const WEAPON_MELEE_ATTACK: Rule = Rule {
+    function: "weapon_melee_attack",
+    cvar: "sv_rust_weapon_melee",
+    code: 0xd31d8e44f7d6efc4,
+    parms: &[1, 1, 1],
+    returns: 0,
+    fields: &["owner", "think", "delay", "nextthink", "cnt", "count", "dphitcontentsmask", "dmg", "playerid"],
+    globals: &["self", "time", "g_balance_melee_delay", "g_balance_melee_time", "g_balance_melee_ticrate", "g_balance_melee_animtime"],
+    calls: &["akimbo_active", "akimbo_owner", "vm_sound", "spawn", "weapon_melee_attack_think", "ceil", "max", "thirdview_set"],
+    strings: &[],
+    run: RuleRun::Acts(|env, a| {
+        const OWNER: usize = 0;
+        const THINK: usize = 1;
+        const DELAY: usize = 2;
+        const NEXTTHINK: usize = 3;
+        const CNT: usize = 4;
+        const COUNT: usize = 5;
+        const CONTENTS: usize = 6;
+        const DMG: usize = 7;
+        const PLAYERID: usize = 8;
+        const G_SELF: usize = 0;
+        const G_TIME: usize = 1;
+        const G_DELAY: usize = 2;
+        const G_TIME_LONG: usize = 3;
+        const G_TICRATE: usize = 4;
+        const G_ANIMTIME: usize = 5;
+        const F_AKIMBO_ACTIVE: usize = 0;
+        const F_AKIMBO_OWNER: usize = 1;
+        const F_SOUND: usize = 2;
+        const F_SPAWN: usize = 3;
+        const F_THINK: usize = 4;
+        const F_CEIL: usize = 5;
+        const F_MAX: usize = 6;
+        const F_THIRDVIEW: usize = 7;
+        /// `CHAN_WEAPON`, `VOL_BASE`, `ATTN_NORM`, and
+        /// `VM_DPCONTENTS_SOLID | _BODY | _CORPSE`.
+        const CHAN_WEAPON: f32 = 1.0;
+        const VOL_BASE: f32 = 0.7;
+        const ATTN_NORM: f32 = 0.5;
+        const CONTENTS_HIT: f32 = 97.0;
+        let done = |env: &RuleEnv| Ok(Some([env.vm.globals[0]; 3]));
+        let kick = f32::from_bits(a[0][0]) == 2.0;
+        if kick && f32::from_bits(env.call(F_AKIMBO_ACTIVE, &[ent(env.global(G_SELF))])?[0]) > 1.0 {
+            return done(env);
+        }
+        let owner = env.call(F_AKIMBO_OWNER, &[ent(env.global(G_SELF))])?;
+        env.call(F_SOUND, &[owner, arg(CHAN_WEAPON), a[2], arg(VOL_BASE), arg(ATTN_NORM)])?;
+        let melee = env.call(F_SPAWN, &[])?[0];
+        let owner = env.call(F_AKIMBO_OWNER, &[ent(env.global(G_SELF))])?[0];
+        env.set_field(melee, OWNER, owner)?;
+        env.set_field(melee, THINK, env.function(F_THINK))?;
+        let at = env.global_float(G_TIME) + env.global_float(G_DELAY);
+        env.set_field_float(melee, NEXTTHINK, at)?;
+        env.set_field_float(melee, DELAY, at)?;
+        let ticks = env.call(F_CEIL, &[arg(qdiv(env.global_float(G_TIME_LONG), env.global_float(G_TICRATE)))])?;
+        let n = env.call(F_MAX, &[arg(1.0), arg(1.0 + f32::from_bits(ticks[0]))])?[0];
+        env.set_field(melee, COUNT, n)?;
+        env.set_field(melee, CNT, n)?;
+        env.set_field_float(melee, CONTENTS, CONTENTS_HIT)?;
+        env.set_field(melee, DMG, a[1][0])?;
+        env.set_field(melee, PLAYERID, env.field(env.field(melee, OWNER)?, PLAYERID)?)?;
+        if kick {
+            env.call(F_THIRDVIEW, &[ent(env.global(G_SELF)), [env.global(G_ANIMTIME), 0, 0], arg(100.0), arg(10.0)])?;
+        }
+        done(env)
+    }),
+};
+
+/// `weapon_melee_ready`: the gun ready, its animation's count reset.
+/// Switched by `sv_rust_weapon_melee`.
+pub(super) const WEAPON_MELEE_READY: Rule = Rule {
+    function: "weapon_melee_ready",
+    cvar: "sv_rust_weapon_melee",
+    code: 0xdbd633dbcc314baf,
+    parms: &[],
+    returns: 0,
+    fields: &["weaponentity", "cnt"],
+    globals: &["self"],
+    calls: &["weapon_ready"],
+    strings: &[],
+    run: RuleRun::Acts(|env, _| {
+        env.call(0, &[])?;
+        let gun = env.field(env.global(0), 0)?;
+        if Vm::truth(gun) {
+            env.set_field_float(gun, 1, 0.0)?;
+        }
+        Ok(Some([env.vm.globals[0]; 3]))
+    }),
+};
+
+/// `weapon_melee_attack_check`: a melee strike with the weapon out (or
+/// with none, for kicks), when the gun is ready: as `WEAPON_MELEE` for
+/// `weapon_prepareattack`, its animation, then the weapon back. Switched
+/// by `sv_rust_weapon_melee`.
+pub(super) const WEAPON_MELEE_ATTACK_CHECK: Rule = Rule {
+    function: "weapon_melee_attack_check",
+    cvar: "sv_rust_weapon_melee",
+    code: 0x9aa3c48e5348c35d,
+    parms: &[],
+    returns: 0,
+    fields: &["weapon", "switchweapon", "weapon_think"],
+    globals: &["self", "g_balance_melee", "g_balance_melee_refire", "g_balance_melee_animtime", "sv_sound_melee"],
+    calls: &["weapon_ready", "weapon_prepareattack", "weapon_melee_attack", "weapon_thinkf", "weapon_melee_ready"],
+    strings: &[],
+    run: RuleRun::Acts(|env, _| {
+        const WEAPON: usize = 0;
+        const SWITCHWEAPON: usize = 1;
+        const WEAPON_THINK: usize = 2;
+        const G_SELF: usize = 0;
+        const G_MELEE: usize = 1;
+        const G_REFIRE: usize = 2;
+        const G_ANIMTIME: usize = 3;
+        const G_SOUND: usize = 4;
+        const F_READY: usize = 0;
+        const F_PREPARE: usize = 1;
+        const F_ATTACK: usize = 2;
+        const F_THINKF: usize = 3;
+        const F_MELEE_READY: usize = 4;
+        /// `WEAPON_MELEE`, `WEAPON_FRAME_MELEE`, `WEAPON_FRAME_MELEE2`.
+        const WEAPON_MELEE: f32 = 19.0;
+        const FRAME_MELEE: f32 = 4.0;
+        const FRAME_MELEE2: f32 = 5.0;
+        let done = |env: &RuleEnv| Ok(Some([env.vm.globals[0]; 3]));
+        let me = env.global(G_SELF);
+        if env.field_float(me, WEAPON)? != env.field_float(me, SWITCHWEAPON)? {
+            return done(env);
+        }
+        if !Vm::truth(env.field(me, WEAPON)?) && env.global_float(G_MELEE) != 2.0 {
+            return done(env);
+        }
+        let saved = env.field(me, WEAPON)?;
+        env.set_field_float(me, WEAPON, WEAPON_MELEE)?;
+        env.set_field_float(me, SWITCHWEAPON, WEAPON_MELEE)?;
+        if !Vm::truth(saved) || env.field(me, WEAPON_THINK)? == env.function(F_READY) {
+            if Vm::truth(env.call(F_PREPARE, &[arg(0.0), [env.global(G_REFIRE), 0, 0]])?[0]) {
+                env.call(F_ATTACK, &[[env.global(G_MELEE), 0, 0], arg(0.0), [env.global(G_SOUND), 0, 0]])?;
+                let frame = if env.global_float(G_MELEE) == 2.0 { FRAME_MELEE2 } else { FRAME_MELEE };
+                let then = env.function(F_MELEE_READY);
+                env.call(F_THINKF, &[arg(frame), [env.global(G_ANIMTIME), 0, 0], [then, 0, 0]])?;
+            }
+        }
+        let me = env.global(G_SELF);
+        env.set_field(me, WEAPON, saved)?;
+        env.set_field(me, SWITCHWEAPON, saved)?;
+        done(env)
+    }),
+};
+
+/// `float(entity pl, float hittype) weapon_tuba_note`
+/// (`server/weapon/tuba.qc`): the note a player plays, in semitones from
+/// C: picked by the keys held (`movement`, a 3 by 3 pad: forward eb e
+/// B, none f c d, back Gb G G#), an octave down crouching and up
+/// jumping, a fifth up for the second attack, and a minor third up for
+/// the tubas in Eb (the second and fourth teams, or an odd
+/// `clientcolors` without teams). Switched by `sv_rust_weapon_tuba`,
+/// with the next one.
+pub(super) const WEAPON_TUBA_NOTE: Rule = Rule {
+    function: "weapon_tuba_note",
+    cvar: "sv_rust_weapon_tuba",
+    code: 0x29f6a418c99096fd,
+    parms: &[1, 1],
+    returns: 1,
+    fields: &["movement", "button5", "button2", "team", "clientcolors"],
+    globals: &["HITTYPE_SECONDARY", "team_teams", "COLOR_TEAM2", "COLOR_TEAM4"],
+    calls: &[],
+    strings: &[],
+    run: RuleRun::Acts(weapon_tuba_note),
+};
+
+fn weapon_tuba_note(env: &mut RuleEnv, args: &[[u32; 3]]) -> anyhow::Result<Option<[u32; 3]>> {
+    const MOVEMENT: usize = 0;
+    const CROUCH: usize = 1;
+    const JUMP: usize = 2;
+    const TEAM: usize = 3;
+    const CLIENTCOLORS: usize = 4;
+    const G_SECONDARY: usize = 0;
+    const G_TEAMS: usize = 1;
+    const G_TEAM2: usize = 2;
+    const G_TEAM4: usize = 3;
+    let (pl, hittype) = (args[0][0], f32::from_bits(args[1][0]));
+    let movement = env.field_vec(pl, MOVEMENT)?;
+    let mut movestate = 5.0f32;
+    if movement[0] < 0.0 {
+        movestate -= 3.0;
+    }
+    if movement[0] > 0.0 {
+        movestate += 3.0;
+    }
+    if movement[1] < 0.0 {
+        movestate -= 1.0;
+    }
+    if movement[1] > 0.0 {
+        movestate += 1.0;
+    }
+    // The `switch`, a chain of `==`: no note for another state.
+    let notes = [(1.0, -6.0), (2.0, -5.0), (3.0, -4.0), (4.0, 5.0), (5.0, 0.0), (6.0, 2.0), (7.0, 3.0), (8.0, 4.0), (9.0, -1.0)];
+    let mut note = notes.iter().find(|&&(state, _)| state == movestate).map_or(0.0f32, |&(_, n)| n);
+    let truth = |x: f32| Vm::truth(x.to_bits());
+    if env.field_true(pl, CROUCH)? {
+        note -= 12.0;
+    }
+    if env.field_true(pl, JUMP)? {
+        note += 12.0;
+    }
+    if truth(bitand(hittype, env.global_float(G_SECONDARY) as i32)) {
+        note += 7.0;
+    }
+    let eb = if truth(env.global_float(G_TEAMS)) {
+        env.field_float(pl, TEAM)? == env.global_float(G_TEAM2) || env.field_float(pl, TEAM)? == env.global_float(G_TEAM4)
+    } else {
+        truth(bitand(env.field_float(pl, CLIENTCOLORS)?, 1))
+    };
+    if eb {
+        note += 3.0;
+    }
+    Ok(float(note))
+}
+
+/// `void(float hittype) weapon_tuba_attack`: `self` plays its note
+/// (`weapons/tuba_noteN.wav`, alternating its two weapon channels, at
+/// `VOL_BASE * g_balance_tuba_volume` and `g_balance_tuba_attenuation`)
+/// and hurts around it (`g_balance_tuba_damage`, `_edgedamage`,
+/// `_radius`, `_force`, sparing its team), a smoke ring rising from the
+/// tuba's bell.
+pub(super) const WEAPON_TUBA_ATTACK: Rule = Rule {
+    function: "weapon_tuba_attack",
+    cvar: "sv_rust_weapon_tuba",
+    code: 0x196b0774fbdb189b,
+    parms: &[1],
+    returns: 0,
+    fields: &["tuba_notecount", "exteriorweaponentity"],
+    globals: &[
+        "self",
+        "world",
+        "v_forward",
+        "v_right",
+        "v_up",
+        "HITTYPE_NOTEAMDAMAGE",
+        "g_balance_tuba_volume",
+        "g_balance_tuba_attenuation",
+        "g_balance_tuba_damage",
+        "g_balance_tuba_edgedamage",
+        "g_balance_tuba_radius",
+        "g_balance_tuba_force",
+    ],
+    calls: &["weapon_setup_shotdir", "weapon_tuba_note", "vm_ftos", "vm_strcat", "bound", "vm_sound", "damage_radius", "gettaginfo", "particleeffectnum", "pointparticles"],
+    strings: &["", "weapons/tuba_note", ".wav", "smoke_ring"],
+    run: RuleRun::Acts(weapon_tuba_attack),
+};
+
+fn weapon_tuba_attack(env: &mut RuleEnv, args: &[[u32; 3]]) -> anyhow::Result<Option<[u32; 3]>> {
+    use rexuiz_game::quakec::{add, scale};
+    const NOTECOUNT: usize = 0;
+    const EXTERIOR: usize = 1;
+    const G_SELF: usize = 0;
+    const G_WORLD: usize = 1;
+    const G_FORWARD: usize = 2;
+    const G_RIGHT: usize = 3;
+    const G_UP: usize = 4;
+    const G_NOTEAMDAMAGE: usize = 5;
+    const G_VOLUME: usize = 6;
+    const G_ATTENUATION: usize = 7;
+    const G_DAMAGE: usize = 8;
+    const G_EDGEDAMAGE: usize = 9;
+    const G_RADIUS: usize = 10;
+    const G_FORCE: usize = 11;
+    const F_SHOTDIR: usize = 0;
+    const F_NOTE: usize = 1;
+    const F_FTOS: usize = 2;
+    const F_STRCAT: usize = 3;
+    const F_BOUND: usize = 4;
+    const F_SOUND: usize = 5;
+    const F_RADIUS: usize = 6;
+    const F_TAGINFO: usize = 7;
+    const F_EFFECTNUM: usize = 8;
+    const F_PARTICLES: usize = 9;
+    const S_EMPTY: usize = 0;
+    const S_NOTE: usize = 1;
+    const S_WAV: usize = 2;
+    const S_SMOKE: usize = 3;
+    /// `CHAN_WEAPON`, `CHAN_WEAPON2`, `VOL_BASE`, `WEAPON_TUBA`.
+    const CHAN_WEAPON: f32 = 1.0;
+    const CHAN_WEAPON2: f32 = 5.0;
+    const VOL_BASE: f32 = 0.7;
+    const WEAPON_TUBA: i32 = 14;
+    let hittype = args[0];
+    let me = env.global(G_SELF);
+    let forward = env.global_vec(G_FORWARD);
+    env.call(F_SHOTDIR, &[ent(me), vec3(forward), arg(2.0), env.string(S_EMPTY), arg(1.0)])?;
+    let me = env.global(G_SELF);
+    let channel = if env.field_true(me, NOTECOUNT)? {
+        env.set_field_float(me, NOTECOUNT, 0.0)?;
+        CHAN_WEAPON
+    } else {
+        env.set_field_float(me, NOTECOUNT, 1.0)?;
+        CHAN_WEAPON2
+    };
+    let note = env.call(F_NOTE, &[ent(me), hittype])?;
+    let note = env.call(F_FTOS, &[note])?;
+    let sample = env.call(F_STRCAT, &[env.string(S_NOTE), note, env.string(S_WAV)])?;
+    let volume = env.call(F_BOUND, &[arg(0.0), arg(VOL_BASE * env.global_float(G_VOLUME)), arg(1.0)])?;
+    let me = env.global(G_SELF);
+    env.call(F_SOUND, &[ent(me), arg(channel), sample, volume, [env.global(G_ATTENUATION), 0, 0]])?;
+    let deathtype = bitor(bitor(f32::from_bits(hittype[0]), WEAPON_TUBA), env.global_float(G_NOTEAMDAMAGE) as i32);
+    let me = env.global(G_SELF);
+    let g = |env: &RuleEnv, k: usize| [env.global(k), 0, 0];
+    let world = ent(env.global(G_WORLD));
+    env.call(
+        F_RADIUS,
+        &[ent(me), ent(me), g(env, G_DAMAGE), g(env, G_EDGEDAMAGE), g(env, G_RADIUS), world, g(env, G_FORCE), arg(0.0), arg(deathtype), world],
+    )?;
+    let gun = env.field(env.global(G_SELF), EXTERIOR)?;
+    let o = env.call(F_TAGINFO, &[ent(gun), arg(0.0)])?.map(f32::from_bits);
+    let effect = env.call(F_EFFECTNUM, &[env.string(S_SMOKE)])?;
+    let up = env.global_vec(G_UP);
+    let at = add(add(add(o, scale(up, 45.0)), scale(env.global_vec(G_RIGHT), -6.0)), scale(env.global_vec(G_FORWARD), 8.0));
+    env.call(F_PARTICLES, &[effect, vec3(at), vec3(scale(env.global_vec(G_UP), 100.0)), arg(1.0)])?;
+    Ok(Some([env.vm.globals[0]; 3]))
+}
+
+/// `float(float req) weapon_tuba`, the tuba's requests, `self` the
+/// player: its think plays a note with either attack button, every
+/// `g_balance_tuba_refire`; its death messages. The bots' aim, the
+/// precache of its 46 notes and the settings' cache are left to the
+/// QuakeC. Switched by `sv_rust_weapon_think`.
+pub(super) const WEAPON_TUBA: Rule = Rule {
+    function: "weapon_tuba",
+    cvar: "sv_rust_weapon_think",
+    code: 0xb34f5bb1a35a6b91,
+    parms: &[1],
+    returns: 1,
+    fields: &["button0", "button3"],
+    globals: &["self", "g_balance_tuba_refire", "g_balance_tuba_animtime", "HITTYPE_SECONDARY", "weapon_deathtypestring"],
+    calls: &["weapon_prepareattack", "weapon_tuba_attack", "weapon_thinkf", "weapon_ready"],
+    strings: &["hurt his own ears with the @!#%'n Tuba", "died of #'s great playing on the @!#%'n Tuba"],
+    run: RuleRun::Acts(weapon_tuba),
+};
+
+fn weapon_tuba(env: &mut RuleEnv, args: &[[u32; 3]]) -> anyhow::Result<Option<[u32; 3]>> {
+    const BUTTON_ATCK: usize = 0;
+    const BUTTON_ATCK2: usize = 1;
+    const G_SELF: usize = 0;
+    const G_REFIRE: usize = 1;
+    const G_ANIMTIME: usize = 2;
+    const G_SECONDARY: usize = 3;
+    const G_DEATHTYPESTRING: usize = 4;
+    const F_PREPARE: usize = 0;
+    const F_ATTACK: usize = 1;
+    const F_THINKF: usize = 2;
+    const F_READY: usize = 3;
+    let req = f32::from_bits(args[0][0]);
+    match req {
+        // The bots' aim, the precache, the settings' cache.
+        3.0 | 4.0 | 10.0 => return Ok(None),
+        5.0 | 6.0 => {
+            env.set_global(G_DEATHTYPESTRING, env.string(if req == 5.0 { 0 } else { 1 })[0]);
+            return Ok(Some(arg(1.0)));
+        }
+        2.0 => {}
+        _ => return Ok(Some(arg(1.0))),
+    }
+    for (button, secondary, hittype) in [(BUTTON_ATCK, 0.0, None), (BUTTON_ATCK2, 1.0, Some(G_SECONDARY))] {
+        let me = env.global(G_SELF);
+        if env.field_true(me, button)? && Vm::truth(env.call(F_PREPARE, &[arg(secondary), [env.global(G_REFIRE), 0, 0]])?[0]) {
+            let hittype = hittype.map_or(arg(0.0), |k| [env.global(k), 0, 0]);
+            env.call(F_ATTACK, &[hittype])?;
+            env.call(F_THINKF, &[arg(secondary), [env.global(G_ANIMTIME), 0, 0], [env.function(F_READY), 0, 0]])?;
+        }
+    }
+    Ok(Some(arg(1.0)))
+}

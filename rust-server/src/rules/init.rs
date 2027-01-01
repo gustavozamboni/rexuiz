@@ -934,3 +934,125 @@ mod tests {
         assert_eq!(strings.last(), Some(&"g_playerclip_collisions"));
     }
 }
+
+/// The lists of `powerup_init`.
+const POWERUP_INIT_LISTS: (&[&str], &[&str], &[Cache]) = cvar_steps!(
+    globals: ["powerup_init_done", "plugin_chain_player_clear", "powerup_player_clear_next"],
+    strings: [],
+    steps: [
+        F g_powerup_akimbo_droppable, F g_powerup_strength_droppable, F g_powerup_invisibility_droppable,
+        F g_powerup_shield_droppable, F g_powerup_speed_droppable, F g_powerup_speed_factor,
+        F g_powerup_invisibility_full_distance, F g_balance_powerup_invincible_takedamage,
+        F g_balance_powerup_invincible_takehurtdamage, F g_balance_powerup_strength_damage,
+        F g_balance_powerup_strength_force, F g_balance_powerup_strength_selfdamage,
+        F g_balance_powerup_strength_selfforce,
+    ]
+);
+
+/// `powerup_init` (`server/powerup.qc`), once a map, at the first
+/// powerup spawned: the powerups' settings copied from their cvars
+/// (drops, speed, invisibility, the shield's and strength's damage and
+/// force), and the drops at death hooked on the players' clear
+/// (`powerup_player_clear`). Switched by `sv_rust_powerup_init`.
+pub(super) const POWERUP_INIT: Rule = Rule {
+    function: "powerup_init",
+    cvar: "sv_rust_powerup_init",
+    code: 0x86759e774c4a7678,
+    parms: &[],
+    returns: 0,
+    fields: &[],
+    globals: POWERUP_INIT_LISTS.0,
+    calls: &["cvar", "powerup_player_clear"],
+    strings: POWERUP_INIT_LISTS.1,
+    run: RuleRun::Acts(powerup_init),
+};
+
+/// `void()`.
+fn powerup_init(env: &mut RuleEnv, _: &[[u32; 3]]) -> anyhow::Result<Option<[u32; 3]>> {
+    const G_DONE: usize = 0;
+    const G_CHAIN: usize = 1;
+    const G_NEXT: usize = 2;
+    const F_CVAR: usize = 0;
+    const F_CLEAR: usize = 1;
+    if Vm::truth(env.global(G_DONE)) {
+        return Ok(Some([env.vm.globals[0]; 3]));
+    }
+    env.set_global_float(G_DONE, 1.0);
+    let kinds = POWERUP_INIT_LISTS.2;
+    let (g0, s0) = (POWERUP_INIT_LISTS.0.len() - kinds.len(), POWERUP_INIT_LISTS.1.len() - kinds.len());
+    let calls = StepCalls { cvar: F_CVAR, unzone: None, zone: None, precache_sound: None, physics_cvar: None, cvar_string: None, stov: None };
+    run_steps(env, kinds, 0..kinds.len(), g0, s0, &calls)?;
+    env.set_global(G_NEXT, env.global(G_CHAIN));
+    let f = env.function(F_CLEAR);
+    env.set_global(G_CHAIN, f);
+    Ok(Some([env.vm.globals[0]; 3]))
+}
+
+/// The lists of `hook_init`.
+const HOOK_INIT_LISTS: (&[&str], &[&str], &[Cache]) = cvar_steps!(
+    globals: ["HOOK_ABILITY"],
+    strings: ["", "hook"],
+    steps: [
+        F g_balance_grapplehook_airfriction, F g_balance_grapplehook_break_damage, F g_balance_grapplehook_damage,
+        F g_balance_grapplehook_damage_interval, F g_balance_grapplehook_dontpull, F g_balance_grapplehook_force_rubber,
+        F g_balance_grapplehook_force_rubber_overstretch, F g_balance_grapplehook_gravity, F g_balance_grapplehook_health,
+        F g_balance_grapplehook_length_min, F g_balance_grapplehook_speed_fly, F g_balance_grapplehook_speed_pull,
+        F g_balance_grapplehook_stretch, F g_balance_grapplehook_onground_pullfactor, F g_balance_grapplehook_team_friendly,
+        F g_grappling_hook_tarzan, F g_grappling_hook,
+        S sv_announcer_extra_hooked,
+    ]
+);
+
+/// `hook_init(float force)` (`server/hook.qc`), at each map's start and
+/// at the hook weapon's precache (`force`): the grappling hook's
+/// settings copied from their cvars, the announcer's hooked sound
+/// precached. With the off-hand hook (`g_grappling_hook`) it is set up
+/// at once (`hook_init_common`); else the `hook` ability is registered
+/// (`HOOK_ABILITY`), and the hook set up only when forced. Switched by
+/// `sv_rust_hook_init`.
+pub(super) const HOOK_INIT: Rule = Rule {
+    function: "hook_init",
+    cvar: "sv_rust_hook_init",
+    code: 0xe7bf3c016d44a1f2,
+    parms: &[1],
+    returns: 0,
+    fields: &[],
+    globals: HOOK_INIT_LISTS.0,
+    calls: &["cvar", "str_unzone_ifneeded", "cvar_string_zone_ifneeded", "precache_sound", "hook_init_common", "ability_register", "hook_ability_init"],
+    strings: HOOK_INIT_LISTS.1,
+    run: RuleRun::Acts(hook_init),
+};
+
+/// `void(float force)`.
+fn hook_init(env: &mut RuleEnv, args: &[[u32; 3]]) -> anyhow::Result<Option<[u32; 3]>> {
+    const G_ABILITY: usize = 0;
+    const S_EMPTY: usize = 0;
+    const S_HOOK: usize = 1;
+    const F_CVAR: usize = 0;
+    const F_UNZONE: usize = 1;
+    const F_ZONE: usize = 2;
+    const F_PRECACHE_SOUND: usize = 3;
+    const F_COMMON: usize = 4;
+    const F_REGISTER: usize = 5;
+    const F_ABILITY_INIT: usize = 6;
+    let kinds = HOOK_INIT_LISTS.2;
+    let (g0, s0) = (HOOK_INIT_LISTS.0.len() - kinds.len(), HOOK_INIT_LISTS.1.len() - kinds.len());
+    let calls = StepCalls { cvar: F_CVAR, unzone: Some(F_UNZONE), zone: Some(F_ZONE), precache_sound: None, physics_cvar: None, cvar_string: None, stov: None };
+    run_steps(env, kinds, 0..kinds.len(), g0, s0, &calls)?;
+    // The last two steps: `g_grappling_hook`, `sv_announcer_extra_hooked`.
+    let (grappling, announcer) = (g0 + kinds.len() - 2, g0 + kinds.len() - 1);
+    let sound = env.global(announcer);
+    if env.vm.string(sound as i32) != env.vm.string(env.string(S_EMPTY)[0] as i32) {
+        env.call(F_PRECACHE_SOUND, &[[sound, 0, 0]])?;
+    }
+    if !Vm::truth(env.global(grappling)) {
+        let (name, init) = (env.string(S_HOOK), env.function(F_ABILITY_INIT));
+        let ability = env.call(F_REGISTER, &[name, [init, 0, 0]])?[0];
+        env.set_global(G_ABILITY, ability);
+        if !Vm::truth(args[0][0]) {
+            return Ok(Some([env.vm.globals[0]; 3]));
+        }
+    }
+    env.call(F_COMMON, &[])?;
+    Ok(Some([env.vm.globals[0]; 3]))
+}

@@ -350,6 +350,12 @@ pub struct RuleState {
     /// Its fields' offsets, its globals' slots, then its functions'
     /// numbers ([`RuleCtx`], [`RuleEnv`]).
     offsets: std::rc::Rc<[u32]>,
+    /// For each field, the global holding its reference (`.float f`), or
+    /// `u32::MAX`: the QuakeC reads its fields through these, and a
+    /// `var .float` one may point elsewhere at run time (such as
+    /// `clientversion`, which `client_version_basics_end` points at a
+    /// score field), so the offsets follow them ([`Vm::rule_offsets`]).
+    field_globals: std::rc::Rc<[u32]>,
     /// The function's index in the program.
     pub function: usize,
     pub mode: RuleMode,
@@ -545,6 +551,15 @@ impl Vm {
     pub fn install_rules(&mut self, rules: &'static [Rule]) -> Vec<(&'static str, &'static str)> {
         self.rules.clear();
         self.rule_of = vec![0; self.progs.functions.len()];
+        // The fields' references (`.name`, as the compiler names them),
+        // found at once rather than through the whole list each.
+        let references: std::collections::HashMap<&[u8], u32> = self
+            .progs
+            .globals
+            .iter()
+            .filter(|d| d.kind == Type::Field)
+            .filter_map(|d| self.progs.string(d.name).strip_prefix(b".").map(|n| (n, d.ofs)))
+            .collect();
         let mut left = Vec::new();
         for rule in rules {
             let Some(function) = self.progs.function(rule.function) else {
@@ -578,7 +593,12 @@ impl Vm {
                 left.push((rule.function, "a field, global, function or string it uses is missing"));
                 continue;
             };
-            self.rules.push(RuleState { rule, offsets, function, mode: RuleMode::Rust, calls: 0, rust: 0, mismatches: 0, invalid: 0 });
+            let field_globals = rule
+                .fields
+                .iter()
+                .map(|n| references.get(n.as_bytes()).copied().unwrap_or(u32::MAX))
+                .collect();
+            self.rules.push(RuleState { rule, offsets, field_globals, function, mode: RuleMode::Rust, calls: 0, rust: 0, mismatches: 0, invalid: 0 });
             self.rule_of[function] = self.rules.len() as u16;
         }
         left
@@ -595,6 +615,24 @@ impl Vm {
         args
     }
 
+    /// The offsets of installed rule `i`, its fields' read again from
+    /// their reference globals: the same shared slice while none moved
+    /// (the usual case, one comparison per field), else a new one.
+    fn rule_offsets(&self, i: usize) -> std::rc::Rc<[u32]> {
+        let state = &self.rules[i];
+        let moved = |(k, &g): (usize, &u32)| g != u32::MAX && self.globals.get(g as usize).is_some_and(|&v| v != state.offsets[k]);
+        if !state.field_globals.iter().enumerate().any(moved) {
+            return state.offsets.clone();
+        }
+        let mut offsets = state.offsets.to_vec();
+        for (k, &g) in state.field_globals.iter().enumerate() {
+            if let Some(&v) = (g != u32::MAX).then(|| self.globals.get(g as usize)).flatten() {
+                offsets[k] = v;
+            }
+        }
+        offsets.into()
+    }
+
     /// The result of installed rule `i` (in [`Vm::rules`]) for a call
     /// about to start, the arguments in place: what the rule would give,
     /// without running anything (tests, diagnostics).
@@ -603,7 +641,8 @@ impl Vm {
         let state = &self.rules[i];
         let RuleRun::Reads(run) = state.rule.run else { return None };
         let args = self.rule_args(state.rule);
-        let ctx = RuleCtx { vm: self, offsets: &state.offsets, fields: state.rule.fields.len() };
+        let offsets = self.rule_offsets(i);
+        let ctx = RuleCtx { vm: self, offsets: &offsets, fields: state.rule.fields.len() };
         run(&ctx, &args[..state.rule.parms.len()])
     }
 
@@ -646,6 +685,10 @@ impl Vm {
         let (rule, mode) = (self.rules[i].rule, self.rules[i].mode);
         if mode == RuleMode::QuakeC {
             return Ok(false);
+        }
+        let offsets = self.rule_offsets(i);
+        if !std::rc::Rc::ptr_eq(&offsets, &self.rules[i].offsets) {
+            self.rules[i].offsets = offsets;
         }
         let args = self.rule_args(rule);
         let run = match rule.run {

@@ -1029,3 +1029,187 @@ fn item_reset(env: &mut RuleEnv, _: &[[u32; 3]]) -> anyhow::Result<Option<[u32; 
     }
     Ok(Some([env.vm.globals[0]; 3]))
 }
+
+/// `float(void) item_customize` (`server/item.qc`), an item (`self`)
+/// as a client (`other`) sees it: its simple model
+/// (`modelindex_lod1`) for a client asking for simple items
+/// (`CLIENT_FLAG_SIMPLEITEMS`), else its full one. Returns `TRUE`.
+/// Switched by `sv_rust_item_customize`, with the next one.
+pub(super) const ITEM_CUSTOMIZE: Rule = Rule {
+    function: "item_customize",
+    cvar: "sv_rust_item_customize",
+    code: 0x6396d86a50904ad3,
+    parms: &[],
+    returns: 1,
+    fields: &["client_flags", "modelindex", "modelindex_lod1", "modelindex_lod0"],
+    globals: &["self", "other"],
+    calls: &[],
+    strings: &[],
+    run: RuleRun::Acts(item_customize),
+};
+
+fn item_customize(env: &mut RuleEnv, _: &[[u32; 3]]) -> anyhow::Result<Option<[u32; 3]>> {
+    const CLIENT_FLAGS: usize = 0;
+    const MODELINDEX: usize = 1;
+    const LOD1: usize = 2;
+    const LOD0: usize = 3;
+    const G_SELF: usize = 0;
+    const G_OTHER: usize = 1;
+    /// `CLIENT_FLAG_SIMPLEITEMS`.
+    const SIMPLEITEMS: i32 = 8;
+    let (me, other) = (env.global(G_SELF), env.global(G_OTHER));
+    let simple = Vm::truth(bitand(env.field_float(other, CLIENT_FLAGS)?, SIMPLEITEMS).to_bits());
+    let model = env.field(me, if simple { LOD1 } else { LOD0 })?;
+    env.set_field(me, MODELINDEX, model)?;
+    Ok(Some(arg(1.0)))
+}
+
+/// `float(void) item_glow_customize`, a powerup (`self`) as a client
+/// (`other`) sees it: glowing in its colour (`colormod`) but for the
+/// clients older than Nexuiz's (`clientversion` below
+/// `CLIENT_VERSION_NEXUIZ`, 2), then its model as `item_customize`
+/// picks it when it has two. Returns `TRUE`.
+pub(super) const ITEM_GLOW_CUSTOMIZE: Rule = Rule {
+    function: "item_glow_customize",
+    cvar: "sv_rust_item_customize",
+    code: 0xc914d69a58170a9a,
+    parms: &[],
+    returns: 1,
+    fields: &["scorekeeper", "clientversion", "glowmod", "colormod", "modelindex_lod0", "modelindex_lod1"],
+    globals: &["self", "other"],
+    calls: &["item_customize"],
+    strings: &[],
+    run: RuleRun::Acts(item_glow_customize),
+};
+
+fn item_glow_customize(env: &mut RuleEnv, _: &[[u32; 3]]) -> anyhow::Result<Option<[u32; 3]>> {
+    const SCOREKEEPER: usize = 0;
+    const CLIENTVERSION: usize = 1;
+    const GLOWMOD: usize = 2;
+    const COLORMOD: usize = 3;
+    const LOD0: usize = 4;
+    const LOD1: usize = 5;
+    const G_SELF: usize = 0;
+    const G_OTHER: usize = 1;
+    const F_CUSTOMIZE: usize = 0;
+    /// `CLIENT_VERSION_NEXUIZ`.
+    const CLIENT_VERSION_NEXUIZ: f32 = 2.0;
+    let (me, other) = (env.global(G_SELF), env.global(G_OTHER));
+    let keeper = env.field(other, SCOREKEEPER)?;
+    let glow = if env.field_float(keeper, CLIENTVERSION)? < CLIENT_VERSION_NEXUIZ { [0.0; 3] } else { env.field_vec(me, COLORMOD)? };
+    env.set_field_vec(me, GLOWMOD, glow)?;
+    if env.field_float(me, LOD0)? != env.field_float(me, LOD1)? {
+        env.call(F_CUSTOMIZE, &[])?;
+    }
+    Ok(Some(arg(1.0)))
+}
+
+/// `void(string _model, string defmodel, string snd) item_precache`:
+/// an item's model, its default model when another, and its sound,
+/// loaded once; the empty names skipped. Switched by
+/// `sv_rust_item_precache`.
+pub(super) const ITEM_PRECACHE: Rule = Rule {
+    function: "item_precache",
+    cvar: "sv_rust_item_precache",
+    code: 0xe761afa0926faaf4,
+    parms: &[1, 1, 1],
+    returns: 0,
+    fields: &[],
+    globals: &[],
+    calls: &["precache_model", "precache_sound"],
+    strings: &[""],
+    run: RuleRun::Acts(item_precache),
+};
+
+fn item_precache(env: &mut RuleEnv, args: &[[u32; 3]]) -> anyhow::Result<Option<[u32; 3]>> {
+    const F_MODEL: usize = 0;
+    const F_SOUND: usize = 1;
+    const S_EMPTY: usize = 0;
+    let (model, defmodel, snd) = (args[0][0], args[1][0], args[2][0]);
+    let text = |env: &RuleEnv, s: u32| env.vm.string(s as i32).to_vec();
+    let empty = text(env, env.string(S_EMPTY)[0]);
+    if text(env, model) != empty {
+        env.call(F_MODEL, &[[model, 0, 0]])?;
+    }
+    if text(env, defmodel) != text(env, model) {
+        env.call(F_MODEL, &[[defmodel, 0, 0]])?;
+    }
+    if text(env, snd) != empty {
+        env.call(F_SOUND, &[[snd, 0, 0]])?;
+    }
+    Ok(Some([env.vm.globals[0]; 3]))
+}
+
+/// `void(void) item_find_team`, once the items are spawned: each team
+/// of items (the hidden ones, `VM_EF_NODRAW`, sharing a `team` and an
+/// `existsonlyfor`) shows one of them, picked at random weighted by
+/// their `cnt` (`random_selection_add`); the others stay hidden
+/// (`state 1`). A powerup picked first respawns later
+/// (`item_schedule_initial_respawn`), but with per player entities.
+/// The thinker (`item_team_linker`) then goes. Switched by
+/// `sv_rust_item_team`.
+pub(super) const ITEM_FIND_TEAM: Rule = Rule {
+    function: "item_find_team",
+    cvar: "sv_rust_item_team",
+    code: 0xf0a71a48c91675ef,
+    parms: &[],
+    returns: 0,
+    fields: &["flags", "effects", "team", "existsonlyfor", "cnt", "state"],
+    globals: &["random_selection_chosen_ent", "entity_per_player_entities", "item_team_linker"],
+    calls: &["findflags", "random_selection_init", "random_selection_add", "item_show", "item_schedule_initial_respawn", "remove"],
+    strings: &[],
+    run: RuleRun::Acts(item_find_team),
+};
+
+fn item_find_team(env: &mut RuleEnv, _: &[[u32; 3]]) -> anyhow::Result<Option<[u32; 3]>> {
+    const FLAGS: usize = 0;
+    const EFFECTS: usize = 1;
+    const TEAM: usize = 2;
+    const EXISTSONLYFOR: usize = 3;
+    const CNT: usize = 4;
+    const STATE: usize = 5;
+    const G_CHOSEN: usize = 0;
+    const G_PER_PLAYER: usize = 1;
+    const G_LINKER: usize = 2;
+    const F_FINDFLAGS: usize = 0;
+    const F_INIT: usize = 1;
+    const F_ADD: usize = 2;
+    const F_SHOW: usize = 3;
+    const F_INITIAL_RESPAWN: usize = 4;
+    const F_REMOVE: usize = 5;
+    /// `FLAG_ITEM`, `FLAG_POWERUP`, `VM_EF_NODRAW`.
+    const FLAG_ITEM: f32 = 256.0;
+    const FLAG_POWERUP: i32 = 16384;
+    const EF_NODRAW: i32 = 16;
+    let flags = [env.field_ofs(FLAGS), 0, 0];
+    let next = |env: &mut RuleEnv, e: u32| -> anyhow::Result<u32> { Ok(env.call(F_FINDFLAGS, &[ent(e), flags, arg(FLAG_ITEM)])?[0]) };
+    let truth = |x: f32| Vm::truth(x.to_bits());
+    let mut e = next(env, 0)?;
+    while Vm::truth(e) {
+        if truth(bitand(env.field_float(e, EFFECTS)?, EF_NODRAW)) && env.field_true(e, TEAM)? {
+            env.call(F_INIT, &[])?;
+            let mut e2 = e;
+            while Vm::truth(e2) {
+                if env.field_float(e2, TEAM)? == env.field_float(e, TEAM)? && env.field(e2, EXISTSONLYFOR)? == env.field(e, EXISTSONLYFOR)? {
+                    let cnt = [env.field(e2, CNT)?, 0, 0];
+                    env.call(F_ADD, &[ent(e2), arg(0.0), [0; 3], cnt, arg(0.0)])?;
+                    env.set_field_float(e2, EFFECTS, bitand(env.field_float(e2, EFFECTS)?, -17))?;
+                    env.call(F_SHOW, &[ent(e2), arg(-1.0)])?;
+                    env.set_field_float(e2, STATE, 1.0)?;
+                }
+                e2 = next(env, e2)?;
+            }
+            let chosen = env.global(G_CHOSEN);
+            env.set_field_float(chosen, STATE, 0.0)?;
+            env.call(F_SHOW, &[ent(env.global(G_CHOSEN)), arg(1.0)])?;
+            let chosen = env.global(G_CHOSEN);
+            if truth(bitand(env.field_float(chosen, FLAGS)?, FLAG_POWERUP)) && !truth(env.global_float(G_PER_PLAYER)) {
+                env.call(F_INITIAL_RESPAWN, &[ent(chosen)])?;
+            }
+        }
+        e = next(env, e)?;
+    }
+    env.call(F_REMOVE, &[ent(env.global(G_LINKER))])?;
+    env.set_global(G_LINKER, 0);
+    Ok(Some([env.vm.globals[0]; 3]))
+}

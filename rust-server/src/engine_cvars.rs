@@ -461,6 +461,8 @@ pub const ENGINE_CVARS: &[(&str, &str, bool, bool)] = &[
     // (`vote_cmd`),
     // `sv_rust_map_info` for the maps' information (`map_info_*`),
     // `sv_rust_map_vote` for the end of match map vote (`map_vote_*`),
+    // `sv_rust_map_list` for the map list and the map change (`map_list_*`,
+    // `map_goto*`, `map_check`, …),
     // `sv_rust_obituary` for
     // `player_obituary`, `sv_rust_weapon_clip` for `weapon_clip_reload`
     // `weapon_clip_checkmaxbullets`, `weapon_clip_reloadandready` and
@@ -524,6 +526,20 @@ pub const ENGINE_CVARS: &[(&str, &str, bool, bool)] = &[
     // `_arc`, `_vampire`, `_endurance`, `_conduit` and `_reaper` for the
     // buffs' `rm_buffs_*_damage` and `rm_buffs_reaper_frag`,
     // `sv_rust_buffs_medic` for `rm_buffs_medic_damage`,
+    // `sv_rust_buffs_names` for the buffs' names, colours and lists,
+    // `sv_rust_buffs_think` for the buffs on a player each frame,
+    // `sv_rust_buffs_pickup` for the buff pickups, `sv_rust_buffs_give`
+    // for the buffs' descriptions, announcement and `target_buffs`,
+    // `sv_rust_hud_messages` for the damage numbers, big prints and
+    // screen flashes sent to a client's HUD, `sv_rust_heal_effects` for
+    // the heal particles and the Medic's emitter, `sv_rust_random_bits`
+    // for `rm_randombit` and `rm_randombits`, `sv_rust_portals` for the
+    // porto's portals, `sv_rust_warpzones` for the warp zones,
+    // `sv_rust_angles_transforms` for the angle transforms under them,
+    // `sv_rust_dlc` for the DLC packages, `sv_rust_func_entities` for
+    // the effect and special brushes of `server/func.qc`,
+    // `sv_rust_buffs_mods` for the buffs' modifiers and Endurance's
+    // damage over time,
     // `sv_rust_corpse_damage` for `player_corpse_damage`, `sv_rust_heal`
     // for `rm_heal`, `sv_rust_score_compare` for `score_compare_players`
     // and `score_compare_teams`, `sv_rust_weapon_info` for `weapon_info`,
@@ -596,6 +612,21 @@ pub const ENGINE_CVARS: &[(&str, &str, bool, bool)] = &[
     // `weapon_electro_combo_prepare`, `_trigger_combo`, `_explode`,
     // `_explode_combo`, `_touch`, `_touch_explode` and `_damage`,
     // `sv_rust_weapon_hagar_attack` for `weapon_hagar_attack` and `_attack2`,
+    // `sv_rust_weapon_hlac_attack` for `weapon_hlac_attack`, `_attack2`,
+    // `_attack2f` and `weapon_hlack_fire1_02`,
+    // `sv_rust_weapon_campingrifle_attack` for `weapon_campingrifle_fire`,
+    // `_attack` and `_attack2`, `sv_rust_weapon_fireball` for the fireball's
+    // `weapon_fireball_*` but its think, `sv_rust_weapon_melee` for
+    // `weapon_melee_attack`, `_attack_think`, `_attack_check` and `_ready`,
+    // `sv_rust_weapon_tuba` for `weapon_tuba_note` and `_attack`,
+    // `sv_rust_weapon_porto` for the porto's shots (`weapon_porto_*`),
+    // `sv_rust_hook` for the grappling hook's `hook_*` (`server/hook.qc`),
+    // `sv_rust_hook_physics` for `physics_hook`, `hook_get`,
+    // `hook_pull_aiment` and `hook_physics_pre` and `_post`,
+    // `sv_rust_hook_init` for `hook_init`, `hook_init_common`,
+    // `physics_hook_enable` and `hook_ability_init`,
+    // `sv_rust_weapon_hook` for the gravity bomb's `weapon_hook_attack2`,
+    // `_touch2`, `_explode2` and `_explode_think`,
     // `sv_rust_weapon_hagar_touch` for `weapon_hagar_touch2`, `_touch_stick`
     // and `_sticked_think`, `sv_rust_bullet_railgun` for `bullet_railgun` and
     // `bullet_exponential_falloff`, `sv_rust_weapon_nex_attack` for
@@ -652,7 +683,11 @@ pub const ENGINE_CVARS: &[(&str, &str, bool, bool)] = &[
     // `sv_rust_item_respawn` for `item_show`, `item_respawn`,
     // `item_schedule_respawn`, `item_schedule_respawn_in`,
     // `item_schedule_initial_respawn`, `item_reset` and
-    // `item_respawn_countdown`,
+    // `item_respawn_countdown`, `sv_rust_item_customize` for
+    // `item_customize` and `item_glow_customize`, `sv_rust_item_precache`
+    // for `item_precache`, `sv_rust_item_team` for `item_find_team`,
+    // `sv_rust_powerup_init` for `powerup_init`, `powerup_precache` and
+    // the five `powerup_*_init`,
     // `sv_rust_player_clear` for `player_clear`,
     // `sv_rust_player_helpers` for `player_can_fire`, `player_calc_regen`,
     // `player_calc_rot`, `player_real_customize`, `player_entity`,
@@ -718,6 +753,19 @@ pub const ENGINE_CVARS: &[(&str, &str, bool, bool)] = &[
     ("sv_rust_buffs_conduit", "1", false, false),
     ("sv_rust_buffs_reaper", "1", false, false),
     ("sv_rust_buffs_medic", "1", false, false),
+    ("sv_rust_buffs_names", "1", false, false),
+    ("sv_rust_buffs_think", "1", false, false),
+    ("sv_rust_buffs_mods", "1", false, false),
+    ("sv_rust_buffs_pickup", "1", false, false),
+    ("sv_rust_buffs_give", "1", false, false),
+    ("sv_rust_hud_messages", "1", false, false),
+    ("sv_rust_heal_effects", "1", false, false),
+    ("sv_rust_random_bits", "1", false, false),
+    ("sv_rust_portals", "1", false, false),
+    ("sv_rust_warpzones", "1", false, false),
+    ("sv_rust_angles_transforms", "1", false, false),
+    ("sv_rust_dlc", "1", false, false),
+    ("sv_rust_func_entities", "1", false, false),
     ("sv_rust_corpse_damage", "1", false, false),
     ("sv_rust_heal", "1", false, false),
     ("sv_rust_score_compare", "1", false, false),
@@ -772,6 +820,16 @@ pub const ENGINE_CVARS: &[(&str, &str, bool, bool)] = &[
     ("sv_rust_weapon_grenadelauncher_attack", "1", false, false),
     ("sv_rust_weapon_grenadelauncher_touch", "1", false, false),
     ("sv_rust_weapon_electro_attack", "1", false, false),
+    ("sv_rust_weapon_hlac_attack", "1", false, false),
+    ("sv_rust_weapon_campingrifle_attack", "1", false, false),
+    ("sv_rust_weapon_fireball", "1", false, false),
+    ("sv_rust_weapon_melee", "1", false, false),
+    ("sv_rust_weapon_tuba", "1", false, false),
+    ("sv_rust_weapon_porto", "1", false, false),
+    ("sv_rust_hook", "1", false, false),
+    ("sv_rust_hook_physics", "1", false, false),
+    ("sv_rust_hook_init", "1", false, false),
+    ("sv_rust_weapon_hook", "1", false, false),
     ("sv_rust_weapon_electro_combo", "1", false, false),
     ("sv_rust_weapon_hagar_attack", "1", false, false),
     ("sv_rust_weapon_hagar_touch", "1", false, false),
@@ -812,6 +870,10 @@ pub const ENGINE_CVARS: &[(&str, &str, bool, bool)] = &[
     ("sv_rust_antilag", "1", false, false),
     ("sv_rust_powerups", "1", false, false),
     ("sv_rust_item_respawn", "1", false, false),
+    ("sv_rust_item_customize", "1", false, false),
+    ("sv_rust_item_precache", "1", false, false),
+    ("sv_rust_item_team", "1", false, false),
+    ("sv_rust_powerup_init", "1", false, false),
     ("sv_rust_physics_sizes", "1", false, false),
     ("sv_rust_spectator_camera", "1", false, false),
     ("sv_rust_damage_handlers", "1", false, false),
@@ -882,6 +944,7 @@ pub const ENGINE_CVARS: &[(&str, &str, bool, bool)] = &[
     ("sv_rust_vote", "1", false, false),
     ("sv_rust_map_info", "1", false, false),
     ("sv_rust_map_vote", "1", false, false),
+    ("sv_rust_map_list", "1", false, false),
     // Not the engine's: `rexuiz-rs` clients may download the map's packs
     // over the game connection (`Engine::start_download`); 0 turns it off.
     ("sv_rust_packdownloads", "1", false, false),

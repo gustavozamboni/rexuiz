@@ -101,7 +101,9 @@ impl Engine {
     /// as in DarkPlacesRM (`what` names it).
     fn run_function(&mut self, vm: &mut Vm, function: i32, self_: u32, other: u32, time: f64, what: &str) -> Result<()> {
         if function <= 0 || function as usize >= vm.progs.functions.len() {
-            bail!("QC function {what} is missing");
+            // Name the entity too: its number and classname.
+            let classname = String::from_utf8_lossy(vm.string(vm.field_int(self_, self.fields.classname))).into_owned();
+            bail!("QC function {what} is missing (entity {self_}, {classname:?})");
         }
         let g = self.globals;
         vm.set_float(g.time as usize, time as f32);

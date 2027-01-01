@@ -530,3 +530,250 @@ fn powerup_player_clear(env: &mut RuleEnv, args: &[[u32; 3]]) -> anyhow::Result<
     env.call_function(env.global(G_NEXT) as usize, &[args[0]])?;
     Ok(Some([env.vm.globals[0]; 3]))
 }
+
+/// `void(string itemname) powerup_precache`: a powerup's item spawned
+/// once (as `"precache"`, not dropped to the floor) so that its spawn
+/// function loads its model and sound, then removed if it is still
+/// there. Switched by `sv_rust_powerup_init`, with the five
+/// `powerup_*_init`.
+pub(super) const POWERUP_PRECACHE: Rule = Rule {
+    function: "powerup_precache",
+    cvar: "sv_rust_powerup_init",
+    code: 0x155dfb035fc39dbd,
+    parms: &[1],
+    returns: 0,
+    fields: &["classname", "noalign"],
+    globals: &["self"],
+    calls: &["spawn", "item_spawnfunc_for", "wasfreed", "stdproc_remove_entity"],
+    strings: &["precache"],
+    run: RuleRun::Acts(powerup_precache),
+};
+
+fn powerup_precache(env: &mut RuleEnv, args: &[[u32; 3]]) -> anyhow::Result<Option<[u32; 3]>> {
+    const CLASSNAME: usize = 0;
+    const NOALIGN: usize = 1;
+    const G_SELF: usize = 0;
+    const F_SPAWN: usize = 0;
+    const F_SPAWNFUNC_FOR: usize = 1;
+    const F_WASFREED: usize = 2;
+    const F_REMOVE: usize = 3;
+    const S_PRECACHE: usize = 0;
+    let oldself = env.global(G_SELF);
+    let item = env.call(F_SPAWN, &[])?[0];
+    env.set_global(G_SELF, item);
+    let done = (|| -> anyhow::Result<()> {
+        env.set_field(item, CLASSNAME, env.string(S_PRECACHE)[0])?;
+        env.set_field_float(item, NOALIGN, 1.0)?;
+        let spawnfunc = env.call(F_SPAWNFUNC_FOR, &[args[0]])?[0];
+        env.call_function(spawnfunc as usize, &[])?;
+        let me = env.global(G_SELF);
+        if !Vm::truth(env.call(F_WASFREED, &[ent(me)])?[0]) {
+            let me = env.global(G_SELF);
+            env.call(F_REMOVE, &[ent(me)])?;
+        }
+        Ok(())
+    })();
+    env.set_global(G_SELF, oldself);
+    done?;
+    Ok(Some([env.vm.globals[0]; 3]))
+}
+
+/// What a `powerup_*_init` does besides its plugin chains, in the
+/// QuakeC's order: the `powerups` DLC required first, its stat
+/// (`addstat(stat, STAT_FLOAT, finished)`) before or after the chains,
+/// and one more call after the precache (the strength's fire sound,
+/// akimbo's common setup).
+struct PowerupKind {
+    dlc: bool,
+    stat: f32,
+    stat_first: bool,
+    /// `precache_sound(strings.2)` (`Some(false)`) or a call without
+    /// arguments (`Some(true)`), the rule's call 4.
+    extra: Option<bool>,
+    /// How many `(chain, next)` global pairs follow the done flag, their
+    /// functions from call 5 on.
+    chains: usize,
+}
+
+/// A `powerup_*_init`: once a map, `powerup_init`, the powerup's item
+/// precached (`powerup_precache`, its name the rule's string 0), its
+/// stat sent to the clients, its functions hooked on the plugin chains
+/// (each chain's function kept as the next one). The rule's lists:
+/// globals the done flag then the chains' `(chain, next)` pairs; field
+/// 0 the powerup's `*_finished`; calls `powerup_init`,
+/// `powerup_precache`, `addstat`, `dlc_require`, the extra call, then
+/// the chains' functions; strings the item's name, `"powerups"`, and
+/// the extra sound.
+fn powerup_kind_init(env: &mut RuleEnv, kind: &PowerupKind) -> anyhow::Result<Option<[u32; 3]>> {
+    const G_DONE: usize = 0;
+    const F_INIT: usize = 0;
+    const F_PRECACHE: usize = 1;
+    const F_ADDSTAT: usize = 2;
+    const F_DLC: usize = 3;
+    const F_EXTRA: usize = 4;
+    const F_CHAINS: usize = 5;
+    const S_NAME: usize = 0;
+    const S_DLC: usize = 1;
+    const S_SOUND: usize = 2;
+    /// `STAT_FLOAT`.
+    const STAT_FLOAT: f32 = 8.0;
+    if Vm::truth(env.global(G_DONE)) {
+        return Ok(Some([env.vm.globals[0]; 3]));
+    }
+    env.set_global_float(G_DONE, 1.0);
+    if kind.dlc {
+        env.call(F_DLC, &[env.string(S_DLC)])?;
+    }
+    env.call(F_INIT, &[])?;
+    env.call(F_PRECACHE, &[env.string(S_NAME)])?;
+    match kind.extra {
+        Some(false) => {
+            env.call(F_EXTRA, &[env.string(S_SOUND)])?;
+        }
+        Some(true) => {
+            env.call(F_EXTRA, &[])?;
+        }
+        None => {}
+    }
+    let stat = |env: &mut RuleEnv| -> anyhow::Result<()> {
+        env.call(F_ADDSTAT, &[arg(kind.stat), arg(STAT_FLOAT), [env.field_ofs(0), 0, 0]])?;
+        Ok(())
+    };
+    if kind.stat_first {
+        stat(env)?;
+    }
+    for i in 0..kind.chains {
+        let (chain, next) = (1 + 2 * i, 2 + 2 * i);
+        env.set_global(next, env.global(chain));
+        let f = env.function(F_CHAINS + i);
+        env.set_global(chain, f);
+    }
+    if !kind.stat_first {
+        stat(env)?;
+    }
+    Ok(Some([env.vm.globals[0]; 3]))
+}
+
+/// `powerup_invincible_init`: the shield (`STAT_INVINCIBLE_FINISHED`
+/// 37), on the effects' and damage's chains.
+pub(super) const POWERUP_INVINCIBLE_INIT: Rule = Rule {
+    function: "powerup_invincible_init",
+    cvar: "sv_rust_powerup_init",
+    code: 0xd9be1084c241204b,
+    parms: &[],
+    returns: 0,
+    fields: &["invincible_finished"],
+    globals: &[
+        "powerup_invincible_init_done",
+        "plugin_chain_player_effects",
+        "powerup_invincible_player_effects_next",
+        "plugin_chain_damage_mods_set",
+        "powerup_invincible_damage_mods_set_next",
+    ],
+    calls: &["powerup_init", "powerup_precache", "addstat", "dlc_require", "precache_sound", "powerup_invincible_player_effects", "powerup_invincible_damage_mods_set"],
+    strings: &["invincible", "powerups"],
+    run: RuleRun::Acts(|env, _| powerup_kind_init(env, &PowerupKind { dlc: false, stat: 37.0, stat_first: true, extra: None, chains: 2 })),
+};
+
+/// `powerup_strength_init`: strength (`STAT_STRENGTH_FINISHED` 36),
+/// its fire sound, on the effects', damage's and shots' chains.
+pub(super) const POWERUP_STRENGTH_INIT: Rule = Rule {
+    function: "powerup_strength_init",
+    cvar: "sv_rust_powerup_init",
+    code: 0xbe30866f6f712cba,
+    parms: &[],
+    returns: 0,
+    fields: &["strength_finished"],
+    globals: &[
+        "powerup_strength_init_done",
+        "plugin_chain_player_effects",
+        "powerup_strength_player_effects_next",
+        "plugin_chain_damage_mods_set",
+        "powerup_strength_damage_mods_set_next",
+        "plugin_chain_weapon_setup_shotdir_hanlde",
+        "powerup_strength_weapon_setup_shotdir_hanlde_next",
+    ],
+    calls: &[
+        "powerup_init",
+        "powerup_precache",
+        "addstat",
+        "dlc_require",
+        "precache_sound",
+        "powerup_strength_player_effects",
+        "powerup_strength_damage_mods_set",
+        "powerup_strength_weapon_setup_shotdir_hanlde",
+    ],
+    strings: &["strength", "powerups", "weapons/strength_fire.wav"],
+    run: RuleRun::Acts(|env, _| powerup_kind_init(env, &PowerupKind { dlc: false, stat: 36.0, stat_first: true, extra: Some(false), chains: 3 })),
+};
+
+/// `powerup_akimbo_init`: akimbo (the `powerups` DLC,
+/// `akimbo_init_common`, `STAT_AKIMBO_FINISHED` 74), on the effects'
+/// chain.
+pub(super) const POWERUP_AKIMBO_INIT: Rule = Rule {
+    function: "powerup_akimbo_init",
+    cvar: "sv_rust_powerup_init",
+    code: 0xd32da01d162c8aeb,
+    parms: &[],
+    returns: 0,
+    fields: &["akimbo_finished"],
+    globals: &["powerup_akimbo_init_done", "plugin_chain_player_effects", "powerup_akimbo_player_effects_next"],
+    calls: &["powerup_init", "powerup_precache", "addstat", "dlc_require", "akimbo_init_common", "powerup_akimbo_player_effects"],
+    strings: &["akimbo", "powerups"],
+    run: RuleRun::Acts(|env, _| powerup_kind_init(env, &PowerupKind { dlc: true, stat: 74.0, stat_first: false, extra: Some(true), chains: 1 })),
+};
+
+/// `powerup_speed_init`: speed (the `powerups` DLC,
+/// `STAT_SPEED_FINISHED` 38), on the top speed's, effects' and rate of
+/// fire's chains.
+pub(super) const POWERUP_SPEED_INIT: Rule = Rule {
+    function: "powerup_speed_init",
+    cvar: "sv_rust_powerup_init",
+    code: 0xd801b0ba14a44b39,
+    parms: &[],
+    returns: 0,
+    fields: &["speed_finished"],
+    globals: &[
+        "powerup_speed_init_done",
+        "plugin_chain_physics_max_speed_mod",
+        "powerup_speed_physics_max_speed_mod_next",
+        "plugin_chain_player_effects",
+        "powerup_speed_player_effects_next",
+        "plugin_chain_weapon_rate_factor",
+        "powerup_speed_weapon_rate_factor_next",
+    ],
+    calls: &[
+        "powerup_init",
+        "powerup_precache",
+        "addstat",
+        "dlc_require",
+        "precache_sound",
+        "powerup_speed_max_speed_mod",
+        "powerup_speed_player_effects",
+        "powerup_speed_weapon_rate_factor",
+    ],
+    strings: &["speed", "powerups"],
+    run: RuleRun::Acts(|env, _| powerup_kind_init(env, &PowerupKind { dlc: true, stat: 38.0, stat_first: false, extra: None, chains: 3 })),
+};
+
+/// `powerup_invisibility_init`: invisibility (the `powerups` DLC,
+/// `STAT_INVISIBILITY_FINISHED` 39), on the alpha's and effects'
+/// chains.
+pub(super) const POWERUP_INVISIBILITY_INIT: Rule = Rule {
+    function: "powerup_invisibility_init",
+    cvar: "sv_rust_powerup_init",
+    code: 0x8b9d6c68b3aeccf3,
+    parms: &[],
+    returns: 0,
+    fields: &["invisibility_finished"],
+    globals: &[
+        "powerup_invisibility_init_done",
+        "plugin_chain_player_alpha_mod",
+        "powerup_invisibility_player_alpha_mod_next",
+        "plugin_chain_player_effects",
+        "powerup_invisibility_player_effects_next",
+    ],
+    calls: &["powerup_init", "powerup_precache", "addstat", "dlc_require", "precache_sound", "powerup_invisibility_player_alpha_mod", "powerup_invisibility_player_effects"],
+    strings: &["invisibility", "powerups"],
+    run: RuleRun::Acts(|env, _| powerup_kind_init(env, &PowerupKind { dlc: true, stat: 39.0, stat_first: false, extra: None, chains: 2 })),
+};
