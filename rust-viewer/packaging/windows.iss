@@ -1,7 +1,7 @@
 ; The Windows installer of the viewer (Inno Setup 6).
 ;
 ; iscc /DBuild=N /DArch=x86_64|aarch64 /DSource=PATH\rexuiz-viewer.exe
-;      /DOutput=FOLDER windows.iss
+;      /DLicenses=FOLDER made by licenses.py /DOutput=FOLDER windows.iss
 ; makes FOLDER\rexuiz-viewer-windows-ARCH-setup.exe, for x64 or Arm64
 ; Windows (Inno Setup 6.3 or later for Arm64). The icon is
 ; rexuiz-viewer.ico, next to this script.
@@ -53,6 +53,7 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 [Files]
 Source: "{#Source}"; DestDir: "{app}"; DestName: "rexuiz-viewer.exe"; Flags: ignoreversion
 Source: "{#Icon}"; DestDir: "{app}"; DestName: "rexuiz-viewer.ico"; Flags: ignoreversion
+Source: "{#Licenses}\*"; DestDir: "{app}\licenses"; Flags: ignoreversion
 
 [Icons]
 Name: "{autoprograms}\Rexuiz viewer"; Filename: "{app}\rexuiz-viewer.exe"; IconFilename: "{app}\rexuiz-viewer.ico"

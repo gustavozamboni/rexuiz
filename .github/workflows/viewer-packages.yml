@@ -116,8 +116,10 @@ jobs:
         shell: pwsh
         run: |
           choco install innosetup -y --no-progress
+          python rust-viewer/packaging/licenses.py "$PWD\licenses" "${{ matrix.arch }}-pc-windows-msvc"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $build = "$env:TAG".Replace("viewer-b", "")
-          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" "/DBuild=$build" "/DArch=${{ matrix.arch }}" "/DSource=$PWD\out\rexuiz-viewer-windows-${{ matrix.arch }}.exe" "/DOutput=$PWD\out" rust-viewer\packaging\windows.iss
+          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" "/DBuild=$build" "/DArch=${{ matrix.arch }}" "/DSource=$PWD\out\rexuiz-viewer-windows-${{ matrix.arch }}.exe" "/DLicenses=$PWD\licenses" "/DOutput=$PWD\out" rust-viewer\packaging\windows.iss
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Upload to the release
         shell: bash

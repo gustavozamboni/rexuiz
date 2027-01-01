@@ -33,8 +33,9 @@ The Rust code is ported from two works, so their licence applies to it:
 The server and the viewer include Rust libraries under other licences.
 Some are under the Apache License 2.0 alone, which is compatible with
 version 3 of the GPL but not with version 2. So the built programs are
-distributed under the GPL **version 3 or later**. `cargo metadata` lists
-every library with its licence.
+distributed under the GPL **version 3 or later**. The viewer's packages
+carry every library's licence in `THIRD-PARTY.txt`
+(`rust-viewer/packaging/licenses.py`).
 
 Whoever distributes a built program must also offer its complete source,
 including the generated rules' source when it has them.

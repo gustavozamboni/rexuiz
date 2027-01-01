@@ -11,7 +11,9 @@
 #       processors, OUT/rexuiz-viewer-macos-universal (the binary the
 #       installed viewers update themselves with, src/update.rs), and
 #       makes OUT/rexuiz-viewer-macos.dmg (Rexuiz viewer.app, to drag to
-#       Applications), version 0.BUILD.
+#       Applications), version 0.BUILD. The licences (licenses.py, which
+#       needs cargo and python3) are in the app's Contents/Resources/licenses
+#       and beside it in the disk image.
 #
 # The two builds can run on two machines at once (the Viewer packages
 # workflow does). The bundle is signed ad hoc, not with an Apple
@@ -51,6 +53,9 @@ package)
     rm "$ICONSET/icon_64x64.png"
     iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/rexuiz-viewer.icns"
     sed "s/@BUILD@/$BUILD/g" "$HERE/Info.plist" > "$APP/Contents/Info.plist"
+    # Before signing, which covers them.
+    "$HERE/licenses.py" "$APP/Contents/Resources/licenses" x86_64-apple-darwin aarch64-apple-darwin
+    cp -R "$APP/Contents/Resources/licenses" "$WORK/dmg/Licenses"
     codesign --force --deep --sign - "$APP"
     ln -s /Applications "$WORK/dmg/Applications"
     hdiutil create -volname "Rexuiz viewer" -srcfolder "$WORK/dmg" -ov -format UDZO "$OUT/rexuiz-viewer-macos.dmg"

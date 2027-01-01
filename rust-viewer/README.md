@@ -123,6 +123,10 @@ binaries, the AppImage, the Windows installation and the macOS app; the
 `.deb`'s viewer is updated by the package manager. Release builds on
 Windows open no console window.
 
+The installer, the disk image, the AppImage and the `.deb` carry the
+GPL's text and the licences of the libraries built in
+(`packaging/licenses.py`). The bare binaries and the APK do not yet.
+
 ## Akimbo weapons
 
 On a server, every weapon model the server puts in your view

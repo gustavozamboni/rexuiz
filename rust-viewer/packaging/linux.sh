@@ -9,7 +9,8 @@
 #           rexuiz-viewer-linux-ARCH.deb and rexuiz-viewer-linux-ARCH.AppImage
 #
 # Needs dpkg-deb, and appimagetool (its path in APPIMAGETOOL, default
-# appimagetool; it downloads the AppImage runtime). Neither package
+# appimagetool; it downloads the AppImage runtime), and cargo and python3
+# for the licences (licenses.py), in usr/share/doc/rexuiz-viewer. Neither package
 # bundles libraries: the system's glibc (2.39 or later for builds on
 # Ubuntu 24.04), ALSA and Vulkan or OpenGL drivers are used.
 set -eu
@@ -25,6 +26,8 @@ case $ARCH in
     *) echo "unknown architecture $ARCH" >&2; exit 1 ;;
 esac
 
+"$HERE/licenses.py" "$WORK/licenses" "$ARCH-unknown-linux-gnu"
+
 # The .deb: the viewer in /usr/bin, its menu entry and icon. The package
 # manager updates it (the viewer does not update itself there).
 DEB="$WORK/deb"
@@ -33,6 +36,11 @@ install -Dm644 "$HERE/rexuiz-viewer.desktop" "$DEB/usr/share/applications/rexuiz
 for size in 16 24 32 48 64 128 256; do
     install -Dm644 "$ICONS/$size.png" "$DEB/usr/share/icons/hicolor/${size}x${size}/apps/rexuiz-viewer.png"
 done
+DOC="$DEB/usr/share/doc/rexuiz-viewer"
+install -d "$DOC"
+install -m644 "$WORK/licenses"/* "$DOC"
+# The name Debian looks for.
+mv "$DOC/LICENSING.md" "$DOC/copyright"
 mkdir -p "$DEB/DEBIAN"
 cat > "$DEB/DEBIAN/control" <<CONTROL
 Package: rexuiz-viewer
@@ -59,5 +67,7 @@ install -Dm644 "$ICONS/256.png" "$APP/rexuiz-viewer.png"
 for size in 16 24 32 48 64 128 256; do
     install -Dm644 "$ICONS/$size.png" "$APP/usr/share/icons/hicolor/${size}x${size}/apps/rexuiz-viewer.png"
 done
+install -d "$APP/usr/share/doc/rexuiz-viewer"
+install -m644 "$WORK/licenses"/* "$APP/usr/share/doc/rexuiz-viewer"
 ln -s usr/bin/rexuiz-viewer "$APP/AppRun"
 ARCH=$ARCH "${APPIMAGETOOL:-appimagetool}" --no-appstream "$APP" "$OUT/rexuiz-viewer-linux-$ARCH.AppImage"
