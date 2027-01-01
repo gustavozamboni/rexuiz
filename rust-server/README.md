@@ -818,6 +818,10 @@ checked for its own function only.
     intermission cameras) and the address parsing of `server/net.qc`
     (`net_ip_parse`, its IPv4 and IPv6 forms). Default
     `1`; `0` leaves them to the QuakeC.
+  - `sv_rust_databases`: the key-value databases (`common/db.qc`,
+    `server/db.qc`, `client-server/db.qc`): their buckets, reads,
+    writes, files (`server.db`, `server-temp.db`) and key searches.
+    Default `1`; `0` leaves them to the QuakeC.
   - `sv_rust_field_arrays`: the compiler's accessors of arrays
     (`name##GET`, `name##SET` of a global array, `name##GETFP`,
     `name##SETF` of a per-entity one): the weapons' and projectiles'

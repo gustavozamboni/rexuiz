@@ -65,6 +65,7 @@ mod physics;
 mod player;
 mod powerup;
 mod score;
+mod databases;
 mod infonet;
 mod cvarsetup;
 mod bans;
@@ -1549,6 +1550,16 @@ pub static RULES: &[Rule] = &[
     funcents::FUNC_TIMER_USE,
     funcents::FUNC_TIMER_RESET,
     funcents::SPAWNFUNC_FUNC_TIMER,
+    databases::DB_SAVE,
+    databases::DB_LOAD,
+    databases::DB_INIT,
+    databases::DB_IS_MODIFIED,
+    databases::DB_SHUTDOWN,
+    databases::DB_GET,
+    databases::DB_PUT,
+    databases::DB_CREATE,
+    databases::DB_CLOSE,
+    databases::DB_FOR_EACH_KEY_LIKE,
     infonet::SPAWNFUNC_INFO_NULL,
     infonet::SPAWNFUNC_INFO_PLAYER_DEATHMATCH,
     infonet::SPAWNFUNC_INFO_LOCATION,
