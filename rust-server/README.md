@@ -806,6 +806,13 @@ checked for its own function only.
     `kickban`, `ban`, `bans` and `unban` commands. The online ban lists
     (`g_ban_sync_uri`) stay in QuakeC. Default `1`; `0` leaves them to
     the QuakeC.
+  - `sv_rust_cvar_setup`: the cvar setup (`server/cvar.qc`): the
+    profiles and game prefixes overriding the `g_` cvars, their
+    inheritance and DLCs, the override's name (`cvar_name`), the safe
+    values, the temporary cvar changes undone at the next map and the
+    list of changed settings shown to clients. `cvar_ext` and
+    `cvar_string_ext` stay under `sv_rust_common_helpers`. Default `1`;
+    `0` leaves them to the QuakeC.
   - `sv_rust_field_arrays`: the compiler's accessors of arrays
     (`name##GET`, `name##SET` of a global array, `name##GETFP`,
     `name##SETF` of a per-entity one): the weapons' and projectiles'

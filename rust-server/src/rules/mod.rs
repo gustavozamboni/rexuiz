@@ -65,6 +65,7 @@ mod physics;
 mod player;
 mod powerup;
 mod score;
+mod cvarsetup;
 mod bans;
 mod stats;
 mod spawnpoint;
@@ -1547,6 +1548,17 @@ pub static RULES: &[Rule] = &[
     funcents::FUNC_TIMER_USE,
     funcents::FUNC_TIMER_RESET,
     funcents::SPAWNFUNC_FUNC_TIMER,
+    cvarsetup::CVAR_NAME,
+    cvarsetup::CVAR_PROFILE_ADD,
+    cvarsetup::CVAR_GAME_ADD,
+    cvarsetup::CVAR_PROFILE_PRESENTS,
+    cvarsetup::CVAR_PROFILE_DLC_LOAD,
+    cvarsetup::CVAR_INIT,
+    cvarsetup::CVAR_PREINIT,
+    cvarsetup::CVAR_VALUE_ISSAFE,
+    cvarsetup::CVAR_SETTEMP,
+    cvarsetup::CVAR_SETTEMP_RESTORE,
+    cvarsetup::CVAR_CHANGES_INIT,
     bans::BAN_SAVE,
     bans::BAN_DELETE,
     bans::BAN_LOAD,
