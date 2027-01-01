@@ -485,6 +485,28 @@ checked for its own function only.
     (`spawnpoint_use`), a player respawns leaving its corpse
     (`player_respawn`) at the modes' spot (`player_spawn_spot`).
     Default `1`; `0` leaves them to the QuakeC.
+  - `sv_rust_trigger_logic`: the map's logic triggers
+    (`server/trigger.qc`): a multiple or once trigger firing (its
+    sound, its targets used, its wait or its end), used, shot, waiting
+    and reset; relays, delays and counters (with their centred "more to
+    go" messages); healing brushes (`trigger_heal`, at most once a
+    second, up to their maximum); flip-flops, mono-flops and
+    multivibrators; game start and round state relays; relays checking
+    the activator's team, a chance, two cvars or a state, used for each
+    player, for one target at random or along a cycle, and relays
+    switching others off; kill credit and gravity zones; swamps (their
+    damage and the slowing in the speed limits); door checks; state
+    entities (switches, "and", "or", the activator alive) and the
+    walks along the targets that join them. Default `1`; `0` leaves
+    them to the QuakeC.
+  - `sv_rust_trigger_impulse`: impulse triggers
+    (`server/trigger_impulse.qc`): what they move (creatures alive,
+    projectiles, tossed things) and for how long a frame; the push
+    towards their target, the speed multiplied, or the push around
+    their centre (with its falloff); their spawning and the message for
+    the clients' prediction; and target pushers
+    (`server/target_push.qc`), used as jump pads. Default `1`; `0`
+    leaves them to the QuakeC.
   - `sv_rust_trigger`: a map's `trigger_multiple` or `trigger_once`
     spawned (`spawnfunc_trigger_multiple`: its sound, wait, touch or
     damage) and touched (`trigger_multiple_touch`, `server/trigger.qc`): by a living

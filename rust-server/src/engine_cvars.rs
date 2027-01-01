@@ -480,7 +480,13 @@ pub const ENGINE_CVARS: &[(&str, &str, bool, bool)] = &[
     // `sv_rust_trigger` for
     // `trigger_multiple_touch`, `trigger_push_touch`,
     // `trigger_use_targets_ex`, `trigger_use_targets`,
-    // `trigger_use_targets_prevent_reuse` and `trigger_delay_think`, `sv_rust_common_helpers` for
+    // `trigger_use_targets_prevent_reuse` and `trigger_delay_think`,
+    // `sv_rust_trigger_impulse` for the impulse triggers and target pushers
+    // (`server/trigger_impulse.qc`, `server/target_push.qc`),
+    // `sv_rust_trigger_logic` for the logic triggers of `server/trigger.qc`
+    // (multiple, once, relays, delay, counter, heal, flip-flop, mono-flop,
+    // multivibrator, game start, cycle, kill credit, gravity, swamp, door
+    // check, states and the target walks), `sv_rust_common_helpers` for
     // `str_zone_ifneeded`, `str_unzone_ifneeded`, `net_invert_log_length`,
     // `net_compress_vec`, `cvar_ext`, `cvar_string_ext`, `game_type_name`,
     // `trace_toss`, `trace_hits_box`, `trace_hits_box_1d`,
@@ -901,6 +907,8 @@ pub const ENGINE_CVARS: &[(&str, &str, bool, bool)] = &[
     ("sv_rust_footsteps", "1", false, false),
     ("sv_rust_spawn", "1", false, false),
     ("sv_rust_trigger", "1", false, false),
+    ("sv_rust_trigger_impulse", "1", false, false),
+    ("sv_rust_trigger_logic", "1", false, false),
     ("sv_rust_common_helpers", "1", false, false),
     ("sv_rust_physics_dodging", "1", false, false),
     ("sv_rust_world_frame", "1", false, false),
