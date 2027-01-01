@@ -5474,6 +5474,14 @@ mod real {
                 // The cvar setup: a name and a profile looked up by commands.
                 "cvar_name",
                 "cvar_profile_presents",
+                // The info entities these maps lack, the addresses of real
+                // clients.
+                "info_intermission_setup_angles",
+                "net_ip_parse_v4",
+                "net_ip_parse_v6",
+                "spawnfunc_info_location",
+                "spawnfunc_info_player_team3",
+                "spawnfunc_info_player_team4",
             ];
             // The array accessors: `rust_array_accessors_match` calls each.
             if *n == 0 && !unused.contains(function) && !function.contains("##") {
@@ -10351,6 +10359,59 @@ mod real {
             ("cvar setup, set up again, at once", vec![], Call::Strs("cvar_init", 0, &["cvt1+cvt2 +"])),
             ("cvar setup, a read through the overrides, at once", vec![], Call::Strs("cvar_ext", 0, &["g_cvtest"])),
             ("cvar setup, the changed settings again", vec![], Call::OnSelf("cvar_changes_init", 0)),
+            // The info entities (`server/info.qc`) on new entities: a
+            // location, teleport destinations (targeted, without a
+            // targetname, marked not targeted: removed with an error),
+            // intermission cameras (angles kept, taken from `mangle`,
+            // aimed at a target later and at once, a missing target), a
+            // spawn point of each kind (moved to player 2's place, then
+            // removed), an `info_null`. The address parsing of
+            // `server/net.qc`: IPv4 (short, a leading dot), IPv6 (full,
+            // short, `::` alone or at either end, too few or too many
+            // colons), neither, the prefixes cleaned.
+            ("info and net, a location: a new entity, at once", vec![], Call::OnSelf("spawn", 0)),
+            ("info and net, a location, at once", vec![(NEWEST, "netname", V::Str("info_location"))], Call::OnSelf("spawnfunc_info_location", NEWEST)),
+            ("info and net, a location removed, at once", vec![], Call::EntArgs("remove", NEWEST, &[])),
+            ("info and net, a destination: a new entity, at once", vec![], Call::OnSelf("spawn", 0)),
+            ("info and net, a targeted destination, at once", vec![(NEWEST, "targetname", V::Str("info_location"))], Call::OnSelf("spawnfunc_info_teleport_destination", NEWEST)),
+            ("info and net, a destination not targeted", vec![(NEWEST, "nottargeted", V::F(1.0))], Call::OnSelf("spawnfunc_info_teleport_destination", NEWEST)),
+            ("info and net, a lone destination: a new entity, at once", vec![], Call::OnSelf("spawn", 0)),
+            ("info and net, a lone destination", vec![], Call::OnSelf("spawnfunc_info_teleport_destination", NEWEST)),
+            ("info and net, a camera: a new entity, at once", vec![], Call::OnSelf("spawn", 0)),
+            ("info and net, a camera with angles, at once", vec![(NEWEST, "angles_x", V::F(10.0)), (NEWEST, "angles_z", V::F(5.0)), (NEWEST, "mangle_y", V::F(30.0))], Call::OnSelf("spawnfunc_info_intermission", NEWEST)),
+            ("info and net, a camera from its mangle, at once", vec![(NEWEST, "angles_x", V::F(0.0)), (NEWEST, "angles_y", V::F(0.0)), (NEWEST, "angles_z", V::F(0.0)), (NEWEST, "mangle_x", V::F(-20.0)), (NEWEST, "mangle_z", V::F(7.0))], Call::OnSelf("spawnfunc_info_intermission", NEWEST)),
+            ("info and net, a camera without either, at once", vec![(NEWEST, "angles_x", V::F(0.0)), (NEWEST, "angles_y", V::F(0.0)), (NEWEST, "mangle_x", V::F(0.0)), (NEWEST, "mangle_y", V::F(0.0)), (NEWEST, "mangle_z", V::F(0.0)), (NEWEST, "angles_z", V::F(3.0))], Call::OnSelf("spawnfunc_info_intermission", NEWEST)),
+            ("info and net, a camera aimed later", vec![(NEWEST, "target", V::Str("info_player_deathmatch")), (NEWEST, "origin_z", V::F(500.0))], Call::OnSelf("spawnfunc_info_intermission", NEWEST)),
+            ("info and net, a camera aimed at once", vec![(NEWEST, "angles_z", V::F(9.0))], Call::OnSelf("info_intermission_setup_angles", NEWEST)),
+            ("info and net, a camera missing its target, at once", vec![(NEWEST, "target", V::Str("info_location")), (NEWEST, "angles_z", V::F(9.0))], Call::OnSelf("info_intermission_setup_angles", NEWEST)),
+            ("info and net, a camera removed, at once", vec![], Call::EntArgs("remove", NEWEST, &[])),
+            ("info and net, a spawn point: a new entity, at once", vec![], Call::OnSelf("spawn", 0)),
+            ("info and net, a spawn point, at once", vec![(NEWEST, "origin", V::Copy(2))], Call::OnSelf("spawnfunc_info_player_deathmatch", NEWEST)),
+            ("info and net, a spawn point of team 1, at once", vec![], Call::OnSelf("spawnfunc_info_player_team1", NEWEST)),
+            ("info and net, a spawn point of team 2, at once", vec![], Call::OnSelf("spawnfunc_info_player_team2", NEWEST)),
+            ("info and net, a spawn point of team 3, at once", vec![], Call::OnSelf("spawnfunc_info_player_team3", NEWEST)),
+            ("info and net, a spawn point of team 4, at once", vec![], Call::OnSelf("spawnfunc_info_player_team4", NEWEST)),
+            ("info and net, a spawn point removed, at once", vec![], Call::EntArgs("remove", NEWEST, &[])),
+            ("info and net, nothing: a new entity, at once", vec![], Call::OnSelf("spawn", 0)),
+            ("info and net, nothing", vec![], Call::OnSelf("spawnfunc_info_null", NEWEST)),
+            ("info and net, IPv4, at once", vec![], Call::Strs("net_ip_parse", 0, &["10.20.30.40"])),
+            ("info and net, IPv4 again, at once", vec![], Call::Strs("net_ip_parse_v4", 0, &["1.2.3.4:26000"])),
+            ("info and net, IPv4 short, at once", vec![], Call::Strs("net_ip_parse", 0, &["1.2.3"])),
+            ("info and net, IPv4 shorter, at once", vec![], Call::Strs("net_ip_parse", 0, &["1.2"])),
+            ("info and net, IPv4 a leading dot, at once", vec![], Call::Strs("net_ip_parse", 0, &[".1.2.3"])),
+            ("info and net, prefixes cleaned, at once", vec![], Call::OnSelf("net_ip_clean", 0)),
+            ("info and net, IPv6, at once", vec![], Call::Strs("net_ip_parse", 0, &["2001:db8:85a3:8d3:1319:8a2e:370:7348"])),
+            ("info and net, IPv6 short, at once", vec![], Call::Strs("net_ip_parse", 0, &["fe80::1:2"])),
+            ("info and net, IPv6 loopback, at once", vec![], Call::Strs("net_ip_parse", 0, &["::1"])),
+            ("info and net, IPv6 trailing, at once", vec![], Call::Strs("net_ip_parse", 0, &["2001:db8::"])),
+            ("info and net, IPv6 none, at once", vec![], Call::Strs("net_ip_parse_v6", 0, &["::"])),
+            ("info and net, IPv6 a prefix, at once", vec![], Call::Strs("net_ip_parse", 0, &["a:b:c::d"])),
+            ("info and net, IPv6 too few colons, at once", vec![], Call::Strs("net_ip_parse", 0, &["1:2:3:4:5:6:7"])),
+            ("info and net, IPv6 one colon, at once", vec![], Call::Strs("net_ip_parse", 0, &["1:2"])),
+            ("info and net, IPv6 too many colons, at once", vec![], Call::Strs("net_ip_parse", 0, &["1:2:3:4:5:6:7:8:9"])),
+            ("info and net, an IPv4 port, at once", vec![], Call::Strs("net_ip_parse", 0, &["1.2.3.4:5"])),
+            ("info and net, neither, at once", vec![], Call::Strs("net_ip_parse", 0, &["local"])),
+            ("info and net, prefixes cleaned again, at once", vec![], Call::OnSelf("net_ip_clean", 0)),
             // The world's setup: the dynamic inits again (cvars read
             // back), the static ones (outside and in a campaign), a reset
             // without respawns (one entity's saved team back or not), the

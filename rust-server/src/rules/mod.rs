@@ -65,6 +65,7 @@ mod physics;
 mod player;
 mod powerup;
 mod score;
+mod infonet;
 mod cvarsetup;
 mod bans;
 mod stats;
@@ -1548,6 +1549,19 @@ pub static RULES: &[Rule] = &[
     funcents::FUNC_TIMER_USE,
     funcents::FUNC_TIMER_RESET,
     funcents::SPAWNFUNC_FUNC_TIMER,
+    infonet::SPAWNFUNC_INFO_NULL,
+    infonet::SPAWNFUNC_INFO_PLAYER_DEATHMATCH,
+    infonet::SPAWNFUNC_INFO_LOCATION,
+    infonet::SPAWNFUNC_INFO_TELEPORT_DESTINATION,
+    infonet::INFO_INTERMISSION_SETUP_ANGLES,
+    infonet::SPAWNFUNC_INFO_INTERMISSION,
+    infonet::NET_IP_PARSE_V4,
+    infonet::NET_IP_PARSE_V6,
+    infonet::NET_IP_PARSE,
+    infonet::SPAWNFUNC_INFO_PLAYER_TEAM1,
+    infonet::SPAWNFUNC_INFO_PLAYER_TEAM2,
+    infonet::SPAWNFUNC_INFO_PLAYER_TEAM3,
+    infonet::SPAWNFUNC_INFO_PLAYER_TEAM4,
     cvarsetup::CVAR_NAME,
     cvarsetup::CVAR_PROFILE_ADD,
     cvarsetup::CVAR_GAME_ADD,

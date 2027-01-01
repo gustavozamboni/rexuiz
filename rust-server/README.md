@@ -813,6 +813,11 @@ checked for its own function only.
     list of changed settings shown to clients. `cvar_ext` and
     `cvar_string_ext` stay under `sv_rust_common_helpers`. Default `1`;
     `0` leaves them to the QuakeC.
+  - `sv_rust_info_net`: the map's info entities (`server/info.qc`:
+    `info_null`, the spawn points, locations, teleport destinations and
+    intermission cameras) and the address parsing of `server/net.qc`
+    (`net_ip_parse`, its IPv4 and IPv6 forms). Default
+    `1`; `0` leaves them to the QuakeC.
   - `sv_rust_field_arrays`: the compiler's accessors of arrays
     (`name##GET`, `name##SET` of a global array, `name##GETFP`,
     `name##SETF` of a per-entity one): the weapons' and projectiles'
