@@ -550,6 +550,15 @@ pub const ENGINE_CVARS: &[(&str, &str, bool, bool)] = &[
     // `sv_rust_angles_transforms` for the angle transforms under them,
     // `sv_rust_dlc` for the DLC packages, `sv_rust_func_entities` for
     // the effect and special brushes of `server/func.qc`,
+    // `sv_rust_hints` for the hints, `sv_rust_progress_bars` for the
+    // progress bars, `sv_rust_warfog` for the war fog,
+    // `sv_rust_teleport_push` for the teleporters' and pushers' last
+    // pieces, `sv_rust_lights` for the Quake light entities,
+    // `sv_rust_sound_precache` for `sound_random_precache`,
+    // `sv_rust_entity_helpers` for the entity helpers of
+    // `server/entity.qc`,
+    // `sv_rust_weight_buttons` for the buttons pressed by weight,
+    // `sv_rust_cameras` for the fixed cameras,
     // `sv_rust_misc_entities` for the entities of `server/misc.qc`,
     // `sv_rust_buffs_mods` for the buffs' modifiers and Endurance's
     // damage over time,
@@ -779,6 +788,15 @@ pub const ENGINE_CVARS: &[(&str, &str, bool, bool)] = &[
     ("sv_rust_angles_transforms", "1", false, false),
     ("sv_rust_dlc", "1", false, false),
     ("sv_rust_func_entities", "1", false, false),
+    ("sv_rust_hints", "1", false, false),
+    ("sv_rust_progress_bars", "1", false, false),
+    ("sv_rust_warfog", "1", false, false),
+    ("sv_rust_teleport_push", "1", false, false),
+    ("sv_rust_lights", "1", false, false),
+    ("sv_rust_sound_precache", "1", false, false),
+    ("sv_rust_entity_helpers", "1", false, false),
+    ("sv_rust_weight_buttons", "1", false, false),
+    ("sv_rust_cameras", "1", false, false),
     ("sv_rust_misc_entities", "1", false, false),
     ("sv_rust_corpse_damage", "1", false, false),
     ("sv_rust_heal", "1", false, false),

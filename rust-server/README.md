@@ -257,6 +257,39 @@ checked for its own function only.
     the doors' helpers (trigger field, touching parts, start open,
     reset, the bots' walk through doors). Default `1`; `0` leaves them
     to the QuakeC.
+  - `sv_rust_hints`: the hints (`sv_hints`): kept in `_hint<n>` cvars,
+    sent on demand (`cmd hint <n>`) or at connection, the game menu's
+    item. Default `1`; `0` leaves them to the QuakeC.
+  - `sv_rust_progress_bars`: the progress bars sent to players (made,
+    set, sent to a player's viewers, removed). Default `1`; `0` leaves
+    them to the QuakeC.
+  - `sv_rust_warfog`: the war fog (`g_warfog`): players fading with
+    distance, the clients' fog. Default `1`; `0` leaves it to the
+    QuakeC.
+  - `sv_rust_teleport_push`: the teleporters' and pushers' last pieces:
+    the teleport message to the client and its spectators, the cached
+    cvars, a used teleporter or jump pad taking its user's team,
+    velocity pads. Default `1`; `0` leaves them to the
+    QuakeC.
+  - `sv_rust_lights`: the Quake light entities (`light` removed, the
+    wall torch and the large flame). Default `1`; `0` leaves them to
+    the QuakeC.
+  - `sv_rust_sound_precache`: a numbered set of sounds precached
+    (`sound_random_precache`). Default `1`; `0` leaves it to the
+    QuakeC.
+  - `sv_rust_entity_helpers`: the entity helpers of `server/entity.qc`:
+    dropping to the floor once all is spawned, the per-player copies
+    after a spawn function (`g_per_player_entities`), angles brought
+    near others, removal from a linked list, a replaced spawn
+    function's class name, a random place on the map (keys, runes,
+    buffs, monsters). Default `1`; `0` leaves them to the QuakeC.
+  - `sv_rust_weight_buttons`: the buttons pressed by weight
+    (`server/func_weight_button.qc`): pressed by what lands on them,
+    kept down while something stands on them, released and reset.
+    Default `1`; `0` leaves them to the QuakeC.
+  - `sv_rust_cameras`: the fixed cameras (`server/func_camera.qc`):
+    their setup, their target, their view and what is sent to clients.
+    Default `1`; `0` leaves them to the QuakeC.
   - `sv_rust_misc_entities`: the entities of `server/misc.qc`: model
     entities, entities attached to or following others, the spike
     shooter and its spikes, lightning between two points, the Quake 2
@@ -759,7 +792,8 @@ checked for its own function only.
     hook. Default `1`; `0` leaves it to the QuakeC.
   - `sv_rust_marker`: the waypoint sprites (`marker_*`,
     `server/marker.qc`): their texts, health bars, fading, owners, radar
-    icons; their network message stays QuakeC. Default `1`; `0` leaves
+    icons, their network message and whom they are shown to, the
+    players' marker impulses (30 to 39, 47, 48). Default `1`; `0` leaves
     them to the QuakeC.
   - `sv_rust_random`: the random helpers (`server/random.qc`):
     `random_2`, spreads, points in a box, the clients' shared seed, the

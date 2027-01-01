@@ -5369,6 +5369,51 @@ mod real {
                 "debris_disable",
                 "debris_launch",
                 "func_breakable_meodp_death",
+                // Weight buttons and fixed cameras: none on these maps.
+                "func_camera_init",
+                "func_camera_send",
+                "func_camera_transform",
+                "func_weight_button_pressed",
+                "func_weight_button_reset",
+                "func_weight_button_touch",
+                "func_weight_button_unpressed",
+                "func_weight_button_wait",
+                "spawnfunc_func_camera",
+                "spawnfunc_func_weight_button",
+                // Entity helpers: no entity drops, normalizes its angles, cuts a list or
+                // looks for a random place in these games.
+                "entity_angles_normalize",
+                "entity_droptofloor",
+                "entity_droptofloor_handler",
+                "entity_list_remove",
+                "entity_move_to_random_location",
+                // Teleporter messages (real clients), used teleporters and pads,
+                // velocity pads and Quake torches: none in these games.
+                "spawnfunc_light_flame_large_yellow",
+                "spawnfunc_light_torch_small_walltorch",
+                "spawnfunc_trigger_push_velocity",
+                "teleport_teleportation_send",
+                "teleport_use",
+                "trigger_push_use",
+                "trigger_push_velocity_touch",
+                // Hints (real clients only), progress bars (their modes) and the war
+                // fog (off): not in these games.
+                "hint_ClientCommandHandle",
+                "hint_client_connect_real",
+                "hint_gamemenu_send",
+                "hint_send",
+                "progressbar_create",
+                "progressbar_customize",
+                "progressbar_remove",
+                "progressbar_send",
+                "progressbar_set",
+                "progressbar_think_remove",
+                "warfog_player_alpha_mod",
+                // Markers: no marker impulse nor marker in these games.
+                "marker_Customize",
+                "marker_SendEntity",
+                "marker_impulse",
+                "marker_text_update",
             ];
             // The array accessors: `rust_array_accessors_match` calls each.
             if *n == 0 && !unused.contains(function) && !function.contains("##") {
@@ -9606,6 +9651,234 @@ mod real {
             ("misc, barrel: a new entity, at once", vec![], Call::OnSelf("spawn", 0)),
             ("misc, barrel, at once", vec![(NEWEST, "origin_x", V::F(160.0)), (NEWEST, "origin_y", V::F(720.0)), (NEWEST, "origin_z", V::F(230.0))], Call::OnSelf("spawnfunc_misc_barrel_explosive", NEWEST)),
             ("misc, barrel removed, at once", vec![], Call::EntArgs("remove", NEWEST, &[])),
+            // A weight button made of the first teleporter's brush (*1,
+            // its origin 0; player 2 put in its middle): landed on by
+            // player 2 (not rising), by the world, rising; pressed; held
+            // by its pusher on the ground (not without the ground flag),
+            // by a body on it, by its pusher walking inside it (the trace
+            // down starting solid) or higher; released, reset. Its target
+            // uses `teleport_use`, which reads `activator` (the pusher)
+            // in team games. The brush's content is a trigger's: traces
+            // never meet it (aggressor has no solid brush model).
+            ("weight button, its target: a new entity, at once", vec![], Call::OnSelf("spawn", 0)),
+            ("weight button: a new entity, at once", vec![(NEWEST, "targetname", V::Str("wb_t")), (NEWEST, "use", V::Fn("teleport_use"))], Call::OnSelf("spawn", 0)),
+            ("weight button, at once", vec![(NEWEST, "model", V::Str("*1")), (NEWEST, "target", V::Str("wb_t"))], Call::OnSelf("spawnfunc_func_weight_button", NEWEST)),
+            ("weight button, player 2 in, at once", vec![(2, "velocity_z", V::F(0.0))], Call::MoveTo(2, PORTER | 1, [0.0; 3])),
+            ("weight button, landed on, at once", vec![], Call::TouchBy("func_weight_button_touch", NEWEST, 2)),
+            ("weight button, landed on by the world, at once", vec![(NEWEST, "pusher", V::Ent(0)), (NEWEST, "state", V::F(0.0))], Call::TouchBy("func_weight_button_touch", NEWEST, 0)),
+            ("weight button, landed on rising, at once", vec![(2, "velocity_z", V::F(50.0)), (NEWEST, "pusher", V::Ent(0)), (NEWEST, "state", V::F(0.0))], Call::TouchBy("func_weight_button_touch", NEWEST, 2)),
+            ("weight button, landed on by a body, at once", vec![(BODY | 2, "velocity_z", V::F(0.0))], Call::TouchBy("func_weight_button_touch", NEWEST, BODY | 2)),
+            ("weight button, pressed, at once", vec![(NEWEST, "pusher", V::Ent(2)), (0, "team_teams", V::F(1.0)), (2, "team", V::F(5.0))], Call::OnSelf("func_weight_button_pressed", NEWEST)),
+            ("weight button, landed on when pressed, at once", vec![(2, "velocity_z", V::F(0.0))], Call::TouchBy("func_weight_button_touch", NEWEST, 2)),
+            ("weight button, held by its pusher, at once", vec![(2, "flags", V::F(4616.0)), (2, "groundentity", V::Ent(NEWEST)), (NEWEST, "ltime", V::F(3.0))], Call::OnSelf("func_weight_button_wait", NEWEST)),
+            ("weight button, its pusher on another ground, at once", vec![(2, "groundentity", V::Ent(0)), (2, "movetype", V::F(3.0))], Call::OnSelf("func_weight_button_wait", NEWEST)),
+            ("weight button, a body in, at once", vec![(BODY | 2, "solid", V::F(2.0)), (BODY | 2, "movetype", V::F(6.0))], Call::MoveTo(BODY | 2, PORTER | 1, [0.0, 0.0, -8.0])),
+            ("weight button, held by a body, at once", vec![(BODY | 2, "flags", V::F(512.0)), (BODY | 2, "groundentity", V::Ent(NEWEST))], Call::OnSelf("func_weight_button_wait", NEWEST)),
+            ("weight button, held by a body off the ground, at once", vec![(BODY | 2, "flags", V::F(0.0))], Call::OnSelf("func_weight_button_wait", NEWEST)),
+            ("weight button, its pusher walking inside, at once", vec![(NEWEST, "pusher", V::Ent(2)), (2, "flags", V::F(0.0)), (2, "movetype", V::F(128.0)), (2, "velocity_z", V::F(0.0))], Call::OnSelf("func_weight_button_wait", NEWEST)),
+            ("weight button, its pusher walking up, at once", vec![(NEWEST, "pusher", V::Ent(2)), (2, "velocity_z", V::F(30.0)), (2, "groundentity", V::Ent(NEWEST))], Call::OnSelf("func_weight_button_wait", NEWEST)),
+            ("weight button, its pusher walking above, at once", vec![(NEWEST, "pusher", V::Ent(2)), (2, "velocity_z", V::F(0.0)), (2, "origin_z", V::F(320.0))], Call::OnSelf("func_weight_button_wait", NEWEST)),
+            ("weight button, nothing on it, at once", vec![(NEWEST, "pusher", V::Ent(0)), (BODY | 2, "groundentity", V::Ent(0)), (BODY | 2, "solid", V::Copy(BODY | 3)), (BODY | 2, "movetype", V::Copy(BODY | 3))], Call::OnSelf("func_weight_button_wait", NEWEST)),
+            ("weight button, released, at once", vec![(NEWEST, "pusher", V::Ent(2)), (2, "team", V::F(6.0))], Call::OnSelf("func_weight_button_unpressed", NEWEST)),
+            ("weight button, reset, at once", vec![(NEWEST, "origin_x", V::F(3.0)), (NEWEST, "state", V::F(1.0)), (0, "team_teams", V::F(0.0)), (2, "team", V::F(0.0))], Call::OnSelf("func_weight_button_reset", NEWEST)),
+            ("weight button, removed, at once", vec![], Call::EntArgs("remove", NEWEST, &[])),
+            ("weight button, slow: a new entity, at once", vec![], Call::OnSelf("spawn", 0)),
+            ("weight button, slow, at once", vec![(NEWEST, "model", V::Str("*1")), (NEWEST, "speed", V::F(40.0)), (NEWEST, "lip", V::F(8.0)), (NEWEST, "angles_y", V::F(90.0))], Call::OnSelf("spawnfunc_func_weight_button", NEWEST)),
+            ("weight button, slow, landed on, at once", vec![(2, "velocity_z", V::F(0.0)), (2, "movetype", V::F(6.0))], Call::TouchBy("func_weight_button_touch", NEWEST, 2)),
+            ("weight button, slow, removed, at once", vec![], Call::EntArgs("remove", NEWEST, &[])),
+            ("weight button, player 2 back, at once", vec![(2, "classname", V::Str("player"))], Call::OnSelf("PutClientInServer", 2)),
+            // Cameras viewing from player 3 (named `cam_t`): a brush one
+            // scaled by its `modelscale`, a point one not solid, scaled
+            // 20 times (its byte bounded), one solid as set.
+            ("fixed camera: a new entity, at once", vec![(3, "mangle_x", V::F(10.0)), (3, "targetname", V::Str("cam_t"))], Call::OnSelf("spawn", 0)),
+            ("fixed camera, at once", vec![(NEWEST, "model", V::Str("*1")), (NEWEST, "target", V::Str("cam_t")), (NEWEST, "mangle_y", V::F(5.0)), (NEWEST, "modelscale", V::F(0.5)), (NEWEST, "spawnflags", V::F(259.0))], Call::OnSelf("spawnfunc_func_camera", NEWEST)),
+            ("fixed camera, its target found, at once", vec![], Call::OnSelf("func_camera_init", NEWEST)),
+            ("fixed camera, sent, at once", vec![], Call::Args("func_camera_send", NEWEST, &[[E2, 0.0, 0.0], [0.0; 3]])),
+            ("fixed camera, its view, at once", vec![], Call::Args("func_camera_transform", NEWEST, &[[1.0, 2.0, 3.0], [0.0; 3]])),
+            ("fixed camera, removed, at once", vec![], Call::EntArgs("remove", NEWEST, &[])),
+            ("fixed camera, a point: a new entity, at once", vec![], Call::OnSelf("spawn", 0)),
+            ("fixed camera, a point, at once", vec![(NEWEST, "target", V::Str("cam_t")), (NEWEST, "solid", V::F(-1.0)), (NEWEST, "scale", V::F(20.0)), (NEWEST, "origin_x", V::F(150.0)), (NEWEST, "mins_x", V::F(-8.0)), (NEWEST, "maxs_z", V::F(4.0))], Call::OnSelf("spawnfunc_func_camera", NEWEST)),
+            ("fixed camera, a point, its target found, at once", vec![], Call::OnSelf("func_camera_init", NEWEST)),
+            ("fixed camera, a point, sent, at once", vec![], Call::Args("func_camera_send", NEWEST, &[[E2, 0.0, 0.0], [0.0; 3]])),
+            ("fixed camera, a point, its view, at once", vec![(3, "angles_y", V::F(-30.0))], Call::Args("func_camera_transform", NEWEST, &[[0.0; 3], [0.0; 3]])),
+            ("fixed camera, a point, removed, at once", vec![], Call::EntArgs("remove", NEWEST, &[])),
+            ("fixed camera, solid: a new entity, at once", vec![], Call::OnSelf("spawn", 0)),
+            ("fixed camera, solid, at once", vec![(NEWEST, "target", V::Str("cam_t")), (NEWEST, "solid", V::F(2.0))], Call::OnSelf("spawnfunc_func_camera", NEWEST)),
+            ("fixed camera, solid, sent, at once", vec![], Call::Args("func_camera_send", NEWEST, &[[E2, 0.0, 0.0], [0.0; 3]])),
+            ("fixed camera, solid, removed, at once", vec![(3, "targetname", V::Raw(0)), (3, "mangle_x", V::F(0.0))], Call::EntArgs("remove", NEWEST, &[])),
+            // The entity helpers on a new entity (a 16-unit box above
+            // the players in the first teleporter): dropped to the floor
+            // (queued, then at once), per-player copies after its spawn
+            // (skipped, forced, as a solid one), its angles normalized,
+            // its class replaced; a list of players 2, 3, 4 linked by
+            // `chain` cut; random places on the map.
+            ("entity helper: a new entity, at once", vec![], Call::OnSelf("spawn", 0)),
+            ("entity helper, placed, at once", vec![(NEWEST, "mins", V::F(-8.0)), (NEWEST, "mins_y", V::F(-8.0)), (NEWEST, "mins_z", V::F(-8.0)), (NEWEST, "maxs", V::F(8.0)), (NEWEST, "maxs_y", V::F(8.0)), (NEWEST, "maxs_z", V::F(8.0))], Call::MoveTo(NEWEST, PORTER | 1, [0.0, 0.0, 20.0])),
+            ("entity helper, dropped later, at once", vec![], Call::OnSelf("entity_droptofloor", NEWEST)),
+            ("entity helper, dropped, at once", vec![], Call::OnSelf("entity_droptofloor_handler", NEWEST)),
+            ("entity helper, spawned: the world, at once", vec![(0, "entity_per_player_entities", V::F(1.0))], Call::OnSelf("SV_OnEntityPostSpawnFunction", 0)),
+            ("entity helper, spawned, no per-player entities, at once", vec![], Call::OnSelf("SV_OnEntityPostSpawnFunction", NEWEST)),
+            ("entity helper, spawned, not per player, at once", vec![(0, "entity_per_player_entities", V::F(1.0)), (0, "entity_not_per_player", V::F(1.0)), (NEWEST, "solid", V::F(2.0))], Call::OnSelf("SV_OnEntityPostSpawnFunction", NEWEST)),
+            ("entity helper, spawned, not solid, at once", vec![(0, "entity_not_per_player", V::F(0.0)), (NEWEST, "solid", V::F(0.0))], Call::OnSelf("SV_OnEntityPostSpawnFunction", NEWEST)),
+            ("entity helper, spawned, forced, at once", vec![(0, "entity_per_player_force", V::F(1.0))], Call::OnSelf("SV_OnEntityPostSpawnFunction", NEWEST)),
+            ("entity helper, dropped later again, at once", vec![(0, "entity_per_player_force", V::F(0.0))], Call::OnSelf("entity_droptofloor", NEWEST)),
+            ("entity helper, spawned, solid", vec![(NEWEST, "solid", V::F(2.0))], Call::OnSelf("SV_OnEntityPostSpawnFunction", NEWEST)),
+            ("entity helper, angles normalized, at once", vec![(0, "entity_per_player_entities", V::F(0.0)), (NEWEST, "solid", V::F(0.0)), (NEWEST, "angles", V::F(725.0)), (NEWEST, "angles_y", V::F(-30.0)), (NEWEST, "angles_z", V::F(180.5))], Call::EntArgs("entity_angles_normalize", NEWEST, &[[10.0, 200.0, -400.0]])),
+            // 899.99994 times the compiled 1/360 rounds up to 2.5 (a
+            // division gives 2.4999998): 3 turns back.
+            ("entity helper, angles normalized again, at once", vec![(NEWEST, "angles", V::F(899.99994)), (NEWEST, "angles_y", V::F(1e6)), (NEWEST, "angles_z", V::F(0.1))], Call::EntArgs("entity_angles_normalize", NEWEST, &[[0.0, 33.3, 540.0]])),
+            ("entity helper, replaced by nothing, at once", vec![], Call::Strs("entity_spawn_replace", NEWEST, &[""])),
+            ("entity helper, replaced by a class found, at once", vec![], Call::Strs("entity_spawn_replace", NEWEST, &["info_player_deathmatch"])),
+            ("entity helper, replaced by a new class, at once", vec![], Call::Strs("entity_spawn_replace", NEWEST, &["rexuiz_no_such_class"])),
+            ("entity helper, a list: an item cut, at once", vec![(2, "chain", V::Ent(3)), (3, "chain", V::Ent(4)), (4, "chain", V::Ent(0))], Call::FieldAt("entity_list_remove", 0, &[[E2, 0.0, 0.0], [E3, 0.0, 0.0]], 2, "chain")),
+            ("entity helper, a list: an item not in it, at once", vec![], Call::FieldAt("entity_list_remove", 0, &[[E2, 0.0, 0.0], [E3, 0.0, 0.0]], 2, "chain")),
+            ("entity helper, a list: the last item cut, at once", vec![], Call::FieldAt("entity_list_remove", 0, &[[E2, 0.0, 0.0], [E4, 0.0, 0.0]], 2, "chain")),
+            ("entity helper, a list: its head cut, at once", vec![(2, "chain", V::Ent(3))], Call::FieldAt("entity_list_remove", 0, &[[E2, 0.0, 0.0], [E2, 0.0, 0.0]], 2, "chain")),
+            ("entity helper, a list: empty, at once", vec![(2, "chain", V::Ent(0)), (3, "chain", V::Ent(0))], Call::FieldAt("entity_list_remove", 0, &[[0.0; 3], [E3, 0.0, 0.0]], 2, "chain")),
+            ("entity helper, a random place, at once", vec![], Call::EntArgs("entity_move_to_random_location", NEWEST, &[[769.0, 0.0, 0.0], [2108.0, 0.0, 0.0], [4.0, 0.0, 0.0], [10.0, 0.0, 0.0], [1024.0, 0.0, 0.0], [256.0, 0.0, 0.0]])),
+            ("entity helper, a random place near the ground, at once", vec![], Call::EntArgs("entity_move_to_random_location", NEWEST, &[[769.0, 0.0, 0.0], [2108.0, 0.0, 0.0], [4.0, 0.0, 0.0], [30.0, 0.0, 0.0], [8.0, 0.0, 0.0], [64.0, 0.0, 0.0]])),
+            ("entity helper, no random place on solid, at once", vec![], Call::EntArgs("entity_move_to_random_location", NEWEST, &[[0.0; 3], [1048575.0, 0.0, 0.0], [0.0; 3], [5.0, 0.0, 0.0], [1024.0, 0.0, 0.0], [256.0, 0.0, 0.0]])),
+            ("entity helper, no random place on any surface, at once", vec![], Call::EntArgs("entity_move_to_random_location", NEWEST, &[[1.0, 0.0, 0.0], [0.0; 3], [1048575.0, 0.0, 0.0], [5.0, 0.0, 0.0], [1024.0, 0.0, 0.0], [256.0, 0.0, 0.0]])),
+            ("entity helper, no attempt, at once", vec![], Call::EntArgs("entity_move_to_random_location", NEWEST, &[[769.0, 0.0, 0.0], [2108.0, 0.0, 0.0], [4.0, 0.0, 0.0], [0.0; 3], [1024.0, 0.0, 0.0], [256.0, 0.0, 0.0]])),
+            ("entity helper, a random place for a tall one, at once", vec![(NEWEST, "mins_z", V::F(-64.0))], Call::EntArgs("entity_move_to_random_location", NEWEST, &[[769.0, 0.0, 0.0], [2108.0, 0.0, 0.0], [4.0, 0.0, 0.0], [10.0, 0.0, 0.0], [1024.0, 0.0, 0.0], [0.0; 3]])),
+            ("entity helper, removed, at once", vec![], Call::EntArgs("remove", NEWEST, &[])),
+            // Players 2 and 3 (perhaps killed by cases before) back:
+            // player 2's body touches the pads below.
+            ("tele push, player 2 back, at once", vec![(2, "classname", V::Str("player"))], Call::OnSelf("PutClientInServer", 2)),
+            ("tele push, player 3 back, at once", vec![(3, "classname", V::Str("player"))], Call::OnSelf("PutClientInServer", 3)),
+            // Teleporters' and pushers' last pieces: the teleport told to
+            // player 2 (by player 3 as the teleporter) and to those
+            // watching it, not to itself; the cached cvars; a teleporter
+            // and a jump pad used in team games; a velocity pad touched
+            // (by a player, not by a body, without a target, from its
+            // centre); target pushes (made, used); Quake lights; a
+            // numbered set of sounds precached.
+            ("tele push, teleported, told, at once", vec![], Call::Args("teleport_teleportation_send", 0, &[[E3, 0.0, 0.0], [E2, 0.0, 0.0], [10.0, 90.0, 5.0]])),
+            ("tele push, teleported, watched, at once", vec![(3, "clientcamera", V::Ent(2)), (4, "clientcamera", V::Ent(2))], Call::Args("teleport_teleportation_send", 0, &[[E3, 0.0, 0.0], [E2, 0.0, 0.0], [-30.0, 270.5, 0.0]])),
+            ("tele push, teleported, watching itself, at once", vec![(2, "clientcamera", V::Ent(2))], Call::Args("teleport_teleportation_send", 0, &[[E4, 0.0, 0.0], [E2, 0.0, 0.0], [0.0, 1.0, 2.0]])),
+            ("tele push, teleported, unwatched, at once", vec![(2, "clientcamera", V::Ent(2)), (3, "clientcamera", V::Ent(3)), (4, "clientcamera", V::Ent(4))], Call::Args("teleport_teleportation_send", 0, &[[E2, 0.0, 0.0], [E4, 0.0, 0.0], [5.0, 6.0, 7.0]])),
+            ("tele push, teleporters' cvars, at once", vec![(0, "g_teleport_keep_velocity", V::F(7.0)), (0, "g_teleport_prediction", V::F(7.0))], Call::OnSelf("teleport_init", 0)),
+            ("tele push, pushers' cvars, at once", vec![], Call::OnSelf("push_init", 0)),
+            ("tele push, a teleporter used, at once", vec![(2, "team", V::F(5.0)), (0, "activator", V::Ent(2))], Call::OnSelf("teleport_use", PORTER | 1)),
+            ("tele push, a teleporter used in teams, at once", vec![(0, "team_teams", V::F(1.0))], Call::OnSelf("teleport_use", PORTER | 1)),
+            ("tele push, a jump pad: a new entity, at once", vec![(PORTER | 1, "team", V::F(0.0))], Call::OnSelf("spawn", 0)),
+            ("tele push, a jump pad used in teams, at once", vec![], Call::OnSelf("trigger_push_use", NEWEST)),
+            ("tele push, a jump pad used, at once", vec![(0, "team_teams", V::F(0.0)), (2, "team", V::F(0.0))], Call::OnSelf("trigger_push_use", NEWEST)),
+            ("tele push, a jump pad removed, at once", vec![], Call::EntArgs("remove", NEWEST, &[])),
+            ("tele push, a velocity pad: a new entity, at once", vec![], Call::OnSelf("spawn", 0)),
+            ("tele push, a velocity pad, at once", vec![(0, "trigger_push_velocity_init_done", V::F(0.0)), (0, "g_trigger_push_use_trigger_origin", V::F(5.0)), (NEWEST, "model", V::Str("*1")), (NEWEST, "speed", V::F(400.0)), (NEWEST, "height", V::F(64.0)), (NEWEST, "spawnflags", V::F(3.0)), (NEWEST, "count", V::F(0.5))], Call::OnSelf("spawnfunc_trigger_push_velocity", NEWEST)),
+            ("tele push, a velocity pad without a target, at once", vec![], Call::TouchBy("trigger_push_velocity_touch", NEWEST, 2)),
+            ("tele push, a velocity pad touched, at once", vec![(NEWEST, "enemy", V::Ent(3)), (2, "velocity", V::F(30.0))], Call::TouchBy("trigger_push_velocity_touch", NEWEST, 2)),
+            ("tele push, a velocity pad touched, its height speed, at once", vec![(NEWEST, "spawnflags", V::F(4.0)), (NEWEST, "count", V::F(250.0))], Call::TouchBy("trigger_push_velocity_touch", NEWEST, 2)),
+            ("tele push, a velocity pad touched, all added, at once", vec![(NEWEST, "spawnflags", V::F(12.0))], Call::TouchBy("trigger_push_velocity_touch", NEWEST, 2)),
+            ("tele push, a velocity pad touched by a body, at once", vec![], Call::TouchBy("trigger_push_velocity_touch", NEWEST, BODY | 2)),
+            ("tele push, a velocity pad touched from its centre, at once", vec![(0, "g_trigger_push_use_trigger_origin", V::F(1.0)), (NEWEST, "spawnflags", V::F(0.0))], Call::TouchBy("trigger_push_velocity_touch", NEWEST, 4)),
+            ("tele push, a velocity pad removed, at once", vec![(0, "g_trigger_push_use_trigger_origin", V::F(0.0))], Call::EntArgs("remove", NEWEST, &[])),
+            ("tele push, a target push: a new entity, at once", vec![], Call::OnSelf("spawn", 0)),
+            ("tele push, a target push, at once", vec![(NEWEST, "movedir", V::F(1.0)), (NEWEST, "spawnflags", V::F(7.0)), (NEWEST, "noise", V::Str("misc/jumppad.wav"))], Call::OnSelf("spawnfunc_target_push", NEWEST)),
+            ("tele push, a target push used, at once", vec![(0, "activator", V::Ent(2)), (2, "flags", V::F(4616.0))], Call::OnSelf("target_push_use", NEWEST)),
+            ("tele push, a target push removed, at once", vec![], Call::EntArgs("remove", NEWEST, &[])),
+            ("tele push, a target push with a speed: a new entity, at once", vec![], Call::OnSelf("spawn", 0)),
+            ("tele push, a target push with a speed, at once", vec![(NEWEST, "speed", V::F(300.0)), (NEWEST, "angles_y", V::F(90.0))], Call::OnSelf("spawnfunc_target_push", NEWEST)),
+            ("tele push, a target push with a speed used, at once", vec![(0, "activator", V::Ent(4))], Call::OnSelf("target_push_use", NEWEST)),
+            ("tele push, a target push with a speed removed, at once", vec![], Call::EntArgs("remove", NEWEST, &[])),
+            ("tele push, a torch: a new entity, at once", vec![], Call::OnSelf("spawn", 0)),
+            ("tele push, a torch, at once", vec![], Call::OnSelf("spawnfunc_light_torch_small_walltorch", NEWEST)),
+            ("tele push, a torch removed, at once", vec![], Call::EntArgs("remove", NEWEST, &[])),
+            ("tele push, a flame: a new entity, at once", vec![], Call::OnSelf("spawn", 0)),
+            ("tele push, a flame, at once", vec![(NEWEST, "effects", V::F(3.0))], Call::OnSelf("spawnfunc_light_flame_large_yellow", NEWEST)),
+            ("tele push, a flame removed, at once", vec![], Call::EntArgs("remove", NEWEST, &[])),
+            ("tele push, a light: a new entity, at once", vec![], Call::OnSelf("spawn", 0)),
+            ("tele push, a light, at once", vec![], Call::OnSelf("spawnfunc_light", NEWEST)),
+            ("tele push, sounds precached, at once", vec![], Call::StrAt("sound_random_precache", 0, &[[4.0, 0.0, 0.0]], 0, "misc/gib_splat0")),
+            ("tele push, a sound precached, at once", vec![], Call::StrAt("sound_random_precache", 0, &[[0.5, 0.0, 0.0]], 0, "misc/hitground")),
+            ("tele push, sounds precached below 1, at once", vec![], Call::StrAt("sound_random_precache", 0, &[[-2.0, 0.0, 0.0]], 0, "misc/metalhitground")),
+            // Hints: none to send, added (again: kept once), sent (the
+            // last, past the last), at connection, by the client command
+            // (and another), the game menu's item. Progress bars: made
+            // (for a player, for all), set, sent, customized, removed.
+            // The war fog: the player alpha change at each distance, for
+            // a team mate, its init (the chain put back after).
+            ("hint, none to send, at once", vec![(0, "hint_count", V::F(0.0))], Call::Args("hint_send", 2, &[[1.0, 0.0, 0.0], [1.0, 0.0, 0.0]])),
+            ("hint, one added, at once", vec![], Call::Strs("hint_add", 0, &["Collect armor to stay alive longer."])),
+            ("hint, another added, at once", vec![], Call::Strs("hint_add", 0, &["Jump on the pads to fly."])),
+            ("hint, added again, at once", vec![], Call::Strs("hint_add", 0, &["Jump on the pads to fly."])),
+            ("hint, sent, at once", vec![], Call::Args("hint_send", 2, &[[0.0; 3], [1.0, 0.0, 0.0]])),
+            ("hint, the last sent, at once", vec![], Call::Args("hint_send", 2, &[[-1.0, 0.0, 0.0], [0.0; 3]])),
+            ("hint, past the last sent, at once", vec![], Call::Args("hint_send", 3, &[[50.0, 0.0, 0.0], [1.0, 0.0, 0.0]])),
+            ("hint, at connection, at once", vec![(0, "sv_hints", V::F(2.0))], Call::OnSelf("hint_client_connect_real", 2)),
+            ("hint, at connection without, at once", vec![(0, "sv_hints", V::F(1.0))], Call::OnSelf("hint_client_connect_real", 2)),
+            ("hint, the client command, at once", vec![], Call::StrAt("hint_ClientCommandHandle", 2, &[[2.0, 0.0, 0.0]], 0, "hint")),
+            ("hint, not its client command, at once", vec![], Call::StrAt("hint_ClientCommandHandle", 2, &[[2.0, 0.0, 0.0]], 0, "ready")),
+            ("hint, another client command, at once", vec![], Call::StrAt("hint_ClientCommandHandle", 2, &[[1.0, 0.0, 0.0]], 0, "hint")),
+            ("hint, the game menu, at once", vec![(0, "msg_entity", V::Ent(2))], Call::FnArgs("hint_gamemenu_send", 2, "game_menu_send_item", &[])),
+            ("progress bar, made for a player, at once", vec![], Call::StrAt("progressbar_create", 0, &[[E2, 0.0, 0.0]], 0, "Reviving")),
+            ("progress bar, made for all, at once", vec![], Call::StrAt("progressbar_create", 0, &[[0.0; 3]], 0, "Capturing...")),
+            ("progress bar: a new entity, at once", vec![], Call::OnSelf("spawn", 0)),
+            ("progress bar, set, at once", vec![(NEWEST, "netname", V::Str("Hacking..."))], Call::EntArgs("progressbar_set", NEWEST, &[[0.437, 0.0, 0.0]])),
+            ("progress bar, set past the end, at once", vec![], Call::EntArgs("progressbar_set", NEWEST, &[[7.0, 0.0, 0.0]])),
+            ("progress bar, sent, at once", vec![(NEWEST, "cnt", V::F(0.125))], Call::Args("progressbar_send", NEWEST, &[[E2, 0.0, 0.0], [131.0, 0.0, 0.0]])),
+            ("progress bar, sent without its name, at once", vec![], Call::Args("progressbar_send", NEWEST, &[[E2, 0.0, 0.0], [1.0, 0.0, 0.0]])),
+            ("progress bar, seen by its owner, at once", vec![(NEWEST, "owner", V::Ent(2)), (2, "clientcamera", V::Ent(2))], Call::TouchBy("progressbar_customize", NEWEST, 2)),
+            ("progress bar, not seen by another, at once", vec![(3, "clientcamera", V::Ent(3))], Call::TouchBy("progressbar_customize", NEWEST, 3)),
+            ("progress bar, removing, at once", vec![], Call::OnSelf("progressbar_think_remove", NEWEST)),
+            ("progress bar, removed", vec![], Call::EntArgs("progressbar_remove", NEWEST, &[])),
+            ("war fog, far away, at once", vec![(0, "warfog_player_alpha_mod_next", V::Global("plugin_chain_player_alpha_mod")), (0, "g_warfog", V::F(100000.0)), (0, "g_warfog_fade_distance", V::F(50.0))], Call::Args("warfog_player_alpha_mod", 0, &[[E2, 0.0, 0.0], [E3, 0.0, 0.0], [1.0, 0.0, 0.0]])),
+            ("war fog, in the fog, at once", vec![(0, "g_warfog", V::F(2.0)), (0, "g_warfog_fade_distance", V::F(1.0))], Call::Args("warfog_player_alpha_mod", 0, &[[E2, 0.0, 0.0], [E3, 0.0, 0.0], [0.8, 0.0, 0.0]])),
+            ("war fog, fading, at once", vec![(0, "g_warfog", V::F(3000.0)), (0, "g_warfog_fade_distance", V::F(2990.0))], Call::Args("warfog_player_alpha_mod", 0, &[[E2, 0.0, 0.0], [E4, 0.0, 0.0], [1.0, 0.0, 0.0]])),
+            ("war fog, a team mate, at once", vec![(0, "team_teams", V::F(1.0)), (2, "team", V::F(5.0)), (4, "team", V::F(5.0))], Call::Args("warfog_player_alpha_mod", 0, &[[E2, 0.0, 0.0], [E4, 0.0, 0.0], [1.0, 0.0, 0.0]])),
+            ("war fog, invisible, at once", vec![(0, "team_teams", V::F(0.0)), (2, "team", V::F(0.0)), (4, "team", V::F(0.0))], Call::Args("warfog_player_alpha_mod", 0, &[[E2, 0.0, 0.0], [E4, 0.0, 0.0], [0.0; 3]])),
+            ("war fog, init off, at once", vec![], Call::OnSelf("warfog_init", 0)),
+            ("war fog, on, at once", vec![], Call::Strs("vm_cvar_set", 0, &["g_warfog", "1500"])),
+            // Its fade distance below 1 (kept at 1) at the first init.
+            ("war fog, a short fade, at once", vec![], Call::Strs("vm_cvar_set", 0, &["g_warfog_fade_distance", "0.5"])),
+            ("war fog, init with a short fade, at once", vec![], Call::OnSelf("warfog_init", 0)),
+            ("war fog, a long fade, at once", vec![(0, "plugin_chain_player_alpha_mod", V::Global("warfog_player_alpha_mod_next"))], Call::Strs("vm_cvar_set", 0, &["g_warfog_fade_distance", "200"])),
+            ("war fog, init, at once", vec![], Call::OnSelf("warfog_init", 0)),
+            ("war fog, off, at once", vec![(0, "plugin_chain_player_alpha_mod", V::Global("warfog_player_alpha_mod_next")), (0, "g_warfog", V::F(0.0))], Call::Strs("vm_cvar_set", 0, &["g_warfog", "0"])),
+            // Marker impulses by player 2: personal waypoints (at its
+            // origin, where it aims, where it died, not without a death
+            // place), "help me" (in teams, alive; not otherwise), "here"
+            // and "danger" at the three places, an impulse of none, its
+            // waypoint and all its markers cleared. Then a marker's
+            // message (health bar, build time, none; each part), whom it
+            // is shown to (a spectator through its camera), its text
+            // colours (changed, the same again).
+            ("marker impulse, a waypoint here, at once", vec![(2, "cursor_trace_endpos", V::F(180.0)), (2, "cursor_trace_endpos_y", V::F(710.0)), (2, "cursor_trace_endpos_z", V::F(200.0)), (2, "death_origin", V::F(0.0)), (2, "death_origin_y", V::F(0.0)), (2, "death_origin_z", V::F(0.0))], Call::Args("marker_impulse", 2, &[[30.0, 0.0, 0.0]])),
+            ("marker impulse, a waypoint aimed at, at once", vec![], Call::Args("marker_impulse", 2, &[[31.0, 0.0, 0.0]])),
+            ("marker impulse, no death place, at once", vec![], Call::Args("marker_impulse", 2, &[[32.0, 0.0, 0.0]])),
+            ("marker impulse, a waypoint where it died, at once", vec![(2, "death_origin", V::F(150.0)), (2, "death_origin_y", V::F(720.0)), (2, "death_origin_z", V::F(190.0))], Call::Args("marker_impulse", 2, &[[32.0, 0.0, 0.0]])),
+            ("marker impulse, no help outside teams, at once", vec![(0, "team_teams", V::F(0.0))], Call::Args("marker_impulse", 2, &[[33.0, 0.0, 0.0]])),
+            ("marker impulse, help me, at once", vec![(0, "team_teams", V::F(1.0))], Call::Args("marker_impulse", 2, &[[33.0, 0.0, 0.0]])),
+            ("marker impulse, help me as a carrier, at once", vec![(2, "waypointsprite_attachedforcarrier", V::Ent(4))], Call::Args("marker_impulse", 2, &[[33.0, 0.0, 0.0]])),
+            ("marker impulse, help me dead, at once", vec![(2, "deadflag", V::F(1.0)), (2, "waypointsprite_attachedforcarrier", V::Ent(0))], Call::Args("marker_impulse", 2, &[[33.0, 0.0, 0.0]])),
+            ("marker impulse, here, at once", vec![(2, "deadflag", V::F(0.0))], Call::Args("marker_impulse", 2, &[[34.0, 0.0, 0.0]])),
+            ("marker impulse, here aimed at, at once", vec![], Call::Args("marker_impulse", 2, &[[35.0, 0.0, 0.0]])),
+            ("marker impulse, here where it died, at once", vec![], Call::Args("marker_impulse", 2, &[[36.0, 0.0, 0.0]])),
+            ("marker impulse, danger, at once", vec![], Call::Args("marker_impulse", 2, &[[37.0, 0.0, 0.0]])),
+            ("marker impulse, danger aimed at, at once", vec![], Call::Args("marker_impulse", 2, &[[38.0, 0.0, 0.0]])),
+            ("marker impulse, danger where it died, at once", vec![], Call::Args("marker_impulse", 2, &[[39.0, 0.0, 0.0]])),
+            ("marker impulse, none, at once", vec![], Call::Args("marker_impulse", 2, &[[40.0, 0.0, 0.0]])),
+            ("marker impulse, its waypoint cleared, at once", vec![], Call::Args("marker_impulse", 2, &[[47.0, 0.0, 0.0]])),
+            ("marker impulse, all cleared", vec![(0, "team_teams", V::F(0.0))], Call::Args("marker_impulse", 2, &[[48.0, 0.0, 0.0]])),
+            ("waymarker, a new entity, at once", vec![], Call::OnSelf("spawn", 0)),
+            ("waymarker, sent with its health, at once", vec![(NEWEST, "max_health", V::F(120.0)), (NEWEST, "health", V::F(45.0)), (NEWEST, "team", V::F(5.0)), (NEWEST, "target", V::Str("Flag")), (NEWEST, "target2", V::Str("Attack")), (NEWEST, "target3", V::Str("Defend")), (NEWEST, "fade_time", V::F(2.5)), (NEWEST, "teleport_time", V::F(0.5)), (NEWEST, "fade_rate", V::F(3000.0)), (NEWEST, "currentammo", V::F(1.0)), (NEWEST, "exteriormodeltoclient", V::Ent(2)), (NEWEST, "cnt", V::F(3.0)), (NEWEST, "colormod", V::F(0.5)), (NEWEST, "color_y", V::F(1.0)), (NEWEST, "pos2_z", V::F(0.25))], Call::Args("marker_SendEntity", NEWEST, &[[E2, 0.0, 0.0], [255.0, 0.0, 0.0]])),
+            ("waymarker, sent to another, at once", vec![], Call::Args("marker_SendEntity", NEWEST, &[[E3, 0.0, 0.0], [16.0, 0.0, 0.0]])),
+            ("waymarker, sent while built, at once", vec![(NEWEST, "max_health", V::F(0.0)), (NEWEST, "pain_finished", V::F(100000.0))], Call::Args("marker_SendEntity", NEWEST, &[[E2, 0.0, 0.0], [70.0, 0.0, 0.0]])),
+            // Build times left below the clamp if the game's time is
+            // below them.
+            ("waymarker, sent while built a while, at once", vec![(NEWEST, "pain_finished", V::F(300.0))], Call::Args("marker_SendEntity", NEWEST, &[[E2, 0.0, 0.0], [128.0, 0.0, 0.0]])),
+            ("waymarker, sent while built a longer while, at once", vec![(NEWEST, "pain_finished", V::F(500.0))], Call::Args("marker_SendEntity", NEWEST, &[[E2, 0.0, 0.0], [128.0, 0.0, 0.0]])),
+            ("waymarker, sent just built, at once", vec![(NEWEST, "pain_finished", V::F(0.001))], Call::Args("marker_SendEntity", NEWEST, &[[E2, 0.0, 0.0], [14.0, 0.0, 0.0]])),
+            ("waymarker, sent without a bar, at once", vec![(NEWEST, "pain_finished", V::F(0.0)), (NEWEST, "currentammo", V::F(0.0))], Call::Args("marker_SendEntity", NEWEST, &[[E2, 0.0, 0.0], [48.0, 0.0, 0.0]])),
+            ("waymarker, sent without a bar, high flags, at once", vec![], Call::Args("marker_SendEntity", NEWEST, &[[E2, 0.0, 0.0], [192.0, 0.0, 0.0]])),
+            ("waymarker, shown to a player, at once", vec![(NEWEST, "waypointsprite_visible_for_player", V::Fn("marker_visible_for_player")), (2, "clientcamera", V::Ent(2))], Call::TouchBy("marker_Customize", NEWEST, 2)),
+            ("waymarker, shown to a spectator, at once", vec![(3, "clientcamera", V::Ent(2)), (NEWEST, "enemy", V::Ent(0)), (NEWEST, "team", V::F(5.0)), (NEWEST, "target", V::Str("")), (NEWEST, "target3", V::Str("")), (NEWEST, "color", V::F(0.0)), (NEWEST, "color_y", V::F(0.0)), (NEWEST, "color_z", V::F(0.0)), (2, "team", V::F(5.0)), (3, "team", V::F(6.0))], Call::TouchBy("marker_Customize", NEWEST, 3)),
+            ("waymarker, not shown to another, at once", vec![(3, "clientcamera", V::Ent(3))], Call::TouchBy("marker_Customize", NEWEST, 3)),
+            ("waymarker, its colours, at once", vec![], Call::EntArgs("marker_text_update", NEWEST, &[[1.0, 0.5, 0.0], [1.0, 0.5, 0.0], [0.0, 0.0, 1.0]])),
+            ("waymarker, its colours again, at once", vec![(NEWEST, "SendFlags", V::F(0.0))], Call::EntArgs("marker_text_update", NEWEST, &[[1.0, 0.5, 0.0], [1.0, 0.5, 0.0], [0.0, 0.0, 1.0]])),
+            ("waymarker, its last colour, at once", vec![], Call::EntArgs("marker_text_update", NEWEST, &[[1.0, 0.5, 0.0], [1.0, 0.5, 0.0], [0.0, 0.0, 0.5]])),
+            ("waymarker, removed, at once", vec![], Call::EntArgs("remove", NEWEST, &[])),
             // Spawns run out (`world_check_rules_run_out_spawns`): with
             // Breakable brushes on new entities with the first
             // teleporter's brush; their targets used leave a delayed use

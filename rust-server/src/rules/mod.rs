@@ -47,9 +47,11 @@ mod door;
 mod doorrot;
 mod doorsecret;
 mod entity;
+mod enthelp;
 mod init;
 mod jumppad;
 mod marker;
+mod markermore;
 mod random;
 mod mover;
 mod moverspawn;
@@ -79,6 +81,9 @@ mod warpzone;
 mod anglestransform;
 mod dlc;
 mod funcents;
+mod hintfog;
+mod tpmisc;
+mod funcextra;
 mod misc;
 mod porto;
 mod func;
@@ -1535,6 +1540,52 @@ pub static RULES: &[Rule] = &[
     funcents::FUNC_TIMER_USE,
     funcents::FUNC_TIMER_RESET,
     funcents::SPAWNFUNC_FUNC_TIMER,
+    markermore::MARKER_CUSTOMIZE,
+    markermore::MARKER_SENDENTITY,
+    markermore::MARKER_TEXT_UPDATE,
+    markermore::MARKER_IMPULSE,
+    hintfog::HINT_ADD,
+    hintfog::HINT_SEND,
+    hintfog::HINT_GAMEMENU_SEND,
+    hintfog::HINT_CLIENT_CONNECT_REAL,
+    hintfog::HINT_CLIENTCOMMANDHANDLE,
+    hintfog::HINT_INIT,
+    hintfog::PROGRESSBAR_CUSTOMIZE,
+    hintfog::PROGRESSBAR_SEND,
+    hintfog::PROGRESSBAR_CREATE,
+    hintfog::PROGRESSBAR_SET,
+    hintfog::PROGRESSBAR_THINK_REMOVE,
+    hintfog::PROGRESSBAR_REMOVE,
+    hintfog::WARFOG_PLAYER_ALPHA_MOD,
+    hintfog::WARFOG_INIT,
+    tpmisc::TELEPORT_TELEPORTATION_SEND,
+    tpmisc::TELEPORT_INIT,
+    tpmisc::TELEPORT_USE,
+    tpmisc::TRIGGER_PUSH_USE,
+    tpmisc::TRIGGER_PUSH_VELOCITY_TOUCH,
+    tpmisc::SPAWNFUNC_TRIGGER_PUSH_VELOCITY,
+    tpmisc::PUSH_INIT,
+    tpmisc::SPAWNFUNC_LIGHT,
+    tpmisc::SPAWNFUNC_LIGHT_TORCH_SMALL_WALLTORCH,
+    tpmisc::SPAWNFUNC_LIGHT_FLAME_LARGE_YELLOW,
+    tpmisc::SOUND_RANDOM_PRECACHE,
+    enthelp::ENTITY_DROPTOFLOOR_HANDLER,
+    enthelp::ENTITY_DROPTOFLOOR,
+    enthelp::SV_ONENTITYPOSTSPAWNFUNCTION,
+    enthelp::ENTITY_ANGLES_NORMALIZE,
+    enthelp::ENTITY_LIST_REMOVE,
+    enthelp::ENTITY_SPAWN_REPLACE,
+    enthelp::ENTITY_MOVE_TO_RANDOM_LOCATION,
+    funcextra::FUNC_WEIGHT_BUTTON_RESET,
+    funcextra::FUNC_WEIGHT_BUTTON_UNPRESSED,
+    funcextra::FUNC_WEIGHT_BUTTON_WAIT,
+    funcextra::FUNC_WEIGHT_BUTTON_PRESSED,
+    funcextra::FUNC_WEIGHT_BUTTON_TOUCH,
+    funcextra::SPAWNFUNC_FUNC_WEIGHT_BUTTON,
+    funcextra::FUNC_CAMERA_SEND,
+    funcextra::FUNC_CAMERA_INIT,
+    funcextra::FUNC_CAMERA_TRANSFORM,
+    funcextra::SPAWNFUNC_FUNC_CAMERA,
     misc::SPAWNFUNC_MISC_GAMEMODEL,
     misc::SPAWNFUNC_MISC_MODELS,
     misc::SPAWNFUNC_MISC_CLIENTMODEL,
