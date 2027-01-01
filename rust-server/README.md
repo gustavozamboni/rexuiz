@@ -783,6 +783,11 @@ checked for its own function only.
     abusers), the cvars asked of a new client and the waits for its
     answer, a player named by number or name in a command, a record's
     demo marker. Default `1`; `0` leaves them to the QuakeC.
+  - `sv_rust_stats`: the match statistics (`server/stat.qc`):
+    with `sv_stat`, each player's name, play time, score and weapon
+    accuracy kept during the match, sent as JSON to `sv_stat_url` (or
+    printed with `sv_stat_debug`) when the server shuts down. Default
+    `1`; `0` leaves them to the QuakeC.
   - `sv_rust_field_arrays`: the compiler's accessors of arrays
     (`name##GET`, `name##SET` of a global array, `name##GETFP`,
     `name##SETF` of a per-entity one): the weapons' and projectiles'

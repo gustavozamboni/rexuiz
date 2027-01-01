@@ -5436,6 +5436,11 @@ mod real {
                 "client_cvars_request_wait",
                 "client_entity_from_argv",
                 "client_write_recordmarker",
+                // The match statistics' lists and JSON: with `sv_stat` only.
+                "stat_player_accuracy",
+                "stat_player_list",
+                "stat_to_json",
+                "stat_weapon_list",
             ];
             // The array accessors: `rust_array_accessors_match` calls each.
             if *n == 0 && !unused.contains(function) && !function.contains("##") {
@@ -8569,7 +8574,7 @@ mod real {
             ("stats, index by unknown id", vec![], Call::Strs("stat_player_index_by_id", 2, &["sv_stat"])),
             ("stats, score", vec![], Call::Args("stat_player_score", 2, &[[0.0; 3]])),
             ("stats, unknown score", vec![], Call::Args("stat_player_score", 2, &[[7.0; 3]])),
-            ("stats off, at once", vec![(0, "stat_db", V::F(-1.0))], Call::Strs("vm_cvar_set", 2, &["sv_stat", "0"])),
+            ("stats off, at once", vec![(0, "stat_db", V::F(-1.0)), (0, "plugin_chain_client_connect", V::Global("stat_client_connect_next"))], Call::Strs("vm_cvar_set", 2, &["sv_stat", "0"])),
             // Physics abilities on a player's physics entity (only real
             // clients have one: the first teleporter stands in for it
             // here, not a player, whose `abilities` the ability classes
@@ -10037,6 +10042,37 @@ mod real {
             ("client setup, the kill command", vec![(0, "g_balance_kill_delay", V::F(0.0))], Call::OnSelf("ClientKill", 3)),
             ("client setup, player 3 back, at once", vec![(3, "classname", V::Str("player"))], Call::OnSelf("PutClientInServer", 3)),
             ("client setup, the settings read back, at once", vec![], Call::OnSelf("client_initialize", 0)),
+            // The match statistics (`server/stat.qc`): none in a
+            // campaign, then a database with `sv_stat`; a bot's id at
+            // connection (and not twice), players kept (new, again, with
+            // shots, without an id, after the match, without a score
+            // keeper, kept on a helper), frags, each JSON part, the
+            // shutdown (printed with `sv_stat_debug`, no URL), then off,
+            // the connection hooks and ids put back.
+            ("stats, on", vec![], Call::Strs("localcmd", 0, &["set sv_stat 1\n"])),
+            ("stats, none in a campaign, at once", vec![(0, "g_campaign", V::F(1.0)), (0, "stat_db", V::F(-1.0))], Call::OnSelf("stat_init", 0)),
+            ("stats, the database, at once", vec![(0, "g_campaign", V::F(0.0))], Call::OnSelf("stat_init", 0)),
+            ("stats, a bot's id, at once", vec![(0, "sv_stat_bots", V::F(1.0)), (2, "clid", V::Str(""))], Call::OnSelf("stat_client_connect", 2)),
+            ("stats, a bot with an id, at once", vec![], Call::OnSelf("stat_client_connect", 2)),
+            ("stats, player 3 kept, at once", vec![(3, "clid", V::Str("p3id")), (3, "play_time", V::F(42.5)), (3, "bullets_fired[3]", V::F(7.0)), (3, "bullets_hit[3]", V::F(2.0)), (3, "bullets_fired[39]", V::F(1.0))], Call::Args("stat_player_add", 0, &[[E3, 0.0, 0.0]])),
+            ("stats, player 3 again, at once", vec![(3, "play_time", V::F(50.0)), (3, "bullets_fired[3]", V::F(-1.0))], Call::Args("stat_player_add", 0, &[[E3, 0.0, 0.0]])),
+            ("stats, no id, at once", vec![(4, "clid", V::Str(""))], Call::Args("stat_player_add", 0, &[[E4, 0.0, 0.0]])),
+            ("stats, after the match, at once", vec![(0, "map_finished", V::F(1.0)), (4, "clid", V::Str("p4id"))], Call::Args("stat_player_add", 0, &[[E4, 0.0, 0.0]])),
+            ("stats, a helper: a new entity, at once", vec![(0, "map_finished", V::F(0.0))], Call::OnSelf("spawn", 0)),
+            ("stats, no score keeper, at once", vec![(NEWEST, "scorekeeper", V::Copy(4)), (4, "scorekeeper", V::Raw(0))], Call::Args("stat_player_add", 0, &[[E4, 0.0, 0.0]])),
+            ("stats, the score keeper back, at once", vec![(4, "scorekeeper", V::Copy(NEWEST))], Call::EntArgs("remove", NEWEST, &[])),
+            ("stats, a frag, at once", vec![], Call::Args("stat_frag_add", 0, &[[E2, 0.0, 0.0], [E3, 0.0, 0.0], [1.0, 0.0, 0.0]])),
+            ("stats, a death, at once", vec![], Call::Args("stat_frag_add", 0, &[[0.0; 3], [E4, 0.0, 0.0], [1.0, 0.0, 0.0]])),
+            ("stats, the weapons, at once", vec![], Call::OnSelf("stat_weapon_list", 0)),
+            ("stats, an accuracy, at once", vec![], Call::Args("stat_player_accuracy", 0, &[[1.0, 0.0, 0.0]])),
+            ("stats, no accuracy, at once", vec![], Call::Args("stat_player_accuracy", 0, &[[5.0, 0.0, 0.0]])),
+            ("stats, the players, at once", vec![], Call::OnSelf("stat_player_list", 0)),
+            ("stats, the JSON, at once", vec![], Call::OnSelf("stat_to_json", 0)),
+            ("stats, printed", vec![], Call::Strs("localcmd", 0, &["set sv_stat_debug 1\n"])),
+            ("stats, shut down, at once", vec![], Call::OnSelf("stat_shutdown", 0)),
+            ("stats, off", vec![], Call::Strs("localcmd", 0, &["set sv_stat_debug 0\nset sv_stat 0\n"])),
+            ("stats, shut down when off, at once", vec![(0, "stat_db", V::F(-1.0))], Call::OnSelf("stat_shutdown", 0)),
+            ("stats, hooks and ids back, at once", vec![(0, "plugin_chain_client_connect", V::Global("stat_client_connect_next")), (0, "sv_stat_bots", V::F(0.0)), (2, "clid", V::Str("")), (3, "clid", V::Str("")), (4, "clid", V::Str(""))], Call::OnSelf("stat_init", 0)),
             // The world's setup: the dynamic inits again (cvars read
             // back), the static ones (outside and in a campaign), a reset
             // without respawns (one entity's saved team back or not), the

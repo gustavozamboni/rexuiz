@@ -64,6 +64,7 @@ mod physics;
 mod player;
 mod powerup;
 mod score;
+mod stats;
 mod spawnpoint;
 mod client;
 mod clientcvars;
@@ -1543,6 +1544,14 @@ pub static RULES: &[Rule] = &[
     funcents::FUNC_TIMER_USE,
     funcents::FUNC_TIMER_RESET,
     funcents::SPAWNFUNC_FUNC_TIMER,
+    stats::STAT_CLIENT_CONNECT,
+    stats::STAT_INIT,
+    stats::STAT_PLAYER_ADD,
+    stats::STAT_WEAPON_LIST,
+    stats::STAT_PLAYER_ACCURACY,
+    stats::STAT_PLAYER_LIST,
+    stats::STAT_TO_JSON,
+    stats::STAT_SHUTDOWN,
     clientsetup::CLIENT_KILL,
     clientsetup::SET_NEW_PARMS,
     clientsetup::SET_CHANGE_PARMS,
