@@ -22,6 +22,8 @@ use rexuiz_assets::map::Material;
 use rexuiz_assets::shader::{Blend, ShaderInfo};
 use rexuiz_assets::{load_animated_model_skin, load_model_skin, load_vertex_model_skin, skin_count, AnimatedModel, Map, ModelPart, ShaderLibrary, VertexModel, Vfs};
 use rayon::prelude::*;
+
+use crate::painter::Paint;
 use std::collections::HashMap;
 
 /// Copies per model at least, and at most.
@@ -364,30 +366,21 @@ impl NetModel {
     }
 
     /// The images of `look`, by part.
-    fn images(&self, look: Look, palette: Option<&Colormap>) -> Vec<Option<Image>> {
+    fn images(&self, look: Look, palette: Option<&Colormap>) -> Vec<Option<Paint>> {
         self.skins[look.skin]
             .iter()
             .map(|part| {
-                let base = part.image.as_ref()?;
-                Some(match (look.colors, palette) {
-                    (Some(c), Some(palette)) if part.shirt.is_some() || part.pants.is_some() => {
-                        let (shirt, pants) = palette.colors(c);
-                        colormap::apply(base, part.shirt.as_ref(), part.pants.as_ref(), shirt, pants)
-                    }
-                    _ => base.clone(),
-                })
+                let base = part.image.clone()?;
+                let colors = look.colors.zip(palette).filter(|_| part.shirt.is_some() || part.pants.is_some()).map(|(c, palette)| palette.colors(c));
+                Some(Paint { base, shirt: part.shirt.clone(), pants: part.pants.clone(), colors })
             })
             .collect()
     }
 }
 
-/// The painted looks kept at most ([`NetModels`]): enough for every
-/// player's colours on the models a game shows (bodies, weapons, gibs).
-const PAINTED_LOOKS: usize = 256;
-
 /// A part of a model to draw with another image from now on: the
 /// renderer's model number, the part, the image.
-pub type Retexture = (usize, usize, Image);
+pub type Retexture = (usize, usize, Paint);
 
 /// The models of a server's precache list that loaded, by model index
 /// (`cl.model_precache`, from 1), and each entity's animation.
@@ -397,12 +390,6 @@ pub struct NetModels {
     names: Vec<String>,
     /// The players' colours (`gfx/colormap_palette.lmp`), if found.
     palette: Option<Colormap>,
-    /// The images of each model's looks painted so far ([`NetModel::images`]),
-    /// by model index and look: painting a skin in a player's colours took
-    /// 10 to 50 ms each time a copy changed looks. Kept, the images also
-    /// keep their textures in the renderer's cache (held by the pixels).
-    /// Emptied past [`PAINTED_LOOKS`].
-    painted: HashMap<(usize, Look), Vec<Option<Image>>>,
     /// Entity number to its frame groups.
     started: HashMap<u32, FrameGroups>,
     /// The models that ran short of copies (an entity not drawn, or drawn
@@ -692,7 +679,7 @@ impl NetModels {
                 NetModel { shape, variants, skins, colored, glow: glow.into_iter().collect(), md3_tags, autosprite }
             }));
         }
-        Self { models: out, names: std::iter::once(String::new()).chain(names.iter().cloned()).collect(), palette: Colormap::load(vfs), started: HashMap::new(), painted: HashMap::new(), short: Default::default(), still: HashMap::new(), reaches: HashMap::new() }
+        Self { models: out, names: std::iter::once(String::new()).chain(names.iter().cloned()).collect(), palette: Colormap::load(vfs), started: HashMap::new(), short: Default::default(), still: HashMap::new(), reaches: HashMap::new() }
     }
 
     /// The models with skins or colour masks: their index and skins, and
@@ -711,7 +698,7 @@ impl NetModels {
     /// No models: places entities without poses or alias pitch, for
     /// reports.
     pub fn none() -> Self {
-        Self { models: Vec::new(), names: Vec::new(), palette: None, started: HashMap::new(), painted: HashMap::new(), short: Default::default(), still: HashMap::new(), reaches: HashMap::new() }
+        Self { models: Vec::new(), names: Vec::new(), palette: None, started: HashMap::new(), short: Default::default(), still: HashMap::new(), reaches: HashMap::new() }
     }
 
     /// Where entity `n` stands in the world ([`Self::world`], without
@@ -1080,10 +1067,7 @@ impl NetModels {
             if let Some(v) = (0..model.variants.len()).find(|&v| !model.variants[v].ghost && used[index][v] == 0) {
                 model.variants[v].look = look;
                 let target = model.variants[v].model;
-                if self.painted.len() >= PAINTED_LOOKS {
-                    self.painted.clear();
-                }
-                let images = self.painted.entry((index, look)).or_insert_with(|| model.images(look, palette)).clone();
+                let images = model.images(look, palette);
                 for (part, image) in images.into_iter().enumerate() {
                     if let Some(image) = image {
                         retextures.push((target, part, image));
@@ -1347,13 +1331,13 @@ mod tests {
         // Colours add to the masked texels only; none leaves the image.
         let palette = Colormap { shirt: [[255, 0, 0]; 16], pants: [[0, 0, 255]; 16] };
         let colored = m.images(Look { skin: 1, colors: Some(0) }, Some(&palette));
-        assert_eq!(colored[0].as_ref().unwrap().rgba[..3], [255, 10, 10]);
-        assert_eq!(m.images(Look { skin: 1, colors: None }, Some(&palette))[0].as_ref().unwrap().rgba[..3], [10, 10, 10]);
+        assert_eq!(colored[0].as_ref().unwrap().image().rgba[..3], [255, 10, 10]);
+        assert_eq!(m.images(Look { skin: 1, colors: None }, Some(&palette))[0].as_ref().unwrap().image().rgba[..3], [10, 10, 10]);
     }
 
     #[test]
     fn sets_change_looks_only_when_a_new_look_comes() {
-        let mut models = NetModels { models: vec![None, Some(model(true, 1))], names: Vec::new(), palette: None, started: HashMap::new(), painted: HashMap::new(), short: Default::default(), still: HashMap::new(), reaches: HashMap::new() };
+        let mut models = NetModels { models: vec![None, Some(model(true, 1))], names: Vec::new(), palette: None, started: HashMap::new(), short: Default::default(), still: HashMap::new(), reaches: HashMap::new() };
         let scores = vec![Score { colors: 0x11, ..Score::default() }, Score { colors: 0x22, ..Score::default() }];
         let entity = |slot: i32| NetEntity { active: true, model: 1, colormap: slot, ..NetEntity::default() };
         let entities: Entities = [(3, entity(1)), (4, entity(2)), (5, entity(1))].into_iter().collect();
@@ -1396,7 +1380,7 @@ mod tests {
             let instances = (0..v.pool).map(|_| crate::render::Instance { origin: [0.0; 3], spins: false, parts: vec![Vec::new()] }).collect();
             placed.push(crate::render::PlacedModel { parts: vec![test_part()], instances });
         }
-        let mut models = NetModels { models: vec![None, Some(m)], names: Vec::new(), palette: None, started: HashMap::new(), painted: HashMap::new(), short: Default::default(), still: HashMap::new(), reaches: HashMap::new() };
+        let mut models = NetModels { models: vec![None, Some(m)], names: Vec::new(), palette: None, started: HashMap::new(), short: Default::default(), still: HashMap::new(), reaches: HashMap::new() };
         let scores = vec![Score::default()];
         // One look more than there are sets: one entity in another's look.
         let many: Entities = (0..=VARIANTS as u32).map(|n| (n + 10, NetEntity { active: true, model: 1, flags: RENDER_COLORMAPPED, colormap: n as i32, ..NetEntity::default() })).collect();
@@ -1433,7 +1417,7 @@ mod tests {
 
     #[test]
     fn attached_entities_follow_their_parent_and_its_bones() {
-        let models = NetModels { models: vec![None], names: Vec::new(), palette: None, started: HashMap::new(), painted: HashMap::new(), short: Default::default(), still: HashMap::new(), reaches: HashMap::new() };
+        let models = NetModels { models: vec![None], names: Vec::new(), palette: None, started: HashMap::new(), short: Default::default(), still: HashMap::new(), reaches: HashMap::new() };
         let mut state = crate::client::ParseState::default();
         let at = |origin: [f32; 3], yaw: f32| NetEntity { active: true, origin, angles: [0.0, yaw, 0.0], ..NetEntity::default() };
         // A parent turned 90 degrees; a child 10 units ahead of it.
@@ -1475,7 +1459,7 @@ mod tests {
         let turned_over = [-1.0, 0.0, 0.0, 68.0, 0.0, 1.0, 0.0, 42.0, 0.0, 0.0, -1.0, 24.0];
         let tags = rexuiz_assets::tags::TagModel::Md3 { names: vec!["wheel_f_r".into(), "wheel_f_l".into()], frames: vec![vec![rexuiz_assets::tags::IDENTITY, turned_over]] };
         let car = NetModel { md3_tags: Some(tags), ..model(false, 1) };
-        let models = NetModels { models: vec![None, Some(car)], names: Vec::new(), palette: None, started: HashMap::new(), painted: HashMap::new(), short: Default::default(), still: HashMap::new(), reaches: HashMap::new() };
+        let models = NetModels { models: vec![None, Some(car)], names: Vec::new(), palette: None, started: HashMap::new(), short: Default::default(), still: HashMap::new(), reaches: HashMap::new() };
         let mut state = crate::client::ParseState::default();
         state.entities.insert(1, NetEntity { active: true, model: 1, origin: [100.0, 0.0, 0.0], angles: [0.0, 90.0, 0.0], ..NetEntity::default() });
         state.entities.insert(2, NetEntity { active: true, tag_entity: 1, tag_index: 2, ..NetEntity::default() });

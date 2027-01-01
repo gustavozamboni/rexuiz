@@ -101,6 +101,7 @@ mod netproj;
 mod netview;
 mod netzapper;
 mod overlay;
+mod painter;
 mod particles;
 mod pickups;
 mod player;
@@ -881,9 +882,8 @@ struct ViewMask {
 /// Paint the first-person weapons in view (`shown`, from
 /// [`App::pose_view_weapon`]) in `colors`, those not wearing them yet.
 /// Only the copies shown: painting all of them (21 weapons, three copies
-/// each on a server) took over a second on a weak computer at each
-/// colour change, the join included. A copy shown later is painted then;
-/// the copies of one weapon share the painted image.
+/// each on a server) is over a second's work at each colour change. A copy
+/// shown later is painted then, in the background ([`painter`]).
 fn recolor_view_weapons(
     masks: &mut [ViewMask],
     palette: Option<&rexuiz_assets::colormap::Colormap>,
@@ -893,18 +893,9 @@ fn recolor_view_weapons(
 ) {
     let Some(palette) = palette else { return };
     let (shirt, pants) = palette.colors(colors);
-    let mut painted: Vec<(*const Vec<u8>, rexuiz_assets::image::Image)> = Vec::new();
     for m in masks.iter_mut().filter(|m| m.worn != Some(colors) && shown.iter().any(|(i, _)| *i == m.instance)) {
-        let key = std::sync::Arc::as_ptr(&m.image.rgba);
-        let image = match painted.iter().find(|(k, _)| *k == key) {
-            Some((_, image)) => image.clone(),
-            None => {
-                let image = rexuiz_assets::colormap::apply(&m.image, m.shirt.as_ref(), m.pants.as_ref(), shirt, pants);
-                painted.push((key, image.clone()));
-                image
-            }
-        };
-        renderer.set_part_image(m.model, m.part, &image);
+        let paint = painter::Paint { base: m.image.clone(), shirt: m.shirt.clone(), pants: m.pants.clone(), colors: Some((shirt, pants)) };
+        renderer.paint_part(m.model, m.part, &paint);
         m.worn = Some(colors);
     }
 }
@@ -3988,6 +3979,7 @@ impl App {
                     // A light that reaches nothing in view costs each pixel
                     // of the screen a test.
                     let lights: Vec<_> = lights.iter().filter(|l| !pre_cull || box_in_frustum(&planes, l.origin - Vec3::splat(l.radius), l.origin + Vec3::splat(l.radius))).copied().collect();
+                    renderer.wear_painted();
                     let net_placed = match &mut self.net {
                         Some(net) => {
                             let s = &net.connection.joined.session;
@@ -4003,7 +3995,7 @@ impl App {
                             // Copies that changed skins or colours.
                             let t = Instant::now();
                             for (model, part, image) in &retextures {
-                                renderer.set_part_image(*model, *part, image);
+                                renderer.paint_part(*model, *part, image);
                             }
                             self.profile.add("entities: retexture", t.elapsed());
                             self.profile.count("retextures", retextures.len());

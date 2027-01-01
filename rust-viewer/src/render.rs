@@ -837,7 +837,7 @@ pub struct Renderer {
     /// Each model's parts' materials (in `materials`), in the order given
     /// to [`Renderer::new`]; `None` for a part not drawn.
     model_materials: Vec<Vec<Option<usize>>>,
-    /// What [`Renderer::set_part_image`] needs to rebuild a material.
+    /// What [`Renderer::paint_part`] needs to rebuild a material.
     material_layout: wgpu::BindGroupLayout,
     detail_layout: wgpu::BindGroupLayout,
     repeat: wgpu::Sampler,
@@ -852,6 +852,9 @@ pub struct Renderer {
     /// The textures uploaded, shared by the materials whose images share
     /// their pixels ([`cached_texture`]).
     textures: std::cell::RefCell<TextureCache>,
+    /// Paints the models' textures in the players' colours, for the
+    /// materials, by number.
+    painter: Painter<usize, wgpu::TextureView>,
 }
 
 /// The GPU textures by their pixels' address, mipmaps and halvings, with
@@ -877,6 +880,8 @@ fn cached_texture(cache: &mut TextureCache, device: &wgpu::Device, queue: &wgpu:
     cache.insert(key, (std::sync::Arc::downgrade(&image.rgba), view.clone()));
     view
 }
+
+use crate::painter::{Paint, Painter};
 
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 const SKY_COLOR: wgpu::Color = wgpu::Color::BLACK;
@@ -1646,6 +1651,10 @@ impl Renderer {
         let bloom = crate::bloom::Bloom::new(&device, config.format);
         times.part("rest");
         times.print("renderer's steps");
+        let painter = {
+            let (device, queue) = (device.clone(), queue.clone());
+            Painter::new(move |image: &Image, picmip| upload_texture(&device, &queue, image, true, picmip))
+        };
         Ok(move |gpu: Gpu| {
             let mut renderer = Self {
                 model_materials,
@@ -1657,6 +1666,7 @@ impl Renderer {
                 identity,
                 picmip: quality.picmip,
                 textures,
+                painter,
                 overlay,
                 upscale,
                 bloom,
@@ -1786,24 +1796,48 @@ impl Renderer {
     }
 
     /// Draw part `part` of model `model` (in the order given to
-    /// [`Renderer::new`]) with `image` from now on, in all its copies, as
-    /// for another skin or other colours. Its shader stays; an animated
-    /// texture becomes this one image. A part not drawn is left alone.
-    pub fn set_part_image(&mut self, model: usize, part: usize, image: &Image) {
+    /// [`Renderer::new`]) with `paint` from now on, in all its copies, as
+    /// for another skin or other colours: at once when its texture is
+    /// there, else once painted ([`Renderer::wear_painted`]), as before
+    /// until then. Its shader stays; an animated texture becomes this one
+    /// image. A part not drawn is left alone.
+    pub fn paint_part(&mut self, model: usize, part: usize, paint: &Paint) {
         let Some(&Some(m)) = self.model_materials.get(model).and_then(|p| p.get(part)) else { return };
-        let group = self.material_group(image, if self.materials[m].full_size { 0 } else { self.picmip }, self.materials[m].transform);
-        self.materials[m].frames = vec![group];
+        let picmip = if self.materials[m].full_size { 0 } else { self.picmip };
+        // The model's own image, sent already.
+        let known = (std::sync::Arc::as_ptr(&paint.base.rgba) as usize, true, picmip);
+        if paint.colors.is_none() && self.textures.borrow().get(&known).is_some_and(|(pixels, _)| pixels.strong_count() > 0) {
+            self.painter.forget(m);
+            let group = self.material_group(&paint.base, picmip, self.materials[m].transform);
+            self.materials[m].frames = vec![group];
+        } else if let Some(view) = self.painter.ask(m, paint, picmip).map(|p| p.texture.clone()) {
+            self.materials[m].frames = vec![self.view_group(&view, self.materials[m].transform)];
+        }
+    }
+
+    /// Show the textures painted since the last call ([`Renderer::paint_part`]).
+    pub fn wear_painted(&mut self) {
+        let mut ready = Vec::new();
+        self.painter.ready(|material, painted| ready.push((material, painted.texture.clone())));
+        for (m, view) in ready {
+            self.materials[m].frames = vec![self.view_group(&view, self.materials[m].transform)];
+        }
     }
 
     /// What a material binds to draw with `image`, shrunk by `picmip`.
     fn material_group(&self, image: &Image, picmip: u32, transform: Option<u64>) -> wgpu::BindGroup {
         let view = cached_texture(&mut self.textures.borrow_mut(), &self.device, &self.queue, image, true, picmip);
+        self.view_group(&view, transform)
+    }
+
+    /// What a material binds to draw with the texture `view`.
+    fn view_group(&self, view: &wgpu::TextureView, transform: Option<u64>) -> wgpu::BindGroup {
         let transform = transform_binding(&self.transforms, &self.identity, transform);
         self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: None,
             layout: &self.material_layout,
             entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&view) },
+                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(view) },
                 wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.repeat) },
                 wgpu::BindGroupEntry { binding: 2, resource: transform },
             ],
