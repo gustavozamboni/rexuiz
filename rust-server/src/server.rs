@@ -10576,6 +10576,13 @@ mod real {
                 eprintln!("  {what}: skipped, this program has no {name}");
                 continue;
             }
+            // The static inits hook every plugin chain once more: a chain
+            // would then call itself without end in a later case. The
+            // function variables are put back once the case is checked.
+            let hooks: Option<Vec<(usize, u32)>> = what.starts_with("world setup, the static inits").then(|| {
+                let variables = quakec.vm.progs.globals.iter().filter(|d| d.kind == crate::progs::Type::Function);
+                variables.map(|d| (d.ofs as usize, quakec.vm.globals[d.ofs as usize])).collect()
+            });
             // What each side's call returned, compared as the games are.
             let mut returned = [[0u32; 3]; 2];
             let mut texts: [Vec<u8>; 2] = [Vec::new(), Vec::new()];
@@ -10858,6 +10865,10 @@ mod real {
             }
             assert_eq!(texts[0], texts[1], "{what}: QuakeC returned the text {:?}, Rust {:?}", String::from_utf8_lossy(&texts[0]), String::from_utf8_lossy(&texts[1]));
             assert_same_games(&quakec, &rust, &globals, what);
+            for (at, function) in hooks.into_iter().flatten() {
+                quakec.vm.globals[at] = function;
+                rust.vm.globals[at] = function;
+            }
             // A case "at once" leaves the next one the same moment (a rocket
             // that the frames between would let explode); so do the hook's,
             // which follow one hook that the bots, in the frames between,
