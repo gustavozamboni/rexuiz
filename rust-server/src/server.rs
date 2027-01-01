@@ -5605,12 +5605,14 @@ mod real {
     /// must be the QuakeC's. Finds what bots never do (records, chess
     /// moves, commands). Nothing is sent to the web and no queued command
     /// runs. `REXUIZ_TEST_ONLY=a,b`: only the functions whose name holds
-    /// `a` or `b`; `REXUIZ_TEST_SEEDS=n`: calls of each in each game (6);
+    /// `a` or `b`; `REXUIZ_TEST_SEEDS=n`: calls of each in each game (16,
+    /// a quarter of them on the large maps);
     /// `REXUIZ_TEST_GAMES=a`: only the games whose settings hold `a`.
     #[test]
     #[ignore = "needs Rexuiz's data in ~/Rexuiz/data"]
     fn every_rule_answers_like_quakec() {
         use crate::progs::op;
+        use crate::vm::RuleMode;
         let worlds = [
             "rm 1; g_buffs 1; g_nadgets 1",
             "map accident; _gametype ctf; g_runes 1; g_runes_fixedspawns 0; g_soulmates 1",
@@ -5626,7 +5628,7 @@ mod real {
             "map fuse; _gametype ft; sv_stat 1; sv_stat_bots 1",
         ];
         let only = std::env::var("REXUIZ_TEST_ONLY").ok();
-        let seeds: u32 = std::env::var("REXUIZ_TEST_SEEDS").ok().and_then(|n| n.parse().ok()).unwrap_or(6);
+        let seeds: u32 = std::env::var("REXUIZ_TEST_SEEDS").ok().and_then(|n| n.parse().ok()).unwrap_or(16);
                 // A map with many entities takes longer: its rules are shared among
         // several games, the longest first.
         let mut jobs: Vec<(&str, usize, usize)> = Vec::new();
@@ -5663,6 +5665,7 @@ mod real {
             buffers: usize,
             num_edicts: u32,
             rng: u64,
+            program: u64,
             times: [f64; 4],
         }
         impl Saved {
@@ -5681,6 +5684,7 @@ mod real {
                     buffers: e.buffers.len(),
                     num_edicts: e.num_edicts,
                     rng: e.rng,
+                    program: e.program,
                     times: [e.time, e.frame_time, e.realtime, e.last_check_time],
                 }
             }
@@ -5729,13 +5733,21 @@ mod real {
         let running: std::sync::Mutex<HashMap<std::thread::ThreadId, (String, std::time::Instant)>> = std::sync::Mutex::default();
         let play = || {
             while let Some(&(world, part, parts)) = jobs.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
+                // Fewer calls on the large maps, where each takes longer.
+                let seeds = if parts > 1 { seeds.div_ceil(4) } else { seeds };
                 // Each function is called in the same game, put back
                 // before it: what one breaks is not the next one's.
                 let (mut quakec, mut rust) = fresh(world);
                 let (quakec, rust) = (&mut quakec, &mut rust);
-                let saved = [Saved::of(quakec), Saved::of(rust)];
+                let mut saved = [Saved::of(quakec), Saved::of(rust)];
                 let (mut done, began_all) = (0, std::time::Instant::now());
                 let globals = compared_globals(&quakec.vm);
+                // The globals the program sets: the others are its named
+                // constants (`MSG_ALL`), which the rules may hold.
+                let mut variable = vec![false; quakec.vm.globals.len()];
+                for st in quakec.vm.progs.statements.iter().filter(|st| (op::STORE_F..=op::STORE_FNC).contains(&st.op)) {
+                    variable[st.b as usize] = true;
+                }
                 // `REXUIZ_TEST_TRACE`: errors with the calls they came by.
                 let trace = std::env::var_os("REXUIZ_TEST_TRACE").is_some();
                 let rules: Vec<&'static crate::vm::Rule> = rust.vm.rules.iter().map(|r| r.rule).filter(|r| only.as_ref().is_none_or(|o| o.split(',').any(|w| r.function.contains(w)))).skip(part).step_by(parts).collect();
@@ -5771,6 +5783,26 @@ mod real {
                         })
                         .collect();
                     let texts: Vec<u32> = ["1", "0", "red", "marine", "1 2 3", "yes", "help", "player", ""].iter().filter_map(|t| quakec.vm.progs.string_constant_value(t.as_bytes())).collect();
+                    // The function's own words and numbers, which its
+                    // branches compare with.
+                    let words: Vec<&str> = ["1", "0", "red", "player", "2"].into_iter().chain(rule.strings.iter().copied()).collect();
+                    let own_texts: Vec<u32> = rule.strings.iter().filter_map(|t| quakec.vm.progs.string_constant_value(t.as_bytes())).collect();
+                    let locals = f.parm_start..f.parm_start + f.locals;
+                    let mut numbers: Vec<u32> = [0.0f32, 1.0, 2.0, 3.0, -1.0, 0.5, 5.0, 14.0, 100.0].map(f32::to_bits).to_vec();
+                    for st in code.iter().filter(|st| matches!(st.op, op::EQ_F | op::NE_F | op::LE..=op::GT | op::BITAND)) {
+                        for o in [u32::from(st.a), u32::from(st.b)] {
+                            let v = f32::from_bits(quakec.vm.progs.initial_globals[o as usize]);
+                            if o >= 28 && !locals.contains(&o) && v.is_normal() && v.abs() < 1e6 {
+                                numbers.extend([v, v + 1.0, v - 1.0].map(f32::to_bits));
+                            }
+                        }
+                    }
+                    numbers.sort_unstable();
+                    numbers.dedup();
+                    // What it reads that may be set to anything: its float
+                    // and entity fields, its float globals.
+                    let field_kinds: Vec<(u32, crate::progs::Type)> = rule.fields.iter().filter_map(|n| quakec.vm.progs.field(n)).map(|d| (d.ofs as u32, d.kind)).collect();
+                    let settings: Vec<usize> = rule.globals.iter().filter(|n| !matches!(**n, "time" | "frametime" | "self" | "other" | "world") && !n.starts_with("EXTPARM#")).filter_map(|n| quakec.vm.progs.global(n)).filter(|d| d.kind == crate::progs::Type::Float && variable[d.ofs as usize]).map(|d| d.ofs as usize).collect();
                     let nothing = quakec.vm.progs.function("SUB_Null").unwrap_or(0) as u32;
                     // The parameters past the 8th, passed in globals.
                     let past: Vec<usize> = quakec.vm.progs.globals.iter().filter(|d| quakec.vm.progs.string(d.name).starts_with(b"EXTPARM#")).map(|d| d.ofs as usize).collect();
@@ -5781,7 +5813,22 @@ mod real {
                     // The games are compared after all the calls; when they
                     // differ, again after each, to name the one.
                     let mut careful = false;
+                    // Then the rule to blame is searched for: with the
+                    // first `upto` of `suspects`, those that ran, left to
+                    // their QuakeC, the games are the same again.
+                    let mut found = None;
+                    let mut before: Vec<u64> = Vec::new();
+                    let mut suspects: Vec<usize> = Vec::new();
+                    let (mut lo, mut hi, mut upto) = (0, 0, 0);
                     loop {
+                        if [&*quakec, &*rust].iter().zip(&saved).any(|(server, saved)| server.engine.program != saved.program) {
+                            // It changed the map: a new pair.
+                            (*quakec, *rust) = fresh(world);
+                            saved = [Saved::of(quakec), Saved::of(rust)];
+                        }
+                        for (k, &r) in suspects.iter().enumerate() {
+                            rust.vm.rules[r].mode = if k < upto { RuleMode::QuakeC } else { RuleMode::Rust };
+                        }
                         saved[0].restore(quakec);
                         saved[1].restore(rust);
                         let mut state = (function as u32).wrapping_mul(2_654_435_761) ^ world.len() as u32;
@@ -5809,14 +5856,48 @@ mod real {
                                     let value = match kind {
                                         'e' => entity(&mut random),
                                         'n' => nothing,
+                                        's' if !own_texts.is_empty() && random(2) == 0 => own_texts[random(own_texts.len() as u32) as usize],
                                         's' => texts[random(texts.len() as u32) as usize],
-                                        _ => [0.0f32, 1.0, 2.0, 3.0, -1.0, 0.5, 5.0, 14.0, 100.0][random(9) as usize].to_bits(),
+                                        _ => numbers[random(numbers.len() as u32) as usize],
                                     };
                                     [value, 0, 0]
                                 })
                                 .collect();
                             let more: Vec<u32> = past.iter().map(|_| texts[random(texts.len() as u32) as usize]).collect();
                             let what = format!("{} (self {}, other {}, {args:x?}) in {world}, call {seed}", rule.function, who[0], who[1]);
+                            // A command's words (`argv`); from the third call
+                            // on, other fields and settings too.
+                            let line: Vec<&str> = (0..1 + random(4)).map(|_| words[random(words.len() as u32) as usize]).collect();
+                            let mut changed: Vec<(usize, u32)> = Vec::new();
+                            let mut set: Vec<(usize, u32)> = Vec::new();
+                            if seed >= 2 {
+                                let mut targets = vec![who[0]];
+                                targets.extend(kinds.iter().zip(&args).filter(|(k, _)| **k == (1, 'e')).map(|(_, a)| a[0]));
+                                for &(ofs, kind) in &field_kinds {
+                                    let value = match kind {
+                                        crate::progs::Type::Float if random(3) == 0 => numbers[random(numbers.len() as u32) as usize],
+                                        crate::progs::Type::Entity if random(6) == 0 => entity(&mut random),
+                                        _ => continue,
+                                    };
+                                    let target = targets[random(targets.len() as u32) as usize];
+                                    changed.push(((target * quakec.vm.entity_fields + ofs) as usize, value));
+                                }
+                                for &at in &settings {
+                                    if random(4) == 0 {
+                                        set.push((at, numbers[random(numbers.len() as u32) as usize]));
+                                    }
+                                }
+                            }
+                            for server in [&mut *quakec, &mut *rust] {
+                                server.engine.tokens = line.iter().scan(0, |at, w| {
+                                    let from = *at;
+                                    *at += w.len() + 1;
+                                    Some((w.to_string(), from, from + w.len()))
+                                }).collect();
+                                changed.iter().for_each(|&(at, v)| server.vm.fields[at] = v);
+                                set.iter().for_each(|&(at, v)| server.vm.globals[at] = v);
+                            }
+                            let what = format!("{what} with {line:?}, fields {changed:?}, globals {set:?}");
                             running.lock().unwrap().insert(std::thread::current().id(), (what.clone(), std::time::Instant::now()));
                         let mut answers = [&mut *quakec, &mut *rust].map(|server: &mut Server| {
                                 for (&at, &value) in past.iter().zip(&more) {
@@ -5824,7 +5905,7 @@ mod real {
                                 }
                                 let before = [server.vm.globals[self_], server.vm.globals[other]];
                                 (server.vm.globals[self_], server.vm.globals[other]) = (who[0], who[1]);
-                                server.vm.budget = 100_000;
+                                server.vm.budget = 20_000;
                                 let answer = tried(trace, || server.vm.call(function, &args, &mut server.engine));
                                 (server.vm.globals[self_], server.vm.globals[other]) = (before[0], before[1]);
                                 (answer.map(|v| v[..rule.returns.min(3)].to_vec()), server.engine.console.take_text())
@@ -5872,10 +5953,12 @@ mod real {
                                 break;
                             }
                             let what = format!("{} in {world}, frame {frame} after", rule.function);
+                            running.lock().unwrap().insert(std::thread::current().id(), (what.clone(), std::time::Instant::now()));
                             let [x, y] = [&mut *quakec, &mut *rust].map(|server| {
                                 server.vm.budget = 1_000_000;
                                 tried(trace, || server.frame(1.0 / 60.0))
                             });
+                            running.lock().unwrap().remove(&std::thread::current().id());
                             if stopped(&x) || stopped(&y) {
                                 break;
                             }
@@ -5886,10 +5969,33 @@ mod real {
                                 broken = true;
                             }
                         }
-                        if difference.is_none() || careful {
+                        if !careful {
+                            if difference.is_none() {
+                                break;
+                            }
+                            careful = true;
+                            before = rust.vm.rules.iter().map(|r| r.calls).collect();
+                            continue;
+                        }
+                        if suspects.is_empty() {
+                            let Some(d) = difference.take() else { break };
+                            found = Some(d);
+                            suspects = (0..rust.vm.rules.len()).filter(|&r| rust.vm.rules[r].calls > before[r]).collect();
+                            hi = suspects.len();
+                        } else if difference.is_none() {
+                            hi = upto;
+                        } else {
+                            lo = upto;
+                        }
+                        if hi - lo <= 1 {
                             break;
                         }
-                        careful = true;
+                        upto = (lo + hi) / 2;
+                    }
+                    if let Some(d) = found {
+                        let blame = suspects.get(hi.max(1) - 1).map_or("?", |&r| rust.vm.rules[r].rule.function);
+                        difference = Some(format!("BLAME {blame} in {d}"));
+                        suspects.iter().for_each(|&r| rust.vm.rules[r].mode = RuleMode::Rust);
                     }
                     if difference.is_none() {
                         add_coverage(quakec, std::ptr::eq(*rule, *rules.last().unwrap()));

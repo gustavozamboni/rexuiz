@@ -501,6 +501,8 @@ impl Engine {
             [-1.0, 1.0, 0.0],
             [1.0, 1.0, 0.0],
         ];
+        /// Units up or down tried at most: a 355 unit tall entity's.
+        const MAX_UNSTICK: i32 = 128;
         if !self.test_position(vm, n, [0.0; 3]) {
             return true;
         }
@@ -512,7 +514,9 @@ impl Engine {
         }
         let f = self.fields;
         let height = vm.field_vector(n, f.maxs)[2] - vm.field_vector(n, f.mins)[2];
-        for i in 2..=(height * 0.36) as i32 {
+        // (The engine has no limit: debris given the whole map's model, say,
+        // would hang the server.)
+        for i in 2..=((height * 0.36) as i32).min(MAX_UNSTICK) {
             for z in [-i, i] {
                 if !self.test_position(vm, n, [0.0, 0.0, z as f32]) {
                     self.link(vm, n);
