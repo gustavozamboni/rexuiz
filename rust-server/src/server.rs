@@ -4462,6 +4462,14 @@ mod real {
                 return Err(format!("{what}: the {name}s differ from byte {at} (lengths {} / {}): {:?} / {:?}", x.len(), y.len(), &x[at..x.len().min(at + 24)], &y[at..y.len().min(at + 24)]));
             }
         }
+        // The files loaded, whose places in these lists the game sends.
+        let models = |server: &Server| server.engine.models.iter().map(|m| m.name.clone()).collect::<Vec<_>>();
+        for (name, x, y) in [("models", models(quakec), models(rust)), ("sounds", quakec.engine.sounds.clone(), rust.engine.sounds.clone())] {
+            if x != y {
+                let at = x.iter().zip(&y).position(|(p, q)| p != q).unwrap_or(x.len().min(y.len()));
+                return Err(format!("{what}: the {name} loaded differ from {at} ({} / {}): {:?} / {:?}", x.len(), y.len(), x.get(at), y.get(at)));
+            }
+        }
         // The same bits everywhere, as nearly always, and the same texts
         // (a handle may hold another): nothing differs.
         let used = |server: &Server| (server.engine.num_edicts * server.vm.entity_fields) as usize;
@@ -5682,7 +5690,7 @@ mod real {
         jobs.sort_by_key(|&(_, _, parts)| std::cmp::Reverse(parts));
         let next = std::sync::atomic::AtomicUsize::new(0);
         // By function: the calls that agreed, and the first difference.
-        let printable: String = (' '..='~').chain('\u{e010}'..='\u{e07f}').collect();
+        let printable: String = (' '..='~').chain('\u{1}'..='\u{1f}').chain('\u{e010}'..='\u{e0ff}').collect();
         // `REXUIZ_TEST_SEED=n`: other arguments.
         let variant: u32 = std::env::var("REXUIZ_TEST_SEED").ok().and_then(|n| n.parse().ok()).unwrap_or(0);
         let results: std::sync::Mutex<std::collections::BTreeMap<&str, (u64, Option<String>)>> = std::sync::Mutex::default();
@@ -5708,6 +5716,9 @@ mod real {
             light_styles: Vec<Vec<u8>>,
             stats: Vec<(i32, i32, u32)>,
             buffers: Vec<Option<StringBuffer>>,
+            models: Vec<Model>,
+            sounds: Vec<String>,
+            particle_effects: Vec<String>,
             engine_strings: HashMap<Vec<u8>, i32>,
             commands: std::collections::VecDeque<String>,
             extresponses: std::collections::VecDeque<String>,
@@ -5746,6 +5757,9 @@ mod real {
                     light_styles: e.light_styles.clone(),
                     stats: e.stats.clone(),
                     buffers: e.buffers.clone(),
+                    models: e.models.clone(),
+                    sounds: e.sounds.clone(),
+                    particle_effects: e.particle_effects.clone(),
                     engine_strings: e.engine_strings.clone(),
                     commands: e.console.buffer.clone(),
                     extresponses: e.extresponses.clone(),
@@ -5773,6 +5787,9 @@ mod real {
                 e.light_styles.clone_from(&self.light_styles);
                 e.stats.clone_from(&self.stats);
                 e.buffers.clone_from(&self.buffers);
+                e.models.clone_from(&self.models);
+                e.sounds.clone_from(&self.sounds);
+                e.particle_effects.clone_from(&self.particle_effects);
                 e.engine_strings.clone_from(&self.engine_strings);
                 e.console.buffer.clone_from(&self.commands);
                 e.extresponses.clone_from(&self.extresponses);
@@ -5785,7 +5802,8 @@ mod real {
                 for bytes in [&mut e.datagram, &mut e.broadcasts, &mut e.reliable_datagram, &mut e.entity_message] {
                     bytes.clear();
                 }
-                e.open_files.clear();
+                // (Closed, not removed: without places none would open.)
+                e.open_files.iter_mut().for_each(|f| *f = None);
                 // A call stopped while it writes leaves half a file, not
                 // the same half on both servers.
                 let dir = e.files.game_dirs().last().unwrap().to_path_buf();
@@ -5797,7 +5815,7 @@ mod real {
                 for (path, bytes) in self.files.iter().filter(|(p, bytes)| now.get(*p) != Some(*bytes)) {
                     std::fs::write(path, bytes).unwrap();
                 }
-                e.searches.clear();
+                e.searches.iter_mut().for_each(|s| *s = None);
                 e.prints.clear();
             }
         }
@@ -5851,6 +5869,7 @@ mod real {
                     // tells: an entity, a text, a float; else any.
                     let (first, mut at) = (f.first_statement as usize, f.parm_start);
                     let code: Vec<_> = quakec.vm.progs.statements[first..].iter().take_while(|st| st.op != op::DONE).copied().collect();
+                    let locals_of = f.parm_start..f.parm_start + f.locals;
                     let kinds: Vec<(u8, char)> = f.parm_size[..f.num_parms as usize]
                         .iter()
                         .map(|&size| {
@@ -5876,6 +5895,19 @@ mod real {
                     // branches compare with.
                     let words: Vec<&str> = ["1", "0", "red", "player", "2", "-1", "<b>&\"'", "^1x:y/z.1", &printable].into_iter().chain(rule.strings.iter().copied()).collect();
                     let own_texts: Vec<u32> = rule.strings.iter().filter_map(|t| quakec.vm.progs.string_constant_value(t.as_bytes())).collect();
+                    // Those it compares a text with (`argv(1) == "stop"`):
+                    // a command's words, not what it prints.
+                    // (From its QuakeC: a rule by hand may list no text.)
+                    let compared_texts: Vec<String> = {
+                        let of = |o: u16| (!locals_of.contains(&u32::from(o))).then(|| quakec.vm.progs.string(quakec.vm.progs.initial_globals[o as usize] as i32));
+                        let constants = code.iter().filter(|st| matches!(st.op, op::EQ_S | op::NE_S)).flat_map(|st| [of(st.a), of(st.b)]).flatten();
+                        let mut found: Vec<String> = constants.filter(|t| !t.is_empty() && t.is_ascii()).map(|t| String::from_utf8_lossy(t).into_owned()).collect();
+                        found.sort_unstable();
+                        found.dedup();
+                        found
+                    };
+                    let compared: Vec<&str> = compared_texts.iter().map(String::as_str).collect();
+                    let chosen = if compared.is_empty() { &words } else { &compared };
                     // Files it may open, each line some of its words: under
                     // the endings it names, and a map's.
                     let endings: Vec<&str> = rule.strings.iter().copied().filter(|w| w.starts_with('.') && w.len() < 20 && !w.contains(['/', '\\', ' ', '\n'])).chain(["", ".txt"]).collect();
@@ -5902,7 +5934,18 @@ mod real {
                     let entity_globals: Vec<usize> = rule.globals.iter().filter(|n| !matches!(**n, "self" | "other" | "world")).filter_map(|n| quakec.vm.progs.global(n)).filter(|d| d.kind == crate::progs::Type::Entity && variable[d.ofs as usize]).map(|d| d.ofs as usize).collect();
                     // The console variables it names.
                     let cvars: Vec<&str> = rule.strings.iter().copied().filter(|n| !n.starts_with("sv_rust") && quakec.engine.console.cvars.get(n).is_some()).collect();
-                    let calls_files = rule.calls.iter().any(|c| c.contains("fopen") || c.contains("file_exists") || c.contains("map_info") || c.starts_with("dlc_") || c.contains("fgets") || c.contains("tokenize"));
+                    // (By its QuakeC: a rule by hand may name no call.)
+                    let calls_files = code.iter().filter(|st| (op::CALL0..=op::CALL8).contains(&st.op)).any(|st| {
+                        let called = quakec.vm.progs.functions.get(quakec.vm.progs.initial_globals[st.a as usize] as usize);
+                        let name = called.map_or(String::new(), |f| String::from_utf8_lossy(quakec.vm.progs.string(f.name)).into_owned());
+                        ["fopen", "file_exists", "map_info", "dlc_", "fgets", "tokenize"].iter().any(|w| name.contains(w))
+                    });
+                    // A command's parts: its words by `argv`, its name and
+                    // their number often among the parameters.
+                    let reads_words = code.iter().filter(|st| (op::CALL0..=op::CALL8).contains(&st.op)).any(|st| {
+                        let called = quakec.vm.progs.functions.get(quakec.vm.progs.initial_globals[st.a as usize] as usize);
+                        called.is_some_and(|f| quakec.vm.progs.string(f.name) == b"argv")
+                    });
                     let nothing = quakec.vm.progs.function("SUB_Null").unwrap_or(0) as u32;
                     // The parameters past the 8th, passed in globals.
                     let past: Vec<usize> = quakec.vm.progs.globals.iter().filter(|d| quakec.vm.progs.string(d.name).starts_with(b"EXTPARM#")).map(|d| d.ofs as usize).collect();
@@ -5959,7 +6002,19 @@ mod real {
                             // A command's first word: each of the function's
                             // own in turn, over the calls and games.
                             let turn = seed + (world_number * 16 + variant as usize * 192) as u32;
-                            let command = words[if rule.strings.is_empty() { random(words.len() as u32) as usize } else { words.len() - 1 - turn as usize % rule.strings.len() }];
+                            let command = if !compared.is_empty() {
+                                compared[turn as usize % compared.len()]
+                            } else {
+                                words[if rule.strings.is_empty() { random(words.len() as u32) as usize } else { words.len() - 1 - turn as usize % rule.strings.len() }]
+                            };
+                            // A command's words (`argv`).
+                            let line: Vec<&str> = std::iter::once(command)
+                                .chain((0..random(5)).map(|_| {
+                                    let from = if random(2) == 0 { chosen } else { &words };
+                                    from[random(from.len() as u32) as usize]
+                                }))
+                                .collect();
+                            let as_command = reads_words && random(2) == 0;
                             // Texts made for this call, by their place here.
                             const PHRASE: u32 = 0xfff0_0000;
                             let mut phrases: Vec<String> = Vec::new();
@@ -5974,14 +6029,25 @@ mod real {
                                     let value = match kind {
                                         'e' => entity(&mut random),
                                         'n' => nothing,
+                                        's' if as_command => {
+                                            phrases.push(if random(2) == 0 { command.into() } else { line.join(" ") });
+                                            PHRASE + phrases.len() as u32 - 1
+                                        }
+                                        'f' if as_command => (line.len() as f32).to_bits(),
                                         // A file's or a map's name, or lines.
-                                        's' if calls_files && random(3) == 0 => {
+                                        's' if calls_files && random(2) == 0 => {
                                             phrases.push(match random(4) {
                                                 0 => "aggressor".into(),
                                                 1 => format!("probe{}", endings[random(endings.len() as u32) as usize]),
                                                 2 => (0..8).map(|_| words[random(words.len() as u32) as usize]).collect::<Vec<_>>().join("\n"),
                                                 _ => "probe".into(),
                                             });
+                                            PHRASE + phrases.len() as u32 - 1
+                                        }
+                                        // A few characters of every kind.
+                                        's' if random(6) == 0 => {
+                                            let from = random(printable.chars().count() as u32) as usize;
+                                            phrases.push(printable.chars().skip(from).take(12).collect());
                                             PHRASE + phrases.len() as u32 - 1
                                         }
                                         // Several words, as a command's line.
@@ -5999,9 +6065,8 @@ mod real {
                                 .collect();
                             let more: Vec<u32> = past.iter().map(|_| texts[random(texts.len() as u32) as usize]).collect();
                             let what = format!("{} (self {}, other {}, {args:x?} {phrases:?}) in {world}, call {seed}", rule.function, who[0], who[1]);
-                            // A command's words (`argv`); from the third call
-                            // on, other fields and settings too.
-                            let line: Vec<&str> = std::iter::once(command).chain((0..random(5)).map(|_| words[random(words.len() as u32) as usize])).collect();
+                            // From the third call on, other fields and
+                            // settings too.
                             let mut changed: Vec<(usize, u32)> = Vec::new();
                             let mut set: Vec<(usize, u32)> = Vec::new();
                             let mut cvar_values: Vec<(&str, &str)> = Vec::new();
