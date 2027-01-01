@@ -523,6 +523,15 @@ checked for its own function only.
   - `sv_rust_model_effects`: the lightning arcs, blasts, model
     effects and shockwaves of `server/effect.qc`. Default `1`; `0`
     leaves them to the QuakeC.
+  - `sv_rust_breakables`: the breakable brushes
+    (`server/func_breakable.qc`): their damage and colour, breaking
+    (debris, napalm, sound, blast, particles, targets used, the broken
+    model) and coming back, used or after their respawn time. Default
+    `1`; `0` leaves them to the QuakeC.
+  - `sv_rust_debris`: the debris of breakable things
+    (`server/debris.qc`): items and weapons dropped, or models (with
+    `sv_breakable_debris`) thrown, spinning and fading; their defaults
+    and precaching. Default `1`; `0` leaves them to the QuakeC.
   - `sv_rust_trigger`: a map's `trigger_multiple` or `trigger_once`
     spawned (`spawnfunc_trigger_multiple`: its sound, wait, touch or
     damage) and touched (`trigger_multiple_touch`, `server/trigger.qc`): by a living

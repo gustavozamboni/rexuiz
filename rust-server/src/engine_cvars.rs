@@ -481,6 +481,8 @@ pub const ENGINE_CVARS: &[(&str, &str, bool, bool)] = &[
     // `sv_rust_dynlights` for the dynamic lights, `sv_rust_shooters` for the
     // shooters, `sv_rust_model_effects` for the effects of
     // `server/effect.qc`,
+    // `sv_rust_breakables` for the breakable brushes, `sv_rust_debris` for
+    // their debris,
     // `sv_rust_trigger` for
     // `trigger_multiple_touch`, `trigger_push_touch`,
     // `trigger_use_targets_ex`, `trigger_use_targets`,
@@ -911,6 +913,8 @@ pub const ENGINE_CVARS: &[(&str, &str, bool, bool)] = &[
     ("sv_rust_footsteps", "1", false, false),
     ("sv_rust_spawn", "1", false, false),
     ("sv_rust_trigger", "1", false, false),
+    ("sv_rust_breakables", "1", false, false),
+    ("sv_rust_debris", "1", false, false),
     ("sv_rust_dynlights", "1", false, false),
     ("sv_rust_shooters", "1", false, false),
     ("sv_rust_model_effects", "1", false, false),

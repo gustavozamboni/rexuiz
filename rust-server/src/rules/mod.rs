@@ -89,6 +89,7 @@ mod pickup;
 mod print;
 mod team;
 mod trigger;
+mod breakable;
 mod devices;
 mod targets;
 mod impulse;
@@ -301,6 +302,25 @@ pub static RULES: &[Rule] = &[
     powerup::POWERUP_INVISIBILITY_INIT,
     trigger::TRIGGER_MULTIPLE_TOUCH,
     trigger::SPAWNFUNC_TRIGGER_MULTIPLE,
+    breakable::FUNC_BREAKABLE_COLORMOD,
+    breakable::FUNC_BREAKABLE_LOOK_DESTROYED,
+    breakable::FUNC_BREAKABLE_LOOK_RESTORE,
+    breakable::FUNC_BREAKABLE_MEODP_DEATH,
+    breakable::FUNC_BREAKABLE_BEHAVE_DESTROYED,
+    breakable::FUNC_BREAKABLE_BEHAVE_RESTORE,
+    breakable::FUNC_BREAKABLE_DESTROYED,
+    breakable::FUNC_BREAKABLE_RESTORE,
+    breakable::FUNC_BREAKABLE_LAUNCH_NAPALM,
+    breakable::FUNC_BREAKABLE_DESTROY,
+    breakable::FUNC_BREAKABLE_DAMAGE,
+    breakable::FUNC_BREAKABLE_RESET,
+    breakable::FUNC_BREAKABLE_INIT,
+    breakable::SPAWNFUNC_FUNC_BREAKABLE,
+    breakable::DEBRIS_SETUP,
+    breakable::DEBRIS_PRECACHE,
+    breakable::DEBRIS_INIT,
+    breakable::DEBRIS_DISABLE,
+    breakable::DEBRIS_LAUNCH,
     devices::DYNLIGHT_CUSTOMIZE,
     devices::DYNLIGHT_ON,
     devices::DYNLIGHT_OFF,
