@@ -79,6 +79,7 @@ mod warpzone;
 mod anglestransform;
 mod dlc;
 mod funcents;
+mod misc;
 mod porto;
 mod func;
 mod matchflow;
@@ -1376,6 +1377,30 @@ pub static RULES: &[Rule] = &[
     funcents::FUNC_TIMER_USE,
     funcents::FUNC_TIMER_RESET,
     funcents::SPAWNFUNC_FUNC_TIMER,
+    misc::SPAWNFUNC_MISC_GAMEMODEL,
+    misc::SPAWNFUNC_MISC_MODELS,
+    misc::SPAWNFUNC_MISC_CLIENTMODEL,
+    misc::MISC_ATTACH_SAMEORIGIN,
+    misc::MISC_FOLLOW_SAMEORIGIN,
+    misc::MISC_FOLLOW_INIT,
+    misc::SPAWNFUNC_MISC_FOLLOW,
+    misc::MISC_SPIKESHOOTER_SPIKE_TOUCH,
+    misc::MISC_SPIKESHOOTER_USE,
+    misc::SPAWNFUNC_MISC_SPIKESHOOTER,
+    misc::MISC_LIGHTNING_SPARK,
+    misc::MISC_LIGHTNING_USE,
+    misc::MISC_LIGHTNING_FINDTARGET,
+    misc::SPAWNFUNC_MISC_LIGHTNING,
+    misc::SPAWNFUNC_MISC_TELEPORTER,
+    misc::MISC_LASER_AIM,
+    misc::MISC_LASER_INIT,
+    misc::MISC_LASER_THINK,
+    misc::MISC_LASER_SEND,
+    misc::MISC_LASER_USE,
+    misc::MISC_LASER_RESET,
+    misc::SPAWNFUNC_MISC_LASER,
+    misc::SPAWNFUNC_MISC_TREE,
+    misc::SPAWNFUNC_MISC_BARREL_EXPLOSIVE,
     dlc::DLC_TRIMQUOTES,
     dlc::DLC_TRIMCOMMENTARY,
     dlc::DLC_TRIMSPACES,

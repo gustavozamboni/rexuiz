@@ -257,6 +257,12 @@ checked for its own function only.
     the doors' helpers (trigger field, touching parts, start open,
     reset, the bots' walk through doors). Default `1`; `0` leaves them
     to the QuakeC.
+  - `sv_rust_misc_entities`: the entities of `server/misc.qc`: model
+    entities, entities attached to or following others, the spike
+    shooter and its spikes, lightning between two points, the Quake 2
+    teleporter, lasers (aimed, hurting, detecting, sent to clients,
+    switched), trees and explosive barrels. Default `1`; `0` leaves them
+    to the QuakeC.
   - `sv_rust_dlc`: the server's DLC code (`server/dlc.qc`, all of
     it): the DLCs and extra packs a map, its files or the settings need,
     downloaded (from the first repository that answers) and loaded,

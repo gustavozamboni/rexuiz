@@ -538,6 +538,7 @@ pub const ENGINE_CVARS: &[(&str, &str, bool, bool)] = &[
     // `sv_rust_angles_transforms` for the angle transforms under them,
     // `sv_rust_dlc` for the DLC packages, `sv_rust_func_entities` for
     // the effect and special brushes of `server/func.qc`,
+    // `sv_rust_misc_entities` for the entities of `server/misc.qc`,
     // `sv_rust_buffs_mods` for the buffs' modifiers and Endurance's
     // damage over time,
     // `sv_rust_corpse_damage` for `player_corpse_damage`, `sv_rust_heal`
@@ -766,6 +767,7 @@ pub const ENGINE_CVARS: &[(&str, &str, bool, bool)] = &[
     ("sv_rust_angles_transforms", "1", false, false),
     ("sv_rust_dlc", "1", false, false),
     ("sv_rust_func_entities", "1", false, false),
+    ("sv_rust_misc_entities", "1", false, false),
     ("sv_rust_corpse_damage", "1", false, false),
     ("sv_rust_heal", "1", false, false),
     ("sv_rust_score_compare", "1", false, false),
