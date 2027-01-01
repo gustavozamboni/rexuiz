@@ -616,10 +616,29 @@ impl Vm {
             .filter(|d| d.kind == Type::Field)
             .filter_map(|d| self.progs.string(d.name).strip_prefix(b".").map(|n| (n, d.ofs)))
             .collect();
+        // The first of each name or text, as `Progs` finds them one at a
+        // time from the start: thousands of rules ask for them here.
+        fn first<'a, T>(names: impl Iterator<Item = (&'a [u8], T)>) -> std::collections::HashMap<&'a [u8], T> {
+            let mut map = std::collections::HashMap::new();
+            for (name, value) in names {
+                map.entry(name).or_insert(value);
+            }
+            map
+        }
+        let progs = &self.progs;
+        let functions = first(progs.functions.iter().enumerate().map(|(i, f)| (progs.string(f.name), i)));
+        let named_globals = first(progs.globals.iter().map(|d| (progs.string(d.name), d)));
+        let named_fields = first(progs.fields.iter().map(|d| (progs.string(d.name), d.ofs)));
+        let mut at = 0;
+        let texts = first(progs.strings.split(|&b| b == 0).map(|text| {
+            let start = at;
+            at += text.len() + 1;
+            (text, start as u32)
+        }));
         let mut left = Vec::new();
         let before = self.rules.len();
         for rule in rules {
-            let Some(function) = self.progs.function(rule.function) else {
+            let Some(&function) = functions.get(rule.function.as_bytes()) else {
                 left.push((rule.function, "not in the program"));
                 continue;
             };
@@ -644,13 +663,16 @@ impl Vm {
                 left.push((rule.function, "its QuakeC code is not the one ported"));
                 continue;
             }
-            let fields = rule.fields.iter().map(|n| self.progs.field(n).map(|d| d.ofs));
-            let globals = rule.globals.iter().map(|n| self.progs.global(n).map(|d| d.ofs));
-            let calls = rule.calls.iter().map(|n| match self.progs.global(n) {
+            let fields = rule.fields.iter().map(|n| named_fields.get(n.as_bytes()).copied());
+            let globals = rule.globals.iter().map(|n| named_globals.get(n.as_bytes()).map(|d| d.ofs));
+            let calls = rule.calls.iter().map(|n| match named_globals.get(n.as_bytes()) {
                 Some(d) if d.kind == Type::Function => Some(d.ofs | CALL_THROUGH_GLOBAL),
-                _ => self.progs.function(n).map(|f| f as u32),
+                _ => functions.get(n.as_bytes()).map(|&f| f as u32),
             });
-            let strings = rule.strings.iter().map(|text| self.progs.string_constant_value(text.as_bytes()));
+            let strings = rule.strings.iter().map(|text| {
+                let known = texts.get(text.as_bytes()).copied().filter(|_| !text.is_empty());
+                known.or_else(|| self.progs.string_constant_value(text.as_bytes()))
+            });
             let Some(offsets) = fields.chain(globals).chain(calls).chain(strings).collect::<Option<std::rc::Rc<[u32]>>>() else {
                 left.push((rule.function, "a field, global, function or string it uses is missing"));
                 continue;
