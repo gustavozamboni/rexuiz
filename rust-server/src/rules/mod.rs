@@ -89,6 +89,8 @@ mod pickup;
 mod print;
 mod team;
 mod trigger;
+mod devices;
+mod targets;
 mod impulse;
 mod triggerlogic;
 mod weapons;
@@ -299,6 +301,41 @@ pub static RULES: &[Rule] = &[
     powerup::POWERUP_INVISIBILITY_INIT,
     trigger::TRIGGER_MULTIPLE_TOUCH,
     trigger::SPAWNFUNC_TRIGGER_MULTIPLE,
+    devices::DYNLIGHT_CUSTOMIZE,
+    devices::DYNLIGHT_ON,
+    devices::DYNLIGHT_OFF,
+    devices::DYNLIGHT_USE,
+    devices::DYNLIGHT_RESET,
+    devices::SPAWNFUNC_DYNLIGHT,
+    devices::SHOOTER_SETUP,
+    devices::SHOOTER_PLASMA_USE,
+    devices::SHOOTER_ROCKET_USE,
+    devices::SHOOTER_GRENADE_USE,
+    devices::EFFECT_LIGHTNINGARC,
+    devices::EFFECT_BLAST,
+    devices::EFFECT_MODEL_SPAWN,
+    devices::EFFECT_SHOCKWAVE_SPAWN,
+    devices::SPAWNFUNC_SHOOTER_PLASMA,
+    devices::SPAWNFUNC_SHOOTER_ROCKET,
+    devices::SPAWNFUNC_SHOOTER_GRENADE,
+    targets::SPAWNFUNC_TARGET_POSITION,
+    targets::TARGET_SPEAKER_USE,
+    targets::TARGET_DELAY_INIT,
+    targets::SPAWNFUNC_TARGET_DELAY,
+    targets::TARGET_KILL_USE,
+    targets::SPAWNFUNC_TARGET_KILL,
+    targets::TARGET_TELEPORTER_USE,
+    targets::SPAWNFUNC_TARGET_TELEPORTER,
+    targets::TARGET_SPEED_USE,
+    targets::SPAWNFUNC_TARGET_SPEED,
+    targets::TARGET_GIVE_USE,
+    targets::SPAWNFUNC_TARGET_GIVE,
+    targets::TARGET_REMOVE_POWERUPS_USE,
+    targets::SPAWNFUNC_TARGET_REMOVE_POWERUPS,
+    targets::TARGET_PRINT_USE,
+    targets::SPAWNFUNC_TARGET_PRINT,
+    targets::TARGET_LOCATION_NEAREST,
+    targets::SPAWNFUNC_TARGET_LOCATION,
     triggerlogic::TRIGGER_MULTIPLE_WAIT,
     triggerlogic::TRIGGER_MULTIPLE_FIRE,
     triggerlogic::TRIGGER_MULTIPLE_USE,

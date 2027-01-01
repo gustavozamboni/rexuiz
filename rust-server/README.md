@@ -507,6 +507,22 @@ checked for its own function only.
     the clients' prediction; and target pushers
     (`server/target_push.qc`), used as jump pads. Default `1`; `0`
     leaves them to the QuakeC.
+  - `sv_rust_targets`: the target entities (`server/target.qc`):
+    speakers used, delays, killers, teleporters used, speed changes,
+    item gifts, powerup removals, centre prints and the location names
+    (`target_location_nearest`). The voice scripts stay in QuakeC.
+    Default `1`; `0` leaves them to the QuakeC.
+  - `sv_rust_dynlights`: the dynamic lights (`server/dynlight.qc`):
+    spawning, switching on and off with their model, sent only to
+    clients within 2000 units. Default `1`; `0` leaves them to the
+    QuakeC.
+  - `sv_rust_shooters`: the shooters (`server/shooter.qc`), entities
+    firing an HLAC shot, a rocket or a grenade when used, at their
+    target or along their angles. Default `1`; `0` leaves them to the
+    QuakeC.
+  - `sv_rust_model_effects`: the lightning arcs, blasts, model
+    effects and shockwaves of `server/effect.qc`. Default `1`; `0`
+    leaves them to the QuakeC.
   - `sv_rust_trigger`: a map's `trigger_multiple` or `trigger_once`
     spawned (`spawnfunc_trigger_multiple`: its sound, wait, touch or
     damage) and touched (`trigger_multiple_touch`, `server/trigger.qc`): by a living

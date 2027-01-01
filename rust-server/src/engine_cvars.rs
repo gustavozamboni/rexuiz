@@ -477,6 +477,10 @@ pub const ENGINE_CVARS: &[(&str, &str, bool, bool)] = &[
     // `spawn_filter_out_of_bad_spots`, `spawn_weighted_point`,
     // `spawn_select`, `spawn_select_simple`, `plugin_player_spawn_spot`,
     // `spawnpoint_use`, `player_respawn` and `player_spawn_spot`,
+    // `sv_rust_targets` for the target entities (`server/target.qc`),
+    // `sv_rust_dynlights` for the dynamic lights, `sv_rust_shooters` for the
+    // shooters, `sv_rust_model_effects` for the effects of
+    // `server/effect.qc`,
     // `sv_rust_trigger` for
     // `trigger_multiple_touch`, `trigger_push_touch`,
     // `trigger_use_targets_ex`, `trigger_use_targets`,
@@ -907,6 +911,10 @@ pub const ENGINE_CVARS: &[(&str, &str, bool, bool)] = &[
     ("sv_rust_footsteps", "1", false, false),
     ("sv_rust_spawn", "1", false, false),
     ("sv_rust_trigger", "1", false, false),
+    ("sv_rust_dynlights", "1", false, false),
+    ("sv_rust_shooters", "1", false, false),
+    ("sv_rust_model_effects", "1", false, false),
+    ("sv_rust_targets", "1", false, false),
     ("sv_rust_trigger_impulse", "1", false, false),
     ("sv_rust_trigger_logic", "1", false, false),
     ("sv_rust_common_helpers", "1", false, false),
