@@ -1,0 +1,267 @@
+map racetrack; _gametype cts; sv_cts_records_to_html 1
+@chars race_records_html_escape
+@call 0 race_records_put One|0123456789ABCDEF|30|900|1000
+@call 0 race_records_put <Two>||31|901|1001
+@call 0 race_records_to_html -
+@call 0 race_records_to_html -
+@text 0 race_world_record_for_map racetrack
+@text 0 race_world_record_for_map aggressor
+4 records
+
+map aggressor; set g_campaign 1; set g_campaign_skill 1; set _cl_playermodel models/player/marine.iqm; set _campaign_name rexuiz; set _campaign_index 8
+4 say hello
+@wait 3
+
+map aggressor; g_campaign 1; set _campaign_name nonsense; set _campaign_index 0
+4 say hello
+
+sv_gametypevote "*dm tdm:minsta nonsense ctf ca lms"; sv_gametypevote_time 4; sv_gametypevote_same_limit 2; g_maplist_votable 6; g_maplist_votable_suggestions 1; g_maplist_votable_override_mostrecent 1; g_maplist_votable_detail 1; g_maplist_votable_timeout 20; g_maplist "aggressor bleach accident fuse"
+timelimit -1
+@wait 2
+4 suggestmap aggressor
+4 suggestmap aggressor
+4 suggestmap bleach
+4 suggestmap nonsense
+4 suggestmap accident
+3 suggestmap fuse
+4 suggestmap
+4 mv_getpic 0
+@set 4 impulse 1
+@set 3 impulse 2
+@wait 9
+@set 4 impulse 1
+@set 3 impulse 2
+@wait 9
+@wait 9
+@wait 9
+
+g_nadgets 1; g_nadgets_type_selectable all; timelimit 0
+4 picknade
+4 picknade 2
+4 picknade normal
+4 picknade fire
+4 picknade random
+4 picknade nonsense
+@wait 2
+4 picknade ice
+
+g_nadgets 1; g_nadgets_double 1; g_nadgets_type_selectable_primary all; g_nadgets_type_selectable_secondary all; timelimit 0
+4 picknade
+4 picknade normal normal
+4 picknade fire ice
+4 picknade normal fire
+4 picknade random random
+4 picknade normal nonsense
+@wait 2
+4 picknade ice fire
+
+map fuse; sv_stat 1; sv_stat_bots 1; skill 8; g_pickup_drop_backpack 1; fraglimit 0; timelimit 0
+@wait 30
+4 kill
+3 kill
+@wait 5
+timelimit -1
+@wait 3
+
+sv_radio 1; sv_radio_queue 1; sv_radio_queue_list_url http://127.0.0.1/; timelimit 0
+sv_cmd radio_play http://127.0.0.1/a.ogg
+sv_cmd radio_queue http://127.0.0.1/a.pk3 a.ogg 20 One
+sv_cmd radio_queue http://127.0.0.1/b.pk3 b.ogg 5 Two
+@wait 3
+@wait 8
+sv_cmd radio_queue_skip
+sv_cmd radio_queue_skip
+sv_cmd radio_stop
+
+timelimit 0; sv_gameplayfix_keys_vanish 1
+@set 3 items 131072
+@set 3 state 1
+@set 4 items 0
+@call 3 item_key_apply e4|e3
+@set 3 state 0
+@call 3 item_key_apply e4|e3
+@set 3 state 1
+@wait 2
+@set 3 items 262144
+@set 4 items 0
+@call 3 item_key_apply e4|e3
+@set 3 items 393216
+@set 4 items 393216
+@call 3 item_key_apply e4|e3
+@set 3 items 524288
+@set 4 items 0
+@wait 2
+@call 3 item_key_apply e4|e3
+@set 4 health 88
+4 say %h %a %l %w %s %d %y %% %n %x
+4 say %h %l
+4 say \\ %a %W %p %q
+@set 4 weapon 0
+4 say %w %W
+@wait 1
+
+sv_udpchat 1; sv_udpchat_server 10.2.2.1:26000; sv_udpchat_id probe; sv_udpchat_spamstatus 2; timelimit 0
+@wait 9
+4 say one
+4 say two
+4 say three
+
+sv_gametypevote "dm"; timelimit 0
+timelimit -1
+@wait 9
+@wait 5
+
+sv_gametypevote "nonsense"; timelimit 0
+timelimit -1
+@wait 9
+@wait 5
+
+map aggressor; set _restore_game 1
+4 say hello
+@wait 2
+
+map aggressor; set g_campaign 1; set _campaign_name rexsurvival; set _campaign_index 1
+4 say hello
+@wait 2
+
+g_bloodloss 50; sv_ready_restart 1; g_warmup 30; g_warmup_allow_timeout 1; sv_timeout 1; sv_timeout_number 2; sv_timeout_leadtime 1; sv_timeout_length 3
+4 ready
+4 timeout
+@wait 3
+4 timein
+@wait 3
+3 ready
+@wait 6
+4 timeout
+@wait 8
+
+skill 5; timelimit 0; g_maplist_check_waypoints 0
+sv_cmd gotomap nonsense
+sv_cmd gametype nonsense
+sv_cmd gametype ctf
+sv_cmd gametype chess
+sv_cmd gametype dm
+sv_cmd gettaginfo w 0 1
+sv_cmd gettaginfo models/player/marine.iqm 0 1
+sv_cmd gettaginfo models/player/marine.iqm 0 tag_weapon "echo " " end"
+sv_cmd gettaginfo models/player/marine.iqm 0 nonsense
+sv_cmd team_lock
+sv_cmd unteam_lock
+sv_cmd bot_cmd load nothing.cfg
+sv_cmd bot_cmd load probe_bots.cfg
+@wait 2
+sv_cmd bot_cmd 1 continue
+sv_cmd bot_cmd 1 wait_until 30
+sv_cmd bot_cmd 2 movetotarget nothing
+sv_cmd bot_cmd 2 selectweapon 3
+sv_cmd bot_cmd 2 console "echo probe"
+sv_cmd bot_cmd 2 sound "0 1 1 misc/talk.wav"
+sv_cmd bot_cmd 2 if "health > 50"
+sv_cmd bot_cmd 2 impulse 2
+sv_cmd bot_cmd 2 else
+sv_cmd bot_cmd 2 impulse 3
+sv_cmd bot_cmd 2 fi
+@wait 2
+@set 4 classname observer ;; @call 0 GameCommand nospectators
+sv_cmd adminmsg 4 hello
+sv_cmd __FORCE_READY_RESTART
+@wait 3
+
+_gametype tdm; skill 5; timelimit 0
+sv_cmd team_lock
+sv_cmd movetoteam 3 blue
+sv_cmd movetoteam 3 red
+sv_cmd movetoteam 99 red
+sv_cmd unteam_lock
+sv_cmd shuffleteams
+sv_cmd teamstatus
+@wait 3
+sv_cmd gametype ctf
+
+map runningmanctf; _gametype ctf; skill 0; timelimit 0; bot_nofire 1
+@goto 4 ctf_flag_team 1
+@goto 4 ctf_flag_team 2
+@goto 4 ctf_flag_team 1
+@goto 4 ctf_flag_team 2
+@goto 4 ctf_flag_team 1
+4 kill
+@goto 3 ctf_flag_team 1
+@goto 3 ctf_flag_team 2
+@goto 2 ctf_flag_team 1
+@goto 2 ctf_flag_team 2
+@goto 1 ctf_flag_team 1
+@goto 1 ctf_flag_team 2
+@wait 3
+@goto 3 ctf_flag_team 1
+@goto 3 ctf_flag_team 2
+3 kill
+@goto 4 ctf_flag_team 1
+@goto 4 ctf_flag_team 2
+@goto 2 ctf_flag_team 1
+@goto 2 ctf_flag_team 2
+@wait 2
+4 dropflag
+4 kill
+@wait 35
+sv_cmd teamstatus
+
+map runningmanctf; _gametype ctf; g_ctf_win_mode 2; skill 0; timelimit 0; bot_nofire 1; g_ctf_captimerecord_always 1
+@goto 4 ctf_flag_team 1
+@goto 4 ctf_flag_team 2
+@goto 4 ctf_flag_team 1
+@goto 4 ctf_flag_team 2
+4 kill
+@goto 1 ctf_flag_team 1
+@goto 2 ctf_flag_team 1
+@goto 3 ctf_flag_team 1
+@goto 1 ctf_flag_team 2
+@goto 2 ctf_flag_team 2
+@goto 3 ctf_flag_team 2
+@wait 35
+sv_cmd teamstatus
+
+map rink_nexball_hockey_r1; _gametype nexball; skill 0; timelimit 0
+@wait 3
+@goto 4 nexball_hockey 1
+@wait 1
+@goto 7 nexball_goal 1
+@call 0 nexball_goal_touch -
+@wait 2
+
+g_minstagib 1; skill 0; bot_nofire 1; timelimit 0
+@set 4 ammo_cells 0 ;; @set 4 health 100
+@wait 6
+@set 4 ammo_cells 5
+@wait 1
+@set 3 ammo_cells 0 ;; @set 3 health 30
+@wait 12
+
+timelimit 0; sv_gameplayfix_keys_vanish 1; skill 0; bot_nofire 1
+@wait 2
+@set 4 items 131072 ;; @set 3 items 131072 ;; @set 3 state 1 ;; @call 3 item_key_apply e4|e3
+@set 4 items 262144 ;; @set 3 items 262144 ;; @set 3 state 1 ;; @call 3 item_key_apply e4|e3
+@set 4 items 524288 ;; @set 3 items 524288 ;; @set 3 state 1 ;; @call 3 item_key_apply e4|e3
+@set 4 items 0 ;; @set 3 items 262144 ;; @set 3 state 1 ;; @call 3 item_key_apply e4|e3
+@set 4 items 0 ;; @set 3 items 524288 ;; @set 3 state 1 ;; @call 3 item_key_apply e4|e3
+
+g_nadgets 1; g_nadgets_double 1; g_nadgets_type_selectable_primary all; g_nadgets_type_selectable_secondary all; timelimit 0; skill 0; bot_nofire 1
+4 picknade normal fire
+4 picknade random ice
+@call 4 nadget_Pick 1
+@set 4 hg_type1_picked 1024 ;; @call 4 nadget_Pick 3
+@wait 2
+
+g_start_weapon_zapper 1; g_use_ammunition 0; skill 8; timelimit 0; g_balance_zapper_secondary 1
+@wait 20
+
+timelimit 0; alias mute "prvm_edictset server $1 muted 1; prvm_edictset server $1 voipgroup 0"; alias unmute "prvm_edictset server $1 muted 0"; alias abuser "prvm_edictset server $1 abuser 1"
+4 say one
+mute 4
+4 say two
+prvm_edictget server 4 muted
+unmute 4
+4 say three
+abuser 3
+3 say four
+prvm_edictset server 900 muted 1
+prvm_edictset server 4 nothing 1

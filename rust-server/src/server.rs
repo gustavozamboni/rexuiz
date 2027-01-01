@@ -967,6 +967,8 @@ impl Server {
     /// `sv_cmd` gives its words to the program's `GameCommand`, in order:
     /// the buffer pauses for it and goes on after.
     pub fn run_console(&mut self) {
+        let now = self.engine.realtime;
+        self.engine.console.run_deferred(now);
         loop {
             let Self { engine, .. } = self;
             let files = &engine.files;
@@ -978,6 +980,7 @@ impl Server {
             let mut configs = Vec::new();
             let mut profiles = Vec::new();
             let mut edict_gets = Vec::new();
+            let mut edict_sets = Vec::new();
             let mut list_rules = false;
             engine.console.execute(&read, &mut |console, words| {
                 let stopped = game_command.is_some() || map_command.is_some();
@@ -1028,6 +1031,17 @@ impl Server {
                     } else {
                         console.print("prvm_edictget <program name> <edict number> <field>".into());
                     }
+                } else if words[0] == "prvm_edictset" {
+                    if words.len() == 5 && words[1] == "server" {
+                        edict_sets.push((words[2].clone(), words[3].clone(), words[4].clone()));
+                    } else {
+                        console.print("prvm_edictset <program name> <edict number> <field> <value>".into());
+                    }
+                } else if words[0] == "modelprecache" {
+                    // The game asks for a model early: read when it is used.
+                    if words.len() != 2 {
+                        console.print("usage: modelprecache <filename>".into());
+                    }
                 } else if words[0] == "saveconfig" {
                     configs.push(words.get(1).cloned().unwrap_or_else(|| "config.cfg".into()));
                 } else if words[0] == "curl" {
@@ -1045,6 +1059,19 @@ impl Server {
             });
             for file in configs {
                 engine.save_config(&file);
+            }
+            // `prvm_edictset server N FIELD VALUE` (`PRVM_ED_EdictSet_f`):
+            // Rexuiz's `mute`, `unmute` and `abuser` are aliases of it.
+            for (number, field, value) in edict_sets {
+                // (`atoi`: 0, the world, for a word.)
+                let n = rexuiz_assets::math::atof(&number) as u32;
+                match self.vm.progs.field(&field).cloned() {
+                    _ if n >= engine.num_edicts => engine.print(format!("edict {n} is out of range\n")),
+                    None => engine.print(format!("Key {field} not found !\n")),
+                    Some(def) => {
+                        parse_epair(&mut self.vm, n, &def, &value, true);
+                    }
+                }
             }
             // `prvm_edictget server N FIELD`: the field's value, printed
             // as DarkPlaces does (for live debugging).
@@ -1232,7 +1259,14 @@ impl Server {
     fn reload_program(&mut self) -> Result<()> {
         let data = self.engine.files.read("progs.dat").context("no progs.dat in the game data")?;
         let progs = Progs::parse(&data).context("cannot read progs.dat")?;
+        #[cfg(test)]
+        let covered = std::mem::take(&mut self.vm.covered);
         self.vm = Vm::new(progs, offsets::ENGINE_FIELDS, offsets::ENGINE_GLOBALS, EDICTS_START);
+        // A test's record goes on: each map loads the same program again.
+        #[cfg(test)]
+        if covered.len() == self.vm.progs.statements.len() {
+            self.vm.covered = covered;
+        }
         for line in crate::builtins::replace_functions(&mut self.vm) {
             self.engine.print(line);
         }
@@ -1267,20 +1301,27 @@ impl Server {
                     self.engine.print(format!("dlcache/{name} download failed: {e}\n"));
                 }
                 crate::web::Done::Uri { id, status, data, program } => {
-                    let Some(f) = self.vm.progs.function("URI_Get_Callback").filter(|_| program == self.engine.program) else { continue };
-                    let mark = self.vm.temp_strings_len();
-                    let data = self.vm.temp_string(&data);
-                    self.vm.set_float(crate::progs::OFS_PARM0, id);
-                    self.vm.set_float(crate::progs::OFS_PARM0 + 3, status as f32);
-                    self.vm.set_int(crate::progs::OFS_PARM0 + 6, data);
-                    self.vm.set_float(self.engine.globals.time as usize, self.engine.time as f32);
-                    let result = self.vm.execute(f, &mut self.engine);
-                    self.vm.truncate_temp_strings(mark);
-                    result?;
+                    if program == self.engine.program {
+                        self.uri_answer(id, status, &data)?;
+                    }
                 }
             }
         }
         Ok(())
+    }
+
+    /// `URI_Get_Callback(id, status, data)`, if the program has it.
+    fn uri_answer(&mut self, id: f32, status: i32, data: &[u8]) -> Result<()> {
+        let Some(f) = self.vm.progs.function("URI_Get_Callback") else { return Ok(()) };
+        let mark = self.vm.temp_strings_len();
+        let data = self.vm.temp_string(data);
+        self.vm.set_float(crate::progs::OFS_PARM0, id);
+        self.vm.set_float(crate::progs::OFS_PARM0 + 3, status as f32);
+        self.vm.set_int(crate::progs::OFS_PARM0 + 6, data);
+        self.vm.set_float(self.engine.globals.time as usize, self.engine.time as f32);
+        let result = self.vm.execute(f, &mut self.engine);
+        self.vm.truncate_temp_strings(mark);
+        result.map(|_| ())
     }
 
     /// `SV_GameCommand_f`: `GameCommand(args)`, if the program has it.
@@ -4378,6 +4419,50 @@ mod real {
         out.join("; ")
     }
 
+    /// Entities for the `probe_spawns` games: `target_spawn` with each of
+    /// its replacements, sums and mistakes, used by `@use`; and each
+    /// filter that keeps or removes an entity as the map loads.
+    const SPAWNS: &str = r#"
+{ "classname" "info_null_probe" "targetname" "probe_a" "origin" "1 2 3" "health" "7" }
+{ "classname" "info_notnull" "targetname" "probe_t" "origin" "10 20 30" "health" "50" }
+{ "classname" "info_notnull" "targetname" "probe_t2" "origin" "64 0 64" "health" "5" "message" "two" }
+{ "classname" "target_spawn" "targetname" "probe_edit" "target" "probe_t" "killtarget" "probe_t2" "target2" "probe_t2" "target3" "probe_t2" "target4" "probe_t2" "message" "health $target2.health+5+10 origin $target3.origin+'1 2 3'+'4 5 6' netname $target4.message+more message $$kept.x cnt $time+1 owner $self enemy $activator dmg $other.health goalentity $pusher oldenemy $target aiment $killtarget nonsense 1 health $nonsense health $time.health health $target2.nonsense owner $self+1 netname $target4.message+a+b" }
+{ "classname" "target_spawn" "targetname" "probe_new" "count" "2" "message" "classname 'info_notnull' origin '0 0 64' model 'models/runematch/rune.mdl' mins '-8 -8 -8' maxs '8 8 8' $ _setmodel $ _setsize netname $activator.netname" }
+{ "classname" "info_notnull" "targetname" "probe_a" "gametypefilter" "ffa" }
+{ "classname" "info_notnull" "targetname" "probe_b" "gametypefilter" "-dm" }
+{ "classname" "info_notnull" "targetname" "probe_c" "gametype" "ffa tournament" }
+{ "classname" "info_notnull" "targetname" "probe_d" "gametype" "single" }
+{ "classname" "info_notnull" "targetname" "probe_e" "not_gametype" "ffa" }
+{ "classname" "info_notnull" "targetname" "probe_f" "not_gametype" "single" }
+{ "classname" "info_notnull" "targetname" "probe_c0" "cvarfilter" "skill>=1" }
+{ "classname" "info_notnull" "targetname" "probe_c1" "cvarfilter" "skill>=99" }
+{ "classname" "info_notnull" "targetname" "probe_c2" "cvarfilter" "skill<=99" }
+{ "classname" "info_notnull" "targetname" "probe_c3" "cvarfilter" "skill<=-1" }
+{ "classname" "info_notnull" "targetname" "probe_c4" "cvarfilter" "skill>-1" }
+{ "classname" "info_notnull" "targetname" "probe_c5" "cvarfilter" "skill>99" }
+{ "classname" "info_notnull" "targetname" "probe_c6" "cvarfilter" "skill<99" }
+{ "classname" "info_notnull" "targetname" "probe_c7" "cvarfilter" "skill<-1" }
+{ "classname" "info_notnull" "targetname" "probe_c8" "cvarfilter" "g_profile===nothing" }
+{ "classname" "info_notnull" "targetname" "probe_c9" "cvarfilter" "hostname===nothing" }
+{ "classname" "info_notnull" "targetname" "probe_c10" "cvarfilter" "hostname!==nothing" }
+{ "classname" "info_notnull" "targetname" "probe_c11" "cvarfilter" "skill==99" }
+{ "classname" "info_notnull" "targetname" "probe_c12" "cvarfilter" "skill!=99" }
+{ "classname" "info_notnull" "targetname" "probe_c13" "cvarfilter" "skill!=5" }
+{ "classname" "info_notnull" "targetname" "probe_c14" "cvarfilter" "!g_probe" }
+{ "classname" "info_notnull" "targetname" "probe_c15" "cvarfilter" "!skill" }
+{ "classname" "info_notnull" "targetname" "probe_c16" "cvarfilter" "skill" }
+{ "classname" "info_notnull" "targetname" "probe_c17" "cvarfilter" "g_probe" }
+{ "classname" "info_notnull" "targetname" "probe_c18" "cvarfilter" "-skill" }
+{ "classname" "info_notnull" "targetname" "probe_c19" "cvarfilter" "-g_probe" }
+{ "classname" "info_notnull" "targetname" "probe_c20" "cvarfilter" "+skill>=1 skill<99" }
+{ "classname" "info_notnull" "angles" "0 -1 0" "originjitter" "8 8 8" "anglesjitter" "10 20 30" "anglejitter" "5" }
+{ "classname" "info_notnull" "angles" "0 -2 0" "cvarfilter" "skill!==5" }
+{ "classname" "item_health_small" "origin" "64 0 64" "count" "2" }
+{ "classname" "item_health_medium" "origin" "96 0 64" }
+{ "classname" "item_health_large" "origin" "128 0 64" }
+{ "classname" "target_spawn" "spawnflags" "2" "message" "classname info_notnull health 3" }
+"#;
+
     /// Two servers at the same game, one with every rule in QuakeC
     /// (`sv_rust_rules 0`), the other with the Rust rules: `aggressor`
     /// with 4 bots and `settings`.
@@ -4406,6 +4491,14 @@ mod real {
             // The last folder mounted is the one written to.
             let written = written.join(rules);
             std::fs::create_dir_all(&written).unwrap();
+            // `target_spawn`: a map's own entities made and changed in play.
+            if settings.contains("probe_spawns") {
+                let own = files.read(&format!("maps/{map}.ent")).map(|t| String::from_utf8_lossy(&t).into_owned());
+                let mut text = own.unwrap_or_else(|| Bsp::parse(&files.read(&format!("maps/{map}.bsp")).unwrap()).unwrap().entities);
+                text.push_str(SPAWNS);
+                std::fs::create_dir_all(written.join("maps")).unwrap();
+                std::fs::write(written.join(format!("maps/{map}.ent")), text).unwrap();
+            }
             // Chess needs a board, which no usual map has: one is added to
             // the map's entities.
             if settings.contains("_gametype chess") {
@@ -4425,6 +4518,9 @@ mod real {
             server.run_console();
             // The list of settings changed (`cvar_changes`) does not name it.
             server.engine.console.cvars.set_default("sv_rust_rules", rules);
+            if rules == "0" {
+                server.vm.covered = vec![false; server.vm.progs.statements.len()];
+            }
             server.spawn(map).unwrap();
             if let Some(gametype) = gametype {
                 let (f, name) = (server.vm.progs.function("game_type_from_name").unwrap(), server.vm.alloc_string(gametype.as_bytes()) as u32);
@@ -4434,9 +4530,7 @@ mod real {
             }
             server
         };
-        let (mut quakec, rust) = (start("0"), start("1"));
-        quakec.vm.covered = vec![false; quakec.vm.progs.statements.len()];
-        (quakec, rust)
+        (start("0"), start("1"))
     }
 
     /// The statements `quakec` ran, compared alike by now, added to those
@@ -4446,8 +4540,6 @@ mod real {
         static COVERED: std::sync::Mutex<Vec<bool>> = std::sync::Mutex::new(Vec::new());
         let Some(path) = std::env::var_os("REXUIZ_TEST_COVERAGE") else { return };
         let mut covered = COVERED.lock().unwrap();
-        // A game that changed map has a new program, which records nothing:
-        // what ran before stays.
         let length = covered.len().max(quakec.vm.covered.len());
         covered.resize(length, false);
         for (all, &ran) in covered.iter_mut().zip(&quakec.vm.covered) {
@@ -5823,12 +5915,129 @@ mod real {
         assert_eq!(entities("sv_entpatch 1"), entities("sv_entpatch 0") + 2);
     }
 
+    /// A test's own instruction to one server (never over a network),
+    /// several in the same frame between ` ;; `:
+    /// - `@set 4.scorekeeper FIELD VALUE`: an entity's field;
+    /// - `@call SELF FUNCTION A|B`: a function, its arguments `e4` an
+    ///   entity, `#NAME` a global, a number, else a text;
+    /// - `@text` ...: the same for a function that answers a text, printed;
+    /// - `@chars FUNCTION`: that function with each character;
+    /// - `@wait SECONDS`: nothing typed for so long;
+    /// - `@uri NAME+1 STATUS TEXT`: a web answer to the handler in global
+    ///   `NAME`, `\\n` a new line;
+    /// - `@goto 4 CLASS 2`: player 4 to the second entity of that class;
+    /// - `@ext TEXT`: another server's `extResponse`;
+    /// - `@use NAME 4`: the entity of that `targetname`, used by player 4.
+    fn instruct(server: &mut Server, instruction: &str) {
+        let (word, rest) = instruction.split_once(' ').unwrap();
+        let global = |server: &Server, name: &str| server.vm.globals[server.vm.progs.global(name).unwrap_or_else(|| panic!("no global {name}")).ofs as usize];
+        let call = |server: &mut Server, this: u32, function: &str, args: &[[u32; 3]]| {
+            let f = server.vm.progs.function(function).unwrap_or_else(|| panic!("no function {function}"));
+            let at = server.vm.progs.global("self").unwrap().ofs as usize;
+            let before = std::mem::replace(&mut server.vm.globals[at], this);
+            let answer = server.vm.call(f, args, &mut server.engine).unwrap_or_else(|e| panic!("{instruction}: {e:#}"));
+            server.vm.globals[at] = before;
+            answer
+        };
+        match word {
+            "@set" => {
+                let [path, name, value] = rest.splitn(3, ' ').collect::<Vec<_>>()[..] else { panic!("{instruction}") };
+                let mut steps = path.split('.');
+                let mut e: u32 = steps.next().unwrap().parse().unwrap();
+                for step in steps {
+                    e = server.vm.field_int(e, server.vm.progs.field(step).unwrap().ofs as u32) as u32;
+                }
+                assert!(e != 0, "{instruction}: the world");
+                let field = server.vm.progs.field(name).unwrap_or_else(|| panic!("no field {name}"));
+                let (at, kind) = ((e * server.vm.entity_fields) as usize + field.ofs as usize, field.kind);
+                match kind {
+                    crate::progs::Type::String => server.vm.fields[at] = server.vm.alloc_string(value.as_bytes()) as u32,
+                    _ => value.split(' ').enumerate().for_each(|(k, v)| server.vm.fields[at + k] = v.parse::<f32>().unwrap().to_bits()),
+                }
+            }
+            "@call" | "@text" => {
+                let [this, function, args] = rest.splitn(3, ' ').collect::<Vec<_>>()[..] else { panic!("{instruction}") };
+                let args: Vec<[u32; 3]> = args
+                    .split('|')
+                    .filter(|a| *a != "-")
+                    .map(|a| {
+                        let entity = a.strip_prefix('e').and_then(|n| n.parse::<u32>().ok());
+                        let value = if let Some(name) = a.strip_prefix('#') {
+                            global(server, name)
+                        } else if let Some(n) = entity {
+                            n
+                        } else if let Ok(n) = a.parse::<f32>() {
+                            n.to_bits()
+                        } else {
+                            server.vm.alloc_string(a.trim_matches('"').as_bytes()) as u32
+                        };
+                        [value, 0, 0]
+                    })
+                    .collect();
+                let answer = call(server, this.parse().unwrap(), function, &args)[0];
+                if word == "@text" {
+                    let answer = format!("{}\n", server.vm.string(answer as i32).escape_ascii());
+                    server.engine.print(answer);
+                }
+            }
+            "@chars" => {
+                let characters = (0xe000..=0xe0ff).filter_map(char::from_u32).map(|c| c.to_string().into_bytes());
+                for c in (1..=255).map(|b: u8| vec![b]).chain(characters) {
+                    let text = server.vm.alloc_string(&[b"a", &c[..], b"b"].concat()) as u32;
+                    let answer = call(server, 1, rest, &[[text, 0, 0]])[0] as i32;
+                    let answer = format!("{}\n", server.vm.string(answer).escape_ascii());
+                    server.engine.print(answer);
+                }
+            }
+            "@wait" => {
+                let frames = rest.parse::<f32>().unwrap() * 60.0;
+                for frame in 0..frames as u32 {
+                    server.frame(1.0 / 60.0).unwrap_or_else(|e| panic!("{instruction}, frame {frame}: {e:#}"));
+                }
+            }
+            "@uri" => {
+                let [handler, status, text] = rest.splitn(3, ' ').collect::<Vec<_>>()[..] else { panic!("{instruction}") };
+                let (name, more) = handler.split_once('+').unwrap_or((handler, "0"));
+                let id = f32::from_bits(global(server, name)) + more.parse::<f32>().unwrap();
+                server.uri_answer(id, status.parse().unwrap(), text.replace("\\n", "\n").as_bytes()).unwrap_or_else(|e| panic!("{instruction}: {e:#}"));
+            }
+            "@use" => {
+                let (name, by) = rest.split_once(' ').unwrap();
+                let field = |name: &str| server.vm.progs.field(name).unwrap().ofs as u32;
+                let (targetname, use_) = (field("targetname"), field("use"));
+                let e = (1..server.engine.num_edicts).find(|&e| !server.engine.is_free(e) && server.vm.string(server.vm.field_int(e, targetname)) == name.as_bytes());
+                let e = e.unwrap_or_else(|| panic!("no entity {name}"));
+                for (name, value) in [("self", e), ("other", by.parse().unwrap()), ("activator", by.parse().unwrap())] {
+                    let at = server.vm.progs.global(name).unwrap().ofs as usize;
+                    server.vm.globals[at] = value;
+                }
+                let f = server.vm.field_int(e, use_) as usize;
+                server.vm.call(f, &[], &mut server.engine).unwrap_or_else(|e| panic!("{instruction}: {e:#}"));
+            }
+            "@goto" => {
+                let [e, class, nth] = rest.splitn(3, ' ').collect::<Vec<_>>()[..] else { panic!("{instruction}") };
+                let field = |name: &str| server.vm.progs.field(name).unwrap().ofs as u32;
+                let (classname, origin) = (field("classname"), field("origin"));
+                let mut found = (1..server.engine.num_edicts).filter(|&e| !server.engine.is_free(e) && server.vm.string(server.vm.field_int(e, classname)) == class.as_bytes());
+                let to = found.nth(nth.parse::<usize>().unwrap() - 1).unwrap_or_else(|| panic!("{instruction}: none"));
+                let at = |e: u32| ((e * server.vm.entity_fields) + origin) as usize;
+                let (from, to) = (at(to), at(e.parse().unwrap()));
+                server.vm.fields.copy_within(from..from + 3, to);
+            }
+            "@ext" => server.engine.extresponses.push_back(rest.to_string()),
+            _ => panic!("{instruction}"),
+        }
+    }
+
     /// The same commands typed in two games, one with every rule in QuakeC
     /// and one in Rust, which must stay the same, with what they print:
     /// those that only mean something one after the other (a vote called,
     /// then answered), which no single call reaches. `4 vote yes` is
     /// player 4's, a line without a number the server console's.
     /// `REXUIZ_TEST_GAMES=a`: only the games whose settings hold `a`.
+    /// More games are in `testdata/commands.txt`, each its settings then a
+    /// command a line, an empty line between two; `REXUIZ_TEST_SCRIPT=file`:
+    /// that file's alone.
     #[test]
     #[ignore = "needs Rexuiz's data in ~/Rexuiz/data"]
     fn rust_rules_keep_commands_identical() {
@@ -5882,7 +6091,66 @@ mod real {
                     "4 spectate", "4 waypoint remove", "4 waypoint spawn", "4 waypoint remove",
                 ],
             ),
+            (
+                "sv_sysinfo_checker http://127.0.0.1/; sv_sysinfo_precache_player_models models/player/marine.iqm; timelimit 0",
+                &[
+                    "@set 3 sysinfo probe", "@set 4 sysinfo probe", "@set 3 netaddress 10.0.0.1", "@set 4 netaddress 10.0.0.2", "@uri URI_SYSINFO_CHECKER 404 none", "@uri URI_SYSINFO_CHECKER 0 ", "@uri URI_SYSINFO_CHECKER 0 other saboteur muted",
+                    "@uri URI_SYSINFO_CHECKER 0 probe saboteur muted stacker noteam", "@uri URI_SYSINFO_CHECKER 0 probe retard", "4 say hello", "@uri URI_SYSINFO_CHECKER 0 probe abuser flag=FR", "sv_cmd teamstatus",
+                    "@uri URI_SYSINFO_CHECKER 0 probe clid=0123456789ABCDEF", "@uri URI_SYSINFO_CHECKER 0 probe model=models/player/marine.iqm model=nothing", "@uri URI_SYSINFO_CHECKER 0 probe scorebonus=2", "@uri URI_SYSINFO_CHECKER 0 probe scorebonus=3,0.5",
+                    "4 kill", "3 kill", "@set 3 netaddress 10.0.0.2", "@uri URI_SYSINFO_CHECKER 0 probe nodup", "sv_cmd teamstatus", "@uri URI_SYSINFO_CHECKER 0 probe drop muted",
+                ],
+            ),
+            (
+                "_gametype tdm; sv_sysinfo_checker http://127.0.0.1/",
+                &["@set 4 sysinfo probe", "@uri URI_SYSINFO_CHECKER 0 probe noteam", "4 join", "4 selectteam red"],
+            ),
+            (
+                "g_ban_sync_uri http://127.0.0.1/; g_ban_sync_trusted_servers \"10.1.1.1 10.1.1.2\"; g_ban_sync_interval 5; g_ban_sync_timeout 45; g_ban_sync_trusted_servers_verify 1; timelimit 0",
+                &[
+                    "@uri BAN_URI_GET+20 0 none", "@uri BAN_URI_GET 0 10.9.8.7\\n600\\nprobe\\n10.1.1.1\\n10.9.8.8\\n1\\nshort\\n10.1.1.1\\n10.9.x\\n600\\nbad\\n10.1.1.1\\n10.9.8.9\\n600\\nstranger\\n10.5.5.5", "sv_cmd bans",
+                    "@uri BAN_URI_GET 0 again", "@call 0 ban_online_list_think -", "@uri BAN_URI_GET 500 none", "@call 0 ban_online_list_think -", "@uri BAN_URI_GET 0 <html>", "@call 0 ban_online_list_think -", "@uri BAN_URI_GET 0 a\rb",
+                    "@call 0 ban_online_list_think -", "@uri BAN_URI_GET 0 one\\ntwo", "@call 0 ban_online_list_think -", "@uri BAN_URI_GET 0 ", "@call 0 ban_online_list_think -", "g_ban_sync_interval 0", "@uri BAN_URI_GET 0 none",
+                    "sv_cmd ban 10.1.2.3 600 probe", "sv_cmd unban 0", "sv_cmd bans",
+                ],
+            ),
+            (
+                "sv_rank 1; sv_rank_external_database http://127.0.0.1/; sv_rank_external_database_key probe; timelimit 0",
+                &[
+                    "@set 3 clid 0123456789ABCDEF", "@set 4 clid FEDCBA9876543210", "@uri RANK_URI_HANDLER 500 none", "@uri RANK_URI_HANDLER 0 0123456789ABCDEF wrong 900", "@uri RANK_URI_HANDLER 0 0123456789ABCDEF ffa 0",
+                    "@uri RANK_URI_HANDLER 0 0123456789ABCDEF ffa 900", "@uri RANK_URI_HANDLER 0 FEDCBA9876543210 ffa 1200", "@call 0 rank_distribute e0", "@set 3 play_time 300", "@set 4 play_time 200", "@call 0 rank_distribute e0",
+                    "@call 0 score_player_add e3|#SP_SCORE|30", "@call 0 rank_distribute e0", "@call 0 score_player_add e4|#SP_SCORE|12", "@call 0 rank_distribute e3", "@call 0 rank_distribute e0", "sv_cmd printstats", "4 records", "sv_cmd endmatch",
+                ],
+            ),
+            (
+                "sv_udpchat 1; sv_udpchat_server 10.2.2.1:26000; sv_udpchat_id probe; sv_udpchat_spamstatus 2; set sv_udpchat_client1 10.2.2.2:26000; set sv_udpchat_client2 10.2.2.3:26000; timelimit 0",
+                &[
+                    "4 say hello", "4 say ^1a:b@c", "sv_cmd bprint hello", "@call 0 udp_chat_send probe", "@ext \"10.2.2.1:26000\" udpchat someone: hello", "@ext \"10.2.2.3:26000\" udpchat hello",
+                    "@ext \"10.9.9.9:26000\" udpchat hello", "@ext \"10.2.2.1:26000\" nonsense hello", "@call 4 udp_chat_client_connect_real -",
+                ],
+            ),
+            (
+                "probe_spawns; skill 5; set g_spawncountmultiply_item_health_small 3; set g_spawnreplace_item_health_medium \"item_armor_small item_armor_medium\"; set sv_spawnreplace_item_health_large item_armor_large; timelimit 0",
+                &[
+                    "@use probe_edit 4", "@use probe_new 4", "@use probe_new 3", "@use probe_new 4", "@use probe_edit 3",
+                ],
+            ),
+            (
+                "map racetrack; _gametype race; g_race_probe 1",
+                &[
+                    "@chars race_records_html_escape", "@call 0 race_records_put One|0123456789ABCDEF|30|900|1000", "@call 0 race_records_put <Two>||31|901|1001", "@call 0 race_records_put Three|FEDCBA9876543210|32|902|1002",
+                    "@call 0 race_records_put Four||33|903|1003", "@call 0 race_records_put Five|00000000000000AA|34|904|1004", "@call 0 race_records_put Six||35|905|1005", "@call 0 race_records_put One|0123456789ABCDEF|29|900|1006",
+                    "@call 0 race_records_put One|0123456789ABCDEF|40|900|1006", "sv_cmd records", "4 records", "sv_cmd list_ids", "sv_cmd show_id 1", "sv_cmd validate", "sv_cmd validate 1", "sv_cmd link_id_to_name 1", "sv_cmd link_id_to_name 2",
+                    "sv_cmd link_id_to_name 1 3", "sv_cmd link_id_to_name 2 4", "sv_cmd link_id_to_name 1 2", "sv_cmd records", "sv_cmd link_id_to_name 3 2", "sv_cmd link_id_to_name 2 3", "sv_cmd link_id_to_name 4 3", "sv_cmd records",
+                    "sv_cmd merge_ids 0123456789ABCDEF nonsense", "sv_cmd merge_ids 0123456789ABCDEF FEDCBA9876543210", "sv_cmd merge_ids FEDCBA9876543210 00000000000000AA", "@call 0 race_records_to_html -", "sv_cmd clear_record 2", "sv_cmd clear_record 1",
+                    "sv_cmd merge_map_records racetrack", "sv_cmd validate", "sv_cmd records", "sv_cmd clear_records", "sv_cmd records",
+                ],
+            ),
         ];
+        let own = std::env::var("REXUIZ_TEST_SCRIPT").map(|path| std::fs::read_to_string(path).unwrap());
+        let script = own.as_deref().unwrap_or(include_str!("../testdata/commands.txt"));
+        let scripted: Vec<Vec<&str>> = script.split("\n\n").map(|game| game.lines().filter(|l| !l.is_empty()).collect()).filter(|g: &Vec<_>| !g.is_empty()).collect();
+        let scripted = scripted.iter().map(|g| (g[0], &g[1..]));
+        let games: Vec<(&str, &[&str])> = if own.is_ok() { scripted.collect() } else { games.iter().copied().chain(scripted).collect() };
         let only = std::env::var("REXUIZ_TEST_GAMES").unwrap_or_default();
         std::thread::scope(|scope| {
             for &(settings, commands) in games.iter().filter(|(settings, _)| settings.contains(&only)) {
@@ -5907,6 +6175,7 @@ mod real {
                         let printed = [&mut quakec, &mut rust].map(|server| {
                             server.engine.prints.clear();
                             match command.split_once(' ') {
+                                _ if command.starts_with('@') => command.split(" ;; ").for_each(|c| instruct(server, c)),
                                 Some((n, text)) if n.parse::<usize>().is_ok() => {
                                     let slot = n.parse::<usize>().unwrap() - 1;
                                     server.engine.typed_command(&mut server.vm, slot, text).unwrap_or_else(|e| panic!("{what}: {e:#}"));

@@ -95,6 +95,20 @@ impl Cvars {
         }
     }
 
+    /// `unset NAME` (`Cvar_Del_f`): remove a cvar that `set` or the game
+    /// made; `Err`: why it stays.
+    pub fn remove(&mut self, name: &str) -> Result<(), &'static str> {
+        match self.vars.get(name) {
+            None => Err("is not defined"),
+            Some(c) if c.read_only => Err("is read-only"),
+            Some(c) if c.engine => Err("is static and cannot be deleted"),
+            Some(_) => {
+                self.vars.remove(name);
+                Ok(())
+            }
+        }
+    }
+
     /// `set` or `seta NAME VALUE [DESCRIPTION]` (`Cvar_Set_f`): `seta`
     /// marks it saved; a description is kept.
     pub fn set_command(&mut self, name: &str, value: &str, saved: bool, description: Option<&str>) {
@@ -209,6 +223,10 @@ pub struct Console {
     pub(crate) buffer: VecDeque<String>,
     /// What it printed (`echo`, warnings), oldest first.
     pub output: Vec<String>,
+    /// `defer SECONDS COMMAND`: the commands to come, with the seconds
+    /// left; and the real time they were last counted down.
+    deferred: Vec<(f64, String)>,
+    deferred_at: f64,
 }
 
 /// An alias being run: its words, for `$1` and `$#`, and the raw text
@@ -243,6 +261,26 @@ impl Console {
     /// `Cbuf_AddText`: run `text` after what is waiting.
     pub fn add_text(&mut self, text: &str) {
         self.buffer.extend(split(text));
+    }
+
+    /// `Cbuf_Execute_Deferred`: count the commands of `defer` down to the
+    /// real time `now` (seconds) and queue those due, in the order given.
+    pub fn run_deferred(&mut self, now: f64) {
+        if !(0.0..=1800.0).contains(&(now - self.deferred_at)) {
+            self.deferred_at = now;
+        }
+        let gone = now - self.deferred_at;
+        if gone < 1.0 / 120.0 {
+            return;
+        }
+        self.deferred_at = now;
+        for (left, command) in std::mem::take(&mut self.deferred) {
+            if left - gone <= 0.0 {
+                self.add_text(&command);
+            } else {
+                self.deferred.push((left - gone, command));
+            }
+        }
     }
 
     /// The commands waiting, taken out of the buffer: for tests, which
@@ -431,6 +469,24 @@ impl Console {
                 let text = words[1..].join(" ");
                 self.print(text);
             }
+            "defer" => match words.len() {
+                1 if self.deferred.is_empty() => self.print("No commands are pending.".into()),
+                1 => {
+                    let list: Vec<String> = self.deferred.iter().map(|(left, command)| format!("-> In {left:9.2}: {command}")).collect();
+                    list.into_iter().for_each(|l| self.print(l));
+                }
+                2 if w(1).eq_ignore_ascii_case("clear") => self.deferred.clear(),
+                3 => self.deferred.push((f64::from(atof(w(1))), w(2).into())),
+                _ => self.print("usage: defer <seconds> <command>\n       defer clear".into()),
+            },
+            "unset" if words.len() < 2 => self.print("Del: wrong number of parameters, useage: unset <variablename1> [<variablename2> ...]".into()),
+            "unset" => {
+                for name in &words[1..] {
+                    if let Err(why) = self.cvars.remove(name) {
+                        self.print(format!("Del: {name} {why}"));
+                    }
+                }
+            }
             "toggle" if words.len() >= 2 => {
                 let value = if self.cvars.number(w(1)) != 0.0 { "0" } else { "1" };
                 self.cvars.set(w(1), value);
@@ -514,6 +570,23 @@ mod tests {
 
     /// `saveconfig`'s lines: `seta` cvars always, the engine's saved ones
     /// only when changed, escaped.
+    #[test]
+    fn deferred_commands_wait_and_unset_removes_only_made_cvars() {
+        let mut c = Console::new(Cvars::engine());
+        let run = |c: &mut Console, text: &str, now: f64| {
+            c.add_text(text);
+            c.run_deferred(now);
+            c.execute(&|_| None, &mut |_, words| panic!("unknown {words:?}"));
+            std::mem::take(&mut c.output)
+        };
+        run(&mut c, "set a 1; defer 2 \"echo second; echo third\"; defer 1 \"echo first\"", 10.0);
+        assert_eq!(run(&mut c, "", 10.9), Vec::<String>::new());
+        assert_eq!(run(&mut c, "defer", 11.1), ["-> In      0.90: echo second; echo third", "first"]);
+        assert_eq!(run(&mut c, "", 12.1), ["second", "third"]);
+        assert_eq!(run(&mut c, "unset a nothing sv_maxrate", 12.2), ["Del: nothing is not defined", "Del: sv_maxrate is static and cannot be deleted"]);
+        assert!(c.cvars.get("a").is_none());
+    }
+
     #[test]
     fn saved_cvars_are_written() {
         let mut c = Console::new(Cvars::engine());
