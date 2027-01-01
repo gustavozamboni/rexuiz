@@ -62,6 +62,9 @@ pub struct Params {
     /// key pressed again and rising slower than half a jump, the upward
     /// speed becomes `doublejump_speed` (`g_doublejump_speed 400`).
     pub doublejump: bool,
+    /// `sv_pogostick`: a held jump key jumps again at each landing;
+    /// otherwise it must be released first.
+    pub pogostick: bool,
     pub doublejump_speed: f32,
     /// `g_walljump` (off by default) and its `g_walljump_*` settings: in
     /// the air, jumping next to a wall pushes off it, at most every
@@ -119,6 +122,7 @@ impl Default for Params {
             hook_force_rubber_overstretch: 1000.0,
             hook_air_friction: 0.2,
             doublejump: false,
+            pogostick: true,
             doublejump_speed: 400.0,
             walljump: false,
             walljump_delay: 1.0,
@@ -214,13 +218,13 @@ pub struct Player {
     /// along what and how many; a frame makes at most one of each.
     pub smoke: [Option<(Vec3, Vec3, f32)>; 2],
     /// `FLAG_JUMPRELEASED`: the jump key was up since the last jump.
-    jump_released: bool,
+    pub jump_released: bool,
     /// `FLAG_DOUBLEJUMP`: the double jump (or a dodge) is spent until the
     /// ground.
     double_jumped: bool,
     /// `lastwj`, `lastwjplane`: seconds until the next wall jump, and the
     /// last wall's normal.
-    last_wj: f32,
+    pub last_wj: f32,
     last_wj_plane: Vec3,
     /// `physics_dodging`'s key memory: which of forward, back, right and
     /// left were down (`lastkeys`), the seconds left to tap each again
@@ -481,7 +485,7 @@ impl Player {
             self.smoke[1] = Some((self.origin, Vec3::Z, 10.0));
             self.jump_voice = true;
         }
-        if !self.on_ground {
+        if !self.on_ground || !(p.pogostick || self.jump_released) {
             return;
         }
         self.velocity.z += p.jump_velocity;

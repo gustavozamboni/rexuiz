@@ -40,6 +40,11 @@ chrono = { version = "0.4.46", default-features = false, features = ["clock"] }
 default = ["sound"]
 sound = ["dep:cpal"]
 
+# A full screen game's window property (`compositor`); winit has it
+# already.
+[target.'cfg(all(unix, not(target_vendor = "apple"), not(target_os = "android")))'.dependencies]
+x11rb = "0.13"
+
 [dev-dependencies]
 zip = { version = "9.9.0", default-features = false, features = ["deflate"] }
 

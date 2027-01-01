@@ -533,9 +533,11 @@ impl Gpu {
         let bc = adapter.features() & (wgpu::Features::TEXTURE_COMPRESSION_BC | wgpu::Features::TEXTURE_COMPRESSION_ETC2);
         let flags = u8::from(bc.contains(wgpu::Features::TEXTURE_COMPRESSION_BC)) | u8::from(bc.contains(wgpu::Features::TEXTURE_COMPRESSION_ETC2)) << 1;
         BLOCK_FEATURES.store(flags, std::sync::atomic::Ordering::Relaxed);
+        // The GPU's clock, for the frame profile alone.
+        let timing = if crate::profile::Profile::from_env().enabled() && adapter.features().contains(crate::gputimes::FEATURES) { crate::gputimes::FEATURES } else { wgpu::Features::empty() };
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("rexuiz-viewer"),
-            required_features: bc | if specific { wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES } else { wgpu::Features::empty() },
+            required_features: bc | timing | if specific { wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES } else { wgpu::Features::empty() },
             // The adapter's own largest buffer, not WebGPU's 256 MiB: a
             // map with a thousand models (coop's monsters) needs more
             // vertices than that in one buffer. Likewise its largest
@@ -558,6 +560,7 @@ impl Gpu {
             config.format = *format;
         }
         config.present_mode = present_mode(vsync, window.fullscreen().is_some(), &caps.present_modes);
+        crate::compositor::bypass(&window, window.fullscreen().is_some());
         // Screenshots copy the frame out, where the surface allows it.
         if caps.usages.contains(wgpu::TextureUsages::COPY_SRC) {
             config.usage |= wgpu::TextureUsages::COPY_SRC;
@@ -596,6 +599,7 @@ impl Gpu {
         // A surface is not configured with a frame of it out.
         self.prepared = None;
         self.config.present_mode = present_mode(self.vsync, self.window.fullscreen().is_some(), &self.present_modes);
+        crate::compositor::bypass(&self.window, self.window.fullscreen().is_some());
         self.config.width = width;
         self.config.height = height;
         self.surface.configure(&self.device, &self.config);
@@ -757,6 +761,8 @@ pub struct Renderer {
     /// The parts of the last [`Renderer::render`] after that wait, for
     /// the frame profile: name and time.
     pub draw_parts: Vec<(&'static str, std::time::Duration)>,
+    /// The passes' times on the GPU, for the frame profile.
+    gpu_times: Option<crate::gputimes::GpuTimes>,
     /// The HUD's pictures.
     overlay: crate::overlay::Overlay,
     /// The world at a lower resolution (`r_viewscale`).
@@ -806,7 +812,7 @@ fn cached_texture(cache: &mut TextureCache, device: &wgpu::Device, queue: &wgpu:
 }
 
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
-const SKY_COLOR: wgpu::Color = wgpu::Color { r: 0.35, g: 0.45, b: 0.6, a: 1.0 };
+const SKY_COLOR: wgpu::Color = wgpu::Color::BLACK;
 
 /// Halve an RGBA8 image with a 2x2 box filter. Odd sizes repeat the last
 /// row or column.
@@ -1490,6 +1496,7 @@ impl Renderer {
                 overlay,
                 upscale,
                 bloom,
+                gpu_times: crate::gputimes::GpuTimes::new(&device, &queue),
                 gpu,
                 device,
                 queue,
@@ -1976,6 +1983,14 @@ impl Renderer {
         });
         self.queue.write_buffer(&self.camera_buffer, 0, bytemuck::bytes_of(&uniform));
         let mut encoder = self.device.create_command_encoder(&Default::default());
+        if let Some(t) = &mut self.gpu_times {
+            self.draw_parts.extend(t.begin(&mut encoder));
+        }
+        let time_gpu = |times: &mut Option<crate::gputimes::GpuTimes>, encoder: &mut wgpu::CommandEncoder, name| {
+            if let Some(t) = times {
+                t.mark(encoder, name);
+            }
+        };
         // A `dp_camera` surface in sight: its camera's view first.
         let camera_view = self.camera_view.filter(|_| self.batches.iter().any(|b| b.pass == Pass::Camera && !b.runs.is_empty()));
         if let Some((view_proj, sky_view_proj, eye)) = camera_view {
@@ -2036,6 +2051,7 @@ impl Renderer {
             self.draw_scene(&mut pass, false, time, (width as f32, height as f32));
         }
         part(&mut self.draw_parts, "draw: world");
+        time_gpu(&mut self.gpu_times, &mut encoder, "GPU: world");
         if scaled.is_some() {
             self.upscale.blur(&self.device, &mut encoder, settings.blur);
             self.upscale.draw(&mut encoder, &view, settings.fxaa);
@@ -2046,11 +2062,20 @@ impl Renderer {
             self.bloom.release();
         }
         part(&mut self.draw_parts, "draw: effects");
+        time_gpu(&mut self.gpu_times, &mut encoder, "GPU: effects");
         self.overlay.draw(&self.device, &mut encoder, &view, pics, console_width, &settings.color);
         part(&mut self.draw_parts, "draw: hud");
+        time_gpu(&mut self.gpu_times, &mut encoder, "GPU: hud");
         overlay(&self.gpu, &mut encoder, &view);
         part(&mut self.draw_parts, "draw: menus and console");
+        time_gpu(&mut self.gpu_times, &mut encoder, "GPU: menus and console");
+        if let Some(t) = &self.gpu_times {
+            t.end(&mut encoder);
+        }
         self.gpu.present(encoder, frame);
+        if let Some(t) = &mut self.gpu_times {
+            t.sent();
+        }
         part(&mut self.draw_parts, "draw: submit and present");
     }
 }

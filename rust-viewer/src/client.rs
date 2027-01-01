@@ -1398,7 +1398,7 @@ impl Session {
                             self.radar.remove(*number);
                         }
                         if let crate::csqc::EntityMessage::Update { number, new, entity } = m {
-                            self.physics.absorb(entity);
+                            self.physics.absorb(entity, self.state.clock.time);
                             if crate::predict::VEHICLE_KINDS.contains(&entity.kind) {
                                 self.physics.vehicle = Some(*number);
                             }

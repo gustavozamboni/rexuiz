@@ -229,8 +229,11 @@ impl ShaderLibrary {
             i = brace + 1;
             let mut info = ShaderInfo { name: name.clone(), ..Default::default() };
             let mut depth = 1;
-            // The stage that supplies the image also supplies blending.
             let mut image_stage_done = false;
+            // The first stage alone says how the surface blends, whatever it
+            // draws (DarkPlacesRM's `layers[0]`): a texture multiplied onto a
+            // `$lightmap` stage is an opaque surface.
+            let mut first_stage_done = false;
             let mut stage_has_image = false;
             let mut stage_blend = None;
             let mut stage_alpha = false;
@@ -259,10 +262,13 @@ impl ShaderLibrary {
                     }
                     "}" => {
                         depth -= 1;
-                        if depth == 1 && stage_has_image && !image_stage_done {
-                            image_stage_done = true;
+                        if depth == 1 && !first_stage_done {
+                            first_stage_done = true;
                             info.blend = stage_blend.unwrap_or(info.blend);
                             info.alpha_test = stage_alpha;
+                        }
+                        if depth == 1 && stage_has_image && !image_stage_done {
+                            image_stage_done = true;
                             info.tc_mods = std::mem::take(&mut stage_tc_mods);
                             if stage_frames.len() > 1 {
                                 info.anim_frames = std::mem::take(&mut stage_frames);
@@ -338,6 +344,16 @@ impl ShaderLibrary {
 
 #[cfg(test)]
 mod tests {
+    /// The usual floor: its light, then its texture multiplied onto it.
+    #[test]
+    fn a_texture_over_the_light_is_opaque() {
+        let mut lib = super::ShaderLibrary::default();
+        lib.add_script("t/floor\n{\n\t{\n\t\tmap $lightmap\n\t\trgbGen identity\n\t}\n\t{\n\t\tmap t/floor.tga\n\t\tblendfunc filter\n\t}\n}\nt/stain\n{\n\t{\n\t\tmap t/stain.tga\n\t\tblendfunc filter\n\t}\n\t{\n\t\tmap $lightmap\n\t}\n}\n");
+        assert_eq!(lib.get("t/floor").unwrap().blend, super::Blend::Opaque);
+        assert_eq!(lib.get("t/floor").unwrap().image.as_deref(), Some("t/floor.tga"));
+        assert_eq!(lib.get("t/stain").unwrap().blend, super::Blend::Multiply);
+    }
+
     /// `surfaceparm trans` alone does not make a surface transparent.
     #[test]
     fn the_stages_decide_the_blending_and_nopicmip_is_kept() {
@@ -360,13 +376,13 @@ mod tests {
             {
                 surfaceparm trans
                 cull none
-                { map $lightmap }
                 /* block
                    comment */
                 {
                     blendFunc add
                     map textures/map/glass_img.tga
                 }
+                { map $lightmap }
             }
             textures/map/sky { surfaceparm noimpact skyparms env/sky 512 - }
             textures/common/caulk { surfaceparm nodraw }

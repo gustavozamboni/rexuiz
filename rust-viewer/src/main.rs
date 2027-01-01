@@ -115,6 +115,8 @@ mod triggers;
 mod viewmodel;
 mod osicons;
 mod profile;
+mod compositor;
+mod gputimes;
 mod weapons;
 
 use std::path::PathBuf;
@@ -783,6 +785,9 @@ struct NetPlay {
     /// When `pings` was last sent (`sbar_lastpingstime`), on the client's
     /// clock.
     pinged: f32,
+    /// For the frame profile: the last input finished and where it put
+    /// the eyes, to see how far the server's answer moves them.
+    foreseen: Option<(u32, u32, Vec3)>,
 }
 
 /// The buttons of an input packet: `+attack`, `+attack2`, `+jump`,
@@ -2185,9 +2190,25 @@ impl App {
         let contents = |p: Vec3| collision.point_contents(p.into());
         let env = player::Env { trace: &trace, contents: &contents };
         let own_view = s.own_entity == 0 || s.view_entity == s.own_entity;
-        let predicted = own_view.then(|| s.physics.predict(s.server_move_sequence, s.client_sequence(), |q| s.move_command(q).copied(), &env)).flatten();
-        if let Some(eye) = predicted {
-            self.camera.position = eye;
+        let now = s.state.clock.time;
+        let predict = |to: u32| own_view.then(|| s.physics.predict(s.server_move_sequence, to, |q| s.move_command(q).copied(), &env, now)).flatten();
+        let predicted = predict(s.client_sequence());
+        if self.profile.enabled() {
+            if let Some((server, sequence, eye)) = net.foreseen
+                && server != s.server_move_sequence
+                && sequence >= s.server_move_sequence
+                && let Some((again, _)) = predict(sequence)
+            {
+                let off = (again - eye).length();
+                self.profile.count("view corrections over 1 unit", usize::from(off > 1.0));
+                self.profile.count("view correction (1/100 unit)", (off * 100.0) as usize);
+            }
+            let done = s.client_sequence().saturating_sub(1);
+            net.foreseen = predict(done).map(|(eye, _)| (s.server_move_sequence, done, eye));
+        }
+        if let Some((eye, on_ground)) = predicted {
+            let speed = self.config.game_number("cl_stairsmoothspeed", 200.0);
+            self.camera.position = s.physics.smooth_stairs(eye, on_ground, speed, dt);
         } else if let Some((origin, _)) = s.state.placed(s.view_entity) {
             let height = s.client_data.and_then(|d| d.view_height).unwrap_or(DEFAULT_VIEWHEIGHT);
             self.camera.position = Vec3::from(origin) + Vec3::Z * height as f32;
@@ -4105,6 +4126,11 @@ impl App {
                         self.profile.add(name, time);
                     }
                     self.profile.count("particles", self.particles.as_ref().map_or(0, |(p, _)| p.len()));
+                    // Not every frame is timed on the GPU: its parts are
+                    // averages over these.
+                    if renderer.draw_parts.iter().any(|p| p.0.starts_with("GPU")) {
+                        self.profile.timed();
+                    }
                     self.profile.count("lights", lights.len());
                     self.profile.count("draw calls", renderer.draw_calls());
                     self.profile.count("triangles", renderer.visible_triangles);
@@ -4614,8 +4640,8 @@ fn run(arguments: Vec<String>, event_loop: impl FnOnce() -> Result<EventLoop<()>
                 };
                 let empty = |_: Vec3| 0;
                 let env = player::Env { trace: &open, contents: &empty };
-                if let (Some(eye), Some(start), Some((stand, _))) =
-                    (s.physics.predict(s.server_move_sequence, s.client_sequence(), |q| s.move_command(q).copied(), &env), ph.start, ph.view_heights)
+                if let (Some((eye, _)), Some(start), Some((stand, _))) =
+                    (s.physics.predict(s.server_move_sequence, s.client_sequence(), |q| s.move_command(q).copied(), &env, s.state.clock.time), ph.start, ph.view_heights)
                 {
                     let server_eye = start.origin + Vec3::Z * stand;
                     println!("predicted eye {eye:?}, {:.1} units ahead of the server's (flags {})", (eye - server_eye).length(), start.flags);
@@ -6035,7 +6061,7 @@ fn build_game_with(o: &Options, mut vfs: Vfs, map_name: Option<String>, connecti
             println!("with skins or colours: {}", looks.join(", "));
         }
         let level = connection.joined.session.levels;
-        NetPlay { connection, level, effect_names: effect_names.clone(), models, held: 0, weapons_seen: (0, 0, 0, f32::NEG_INFINITY), pinged: f32::NEG_INFINITY }
+        NetPlay { connection, level, effect_names: effect_names.clone(), models, held: 0, weapons_seen: (0, 0, 0, f32::NEG_INFINITY), pinged: f32::NEG_INFINITY, foreseen: None }
     });
     let instance_bounds: Vec<InstanceBounds> = models.iter().flat_map(|m| &m.instances).map(|i| instance_bounds_of(&map, i)).collect();
     println!(

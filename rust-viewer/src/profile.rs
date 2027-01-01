@@ -18,6 +18,14 @@ pub struct Profile {
     /// The window's start and its frames.
     start: Option<Instant>,
     frames: u32,
+    /// `REXUIZ_FRAME_PROFILE=2`: every frame's parts on a line of its own,
+    /// kept until the second ends.
+    each: bool,
+    trace: Vec<(&'static str, Duration)>,
+    lines: Vec<String>,
+    last_end: Option<Instant>,
+    /// The frames among them whose GPU times came back.
+    timed: u32,
     /// Each part: name, total and worst time this window.
     parts: Vec<(&'static str, Duration, Duration)>,
     /// Counts: name, total and largest this window.
@@ -29,7 +37,12 @@ pub struct Profile {
 impl Profile {
     /// On when `REXUIZ_FRAME_PROFILE` is set to anything but `0`.
     pub fn from_env() -> Self {
-        Self { enabled: std::env::var("REXUIZ_FRAME_PROFILE").is_ok_and(|v| v != "0" && !v.is_empty()), ..Self::default() }
+        Self { enabled: std::env::var("REXUIZ_FRAME_PROFILE").is_ok_and(|v| v != "0" && !v.is_empty()), each: std::env::var("REXUIZ_FRAME_PROFILE").is_ok_and(|v| v == "2"), ..Self::default() }
+    }
+
+    /// Whether frames are timed, for what costs something to measure.
+    pub fn enabled(&self) -> bool {
+        self.enabled
     }
 
     /// A frame begins: the next [`Profile::part`] times from here.
@@ -37,6 +50,11 @@ impl Profile {
         if self.enabled {
             self.mark = Some(Instant::now());
         }
+    }
+
+    /// This frame brought GPU times.
+    pub fn timed(&mut self) {
+        self.timed += 1;
     }
 
     /// The part `name` ends here (it began at the last mark).
@@ -49,6 +67,9 @@ impl Profile {
 
     /// Add a time measured elsewhere to `name`.
     pub fn add(&mut self, name: &'static str, time: Duration) {
+        if self.each {
+            self.trace.push((name, time));
+        }
         if !self.enabled {
             return;
         }
@@ -83,15 +104,25 @@ impl Profile {
             return;
         }
         self.frames += 1;
+        if self.each {
+            let now = Instant::now();
+            let whole = self.last_end.replace(now).map_or(0.0, |t| (now - t).as_secs_f64() * 1000.0);
+            let parts: Vec<String> = self.trace.drain(..).map(|(name, t)| format!("{name}={:.2}", t.as_secs_f64() * 1000.0)).collect();
+            self.lines.push(format!("frame {whole:.2} ms: {}", parts.join(", ")));
+        }
         let start = *self.start.get_or_insert_with(Instant::now);
         if start.elapsed() < Duration::from_secs(1) {
             return;
+        }
+        for line in self.lines.drain(..) {
+            println!("{line}");
         }
         if let Some(line) = self.line() {
             println!("{line}");
         }
         self.start = Some(Instant::now());
         self.frames = 0;
+        self.timed = 0;
         self.parts.clear();
         self.counts.clear();
     }
@@ -101,7 +132,7 @@ impl Profile {
     fn line(&self) -> Option<String> {
         let n = self.frames.max(1);
         let ms = |d: Duration| d.as_secs_f64() * 1000.0;
-        let parts: Vec<String> = self.parts.iter().map(|(name, total, worst)| format!("{name} {:.2}/{:.2} ms", ms(*total) / f64::from(n), ms(*worst))).collect();
+        let parts: Vec<String> = self.parts.iter().map(|(name, total, worst)| format!("{name} {:.2}/{:.2} ms", ms(*total) / f64::from(if name.starts_with("GPU") { self.timed.max(1) } else { n }), ms(*worst))).collect();
         let counts: Vec<String> = self.counts.iter().map(|(name, total, max)| format!("{name} {}/{max}", total / u64::from(n))).collect();
         (self.frames > 0).then(|| format!("frame profile, {} frames: {}; {}", self.frames, parts.join(", "), counts.join(", ")))
     }
