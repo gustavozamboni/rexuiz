@@ -50,7 +50,7 @@ struct VertexIn {
 };
 
 struct VertexOut {
-    @builtin(position) clip: vec4<f32>,
+    @builtin(position) @invariant clip: vec4<f32>,
     @location(0) texcoord: vec2<f32>,
     @location(1) lightmap_coord: vec2<f32>,
     @location(2) color: vec4<f32>,
@@ -125,6 +125,12 @@ fn shade(v: VertexOut) -> vec4<f32> {
 // close for the blended ones over them.
 fn graded(c: vec4<f32>) -> vec4<f32> {
     return vec4<f32>(grade(c.rgb, camera.ramp, camera.extra.x), c.a);
+}
+
+// The opaque surfaces' depth alone: its colour is not written.
+@fragment
+fn fs_depth() -> @location(0) vec4<f32> {
+    return vec4<f32>(0.0);
 }
 
 @fragment
