@@ -23,6 +23,16 @@ pub struct Material {
     /// Every `animMap` frame when the shader animates, else empty. A frame
     /// that fails to load is replaced by `image`.
     pub frames: Vec<Image>,
+    /// Its relief and gloss, when asked for ([`ShaderLibrary::detail`]).
+    pub detail: Detail,
+}
+
+/// The images that light a surface in detail.
+#[derive(Debug, Clone, Default)]
+pub struct Detail {
+    /// Normals, with the height in alpha.
+    pub normal: Option<Image>,
+    pub gloss: Option<Image>,
 }
 
 impl Material {
@@ -38,7 +48,13 @@ impl Material {
                 .collect(),
             _ => Vec::new(),
         };
-        Self { name: name.to_string(), info, image, frames }
+        let detail = if shaders.detail {
+            let (normal, gloss) = image::load_detail(vfs, shaders, image_name);
+            Detail { normal, gloss }
+        } else {
+            Detail::default()
+        };
+        Self { name: name.to_string(), info, image, frames, detail }
     }
 }
 
@@ -65,10 +81,46 @@ pub struct Map {
     pub entities: Vec<Entity>,
     pub materials: Vec<Material>,
     pub lightmaps: Vec<Image>,
+    /// Every second lightmap holds where the light of the one before it
+    /// comes from (q3map2 `-deluxe`): see [`Map::light_directions`].
+    pub deluxe: bool,
     /// Sky box sides in [`image::SKY_SUFFIXES`] order, if the map has one.
     pub sky_box: Option<Vec<Image>>,
     /// Solid brushes and curved surfaces, for traces.
     pub collision: Collision,
+}
+
+/// Whether the map's lightmaps alternate with light directions in model
+/// space, as DarkPlacesRM finds out (`Mod_Q3BSP_LoadLightmaps`): the
+/// `deluxeMaps 1` key q3map2 writes, else an even count with only even
+/// ones used, the second not black when it is the only other one.
+fn deluxe_mapped(bsp: &Bsp, entities: &[Entity], lightmaps: &[Image]) -> bool {
+    match entities.first().and_then(|e| e.float("deluxeMaps")) {
+        Some(1.0) => return true,
+        // In texture space (hmap2): not read.
+        Some(2.0) => return false,
+        _ => {}
+    }
+    let count = lightmaps.len() as i32;
+    let used = || bsp.faces.iter().map(|f| f.lightmap).filter(|&l| l >= 0);
+    if count == 0 || count % 2 != 0 || used().any(|l| l % 2 != 0 || l + 1 >= count) {
+        return false;
+    }
+    used().max() != Some(0) || lightmaps[1].rgba.chunks_exact(4).any(|p| p[..3] != [0; 3])
+}
+
+/// The light direction `d` (a unit vector) as a model vertex carries it in
+/// its `lightmap_coord`, unused otherwise: folded on an octahedron, in 2 to
+/// 4, which no lightmap coordinate reaches. For the gloss.
+pub fn light_coord(d: [f32; 3]) -> [f32; 2] {
+    let sum = d[0].abs() + d[1].abs() + d[2].abs();
+    if sum < 1e-6 {
+        return [0.0; 2];
+    }
+    let (x, y) = (d[0] / sum, d[1] / sum);
+    let sign = |v: f32| if v < 0.0 { -1.0 } else { 1.0 };
+    let (x, y) = if d[2] < 0.0 { ((1.0 - y.abs()) * sign(x), (1.0 - x.abs()) * sign(y)) } else { (x, y) };
+    [x + 3.0, y + 3.0]
 }
 
 /// A model to show for an entity, after placement.
@@ -529,7 +581,8 @@ impl Map {
             }
         }
         let lightmaps = image::load_lightmaps(vfs, &name, &bsp);
-        Ok(Self { name, bsp, world, entities, materials, lightmaps, sky_box, collision })
+        let deluxe = deluxe_mapped(&bsp, &entities, &lightmaps);
+        Ok(Self { name, bsp, world, entities, materials, lightmaps, deluxe, sky_box, collision })
     }
 
     /// What blocks in the world: its brushes and curves, and the brush
@@ -648,6 +701,7 @@ impl Map {
     ) -> Vec<Vec<Vertex>> {
         let rotate = |v: [f32; 3]| std::array::from_fn(|k| axes[0][k] * v[0] + axes[1][k] * v[1] + axes[2][k] * v[2]);
         let light = self.bsp.light_at(lit_at, self.grid_size());
+        let coord = light.as_ref().map_or([0.0; 2], |l| light_coord(l.direction));
         parts
             .into_iter()
             .map(|part| {
@@ -667,6 +721,7 @@ impl Map {
                             position: std::array::from_fn(|k| p[k] + origin[k]),
                             normal,
                             color: [channel(color[0]), channel(color[1]), channel(color[2]), 255],
+                            lightmap_coord: coord,
                             ..*v
                         }
                     })
@@ -690,7 +745,7 @@ mod tests {
 
     #[test]
     fn vertex_models_blend_their_poses() {
-        let material = Material { name: "m".into(), info: None, image: None, frames: Vec::new() };
+        let material = Material { name: "m".into(), info: None, image: None, frames: Vec::new(), detail: Default::default() };
         let vertex = Vertex { texcoord: [0.25, 0.5], ..Default::default() };
         let part = ModelPart { material, vertices: vec![vertex], indices: vec![0, 0, 0] };
         let pose = |x: f32, n: [f32; 3]| vec![([x, 0.0, 0.0], n)];
@@ -729,7 +784,7 @@ mod tests {
 
     #[test]
     fn attach_moves_a_part_into_the_bone() {
-        let material = Material { name: "w".into(), info: None, image: None, frames: Vec::new() };
+        let material = Material { name: "w".into(), info: None, image: None, frames: Vec::new(), detail: Default::default() };
         let vertex = Vertex { position: [1.0, 0.0, 0.0], normal: [1.0, 0.0, 0.0], ..Default::default() };
         let part = ModelPart { material, vertices: vec![vertex], indices: vec![0, 0, 0] };
         // A bone turned 90° about z, at (10, 20, 30), twice as long: the

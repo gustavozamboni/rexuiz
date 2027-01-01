@@ -69,6 +69,8 @@ struct GpuMaterial {
     transform: Option<u64>,
     /// Its images are not shrunk by picmip (`nopicmip`).
     full_size: bool,
+    /// Its relief and gloss, when it has them and they are drawn.
+    detail: Option<wgpu::BindGroup>,
 }
 
 /// The images a material shows in turn: its frames, else its one image,
@@ -131,6 +133,10 @@ struct CameraUniform {
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Pass {
+    /// [`Pass::Opaque`] and [`Pass::AlphaTest`] for a material with relief
+    /// or gloss ([`GpuMaterial::detail`]). Not in a batch: chosen when drawn.
+    OpaqueDetail,
+    AlphaTestDetail,
     /// The opaque surfaces' depth alone, drawn first.
     Depth,
     Opaque,
@@ -247,11 +253,25 @@ pub struct Quality {
     /// Multisampling of the world, 1 (off, the default), 2 or 4
     /// (`vid_samples`); a count the GPU cannot do falls back to 1.
     pub samples: u32,
+    /// Shiny surfaces, on materials with a gloss image where the light's
+    /// direction is known (`r_shadow_gloss`; off by default, unlike the
+    /// game: it costs speed).
+    pub gloss: bool,
+    /// Surfaces with depth, on materials with a height image
+    /// (`r_glsl_offsetmapping` with `r_glsl_offsetmapping_reliefmapping`).
+    pub relief: bool,
+}
+
+impl Quality {
+    /// Whether materials are drawn with their relief or gloss images.
+    pub fn detailed(&self) -> bool {
+        self.gloss || self.relief
+    }
 }
 
 impl Default for Quality {
     fn default() -> Self {
-        Self { picmip: 0, picmip_world: 0, lightmaps: true, sky: true, anisotropy: 1, samples: 1 }
+        Self { picmip: 0, picmip_world: 0, lightmaps: true, sky: true, anisotropy: 1, samples: 1, gloss: false, relief: false }
     }
 }
 
@@ -379,7 +399,7 @@ pub struct Gpu {
 /// (`true`), and the sky's, for a multisample count and frame format.
 #[derive(Clone)]
 struct Pipelines {
-    made_for: (u32, wgpu::TextureFormat),
+    made_for: (u32, wgpu::TextureFormat, bool, bool),
     world: Vec<(Pass, bool, wgpu::RenderPipeline)>,
     sky: wgpu::RenderPipeline,
 }
@@ -1056,9 +1076,33 @@ impl Renderer {
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                     count: None,
                 },
+                // Where a lightmap's light comes from; alpha 0 when unknown.
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
             ],
         });
 
+        let detail_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("relief and gloss"),
+            entries: &[0, 1, 2].map(|binding| wgpu::BindGroupLayoutEntry {
+                binding,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: if binding < 2 {
+                    wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false }
+                } else {
+                    wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None }
+                },
+                count: None,
+            }),
+        });
         let material_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("material"),
             entries: &[
@@ -1119,13 +1163,14 @@ impl Renderer {
         let textures = std::cell::RefCell::new(kept);
         let upload_reduced = |image: &Image, mipmaps: bool, skip: u32| cached_texture(&mut textures.borrow_mut(), &device, &queue, image, mipmaps, skip);
         let upload = |image: &Image, mipmaps: bool| upload_reduced(image, mipmaps, 0);
-        let lightmap_group = |view: &wgpu::TextureView| {
+        let lightmap_group = |view: &wgpu::TextureView, directions: &wgpu::TextureView| {
             device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: None,
                 layout: &texture_layout,
                 entries: &[
                     wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(view) },
                     wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&clamp) },
+                    wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(directions) },
                 ],
             })
         };
@@ -1150,31 +1195,6 @@ impl Renderer {
             })
         };
 
-        let gpu_material = |material: &Material, picmip: u32| {
-            let tc_mods = material.info.as_ref().map(|i| i.tc_mods.clone()).unwrap_or_default();
-            let transform = (!tc_mods.is_empty()).then(|| {
-                let offset = tc_next.get();
-                tc_next.set(offset + tc_slot(&device));
-                offset
-            });
-            let binding = || transform_binding(&transforms, &identity, transform);
-            let full_size = full_size(material);
-            let picmip = if full_size { 0 } else { picmip };
-            GpuMaterial {
-                full_size,
-                frames: material_images(material).iter().map(|image| material_group(&upload_reduced(image, true, picmip), &repeat, binding())).collect(),
-                frequency: material.info.as_ref().map_or(0.0, |i| i.anim_frequency),
-                tc_mods,
-                transform,
-            }
-        };
-        let mut materials: Vec<GpuMaterial> = map.materials.iter().map(|m| gpu_material(m, quality.picmip_world)).collect();
-        let white = Image { width: 1, height: 1, rgba: std::sync::Arc::new(vec![255; 4]), compressed: None };
-        let map_lightmaps: &[Image] = if quality.lightmaps { &map.lightmaps } else { &[] };
-        let mut lightmaps: Vec<_> = map_lightmaps.iter().map(|l| lightmap_group(&upload(l, false))).collect();
-        let white_lightmap = lightmaps.len();
-        lightmaps.push(lightmap_group(&upload(&white, false)));
-
         let pass_for = |material: &Material| {
             if material.hidden() {
                 return None;
@@ -1195,6 +1215,63 @@ impl Renderer {
                 Blend::InverseModulate => Pass::Decal,
             })
         };
+        let pixel = |rgba: [u8; 4]| Image { width: 1, height: 1, rgba: std::sync::Arc::new(rgba.to_vec()), compressed: None };
+        let (flat, dull) = (upload(&pixel([128, 128, 255, 255]), false), upload(&pixel([0; 4]), false));
+        let detail_group = |material: &Material, picmip: u32| {
+            let detail = &material.detail;
+            let wanted = (quality.gloss || quality.relief) && matches!(pass_for(material), Some(Pass::Opaque | Pass::AlphaTest));
+            if !wanted || detail.normal.is_none() && detail.gloss.is_none() {
+                return None;
+            }
+            let (gloss, mut relief) = material.info.as_ref().map_or(([1.0; 2], [1.0, 0.0]), |i| (i.gloss, i.relief));
+            // Normals without heights: no depth.
+            if !detail.normal.as_ref().is_some_and(|n| n.rgba.chunks_exact(4).any(|p| p[3] != 255)) {
+                relief[0] = 0.0;
+            }
+            let numbers = device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("relief and gloss"), contents: bytemuck::bytes_of(&[gloss[0], gloss[1], relief[0], relief[1]]), usage: wgpu::BufferUsages::UNIFORM });
+            let view = |image: &Option<Image>, other: &wgpu::TextureView| image.as_ref().map_or_else(|| other.clone(), |i| upload_reduced(i, true, picmip));
+            Some(device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("relief and gloss"),
+                layout: &detail_layout,
+                entries: &[
+                    wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&view(&detail.normal, &flat)) },
+                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&view(&detail.gloss, &dull)) },
+                    wgpu::BindGroupEntry { binding: 2, resource: numbers.as_entire_binding() },
+                ],
+            }))
+        };
+        let gpu_material = |material: &Material, picmip: u32| {
+            let tc_mods = material.info.as_ref().map(|i| i.tc_mods.clone()).unwrap_or_default();
+            let transform = (!tc_mods.is_empty()).then(|| {
+                let offset = tc_next.get();
+                tc_next.set(offset + tc_slot(&device));
+                offset
+            });
+            let binding = || transform_binding(&transforms, &identity, transform);
+            let full_size = full_size(material);
+            let picmip = if full_size { 0 } else { picmip };
+            GpuMaterial {
+                full_size,
+                frames: material_images(material).iter().map(|image| material_group(&upload_reduced(image, true, picmip), &repeat, binding())).collect(),
+                frequency: material.info.as_ref().map_or(0.0, |i| i.anim_frequency),
+                tc_mods,
+                transform,
+                detail: detail_group(material, picmip),
+            }
+        };
+        let mut materials: Vec<GpuMaterial> = map.materials.iter().map(|m| gpu_material(m, quality.picmip_world)).collect();
+        let white = Image { width: 1, height: 1, rgba: std::sync::Arc::new(vec![255; 4]), compressed: None };
+        let map_lightmaps: &[Image] = if quality.lightmaps { &map.lightmaps } else { &[] };
+        let mut lightmaps: Vec<_> = map_lightmaps
+            .iter()
+            .enumerate()
+            .map(|(i, l)| {
+                let directions = map_lightmaps.get(i + 1).filter(|_| map.deluxe && i % 2 == 0 && quality.detailed());
+                lightmap_group(&upload(l, false), &directions.map_or_else(|| dull.clone(), |d| upload(d, false)))
+            })
+            .collect();
+        let white_lightmap = lightmaps.len();
+        lightmaps.push(lightmap_group(&upload(&white, false), &dull));
 
         // Lightmapped faces get a white vertex color so that the shader can
         // multiply both terms; vertex-lit faces keep their color.
@@ -1303,7 +1380,8 @@ impl Renderer {
         // Opaque surfaces first, then each kind of transparency.
         batches.sort_by_key(|b| b.pass);
 
-        // Compiled once for this format and multisampling.
+        // Compiled once for this format, multisampling and detail.
+        let made_for = (samples, config.format, quality.gloss, quality.relief);
         let compile = || {
         let source = format!("{}{GRADE_WGSL}", include_str!("world.wgsl"));
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("world"), source: wgpu::ShaderSource::Wgsl(source.into()) });
@@ -1312,7 +1390,13 @@ impl Renderer {
             bind_group_layouts: &[Some(&camera_layout), Some(&material_layout), Some(&texture_layout)],
             immediate_size: 0,
         });
+        let detailed_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("world, relief and gloss"),
+            bind_group_layouts: &[Some(&camera_layout), Some(&material_layout), Some(&texture_layout), Some(&detail_layout)],
+            immediate_size: 0,
+        });
         let vertex_attributes = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x2, 2 => Float32x2, 3 => Unorm8x4, 4 => Float32x4, 5 => Float32x3];
+        let detail_constants = [("GLOSS", f64::from(u8::from(quality.gloss))), ("RELIEF", f64::from(u8::from(quality.relief)))];
         let pipeline_culled = |entry: &str,
                                blend: Option<wgpu::BlendState>,
                                depth_write: bool,
@@ -1321,10 +1405,10 @@ impl Renderer {
                                one_sided: bool| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(entry),
-                layout: Some(&layout),
+                layout: Some(if entry.ends_with("_detail") { &detailed_layout } else { &layout }),
                 vertex: wgpu::VertexState {
                     module: &module,
-                    entry_point: Some("vs_main"),
+                    entry_point: Some(if entry == "fs_sky" { "vs_sky" } else { "vs_main" }),
                     compilation_options: Default::default(),
                     buffers: &[Some(wgpu::VertexBufferLayout {
                         array_stride: std::mem::size_of::<GpuVertex>() as u64,
@@ -1350,7 +1434,7 @@ impl Renderer {
                 fragment: Some(wgpu::FragmentState {
                     module: &module,
                     entry_point: Some(entry),
-                    compilation_options: Default::default(),
+                    compilation_options: wgpu::PipelineCompilationOptions { constants: if entry.ends_with("_detail") { &detail_constants } else { &[] }, ..Default::default() },
                     targets: &[Some(wgpu::ColorTargetState {
                         format: config.format,
                         blend,
@@ -1394,20 +1478,28 @@ impl Renderer {
                 ),
             ),
         ];
+        let passes = || {
+            let mut passes = passes();
+            if quality.detailed() {
+                passes.push((Pass::OpaqueDetail, pipeline("fs_opaque_detail", None, true, LessEqual)));
+                passes.push((Pass::AlphaTestDetail, pipeline("fs_alpha_test_detail", None, true, LessEqual)));
+            }
+            passes
+        };
         let mut pipelines: Vec<(Pass, bool, wgpu::RenderPipeline)> = passes().into_iter().map(|(p, r)| (p, false, r)).collect();
         one_sided.set(true);
         pipelines.extend(passes().into_iter().map(|(p, r)| (p, true, r)));
         // The sky is seen from inside: two-sided.
         one_sided.set(false);
-        let sky = pipeline("fs_sky", None, false, wgpu::CompareFunction::Always);
-        Pipelines { made_for: (samples, config.format), world: pipelines, sky }
+        let sky = pipeline("fs_sky", None, false, LessEqual);
+        Pipelines { made_for, world: pipelines, sky }
         };
-        let compiled = gpu.pipelines.borrow_mut().take().filter(|p| p.made_for == (samples, config.format)).unwrap_or_else(compile);
+        let compiled = gpu.pipelines.borrow_mut().take().filter(|p| p.made_for == made_for).unwrap_or_else(compile);
         *gpu.pipelines.borrow_mut() = Some(compiled.clone());
         let Pipelines { world: pipelines, sky: sky_pipeline, .. } = compiled;
 
-        // The sky box surrounds the camera, behind everything: drawn first,
-        // without depth, with a view matrix that has no translation.
+        // The sky box surrounds the camera, behind everything: at the
+        // farthest depth, with a view matrix that has no translation.
         let sky = map.sky_box.as_ref().filter(|_| quality.sky).map(|images| {
             let mut sky_vertices = Vec::with_capacity(24);
             let mut sky_indices: Vec<u32> = Vec::with_capacity(36);
@@ -1671,7 +1763,7 @@ impl Renderer {
                 let picmip = if like.full_size { 0 } else { self.picmip };
                 let frames = material_images(&part.material).iter().map(|image| self.material_group(image, picmip, like.transform)).collect();
                 let material = self.materials.len() + materials.len();
-                materials.push(GpuMaterial { frames, frequency: like.frequency, tc_mods: like.tc_mods.clone(), transform: like.transform, full_size: like.full_size });
+                materials.push(GpuMaterial { frames, frequency: like.frequency, tc_mods: like.tc_mods.clone(), transform: like.transform, full_size: like.full_size, detail: like.detail.clone() });
                 own[p] = Some(material);
                 let mut parts = Vec::with_capacity(model.instances.len());
                 for (n, instance) in model.instances.iter().enumerate() {
@@ -1821,25 +1913,33 @@ impl Renderer {
         CameraTarget { size, msaa, color, depth, group }
     }
 
-    /// The sky, then the visible batches, into `pass` of `size` pixels.
+    /// The sky, where nothing opaque hides it.
+    fn draw_sky(&self, sky: &Sky, pass: &mut wgpu::RenderPass<'_>, camera_view: bool) {
+        pass.set_pipeline(&sky.pipeline);
+        pass.set_bind_group(0, if camera_view { &sky.camera_view_group } else { &sky.camera_group }, &[]);
+        pass.set_bind_group(2, &self.lightmaps[self.white_lightmap], &[]);
+        pass.set_vertex_buffer(0, sky.vertex_buffer.slice(..));
+        pass.set_index_buffer(sky.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+        for (side, group) in sky.sides.iter().enumerate() {
+            pass.set_bind_group(1, group, &[]);
+            let first = side as u32 * 6;
+            pass.draw_indexed(first..first + 6, 0, 0..1);
+        }
+    }
+
+    /// The visible opaque batches, the sky, then the others, into `pass`
+    /// of `size` pixels. The sky first painted the whole screen, mostly
+    /// for nothing: a fifth of the frame on an Intel UHD 630.
     /// For a camera view (`camera_view`): its camera, without the
     /// first-person weapon nor the camera surfaces themselves.
     fn draw_scene(&self, pass: &mut wgpu::RenderPass<'_>, camera_view: bool, time: f32, (width, height): (f32, f32)) {
-        if let Some(sky) = &self.sky {
-            pass.set_pipeline(&sky.pipeline);
-            pass.set_bind_group(0, if camera_view { &sky.camera_view_group } else { &sky.camera_group }, &[]);
-            pass.set_bind_group(2, &self.lightmaps[self.white_lightmap], &[]);
-            pass.set_vertex_buffer(0, sky.vertex_buffer.slice(..));
-            pass.set_index_buffer(sky.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
-            for (side, group) in sky.sides.iter().enumerate() {
-                pass.set_bind_group(1, group, &[]);
-                let first = side as u32 * 6;
-                pass.draw_indexed(first..first + 6, 0, 0..1);
-            }
-        }
-        pass.set_bind_group(0, if camera_view { &self.camera_view_group } else { &self.camera_group }, &[]);
-        pass.set_vertex_buffer(0, self.vertex_buffer.slice(..));
-        pass.set_index_buffer(self.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+        let bind = |pass: &mut wgpu::RenderPass<'_>| {
+            pass.set_bind_group(0, if camera_view { &self.camera_view_group } else { &self.camera_group }, &[]);
+            pass.set_vertex_buffer(0, self.vertex_buffer.slice(..));
+            pass.set_index_buffer(self.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+        };
+        bind(pass);
+        let mut sky = self.sky.as_ref();
         let mut current = None;
         let mut front = false;
         let camera_group = self.camera_target.as_ref().map(|t| &t.group);
@@ -1855,6 +1955,20 @@ impl Renderer {
             if camera_view && batch.view_model {
                 continue;
             }
+            // Batches are sorted by pass: the first one seen through.
+            if step > Pass::AlphaTest && let Some(sky) = sky.take() {
+                pass.set_viewport(0.0, 0.0, width, height, 0.0, 1.0);
+                front = false;
+                self.draw_sky(sky, pass, camera_view);
+                bind(pass);
+                current = None;
+            }
+            let detail = self.materials[batch.material].detail.as_ref();
+            let step = match (step, detail) {
+                (Pass::Opaque, Some(_)) => Pass::OpaqueDetail,
+                (Pass::AlphaTest, Some(_)) => Pass::AlphaTestDetail,
+                _ => step,
+            };
             if batch.view_model != front {
                 front = batch.view_model;
                 pass.set_viewport(0.0, 0.0, width, height, 0.0, if front { 0.0625 } else { 1.0 });
@@ -1870,6 +1984,9 @@ impl Renderer {
             };
             pass.set_bind_group(1, group, &[]);
             pass.set_bind_group(2, &self.lightmaps[batch.lightmap], &[]);
+            if let Some(detail) = detail.filter(|_| step != Pass::Depth) {
+                pass.set_bind_group(3, detail, &[]);
+            }
             match &self.indirect {
                 Some(buffer) => {
                     let stride = std::mem::size_of::<wgpu::util::DrawIndexedIndirectArgs>() as u64;
@@ -1881,6 +1998,10 @@ impl Renderer {
                     }
                 }
             }
+        }
+        if let Some(sky) = sky {
+            pass.set_viewport(0.0, 0.0, width, height, 0.0, 1.0);
+            self.draw_sky(sky, pass, camera_view);
         }
     }
 

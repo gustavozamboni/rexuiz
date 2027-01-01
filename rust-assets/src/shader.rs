@@ -72,7 +72,7 @@ pub fn texture_matrix(mods: &[TcMod], time: f32) -> TexMatrix {
     m
 }
 
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ShaderInfo {
     pub name: String,
     /// Image of the first stage that is not the lightmap, as written in the
@@ -110,11 +110,47 @@ pub struct ShaderInfo {
     /// `dp_camera`: the surface shows the view of the `func_camera` it
     /// belongs to (`MATERIALFLAG_CAMERA`), instead of its stages.
     pub camera: bool,
+    /// `dpglossintensitymod` and `dpglossexponentmod` (1 when absent):
+    /// how bright and how sharp the gloss is.
+    pub gloss: [f32; 2],
+    /// `dpoffsetmapping`: the relief's depth (1 when absent, 0 when
+    /// turned off) and bias, the height drawn at the surface's own level
+    /// counted down from the top.
+    pub relief: [f32; 2],
+}
+
+impl Default for ShaderInfo {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            image: None,
+            sky_box: None,
+            sky: false,
+            nodraw: false,
+            blend: Blend::default(),
+            alpha_test: false,
+            two_sided: false,
+            no_picmip: false,
+            autosprite: false,
+            tc_mods: Vec::new(),
+            anim_frames: Vec::new(),
+            anim_frequency: 0.0,
+            surfaceparms: Vec::new(),
+            sun: None,
+            surface_light: 0.0,
+            camera: false,
+            gloss: [1.0, 1.0],
+            relief: [1.0, 0.0],
+        }
+    }
 }
 
 #[derive(Debug, Default)]
 pub struct ShaderLibrary {
     shaders: HashMap<String, ShaderInfo>,
+    /// Load the materials' relief and gloss images too
+    /// ([`crate::map::Detail`]): only when they are drawn.
+    pub detail: bool,
 }
 
 fn tokens(text: &str) -> Vec<String> {
@@ -285,6 +321,25 @@ impl ShaderLibrary {
                     },
                     "nopicmip" if depth == 1 => info.no_picmip = true,
                     "dp_camera" if depth == 1 => info.camera = true,
+                    "dpglossintensitymod" if depth == 1 && !args.is_empty() => info.gloss[0] = number(0),
+                    "dpglossexponentmod" if depth == 1 && !args.is_empty() => info.gloss[1] = number(0),
+                    "dpoffsetmapping" if depth == 1 && !args.is_empty() => {
+                        if args.len() >= 2 {
+                            info.relief[0] = number(1);
+                        }
+                        if args.len() >= 4 {
+                            info.relief[1] = match args[2].to_ascii_lowercase().as_str() {
+                                "bias" => number(3),
+                                "match" => 1.0 - number(3),
+                                "match8" => 1.0 - number(3) / 255.0,
+                                "match16" => 1.0 - number(3) / 65535.0,
+                                _ => info.relief[1],
+                            };
+                        }
+                        if matches!(args[0].to_ascii_lowercase().as_str(), "disable" | "none" | "off") {
+                            info.relief[0] = 0.0;
+                        }
+                    }
                     "skyparms" if depth == 1 => {
                         info.sky = true;
                         if let Some(base) = args.first().filter(|b| *b != "-") {
@@ -344,6 +399,15 @@ impl ShaderLibrary {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn gloss_and_relief_keywords_are_read() {
+        let mut lib = super::ShaderLibrary::default();
+        lib.add_script("t/a\n{\n\tdpglossintensitymod 2\n\tdpglossexponentmod 0.5\n\tdpoffsetmapping - 4 match8 51\n\t{\n\t\tmap t/a.tga\n\t}\n}\nt/b\n{\n\tdpoffsetmapping off\n\t{\n\t\tmap t/b.tga\n\t}\n}\n");
+        let (a, b) = (lib.get("t/a").unwrap(), lib.get("t/b").unwrap());
+        assert_eq!((a.gloss, a.relief), ([2.0, 0.5], [4.0, 0.8]));
+        assert_eq!((b.gloss, b.relief), ([1.0, 1.0], [0.0, 0.0]));
+    }
+
     /// The usual floor: its light, then its texture multiplied onto it.
     #[test]
     fn a_texture_over_the_light_is_opaque() {

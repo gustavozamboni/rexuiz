@@ -5486,7 +5486,8 @@ fn build_game_with(o: &Options, mut vfs: Vfs, map_name: Option<String>, connecti
     }
     // The game's cvar defaults, from the configs of the data now mounted.
     println!("{} game cvars", cvars::load(&vfs));
-    let shaders = ShaderLibrary::load(&vfs);
+    let mut shaders = ShaderLibrary::load(&vfs);
+    shaders.detail = quality.detailed();
     let start = Instant::now();
     let mut map = Map::load(&vfs, &shaders, &map_name)?;
     // A `.map` opened (realtime mode): its editor, on the file itself.
@@ -5850,7 +5851,7 @@ fn build_game_with(o: &Options, mut vfs: Vfs, map_name: Option<String>, connecti
                 // `gl_picmip` leaves the particle font alone.
                 let info = rexuiz_assets::shader::ShaderInfo { name: particles::FONT.into(), blend, two_sided: true, no_picmip: true, ..Default::default() };
                 let material =
-                    rexuiz_assets::Material { name: particles::FONT.into(), info: Some(info), image: Some(image.clone()), frames: Vec::new() };
+                    rexuiz_assets::Material { name: particles::FONT.into(), info: Some(info), image: Some(image.clone()), frames: Vec::new(), detail: Default::default() };
                 let vertices = vec![rexuiz_assets::bsp::Vertex::default(); particles::CAPACITY * 4];
                 models.push(PlacedModel {
                     parts: vec![ModelPart { material, vertices: vertices.clone(), indices: particles::quad_indices() }],
@@ -5881,7 +5882,7 @@ fn build_game_with(o: &Options, mut vfs: Vfs, map_name: Option<String>, connecti
             no_picmip: true,
             ..Default::default()
         };
-        let material = rexuiz_assets::Material { name: particles::FONT.into(), info: Some(info), image: Some(image.clone()), frames: Vec::new() };
+        let material = rexuiz_assets::Material { name: particles::FONT.into(), info: Some(info), image: Some(image.clone()), frames: Vec::new(), detail: Default::default() };
         let vertices = vec![rexuiz_assets::bsp::Vertex::default(); decals::CAPACITY * 4];
         let instance = models.iter().map(|m| m.instances.len()).sum::<usize>();
         let indices = particles::quad_indices_for(decals::CAPACITY);
@@ -5910,7 +5911,7 @@ fn build_game_with(o: &Options, mut vfs: Vfs, map_name: Option<String>, connecti
             beams::Blend::Alpha => rexuiz_assets::shader::Blend::Alpha,
         };
         let info = rexuiz_assets::shader::ShaderInfo { name: texture.into(), blend: blend_mode, two_sided: true, ..Default::default() };
-        let material = rexuiz_assets::Material { name: texture.into(), info: Some(info), image: Some(image), frames: Vec::new() };
+        let material = rexuiz_assets::Material { name: texture.into(), info: Some(info), image: Some(image), frames: Vec::new(), detail: Default::default() };
         let vertices = vec![rexuiz_assets::bsp::Vertex::default(); beams::CAPACITY * 4];
         let instance = models.iter().map(|m| m.instances.len()).sum::<usize>();
         models.push(PlacedModel {

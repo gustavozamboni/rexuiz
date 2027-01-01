@@ -250,7 +250,7 @@ fn load_sprite(vfs: &Vfs, name: &str) -> Result<(SpriteShape, Vec<ModelPart>), S
                 .map(|&texcoord| Vertex { position: [0.0; 3], texcoord, lightmap_coord: [0.0; 2], normal: [0.0, 0.0, 1.0], color: [255; 4] })
                 .collect();
             parts.push(ModelPart {
-                material: Material { name: info.name.clone(), info: Some(info), image: Some(f.image.clone()), frames: Vec::new() },
+                material: Material { name: info.name.clone(), info: Some(info), image: Some(f.image.clone()), frames: Vec::new(), detail: Default::default() },
                 vertices,
                 indices: vec![0, 1, 2, 0, 2, 3],
             });
@@ -1133,6 +1133,7 @@ pub fn glow_part(mut part: ModelPart) -> ModelPart {
         info: Some(ShaderInfo { name: crate::render::AURA_MATERIAL.into(), blend: Blend::Additive, ..Default::default() }),
         image: Some(white),
         frames: Vec::new(),
+        detail: Default::default(),
     };
     part
 }
@@ -1251,7 +1252,8 @@ fn place_vertex(v: &Vertex, m: Affine3A, light: Option<&rexuiz_assets::bsp::Grid
         let channel = |c: f32| (c.clamp(0.0, 1.0) * 255.0) as u8;
         [channel(lit[0]), channel(lit[1]), channel(lit[2]), shading.alpha]
     };
-    Vertex { position: m.transform_point3(Vec3::from(v.position)).into(), normal: normal.into(), color, ..*v }
+    let lightmap_coord = light.filter(|_| !shading.fullbright).map_or([0.0; 2], |l| rexuiz_assets::map::light_coord(l.direction));
+    Vertex { position: m.transform_point3(Vec3::from(v.position)).into(), normal: normal.into(), color, lightmap_coord, ..*v }
 }
 
 #[cfg(test)]
@@ -1423,7 +1425,7 @@ mod tests {
 
     fn test_part() -> ModelPart {
         ModelPart {
-            material: Material { name: "test".into(), info: None, image: None, frames: Vec::new() },
+            material: Material { name: "test".into(), info: None, image: None, frames: Vec::new(), detail: Default::default() },
             vertices: Vec::new(),
             indices: Vec::new(),
         }

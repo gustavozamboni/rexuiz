@@ -273,6 +273,38 @@ pub fn load_for_shader(vfs: &Vfs, shaders: &ShaderLibrary, shader: &str) -> Opti
     scripted.and_then(|image| load(vfs, image)).or_else(|| load(vfs, shader))
 }
 
+/// The relief and gloss images beside the one [`load_for_shader`] takes
+/// (`<image>_norm` or `<image>_bump`, and `<image>_gloss`), as
+/// DarkPlacesRM's `R_SkinFrame_LoadExternal`: the normals in red, green
+/// and blue (128 is 0) and the height in alpha, then the gloss.
+pub fn load_detail(vfs: &Vfs, shaders: &ShaderLibrary, shader: &str) -> (Option<Image>, Option<Image>) {
+    let strip = |n: &str| n.rsplit_once('.').filter(|(_, e)| !e.contains('/')).map_or(n, |(b, _)| b).to_string();
+    let scripted = shaders.get(shader).and_then(|s| s.image.as_deref()).map(strip);
+    let base = scripted.unwrap_or_else(|| strip(shader));
+    // Never compressed as colours are: it would show in the reflections.
+    let normal = load(vfs, &format!("{base}_norm")).or_else(|| load(vfs, &format!("{base}_bump")).map(|i| normals_from_heights(&i, 4.0)));
+    (normal.map(|i| Image { compressed: None, ..i }), load(vfs, &format!("{base}_gloss")))
+}
+
+/// A height image's normals, its height kept in alpha
+/// (`Image_HeightmapToNormalmap_BGRA`, `r_shadow_bumpscale_bumpmap` 4).
+fn normals_from_heights(image: &Image, scale: f32) -> Image {
+    let (w, h) = (image.width as usize, image.height as usize);
+    let sum = |x: usize, y: usize| image.rgba[(y * w + x) * 4..][..3].iter().map(|&c| i32::from(c)).sum::<i32>();
+    let mut rgba = Vec::with_capacity(w * h * 4);
+    for y in 0..h {
+        for x in 0..w {
+            let across = (sum((x + w - 1) % w, y) - sum((x + 1) % w, y)) as f32;
+            let down = (sum(x, (y + 1) % h) - sum(x, (y + h - 1) % h)) as f32;
+            let up = 255.0 * 6.0 / scale;
+            let length = (across * across + down * down + up * up).sqrt();
+            rgba.extend([across, down, up].map(|n| (128.0 + n / length * 127.0) as u8));
+            rgba.push((sum(x, y) / 3) as u8);
+        }
+    }
+    Image { width: image.width, height: image.height, rgba: Arc::new(rgba), compressed: None }
+}
+
 /// Lightmaps for a map: the BSP lump when present, otherwise the external
 /// files `maps/<name>/lm_NNNN` written by q3map2, read until one is missing.
 pub fn load_lightmaps(vfs: &Vfs, map_name: &str, bsp: &Bsp) -> Vec<Image> {
@@ -312,6 +344,18 @@ pub fn load_sky_box(vfs: &Vfs, base: &str) -> Option<Vec<Image>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A slope up to the right leans the normal left; a flat image's
+    /// normals point straight out.
+    #[test]
+    fn heights_give_normals() {
+        let image = |f: &dyn Fn(u32) -> u8| Image { width: 4, height: 4, rgba: Arc::new((0..16).flat_map(|i| [f(i), f(i), f(i), 255]).collect()), compressed: None };
+        let flat = normals_from_heights(&image(&|_| 90), 4.0);
+        assert_eq!(flat.rgba[..4], [128, 128, 255, 90]);
+        let slope = normals_from_heights(&image(&|i| (i % 4 * 60) as u8), 4.0);
+        let p = &slope.rgba[4..8];
+        assert!(p[0] < 128 && p[1] == 128 && p[2] > 128 && p[3] == 60, "{p:?}");
+    }
 
     #[test]
     fn pictures_compress_to_fit_their_room() {

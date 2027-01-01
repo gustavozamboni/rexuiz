@@ -37,6 +37,17 @@ struct TexTransform {
 @group(1) @binding(2) var<uniform> tex_transform: TexTransform;
 @group(2) @binding(0) var lightmap: texture_2d<f32>;
 @group(2) @binding(1) var lightmap_sampler: sampler;
+// Where the lightmap's light comes from, in model space; alpha 0 unknown.
+@group(2) @binding(2) var directions: texture_2d<f32>;
+// For the `_detail` entry points only. Normals (128 is 0), height in alpha.
+@group(3) @binding(0) var normal_map: texture_2d<f32>;
+@group(3) @binding(1) var gloss_map: texture_2d<f32>;
+// Gloss brightness and exponent, relief depth and bias of the material.
+@group(3) @binding(2) var<uniform> detail: vec4<f32>;
+
+// The options (`Quality::gloss`, `Quality::relief`).
+override GLOSS: bool = false;
+override RELIEF: bool = false;
 
 struct VertexIn {
     @location(0) position: vec3<f32>,
@@ -58,8 +69,7 @@ struct VertexOut {
     @location(4) normal: vec3<f32>,
 };
 
-@vertex
-fn vs_main(v: VertexIn) -> VertexOut {
+fn placed(v: VertexIn) -> VertexOut {
     var out: VertexOut;
     var position = v.position;
     var normal = v.normal;
@@ -78,6 +88,19 @@ fn vs_main(v: VertexIn) -> VertexOut {
     out.texcoord = vec2<f32>(dot(tex_transform.s.xyz, st), dot(tex_transform.t.xyz, st));
     out.lightmap_coord = v.lightmap_coord;
     out.color = v.color;
+    return out;
+}
+
+@vertex
+fn vs_main(v: VertexIn) -> VertexOut {
+    return placed(v);
+}
+
+// The sky box: as far as can be, so that it only shows behind the rest.
+@vertex
+fn vs_sky(v: VertexIn) -> VertexOut {
+    var out = placed(v);
+    out.clip.z = out.clip.w;
     return out;
 }
 
@@ -193,4 +216,89 @@ fn fs_filter(v: VertexOut) -> @location(0) vec4<f32> {
 @fragment
 fn fs_decal(v: VertexOut) -> @location(0) vec4<f32> {
     return vec4<f32>(textureSample(diffuse, diffuse_sampler, v.texcoord).rgb * v.color.rgb, 1.0);
+}
+
+// Where the look from `eye` (in texture space) through `at` meets the relief:
+// DarkPlacesRM's `OffsetMapping` with relief mapping, 10 steps then 5
+// halvings, 0.04 deep.
+fn relief(at: vec2<f32>, eye: vec3<f32>, dx: vec2<f32>, dy: vec2<f32>) -> vec2<f32> {
+    var step_by = vec3<f32>(eye.xy * 0.04 * detail.z * vec2<f32>(-1.0, 1.0), -1.0);
+    var p = vec3<f32>(at - step_by.xy * detail.w, 1.0);
+    step_by = step_by / 10.0;
+    for (var i = 1; i < 10; i = i + 1) {
+        p = p + step_by * step(textureSampleGrad(normal_map, diffuse_sampler, p.xy, dx, dy).a, p.z);
+    }
+    var f = 1.0;
+    for (var i = 0; i < 5; i = i + 1) {
+        p = p + step_by * (step(textureSampleGrad(normal_map, diffuse_sampler, p.xy, dx, dy).a, p.z) * f - 0.5 * f);
+        f = f * 0.5;
+    }
+    return p.xy;
+}
+
+// `shade` with the material's relief and gloss, as DarkPlacesRM lights a
+// surface whose light has a direction (`MODE_LIGHTDIRECTIONMAP_MODELSPACE`).
+fn shade_detail(v: VertexOut) -> vec4<f32> {
+    let n = normalize(v.normal + vec3<f32>(0.0, 0.0, 1e-9));
+    // Which way the texture runs on the surface, from the pixels beside:
+    // s, then against t (`Mod_BuildTextureVectorsFromNormals`).
+    let px = dpdx(v.world);
+    let py = dpdy(v.world);
+    let dx = dpdx(v.texcoord);
+    let dy = dpdy(v.texcoord);
+    let ax = cross(py, n);
+    let ay = cross(n, px);
+    let side = select(-1.0, 1.0, dot(px, ax) >= 0.0);
+    let s = normalize((ax * dx.x + ay * dy.x) * side + vec3<f32>(1e-9, 0.0, 0.0));
+    let t = normalize((ax * dx.y + ay * dy.y) * -side + vec3<f32>(0.0, 1e-9, 0.0));
+    let eye = normalize(camera.eye.xyz - v.world);
+    var at = v.texcoord;
+    if (RELIEF && detail.z > 0.0) {
+        at = relief(at, vec3<f32>(dot(eye, s), dot(eye, t), dot(eye, n)), dx, dy);
+    }
+    let base = textureSampleGrad(diffuse, diffuse_sampler, at, dx, dy);
+    let bump = textureSampleGrad(normal_map, diffuse_sampler, at, dx, dy).xyz * 2.0 - 1.0;
+    let facing = normalize(bump.x * s + bump.y * t + bump.z * n);
+    var light = textureSample(lightmap, lightmap_sampler, v.lightmap_coord).rgb * v.color.rgb * camera.params.x;
+    let direction = textureSample(directions, lightmap_sampler, v.lightmap_coord);
+    var source = vec3<f32>(0.0);
+    if (v.lightmap_coord.x > 1.5) {
+        // A model: its vertices carry the direction (`light_coord`), and
+        // their light already counts how they face it.
+        let f = v.lightmap_coord - 3.0;
+        source = vec3<f32>(f, 1.0 - abs(f.x) - abs(f.y));
+        let under = max(-source.z, 0.0);
+        source = normalize(vec3<f32>(f - select(vec2<f32>(-under), vec2<f32>(under), f >= vec2<f32>(0.0)), source.z));
+    } else if (direction.a > 0.5) {
+        source = normalize(direction.xyz * 2.0 - 1.0 + vec3<f32>(0.0, 0.0, 1e-9));
+        light = light / max(0.25, dot(source, n));
+    }
+    var lit = light;
+    if (v.lightmap_coord.x <= 1.5 && direction.a > 0.5) {
+        lit = light * max(dot(facing, source), 0.0);
+    }
+    var shine = vec3<f32>(0.0);
+    if (GLOSS && dot(source, source) > 0.5) {
+        let gloss = textureSampleGrad(gloss_map, diffuse_sampler, at, dx, dy);
+        let half_way = normalize(source + eye);
+        // `r_shadow_glossexponent` 32.
+        let power = 1.0 + (32.0 * detail.y - 1.0) * gloss.a;
+        shine = gloss.rgb * detail.x * light * pow(max(dot(facing, half_way), 0.0), max(power, 0.01));
+    }
+    let albedo = select(base.rgb, vec3<f32>(1.0), camera.params.y > 0.5);
+    return vec4<f32>(min(albedo * (lit + dynamic_light(v) + camera.extra.y) + shine, vec3<f32>(1.0)), base.a * v.color.a);
+}
+
+@fragment
+fn fs_opaque_detail(v: VertexOut) -> @location(0) vec4<f32> {
+    return graded(vec4<f32>(shade_detail(v).rgb, 1.0));
+}
+
+@fragment
+fn fs_alpha_test_detail(v: VertexOut) -> @location(0) vec4<f32> {
+    let c = shade_detail(v);
+    if (c.a < 0.5) {
+        discard;
+    }
+    return graded(vec4<f32>(c.rgb, 1.0));
 }

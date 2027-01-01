@@ -576,6 +576,8 @@ impl Config {
             // DarkPlaces takes any count; the viewer 1, 2 or 4.
             "vid_samples" => self.quality.samples = number::<f32>(value).map_or(self.quality.samples, |n| if n >= 4.0 { 4 } else if n >= 2.0 { 2 } else { 1 }),
             "gl_texture_anisotropy" => self.quality.anisotropy = number::<f32>(value).map_or(self.quality.anisotropy, |n| n.clamp(1.0, 16.0) as u16),
+            "r_shadow_gloss" => self.quality.gloss = number::<f32>(value).map_or(self.quality.gloss, |n| n != 0.0),
+            "r_glsl_offsetmapping" => self.quality.relief = flag(value).unwrap_or(self.quality.relief),
             "cl_particles" => self.particles = flag(value).unwrap_or(self.particles),
             "cl_decals" => self.decals = flag(value).unwrap_or(self.decals),
             "cl_hitsound" => self.hit_sound = flag(value).unwrap_or(self.hit_sound),
@@ -791,6 +793,8 @@ impl Config {
             ("r_sky", u8::from(q.sky).to_string()),
             ("gl_texture_anisotropy", q.anisotropy.to_string()),
             ("vid_samples", q.samples.to_string()),
+            ("r_shadow_gloss", u8::from(q.gloss).to_string()),
+            ("r_glsl_offsetmapping", u8::from(q.relief).to_string()),
             ("cl_particles", u8::from(self.particles).to_string()),
             ("cl_decals", u8::from(self.decals).to_string()),
             ("cl_hitsound", u8::from(self.hit_sound).to_string()),
