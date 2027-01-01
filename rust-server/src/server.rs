@@ -5464,6 +5464,13 @@ mod real {
                 "weapon_info_send",
                 "weapon_score_send",
                 "weapon_two_weapons_player_think",
+                // The bans: an administrator's commands, and banned players.
+                "ban_delete",
+                "ban_enforce",
+                "ban_insert",
+                "ban_kick",
+                "ban_save",
+                "ban_view",
             ];
             // The array accessors: `rust_array_accessors_match` calls each.
             if *n == 0 && !unused.contains(function) && !function.contains("##") {
@@ -10232,6 +10239,58 @@ mod real {
             ("weapon bits, the second weapon off", vec![(0, "g_twoweapons", V::F(0.0)), (0, "twoweapons_buttonatck1", V::Field("button0")), (0, "twoweapons_buttonatck2", V::Field("button3")), (0, "weapon_two_weapons_player_think_next", V::Raw(0))], Call::Strs("localcmd", 0, &["set g_twoweapons \"\"\nset g_twoweapons_invert_buttons 0\n"])),
             ("weapon bits, player 4 back, at once", vec![(4, "items", V::Copy(BODY)), (4, "ammo_rockets", V::Copy(BODY)), (4, "electro_count", V::Copy(BODY)), (4, "switchweapon", V::Copy(BODY)), (4, "cnt", V::Copy(BODY))], Call::EntArgs("remove", BODY, &[])),
             ("weapon bits, the helper forgotten, at once", vec![(0, "body", V::Raw(0))], Call::Args("weapon_flash_precache", 0, &[[1.0, 0.0, 0.0]])),
+            // The bans (`server/ban.qc`): player 4 given a real address
+            // (kept on a helper, put back at the end); addresses banned,
+            // prolonged, listed and lifted through the admin commands
+            // (each form, short ones, zeros falling back to the
+            // defaults, a bad client number, in a campaign); the checks
+            // of bots, of an address that does not parse and of player 4;
+            // the list read back from `g_banned_list` (with a sync URI
+            // but no interval), then full (64 bans: a shorter ban refused,
+            // a longer one replacing the one ending first); everything
+            // lifted. The bots are no real clients: nobody is dropped.
+            ("bans, a helper: a new entity, at once", vec![], Call::OnSelf("spawn", 0)),
+            ("bans, player 4's address, at once", vec![(NEWEST, "netaddress", V::Copy(4)), (4, "netaddress", V::Str("10.1.2.3"))], Call::Strs("ban_cmd", 0, &["help"])),
+            ("bans, an address, at once", vec![], Call::Strs("ban_cmd", 0, &["ban 10.1 60 griefing"])),
+            ("bans, the list, at once", vec![], Call::Strs("ban_cmd", 0, &["bans"])),
+            ("bans, player 4 banned, at once", vec![], Call::Args("ban_client_banned", 0, &[[E4, 0.0, 0.0], [-1.0, 0.0, 0.0]])),
+            ("bans, player 4 by the ban, at once", vec![], Call::Args("ban_client_banned", 0, &[[E4, 0.0, 0.0], [0.0, 0.0, 0.0]])),
+            ("bans, player 4 by another ban, at once", vec![], Call::Args("ban_client_banned", 0, &[[E4, 0.0, 0.0], [1.0, 0.0, 0.0]])),
+            ("bans, a bot, at once", vec![], Call::Args("ban_client_banned", 0, &[[E2, 0.0, 0.0], [-1.0, 0.0, 0.0]])),
+            ("bans, a bad address, at once", vec![(2, "netaddress", V::Str("nowhere"))], Call::Args("ban_client_banned", 0, &[[E2, 0.0, 0.0], [-1.0, 0.0, 0.0]])),
+            ("bans, a bot let in, at once", vec![(2, "netaddress", V::Str("null/botclient"))], Call::Args("ban_maybe_enforce", 0, &[[E2, 0.0, 0.0]])),
+            ("bans, in a campaign, at once", vec![(0, "g_campaign", V::F(1.0))], Call::Args("ban_maybe_enforce", 0, &[[E4, 0.0, 0.0]])),
+            ("bans, no commands in a campaign, at once", vec![], Call::Strs("ban_cmd", 0, &["bans"])),
+            ("bans, the ban prolonged, at once", vec![(0, "g_campaign", V::F(0.0))], Call::Strs("ban_cmd", 0, &["kickban # 4 300 2 spam"])),
+            ("bans, a shorter ban kept, at once", vec![], Call::Strs("ban_cmd", 0, &["ban 10.1 5 ~quiet"])),
+            ("bans, a kickban by default, at once", vec![], Call::Strs("ban_cmd", 0, &["kickban # 4"])),
+            ("bans, zeros by default, at once", vec![], Call::Strs("ban_cmd", 0, &["kickban # 4 0 0 1 why"])),
+            ("bans, a whole address, at once", vec![], Call::Strs("ban_cmd", 0, &["kickban # 4 30 4"])),
+            ("bans, a first number, at once", vec![], Call::Strs("ban_cmd", 0, &["kickban # 4 30 1"])),
+            ("bans, a bad client, at once", vec![], Call::Strs("ban_cmd", 0, &["kickban # 99"])),
+            ("bans, a short kickban, at once", vec![], Call::Strs("ban_cmd", 0, &["kickban #"])),
+            ("bans, a short ban, at once", vec![], Call::Strs("ban_cmd", 0, &["ban"])),
+            ("bans, a ban by default, at once", vec![], Call::Strs("ban_cmd", 0, &["ban 30.1"])),
+            ("bans, enforced, at once", vec![], Call::StrAt("ban_enforce", 0, &[[0.0; 3]], 1, "ban")),
+            ("bans, the list again, at once", vec![], Call::OnSelf("ban_view", 0)),
+            ("bans, one lifted, at once", vec![], Call::Strs("ban_cmd", 0, &["unban 0"])),
+            ("bans, one lifted twice, at once", vec![], Call::Strs("ban_cmd", 0, &["unban 0"])),
+            ("bans, no such ban, at once", vec![], Call::Strs("ban_cmd", 0, &["unban 70"])),
+            ("bans, a short unban, at once", vec![], Call::Strs("ban_cmd", 0, &["unban"])),
+            ("bans, another command, at once", vec![], Call::Strs("ban_cmd", 0, &["kick 3"])),
+            ("bans, an expired ban", vec![], Call::Strs("ban_cmd", 0, &["ban 40.1 0.01 short"])),
+            ("bans, saved, at once", vec![], Call::OnSelf("ban_save", 0)),
+            ("bans, a sync address without interval", vec![], Call::Strs("localcmd", 0, &["set g_ban_sync_uri http://127.0.0.1:9/\nset g_ban_sync_interval 0\n"])),
+            ("bans, read back, at once", vec![], Call::OnSelf("ban_load", 0)),
+            ("bans, full", vec![], Call::Strs("localcmd", 0, &["set g_ban_sync_uri \"\"\nset g_banned_list \"1 20.0.0 100 20.0.1 100 20.0.2 100 20.0.3 100 20.0.4 100 20.0.5 90 20.0.6 100 20.0.7 100 20.0.8 100 20.0.9 100 20.0.10 100 20.0.11 100 20.0.12 100 20.0.13 100 20.0.14 100 20.0.15 100 20.0.16 100 20.0.17 100 20.0.18 100 20.0.19 100 20.0.20 100 20.0.21 100 20.0.22 100 20.0.23 100 20.0.24 100 20.0.25 100 20.0.26 100 20.0.27 100 20.0.28 100 20.0.29 100 20.0.30 100 20.0.31 100 20.0.32 100 20.0.33 100 20.0.34 100 20.0.35 100 20.0.36 100 20.0.37 100 20.0.38 100 20.0.39 100 20.0.40 100 20.0.41 100 20.0.42 100 20.0.43 100 20.0.44 100 20.0.45 100 20.0.46 100 20.0.47 100 20.0.48 100 20.0.49 100 20.0.50 100 20.0.51 100 20.0.52 100 20.0.53 100 20.0.54 100 20.0.55 100 20.0.56 100 20.0.57 100 20.0.58 100 20.0.59 100 20.0.60 100 20.0.61 100 20.0.62 100 20.0.63 100\"\n"])),
+            ("bans, read back full, at once", vec![], Call::OnSelf("ban_load", 0)),
+            ("bans, no slot for a shorter ban, at once", vec![], Call::Strs("ban_cmd", 0, &["ban 10.9 50"])),
+            ("bans, the first ending replaced, at once", vec![], Call::Strs("ban_cmd", 0, &["ban 10.9 500"])),
+            ("bans, set up again, at once", vec![], Call::OnSelf("ban_init", 0)),
+            ("bans, none in a campaign, at once", vec![(0, "g_campaign", V::F(1.0))], Call::OnSelf("ban_init", 0)),
+            ("bans, none", vec![(0, "g_campaign", V::F(0.0))], Call::Strs("localcmd", 0, &["set g_banned_list \"\"\n"])),
+            ("bans, all lifted, at once", vec![], Call::OnSelf("ban_load", 0)),
+            ("bans, player 4's address back, at once", vec![(4, "netaddress", V::Copy(NEWEST))], Call::EntArgs("remove", NEWEST, &[])),
             // The world's setup: the dynamic inits again (cvars read
             // back), the static ones (outside and in a campaign), a reset
             // without respawns (one entity's saved team back or not), the

@@ -800,6 +800,12 @@ checked for its own function only.
     particles, the weapon list and the accuracy sent to clients, the
     best weapon's score column, the two-weapon mode (`g_twoweapons`).
     Default `1`; `0` leaves them to the QuakeC.
+  - `sv_rust_bans`: the bans (`server/ban.qc`): the list of banned
+    addresses kept in `g_banned_list`, the checks of connecting
+    clients, the bans of clients and addresses, their removal, and the
+    `kickban`, `ban`, `bans` and `unban` commands. The online ban lists
+    (`g_ban_sync_uri`) stay in QuakeC. Default `1`; `0` leaves them to
+    the QuakeC.
   - `sv_rust_field_arrays`: the compiler's accessors of arrays
     (`name##GET`, `name##SET` of a global array, `name##GETFP`,
     `name##SETF` of a per-entity one): the weapons' and projectiles'

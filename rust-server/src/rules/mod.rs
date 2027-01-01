@@ -65,6 +65,7 @@ mod physics;
 mod player;
 mod powerup;
 mod score;
+mod bans;
 mod stats;
 mod spawnpoint;
 mod client;
@@ -1546,6 +1547,17 @@ pub static RULES: &[Rule] = &[
     funcents::FUNC_TIMER_USE,
     funcents::FUNC_TIMER_RESET,
     funcents::SPAWNFUNC_FUNC_TIMER,
+    bans::BAN_SAVE,
+    bans::BAN_DELETE,
+    bans::BAN_LOAD,
+    bans::BAN_VIEW,
+    bans::BAN_CLIENT_BANNED,
+    bans::BAN_MAYBE_ENFORCE,
+    bans::BAN_ENFORCE,
+    bans::BAN_INSERT,
+    bans::BAN_KICK,
+    bans::BAN_CMD,
+    bans::BAN_INIT,
     weaponbits::SPAWNFUNC_WEAPON_LASER,
     weaponbits::SPAWNFUNC_WEAPON_SHOTGUN,
     weaponbits::SPAWNFUNC_WEAPON_UZI,
