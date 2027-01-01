@@ -108,6 +108,18 @@ fn full_size(material: &Material) -> bool {
     material.info.as_ref().is_some_and(|i| i.no_picmip)
 }
 
+/// How much [`write_pieces`] sends at a time, in bytes.
+const PIECE: usize = 4 << 20;
+
+/// Fill `buffer` from its start, a piece at a time: one transfer of a map's
+/// 160 to 200 MB of vertices took up to 1.9 s (Intel, Vulkan), depending on
+/// its size; the same in pieces of 16 MB or less, under 0.1 s.
+fn write_pieces(queue: &wgpu::Queue, buffer: &wgpu::Buffer, contents: &[u8]) {
+    for (n, piece) in contents.chunks(PIECE).enumerate() {
+        queue.write_buffer(buffer, (n * PIECE) as u64, piece);
+    }
+}
+
 /// The room kept for more model copies, in bytes: a player's three
 /// copies take about 0.5 MB of vertices.
 const SPARE_VERTICES: u64 = 16 << 20;
@@ -1051,6 +1063,7 @@ impl Renderer {
 
     /// Everything but the GPU, finished once the GPU is moved in.
     fn build(gpu: &Gpu, map: &Map, models: &[PlacedModel], quality: Quality, mover_models: &[usize]) -> anyhow::Result<impl FnOnce(Gpu) -> Self + use<>> {
+        let mut times = crate::LoadTimes::new();
         let (device, queue, config) = (gpu.device.clone(), gpu.queue.clone(), gpu.config.clone());
         let samples = if gpu.multisample.contains(&quality.samples) { quality.samples } else { 1 };
         let depth = Self::create_depth(&device, &config, samples);
@@ -1190,6 +1203,7 @@ impl Renderer {
             ..Default::default()
         });
 
+        times.part("layouts");
         // The GPU's uploads whose images live still.
         let mut kept = std::mem::take(&mut *gpu.textures.borrow_mut());
         kept.retain(|_, (pixels, _)| pixels.strong_count() > 0);
@@ -1305,6 +1319,7 @@ impl Renderer {
             }
         };
         let mut materials: Vec<GpuMaterial> = map.materials.iter().map(|m| gpu_material(m, quality.picmip_world)).collect();
+        times.part("map textures");
         let white = Image { width: 1, height: 1, rgba: std::sync::Arc::new(vec![255; 4]), compressed: None };
         let map_lightmaps: &[Image] = if quality.lightmaps { &map.lightmaps } else { &[] };
         let mut lightmaps: Vec<_> = map_lightmaps
@@ -1318,6 +1333,7 @@ impl Renderer {
         let white_lightmap = lightmaps.len();
         lightmaps.push(lightmap_group(&upload(&white, false), &dull));
 
+        times.part("lightmaps");
         // Lightmapped faces get a white vertex color so that the shader can
         // multiply both terms; vertex-lit faces keep their color.
         let mut lightmapped = vec![false; map.world.vertices.len()];
@@ -1386,6 +1402,7 @@ impl Renderer {
             }
             first_instance += model.instances.len() as u32;
         }
+        times.part("model textures and vertices");
         // World vertices are built face by face and a brush model's faces
         // are consecutive, so each model owns one range of vertices.
         let movers = mover_models
@@ -1409,11 +1426,8 @@ impl Renderer {
         // buffers to longer ones in a game froze it for half a second.
         let with_room = |label: &str, contents: &[u8], room: u64, usage: wgpu::BufferUsages| {
             let size = (contents.len() as u64 + room).min(device.limits().max_buffer_size).max(contents.len() as u64);
-            let buffer = device.create_buffer(&wgpu::BufferDescriptor { label: Some(label), size, usage: usage | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC, mapped_at_creation: true });
-            if !contents.is_empty() {
-                buffer.slice(..contents.len() as u64).get_mapped_range_mut().expect("mapped at creation").copy_from_slice(contents);
-            }
-            buffer.unmap();
+            let buffer = device.create_buffer(&wgpu::BufferDescriptor { label: Some(label), size, usage: usage | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC, mapped_at_creation: false });
+            write_pieces(&queue, &buffer, contents);
             buffer
         };
         let vertices_used = std::mem::size_of_val(&vertices[..]) as u64;
@@ -1422,6 +1436,7 @@ impl Renderer {
         // nothing is sent to the GPU when the view changes.
         let indices_used = std::mem::size_of_val(&all_indices[..]) as u64;
         let index_buffer = with_room("indices", bytemuck::cast_slice(&all_indices), SPARE_INDICES, wgpu::BufferUsages::INDEX);
+        times.part("buffers");
         // Opaque surfaces first, then each kind of transparency.
         batches.sort_by_key(|b| b.pass);
 
@@ -1543,7 +1558,9 @@ impl Renderer {
         let sky = pipeline("fs_sky", None, false, LessEqual);
         Pipelines { made_for, world: pipelines, sky }
         };
+        times.part("batches");
         let compiled = gpu.pipelines.borrow_mut().take().filter(|p| p.made_for == made_for).unwrap_or_else(compile);
+        times.part("pipelines");
         *gpu.pipelines.borrow_mut() = Some(compiled.clone());
         let Pipelines { world: pipelines, sky: sky_pipeline, .. } = compiled;
 
@@ -1627,6 +1644,8 @@ impl Renderer {
         let overlay = crate::overlay::Overlay::new(&device, config.format);
         let upscale = crate::upscale::Upscale::new(&device, config.format, DEPTH_FORMAT, samples);
         let bloom = crate::bloom::Bloom::new(&device, config.format);
+        times.part("rest");
+        times.print("renderer's steps");
         Ok(move |gpu: Gpu| {
             let mut renderer = Self {
                 model_materials,

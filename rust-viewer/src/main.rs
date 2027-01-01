@@ -3582,8 +3582,10 @@ impl App {
         let window = gpu.window.clone();
         window.set_title(&format!("Rexuiz viewer - {}", self.map.name));
         let mover_models: Vec<usize> = self.movers.movers.iter().map(|m| m.model).collect();
+        let mut times = LoadTimes::new();
         match Renderer::new(gpu, &self.map, &self.models, self.quality, &mover_models) {
             Ok(mut renderer) => {
+                times.part("textures and buffers");
                 println!("GPU: {}, {} draw calls per frame", renderer.adapter_name(), renderer.draw_count());
                 let view_copies: Vec<usize> = self
                     .view_weapons
@@ -3595,6 +3597,8 @@ impl App {
                     .collect();
                 renderer.mark_view_model(&view_copies);
                 renderer.load_pictures(&self.hud_pictures);
+                times.part("pictures");
+                times.print("renderer built");
                 if let Some(net) = &mut self.net {
                     net.models.renderer_rebuilt();
                 }
@@ -5423,6 +5427,33 @@ fn build_game(o: &Options, vfs: Vfs, map_name: Option<String>, connection: Optio
     build_game_with(o, vfs, map_name, connection, mixer, audio::SoundCache::default())
 }
 
+/// `REXUIZ_FRAME_PROFILE`: how long each step of a map's loading takes,
+/// printed on one line at the end.
+struct LoadTimes {
+    last: Instant,
+    line: Option<String>,
+}
+
+impl LoadTimes {
+    fn new() -> Self {
+        Self { last: Instant::now(), line: std::env::var_os("REXUIZ_FRAME_PROFILE").map(|_| String::new()) }
+    }
+
+    /// The step that ends here.
+    fn part(&mut self, name: &str) {
+        if let Some(line) = &mut self.line {
+            line.push_str(&format!(" {name} {},", self.last.elapsed().as_millis()));
+        }
+        self.last = Instant::now();
+    }
+
+    fn print(self, what: &str) {
+        if let Some(line) = self.line {
+            println!("{what} (ms):{}", line.trim_end_matches(','));
+        }
+    }
+}
+
 /// [`build_game`] with the sounds of `sounds` already loaded: a game
 /// built again in place (the map editor's change).
 fn build_game_with(o: &Options, mut vfs: Vfs, map_name: Option<String>, connection: Option<client::Connection>, mixer: Option<audio::SharedMixer>, sounds: audio::SoundCache) -> Result<App> {
@@ -5449,6 +5480,7 @@ fn build_game_with(o: &Options, mut vfs: Vfs, map_name: Option<String>, connecti
         adapter: _,
     } = o.clone();
     let mut map_name = map_name;
+    let mut times = LoadTimes::new();
     // `r_texture_dds_load`: `dds/<name>.dds` before the other files.
     rexuiz_assets::image::set_dds_load(config.game_number("r_texture_dds_load", 0.0) != 0.0);
     // `gl_texturecompression` 1 (fast) or 2 (high quality): plain
@@ -5493,11 +5525,14 @@ fn build_game_with(o: &Options, mut vfs: Vfs, map_name: Option<String>, connecti
             }
         }
     }
+    times.part("packages");
     // The game's cvar defaults, from the configs of the data now mounted.
     println!("{} game cvars", cvars::load(&vfs));
+    times.part("cvars");
     let mut shaders = ShaderLibrary::load(&vfs);
     shaders.detail = quality.detailed();
     shaders.reflections = quality.water;
+    times.part("shaders");
     let start = Instant::now();
     let mut map = Map::load(&vfs, &shaders, &map_name)?;
     // A `.map` opened (realtime mode): its editor, on the file itself.
@@ -5565,6 +5600,7 @@ fn build_game_with(o: &Options, mut vfs: Vfs, map_name: Option<String>, connecti
         eprintln!("{report}");
     }
 
+    times.part("map");
     // Load each model once, then place a lit copy for every entity.
     let mut by_path: HashMap<String, usize> = HashMap::new();
     let mut models: Vec<PlacedModel> = Vec::new();
@@ -5608,6 +5644,7 @@ fn build_game_with(o: &Options, mut vfs: Vfs, map_name: Option<String>, connecti
         .collect();
     let placed: Vec<(usize, [f32; 3], usize)> =
         placed_entities.iter().map(|&(e, o, m, k)| (e, o, first_copy[m] + k)).collect();
+    times.part("entities");
     let items = pickups::Items::new(&map, &placed);
     // Players: one copy at each spawn point, standing on the floor, and
     // one for yourself, shown in third person.
@@ -5780,6 +5817,7 @@ fn build_game_with(o: &Options, mut vfs: Vfs, map_name: Option<String>, connecti
             f.solid = Some(map.collision.add_box(mins.into(), maxs.into(), CONTENTS_BODY));
         }
     }
+    times.part("players");
     // A pool for each kind of projectile, last so that the copies above keep their
     // numbers; hidden until shots fly.
     let mut shots = Vec::new();
@@ -5851,6 +5889,7 @@ fn build_game_with(o: &Options, mut vfs: Vfs, map_name: Option<String>, connecti
             Err(e) => eprintln!("{path} will not be drawn: {e:#}"),
         }
     }
+    times.part("pools");
     // One copy holding every impact particle, drawn with the particle font.
     let particles = match rexuiz_assets::image::load(&vfs, particles::FONT) {
         Some(mut image) => {
@@ -5930,6 +5969,7 @@ fn build_game_with(o: &Options, mut vfs: Vfs, map_name: Option<String>, connecti
         });
         beam_copies.push((texture, blend, instance));
     }
+    times.part("particles");
     // The first-person weapons, one copy each, posed every frame.
     let mut view_weapons = Vec::new();
     let mut view_masks = Vec::new();
@@ -6062,6 +6102,7 @@ fn build_game_with(o: &Options, mut vfs: Vfs, map_name: Option<String>, connecti
             }
         }
     }
+    times.part("weapons");
     // Bounds of each copy, in the order the renderer numbers them. A
     // spinning copy covers every angle around its origin.
     // `effectinfo.txt` then the map's own, numbered as the server does.
@@ -6082,6 +6123,7 @@ fn build_game_with(o: &Options, mut vfs: Vfs, map_name: Option<String>, connecti
         let level = connection.joined.session.levels;
         NetPlay { connection, level, effect_names: effect_names.clone(), models, held: 0, weapons_seen: (0, 0, 0, f32::NEG_INFINITY), pinged: f32::NEG_INFINITY, foreseen: None }
     });
+    times.part("network");
     let instance_bounds: Vec<InstanceBounds> = models.iter().flat_map(|m| &m.instances).map(|i| instance_bounds_of(&map, i)).collect();
     println!(
         "{} entity models ({} distinct), sky box: {}",
@@ -6172,6 +6214,7 @@ fn build_game_with(o: &Options, mut vfs: Vfs, map_name: Option<String>, connecti
     } else {
         Vec::new()
     };
+    times.part("rest");
     let mut app = App {
         map,
         player_model,
@@ -6325,6 +6368,8 @@ fn build_game_with(o: &Options, mut vfs: Vfs, map_name: Option<String>, connecti
             }
         }
     }
+    times.part("sounds");
+    times.print("game built");
     Ok(app)
 }
 

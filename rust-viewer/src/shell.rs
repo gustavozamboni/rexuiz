@@ -1689,6 +1689,23 @@ struct Joining {
     task: JoinHandle<anyhow::Result<(crate::client::Connection, rexuiz_assets::Vfs)>>,
 }
 
+/// What the loading screen says of a game being built.
+fn loading_text(what: &Start) -> String {
+    match what {
+        Start::Map(map) | Start::Host(map) => format!("loading {map}"),
+        Start::Join(server) => format!("loading the map of {server}"),
+        Start::Demo(name) => format!("loading the map of demo {name}"),
+        Start::Menu | Start::DemoFile(..) => String::new(),
+    }
+}
+
+/// A joined game or a demo being built on a thread of its own: a second or
+/// more for a large map's files, while the loading screen still draws.
+struct Building {
+    said: String,
+    task: JoinHandle<anyhow::Result<App>>,
+}
+
 /// What a click in a menu asks for, done once the frame is drawn.
 enum Action {
     Resume,
@@ -2303,6 +2320,7 @@ pub struct Shell {
     console: Console,
     menus: Menus,
     joining: Option<Joining>,
+    building: Option<Building>,
     /// Live mode: the local map's file, watched for a new build.
     live: Option<Live>,
     /// The map editor's panel (N): entities to add, the selection's keys.
@@ -2352,6 +2370,7 @@ impl Shell {
             console: Console::default(),
             menus: Menus { display: Display { mode }, sort: (3, true), ..Menus::default() },
             joining: None,
+            building: None,
             live: None,
             editor_panel: None,
             hosted: None,
@@ -3027,6 +3046,9 @@ impl Shell {
     fn end_game(&mut self, error: Option<String>) {
         // The game may have saved (`quicksave`, autosaves).
         self.menus.saves = None;
+        // A game still being built is not wanted any more: its thread ends
+        // by itself, its game dropped.
+        self.building = None;
         if let Some(mut game) = self.game.take() {
             game.leave();
             self.give_back_gpu(game);
@@ -3244,7 +3266,16 @@ impl Shell {
             m.play_music(None);
         }
         let built = match (what, joined) {
-            (Start::Join(_) | Start::Demo(_), Some((connection, vfs))) => crate::build_game(&self.options, vfs, None, Some(connection), mixer),
+            (what @ (Start::Join(_) | Start::Demo(_)), Some((connection, vfs))) => {
+                let options = self.options.clone();
+                let build = move || crate::build_game(&options, vfs, None, Some(connection), mixer);
+                // (As much stack as the main thread's.)
+                match std::thread::Builder::new().stack_size(8 << 20).spawn(build) {
+                    Ok(task) => self.building = Some(Building { said: loading_text(&what), task }),
+                    Err(e) => self.menus.error = Some(e.to_string()),
+                }
+                return;
+            }
             (Start::Map(map), _) => crate::open_local(&self.options.dirs, &self.options.config.client_dlcs()).and_then(|vfs| {
                 // Live mode: watch the file the map came from.
                 let path = rexuiz_assets::map::Map::source_name(&vfs, &map).and_then(|name| vfs.source_path(&name));
@@ -3257,6 +3288,18 @@ impl Shell {
             }),
             _ => return,
         };
+        self.start_built(built);
+    }
+
+    /// The game built in the background, once it is there.
+    fn poll_build(&mut self) {
+        let Some(b) = self.building.take_if(|b| b.task.is_finished()) else { return };
+        let built = b.task.join().unwrap_or_else(|_| Err(anyhow::anyhow!("the loading thread panicked")));
+        self.start_built(built);
+    }
+
+    /// Give a game built the GPU and play it.
+    fn start_built(&mut self, built: anyhow::Result<App>) {
         match built {
             Ok(mut game) => {
                 let Some(gpu) = self.gpu.take() else { return };
@@ -3315,13 +3358,7 @@ impl Shell {
         let busy = if let Some(j) = &self.joining {
             Some(j.said.clone())
         } else {
-            self.load.as_ref().map(|(what, _)| match what {
-                Start::Map(map) => format!("loading {map}"),
-                Start::Join(server) => format!("loading the map of {server}"),
-                Start::Host(map) => format!("loading {map}"),
-                Start::Demo(name) => format!("loading the map of demo {name}"),
-                Start::Menu | Start::DemoFile(..) => String::new(),
-            })
+            self.building.as_ref().map(|b| b.said.clone()).or_else(|| self.load.as_ref().map(|(what, _)| loading_text(what)))
         };
         let ctx = ui.ctx().clone();
         // The demo played (not a timedemo): name, clock, paused, speed;
@@ -3521,7 +3558,7 @@ impl Shell {
     /// `music_intro` DLC, downloaded from `sv_dlc_repository` when
     /// missing, as the game's menu does (`dlc_reload`).
     fn menu_music(&mut self) {
-        if self.game.is_some() || self.load.is_some() || self.joining.is_some() {
+        if self.game.is_some() || self.load.is_some() || self.joining.is_some() || self.building.is_some() {
             self.menu_music = false;
             return;
         }
@@ -5303,6 +5340,7 @@ impl ApplicationHandler for Shell {
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         self.poll_join();
+        self.poll_build();
         self.watch_live();
         self.apply_editor_change();
         self.joycon_keys();
