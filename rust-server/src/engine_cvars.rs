@@ -537,6 +537,8 @@ pub const ENGINE_CVARS: &[(&str, &str, bool, bool)] = &[
     // `warpzone_transform_origin_stub`, `warpzone_untransform_origin_stub`,
     // `warpzone_nearest_point_on_box`, `warpzone_find_radius_stub` and
     // `warpzone_trace_toss_trough_zone_stub`,
+    // `sv_rust_generated` for every rule `qc2rs` made from
+    // `REXUIZ_QC2RS_PROGS` at build time (`build.rs`),
     // `sv_rust_world_frame` for `slowmo_update`, `dlc_slowmo_update_mod`,
     // `entity_initialize_run`, `func_pointparticles_think` and
     // `world_redirection_think`,
@@ -954,6 +956,7 @@ pub const ENGINE_CVARS: &[(&str, &str, bool, bool)] = &[
     ("sv_rust_common_helpers", "1", false, false),
     ("sv_rust_physics_dodging", "1", false, false),
     ("sv_rust_world_frame", "1", false, false),
+    ("sv_rust_generated", "1", false, false),
     ("sv_rust_extresponse", "1", false, false),
     ("sv_rust_plugin_defaults", "1", false, false),
     ("sv_rust_warpzone", "1", false, false),

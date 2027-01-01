@@ -136,6 +136,34 @@ taunts) runs in both games. A rule that
 inlines another function's code (a macro is part of the function) is
 checked for its own function only.
 
+### Generated rules (`qc2rs`)
+
+Besides the rules written by hand, `qc2rs` (`src/qc2rs.rs`) makes one
+from the bytecode of each other QuakeC function: the same statements in
+Rust, bit for bit (each opcode as the VM runs it, the same errors, the
+jumps counted against the runaway limit), the fields, globals,
+functions and strings named as a hand-written rule names them, and the
+function's fingerprint, so that a rule runs only on the code it was
+made from. It refuses what it cannot keep exactly: a local or a
+temporary read before it is written on some path, a parameter slot
+read other than by a call, `OP_STATE`, more than 8 parameters, a string
+past ASCII, a global whose name `install_rules` would find elsewhere.
+On the 1vs1 program it makes 3,915 of the 3,916 functions.
+
+`build.rs` runs it at build time when `REXUIZ_QC2RS_PROGS` names a
+`progs.dat` (for instance `target/progs/1vs1-*/progs.dat` from
+`build-progs.sh`), for the functions with no hand-written rule; nothing
+generated goes into git. Unset, the list is empty. They install after
+the hand-written ones (a function keeps its first rule).
+`sv_rust_generated` (1): 0 gives them all back to QuakeC;
+`sv_rust_rules 0` too, with the others. The tool alone prints them:
+
+    cargo run -p rexuiz-server --bin qc2rs -- progs.dat sv_rust_generated name... | --all
+
+The ignored lockstep tests build faster with `--profile qc-test`
+(the server at `opt-level` 1, incremental, the dependencies as in a
+release).
+
 - `sv_rust_rules` (1): 0 runs the QuakeC of every rule, 1 the Rust
   rules, 2 both: the QuakeC result is used, and a Rust result that
   differs is counted and logged (the first 5 per rule and map, with the

@@ -23,6 +23,7 @@ pub mod net;
 pub mod offsets;
 pub mod physics;
 pub mod progs;
+pub mod qc2rs;
 pub mod rules;
 pub mod savegame;
 pub mod server;

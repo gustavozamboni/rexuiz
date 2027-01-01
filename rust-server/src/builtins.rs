@@ -398,7 +398,11 @@ pub fn replace_functions(vm: &mut Vm) -> Vec<String> {
         vm.replace_with_builtin(name, number);
     }
     // And the game's rules done in Rust ([`crate::rules`]).
-    vm.install_rules(crate::rules::RULES).into_iter().map(|(function, why)| format!("Rust rule {function} left to QuakeC: {why}\n")).collect()
+    let left = vm.install_rules(crate::rules::RULES).into_iter().map(|(function, why)| format!("Rust rule {function} left to QuakeC: {why}\n")).collect();
+    // Then the generated ones, for the functions left (those of another
+    // program's code are left out quietly: they are many).
+    vm.add_rules(crate::rules::generated::GENERATED);
+    left
 }
 
 impl Engine {

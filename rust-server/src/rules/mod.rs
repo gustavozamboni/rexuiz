@@ -25,6 +25,12 @@
 //! visibility and the end of its frame), `physics` (its moves) and
 //! `frame` (the hooks around a move, the triggers it meets).
 
+/// The rules `qc2rs` made at build time from `REXUIZ_QC2RS_PROGS`
+/// (`build.rs`): empty without it.
+#[allow(dead_code, unused, clippy::all)]
+pub mod generated {
+    include!(concat!(env!("OUT_DIR"), "/generated.rs"));
+}
 mod anim;
 mod common;
 mod antilag;

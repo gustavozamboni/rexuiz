@@ -5,3 +5,15 @@ resolver = "2"
 # Native modules must never unwind through their C callers.
 [profile.release]
 panic = "abort"
+
+# The ignored lockstep tests (`cargo test --profile qc-test`): the
+# dependencies optimized as in a release, the server built incrementally
+# with more, less optimized units, so that a worktree rebuilds a changed
+# rule in minutes rather than the release's half hour.
+[profile.qc-test]
+inherits = "release"
+incremental = true
+
+[profile.qc-test.package.rexuiz-server]
+opt-level = 2
+codegen-units = 256

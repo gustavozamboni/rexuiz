@@ -209,6 +209,51 @@ impl RuleEnv<'_> {
     }
 
 
+    /// `LOAD_*` as the VM runs it: `width` slots (1, or 3 for a vector)
+    /// of field `fld` (an offset) of `entity`, the same errors for an
+    /// entity or a field out of bounds. For generated rules
+    /// ([`crate::qc2rs`]).
+    pub fn qc_load(&self, entity: u32, fld: u32, width: u32) -> Result<[u32; 3]> {
+        if entity >= self.vm.max_edicts {
+            bail!("read of an out of bounds edict number ({entity})");
+        }
+        if fld + width > self.vm.entity_fields {
+            bail!("read of an invalid field ({fld}) in an edict");
+        }
+        let at = (entity * self.vm.entity_fields + fld) as usize;
+        let mut v = [0; 3];
+        v[..width as usize].copy_from_slice(&self.vm.fields[at..at + width as usize]);
+        Ok(v)
+    }
+
+    /// `ADDRESS` as the VM runs it: the pointer to field `fld` of
+    /// `entity` (`entity * entity_fields + fld`), the same errors.
+    pub fn qc_address(&self, entity: u32, fld: u32) -> Result<u32> {
+        if entity >= self.vm.max_edicts {
+            bail!("address of an out of bounds edict number ({entity})");
+        }
+        if fld >= self.vm.entity_fields {
+            bail!("address of an invalid field ({fld}) in an edict");
+        }
+        Ok(entity * self.vm.entity_fields + fld)
+    }
+
+    /// `STOREP_*` as the VM runs it: `v` (1 or 3 slots) written at
+    /// pointer `ptr` ([`RuleEnv::qc_address`]), an error past the
+    /// entities, a warning for the world's fields (but while allowed).
+    pub fn qc_storep(&mut self, ptr: u32, v: &[u32]) -> Result<()> {
+        let ptr = ptr as usize;
+        if ptr + v.len() > self.vm.fields.len() {
+            bail!("write to an out of bounds edict ({ptr})");
+        }
+        if ptr < self.vm.entity_fields as usize && !self.vm.allow_world_writes {
+            let name = self.vm.progs.fields.iter().find(|d| d.ofs as usize == ptr).map(|d| String::from_utf8_lossy(self.vm.progs.string(d.name)).into_owned());
+            self.vm.warn(format!("assignment to world.{} (field {ptr})", name.unwrap_or_default()));
+        }
+        self.vm.fields[ptr..ptr + v.len()].copy_from_slice(v);
+        Ok(())
+    }
+
     /// Global `k`'s slot.
     fn global_slot(&self, k: usize) -> usize {
         self.offsets[self.fields + k] as usize
@@ -551,6 +596,17 @@ impl Vm {
     pub fn install_rules(&mut self, rules: &'static [Rule]) -> Vec<(&'static str, &'static str)> {
         self.rules.clear();
         self.rule_of = vec![0; self.progs.functions.len()];
+        self.add_rules(rules)
+    }
+
+    /// Put `rules` in place of their QuakeC functions as
+    /// [`Vm::install_rules`] does, past those installed already: a
+    /// function that has a rule keeps it (the hand-written rules first,
+    /// then the generated ones, [`crate::qc2rs`]).
+    pub fn add_rules(&mut self, rules: &'static [Rule]) -> Vec<(&'static str, &'static str)> {
+        if self.rule_of.len() != self.progs.functions.len() {
+            self.rule_of = vec![0; self.progs.functions.len()];
+        }
         // The fields' references (`.name`, as the compiler names them),
         // found at once rather than through the whole list each.
         let references: std::collections::HashMap<&[u8], u32> = self
@@ -561,11 +617,17 @@ impl Vm {
             .filter_map(|d| self.progs.string(d.name).strip_prefix(b".").map(|n| (n, d.ofs)))
             .collect();
         let mut left = Vec::new();
+        let before = self.rules.len();
         for rule in rules {
             let Some(function) = self.progs.function(rule.function) else {
                 left.push((rule.function, "not in the program"));
                 continue;
             };
+            // (1 for the first rule: only those installed before the call.)
+            if (1..=before).contains(&usize::from(self.rule_of[function])) {
+                left.push((rule.function, "another rule has it"));
+                continue;
+            }
             let f = &self.progs.functions[function];
             let declared = rule.parms.len().min(progs::MAX_PARMS);
             let same = f.first_statement >= 0

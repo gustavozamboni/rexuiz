@@ -4338,8 +4338,13 @@ mod real {
     /// (`sv_rust_rules 0`), the other with the Rust rules: `aggressor`
     /// with 4 bots and `settings`.
     /// Settings that begin with `map NAME;` play on that map, the others
-    /// on `aggressor`.
+    /// on `aggressor`. Both write their files (`server.db`, ...) in one
+    /// new temporary folder, no other game's: pairs may play at once.
     fn lockstep_pair(settings: &str) -> (Server, Server) {
+        static PAIRS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let pair = PAIRS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let written = std::env::temp_dir().join(format!("rexuiz-lockstep-{}-{pair}", std::process::id()));
+        std::fs::create_dir_all(&written).unwrap();
         let (map, settings) = match settings.strip_prefix("map ").and_then(|rest| rest.split_once(';')) {
             Some((map, rest)) => (map.trim(), rest.trim()),
             None => ("aggressor", settings),
@@ -4349,6 +4354,8 @@ mod real {
             // as the server would.
             let mut files = game_files();
             files.mount_cached_map(&rexuiz_assets::default_game_dirs(), map);
+            // The last folder mounted is the one written to.
+            files.mount_game_dir(&written).unwrap();
             let mut server = Server::new(files, 8).unwrap();
             server.engine.console.add_text(&format!("bot_join_empty 1; bot_number 4; {settings}; sv_rust_rules {rules}"));
             server.run_console();
@@ -4484,37 +4491,56 @@ mod real {
             ("set g_ability_class0_name runner; set g_ability_class0_value \"physics=dodging,walljump,doublejump health=150\"; set g_ability_class1_name climber; set g_ability_class1_value \"physics=climb armor=50\"", 1800, true),
         ];
         let mut calls: std::collections::HashMap<&str, u64> = std::collections::HashMap::new();
+        // The rules `qc2rs` generated (`build.rs`): many run in no game
+        // here, which checks those that do.
+        let mut generated = std::collections::HashSet::new();
         // `REXUIZ_TEST_ONLY=a,b`: only the games whose settings hold `a`
         // or `b` (`akimbo`), printing how often the rules named run in
         // Rust; the check that every rule ran is then left out.
         let only = std::env::var("REXUIZ_TEST_ONLY").ok();
-        for (settings, frames, deaths) in games {
-            if let Some(only) = &only
-                && !only.split(',').any(|w| settings.contains(w))
-            {
-                continue;
-            }
-            let (mut quakec, mut rust) = lockstep_pair(settings);
-            let globals = compared_globals(&quakec.vm);
-            let deadflag = quakec.vm.progs.field("deadflag").unwrap().ofs;
-            let mut died = false;
-            for frame in 0..frames {
-                quakec.frame(1.0 / 60.0).unwrap();
-                rust.frame(1.0 / 60.0).unwrap();
-                assert_same_games(&quakec, &rust, &globals, &format!("{settings}, frame {frame}"));
-                died |= (1..=4).any(|e| quakec.vm.field_float(e, deadflag) != 0.0);
-            }
-            assert!(died || !deaths, "{settings}: nobody died");
-            eprintln!("{settings}: {frames} frames identical");
-            for r in &rust.vm.rules {
-                *calls.entry(r.rule.function).or_default() += r.calls;
+        // The games are independent: played on a few threads at once, each
+        // taking the next one left (a failure still names its game).
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let results = std::sync::Mutex::new((&mut calls, &mut generated));
+        let threads = std::thread::available_parallelism().map_or(1, |n| n.get() / 2).clamp(1, 6);
+        let play = || {
+            while let Some(&(settings, frames, deaths)) = games.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
                 if let Some(only) = &only
-                    && only.split(',').any(|w| r.rule.function.contains(w))
+                    && !only.split(',').any(|w| settings.contains(w))
                 {
-                    eprintln!("  {}: {} calls, {} in Rust", r.rule.function, r.calls, r.rust);
+                    continue;
+                }
+                let (mut quakec, mut rust) = lockstep_pair(settings);
+                let globals = compared_globals(&quakec.vm);
+                let deadflag = quakec.vm.progs.field("deadflag").unwrap().ofs;
+                let mut died = false;
+                for frame in 0..frames {
+                    quakec.frame(1.0 / 60.0).unwrap();
+                    rust.frame(1.0 / 60.0).unwrap();
+                    assert_same_games(&quakec, &rust, &globals, &format!("{settings}, frame {frame}"));
+                    died |= (1..=4).any(|e| quakec.vm.field_float(e, deadflag) != 0.0);
+                }
+                assert!(died || !deaths, "{settings}: nobody died");
+                eprintln!("{settings}: {frames} frames identical");
+                let mut results = results.lock().unwrap();
+                for r in &rust.vm.rules {
+                    *results.0.entry(r.rule.function).or_default() += r.calls;
+                    if r.rule.cvar == "sv_rust_generated" {
+                        results.1.insert(r.rule.function);
+                    }
+                    if let Some(only) = &only
+                        && only.split(',').any(|w| r.rule.function.contains(w))
+                    {
+                        eprintln!("  {}: {} calls, {} in Rust", r.rule.function, r.calls, r.rust);
+                    }
                 }
             }
-        }
+        };
+        std::thread::scope(|scope| {
+            for _ in 0..threads {
+                scope.spawn(play);
+            }
+        });
         if only.is_some() {
             return;
         }
@@ -5500,7 +5526,7 @@ mod real {
                 "spectator_note_update",
             ];
             // The array accessors: `rust_array_accessors_match` calls each.
-            if *n == 0 && !unused.contains(function) && !function.contains("##") {
+            if *n == 0 && !unused.contains(function) && !function.contains("##") && !generated.contains(function) {
                 never.push(*function);
             }
         }
@@ -10536,28 +10562,6 @@ mod real {
             ("client bits, a short line, at once", vec![(0, "anim_parseerror", V::F(0.0))], Call::FieldAt("anim_parseline", 0, &[[E4, 0.0, 0.0], [0.0, 0.0, 0.0]], 2, "anim_fire2")),
             ("client bits, the file's end, at once", vec![(0, "anim_parseerror", V::F(0.0))], Call::FieldAt("anim_parseline", 0, &[[E4, 0.0, 0.0], [0.0, 0.0, 0.0]], 2, "anim_idle")),
             ("client bits, the file closed", vec![(0, "anim_parseerror", V::F(0.0))], Call::Args("fclose", 0, &[[0.0, 0.0, 0.0]])),
-            // The world's setup: the dynamic inits again (cvars read
-            // back), the static ones (outside and in a campaign), a reset
-            // without respawns (one entity's saved team back or not), the
-            // wait for a local client (none here), a restart (players
-            // respawned), the shutdown's early paths (already shutting
-            // down; the world never initialized, or failed), the match's
-            // state put back.
-            ("world setup, a fall cvar changed, at once", vec![(0, "g_balance_falldamage_factor", V::F(123.0)), (0, "slowmo_factor", V::F(3.0))], Call::OnSelf("world_dynamic_init", 0)),
-            ("world setup, the static inits, at once", vec![(0, "map_starttime", V::F(-1.0)), (0, "world_dedicated", V::F(5.0))], Call::OnSelf("world_static_init", 0)),
-            ("world setup, the static inits in a campaign, at once", vec![(0, "g_campaign", V::F(1.0))], Call::OnSelf("world_static_init", 0)),
-            ("world setup: a new entity, at once", vec![], Call::OnSelf("spawn", 0)),
-            ("world setup, a team kept, at once", vec![(NEWEST, "team_saved", V::F(5.0)), (NEWEST, "team", V::F(14.0))], Call::Args("world_reset", 0, &[[0.0; 3]])),
-            ("world setup, no team kept, at once", vec![(0, "g_campaign", V::F(0.0)), (NEWEST, "team_saved", V::F(0.0)), (NEWEST, "team", V::F(13.0))], Call::Args("world_reset", 0, &[[0.0; 3]])),
-            ("world setup, waiting for a local client, at once", vec![], Call::OnSelf("world_wait_local_client", NEWEST)),
-            ("world setup, still waiting, at once", vec![(2, "netaddress", V::Str("local"))], Call::OnSelf("world_wait_local_client", NEWEST)),
-            ("world setup, the waiting entity removed, at once", vec![(2, "netaddress", V::Copy(3))], Call::EntArgs("remove", NEWEST, &[])),
-            ("world setup, a restart", vec![(2, "killcount", V::F(4.0)), (3, "velocity", V::F(100.0)), (4, "movement", V::F(50.0))], Call::Args("world_reset", 2, &[[1.0, 0.0, 0.0]])),
-            ("world setup, shutting down already, at once", vec![(0, "map_finished", V::F(2.0))], Call::OnSelf("SV_Shutdown", 0)),
-            ("world setup, shut down before the world, at once", vec![(0, "map_finished", V::F(0.0)), (0, "world_initialized", V::F(0.0)), (0, "require_spawnfunc_prefix", V::F(1.0))], Call::OnSelf("SV_Shutdown", 0)),
-            ("world setup, shut down after a failed world, at once", vec![(0, "map_finished", V::F(0.0)), (0, "world_initialized", V::F(-1.0))], Call::OnSelf("SV_Shutdown", 0)),
-            ("world setup, back, at once", vec![(0, "map_finished", V::F(0.0)), (0, "world_initialized", V::F(1.0)), (0, "require_spawnfunc_prefix", V::F(0.0))], Call::OnSelf("world_dynamic_init", 0)),
-            // Spawns run out (`world_check_rules_run_out_spawns`): with
             // Breakable brushes on new entities with the first
             // teleporter's brush; their targets used leave a delayed use
             // entity behind.
@@ -11061,6 +11065,28 @@ mod real {
             ("logic, the targets walked, recursive, at once", vec![(0, "trigger_linktargets_ent", V::Ent(0)), (0, "trigger_linktargets_first", V::Ent(0)), (0, ".linktargets_fld", V::Field("aiment"))], Call::FnAt("trigger_for_each_target", 0, &[[E2, 0.0, 0.0], [1.0; 3], [0.0; 3], [0.0; 3], [0.0; 3], [0.0; 3]], 1, "trigger_link_targets_add")),
             ("logic, the targets walked, the first stops, at once", vec![(BODY | 3, "statefunc", V::Fn("statefunc_self"))], Call::FnAt("trigger_for_each_target", 0, &[[E2, 0.0, 0.0], [1.0; 3], [0.0; 3], [0.0; 3], [0.0; 3], [0.0; 3]], 1, "compute_state")),
             ("logic, states removed, at once", vec![(2, "target", V::Str("")), (BODY | 3, "target", V::Str("")), (BODY | 3, "targetname", V::Str("")), (BODY | 2, "targetname", V::Str("")), (BODY | 2, "state", V::F(0.0)), (BODY | 2, "statefunc", V::Raw(0)), (BODY | 3, "statefunc", V::Raw(0)), (BODY | 2, "enemy", V::Ent(0)), (BODY | 3, "enemy", V::Ent(0)), (BODY | 2, "aiment", V::Ent(0)), (BODY | 3, "aiment", V::Ent(0))], Call::OnSelf("trigger_dont_use_targets", 0)),
+            // The world's setup: the dynamic inits again (cvars read
+            // back), the static ones (outside and in a campaign), a reset
+            // without respawns (one entity's saved team back or not), the
+            // wait for a local client (none here), a restart (players
+            // respawned), the shutdown's early paths (already shutting
+            // down; the world never initialized, or failed), the match's
+            // state put back.
+            ("world setup, a fall cvar changed, at once", vec![(0, "g_balance_falldamage_factor", V::F(123.0)), (0, "slowmo_factor", V::F(3.0))], Call::OnSelf("world_dynamic_init", 0)),
+            ("world setup, the static inits, at once", vec![(0, "map_starttime", V::F(-1.0)), (0, "world_dedicated", V::F(5.0))], Call::OnSelf("world_static_init", 0)),
+            ("world setup, the static inits in a campaign, at once", vec![(0, "g_campaign", V::F(1.0))], Call::OnSelf("world_static_init", 0)),
+            ("world setup: a new entity, at once", vec![], Call::OnSelf("spawn", 0)),
+            ("world setup, a team kept, at once", vec![(NEWEST, "team_saved", V::F(5.0)), (NEWEST, "team", V::F(14.0))], Call::Args("world_reset", 0, &[[0.0; 3]])),
+            ("world setup, no team kept, at once", vec![(0, "g_campaign", V::F(0.0)), (NEWEST, "team_saved", V::F(0.0)), (NEWEST, "team", V::F(13.0))], Call::Args("world_reset", 0, &[[0.0; 3]])),
+            ("world setup, waiting for a local client, at once", vec![], Call::OnSelf("world_wait_local_client", NEWEST)),
+            ("world setup, still waiting, at once", vec![(2, "netaddress", V::Str("local"))], Call::OnSelf("world_wait_local_client", NEWEST)),
+            ("world setup, the waiting entity removed, at once", vec![(2, "netaddress", V::Copy(3))], Call::EntArgs("remove", NEWEST, &[])),
+            ("world setup, a restart", vec![(2, "killcount", V::F(4.0)), (3, "velocity", V::F(100.0)), (4, "movement", V::F(50.0))], Call::Args("world_reset", 2, &[[1.0, 0.0, 0.0]])),
+            ("world setup, shutting down already, at once", vec![(0, "map_finished", V::F(2.0))], Call::OnSelf("SV_Shutdown", 0)),
+            ("world setup, shut down before the world, at once", vec![(0, "map_finished", V::F(0.0)), (0, "world_initialized", V::F(0.0)), (0, "require_spawnfunc_prefix", V::F(1.0))], Call::OnSelf("SV_Shutdown", 0)),
+            ("world setup, shut down after a failed world, at once", vec![(0, "map_finished", V::F(0.0)), (0, "world_initialized", V::F(-1.0))], Call::OnSelf("SV_Shutdown", 0)),
+            ("world setup, back, at once", vec![(0, "map_finished", V::F(0.0)), (0, "world_initialized", V::F(1.0)), (0, "require_spawnfunc_prefix", V::F(0.0))], Call::OnSelf("world_dynamic_init", 0)),
+            // Spawns run out (`world_check_rules_run_out_spawns`): with
             // two teams and spawns used, `world_check_rules` itself ends
             // the match once players die, so these come last too.
             ("out of spawns, no teams", vec![(0, "team_teams", V::F(0.0))], Call::OnSelf("world_check_rules_run_out_spawns", 2)),
