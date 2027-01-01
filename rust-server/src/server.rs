@@ -5548,8 +5548,8 @@ mod real {
         assert!(never.is_empty(), "never called: {never:?}");
     }
 
-    /// The game types, monsters, vehicles and turrets, 30 s each on a map
-    /// made for them, as [`rust_rules_keep_games_identical`] plays the
+    /// The game types, monsters, vehicles, turrets and optional features,
+    /// 30 s each on a map made for them, as [`rust_rules_keep_games_identical`] plays the
     /// others: mostly the rules `qc2rs` generated (`build.rs`), which no
     /// other test reaches. Prints each rule's calls. A map not installed
     /// is skipped, and said. `REXUIZ_TEST_GAMES=settings|settings`: those
@@ -5588,6 +5588,23 @@ mod real {
             "map facing_worlds_nex3; _gametype ctf",
             "map minimanq3_double_nex; _gametype tdm",
             "map bocachica; _gametype tdm",
+            // The optional features: grenades, runes, soulmates, the
+            // jetpack, the weapons no map here has, chess between bots.
+            "g_nadgets 1; g_nadgets_regen 1; g_nadgets_detonate_on_death 1",
+            "g_runes 1; g_runes_fixedspawns 0; g_runes_hacker 1",
+            "g_soulmates 1",
+            "rm 1; g_minstagib 1",
+            "g_jetpack 1; bot_ai_navigation_jetpack_mindistance 100",
+            "g_start_weapon_flak 1; g_start_weapon_supershotgun 1; g_balance_weaponswitchdelay 0",
+            "g_start_weapon_zapper 1; g_start_weapon_campingrifle 1; g_start_weapon_fireball 1",
+            "g_start_weapon_hlac 1; g_start_weapon_chainsaw 1; g_start_weapon_crylink 1",
+            "g_chess_bot_vs_bot 1; _gametype chess",
+            "g_chess_bot_vs_bot 1; g_chess_type 1; _gametype chess",
+            "map racetrack; _gametype race; g_nadgets 1",
+            "map accident; _gametype ctf; g_runes 1; g_runes_fixedspawns 0; g_nadgets 1",
+            "map tomb; _gametype ons; g_start_weapon_rocketlauncher 1; skill 10",
+            "map rink_nexball_hockey_r1; _gametype nexball; skill 10",
+            "map bleach; _gametype kh; skill 10; g_start_weapon_hagar 1",
         ];
         let given = std::env::var("REXUIZ_TEST_GAMES").ok();
         let games: Vec<&str> = given.as_ref().map_or(games.to_vec(), |g| g.split('|').collect());
