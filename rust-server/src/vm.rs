@@ -128,12 +128,26 @@ pub struct RuleEnv<'a> {
     fields: usize,
     globals: usize,
     calls: usize,
+    /// Fields read since the rule started ([`RuleEnv::turn`]).
+    reads: std::cell::Cell<u32>,
 }
 
 impl RuleEnv<'_> {
+    /// Count a field read: a rule following a chain of entities that
+    /// closes on itself stops with the QuakeC's error, as its loop would,
+    /// where the server would hang.
+    fn turn(&self) -> Result<()> {
+        self.reads.set(self.reads.get() + 1);
+        if self.reads.get() >= RUNAWAY_JUMPS {
+            bail!("runaway loop counter hit limit of {RUNAWAY_JUMPS} field reads");
+        }
+        Ok(())
+    }
+
     /// The slot of field `k` of `entity`; an error past the entities, as
     /// the QuakeC's.
     fn field_slot(&self, entity: u32, k: usize) -> Result<usize> {
+        self.turn()?;
         let ofs = self.offsets[k];
         if entity >= self.vm.max_edicts {
             bail!("read of an out of bounds edict number ({entity})");
@@ -168,10 +182,17 @@ impl RuleEnv<'_> {
     pub fn field_ofs(&self, k: usize) -> u32 {
         self.offsets[k]
     }
+    /// [`RuleEnv::field_by_ofs`], with the QuakeC's error for a reference
+    /// past an entity's fields.
+    pub fn field_at(&self, entity: u32, ofs: u32) -> Result<u32> {
+        self.field_by_ofs(entity, ofs)?.ok_or_else(|| anyhow::anyhow!("read of an invalid field ({ofs}) in an edict"))
+    }
+
     /// The field at offset `ofs` of `entity`, a field reference passed as
     /// an argument (`.float f`): `None` past an entity's fields, where
     /// the QuakeC stops with its error.
     pub fn field_by_ofs(&self, entity: u32, ofs: u32) -> Result<Option<u32>> {
+        self.turn()?;
         if entity >= self.vm.max_edicts {
             bail!("read of an out of bounds edict number ({entity})");
         }
@@ -528,6 +549,55 @@ pub struct Vm {
     /// Differences found in [`RuleMode::Compare`], for the console, oldest
     /// first; the server prints and empties it.
     pub rule_log: Vec<String>,
+    /// Tests: whether each statement ran, when as long as the program.
+    #[cfg(test)]
+    pub covered: Vec<bool>,
+    /// Tests: how many more calls of functions, rules and built-ins may
+    /// start before they fail, for loops that would take minutes.
+    #[cfg(test)]
+    pub budget: u64,
+}
+
+/// What [`Vm::restore`] puts back.
+#[cfg(test)]
+pub struct VmState {
+    globals: Vec<u32>,
+    fields: Vec<u32>,
+    known: Vec<Option<Vec<u8>>>,
+    free_known: Vec<usize>,
+}
+
+#[cfg(test)]
+impl Vm {
+    /// One call of [`Vm::budget`], or the error once none is left.
+    fn spend(&mut self) -> Result<()> {
+        self.budget = self.budget.checked_sub(1).ok_or_else(|| anyhow::anyhow!("runaway loop: the test's budget is spent"))?;
+        Ok(())
+    }
+
+    /// The program's state between two calls, with the fields of the
+    /// first `entities` entities.
+    pub fn save(&self, entities: u32) -> VmState {
+        let fields = self.fields[..(entities * self.entity_fields) as usize].to_vec();
+        VmState { globals: self.globals.clone(), fields, known: self.known.clone(), free_known: self.free_known.clone() }
+    }
+
+    /// Back to `state`, whatever ran since, a panic included; of the
+    /// `entities` in use by now, those past the saved ones are zeroed.
+    pub fn restore(&mut self, state: &VmState, entities: u32) {
+        self.globals.clone_from(&state.globals);
+        let used = (entities * self.entity_fields) as usize;
+        self.fields[..state.fields.len()].copy_from_slice(&state.fields);
+        if used > state.fields.len() {
+            self.fields[state.fields.len()..used].fill(0);
+        }
+        self.known.clone_from(&state.known);
+        self.free_known.clone_from(&state.free_known);
+        self.temp.clear();
+        self.stack.clear();
+        self.locals.clear();
+        (self.acting, self.function, self.statement) = (0, 0, 0);
+    }
 }
 
 impl Vm {
@@ -587,6 +657,10 @@ impl Vm {
             rule_of: Vec::new(),
             ext_parms,
             rule_log: Vec::new(),
+            #[cfg(test)]
+            covered: Vec::new(),
+            #[cfg(test)]
+            budget: u64::MAX,
         }
     }
 
@@ -779,12 +853,19 @@ impl Vm {
             RuleRun::Reads(run) => run,
             RuleRun::Acts(_) if mode != RuleMode::Rust => return Ok(false),
             RuleRun::Acts(act) => {
+                // Rules calling one another without end stop where the
+                // QuakeC would, not by exhausting the process's stack.
+                #[cfg(test)]
+                self.spend()?;
+                if self.stack.len() + self.acting as usize >= MAX_STACK_DEPTH {
+                    bail!("stack overflow");
+                }
                 self.rules[i].calls += 1;
                 let offsets = self.rules[i].offsets.clone();
                 // `execute` drops the temporary strings made during an
                 // outermost rule at its end.
                 self.acting += 1;
-                let mut env = RuleEnv { vm: self, builtins, offsets, fields: rule.fields.len(), globals: rule.globals.len(), calls: rule.calls.len() };
+                let mut env = RuleEnv { vm: self, builtins, offsets, fields: rule.fields.len(), globals: rule.globals.len(), calls: rule.calls.len(), reads: std::cell::Cell::new(0) };
                 let result = act(&mut env, &args[..rule.parms.len()]);
                 self.acting -= 1;
                 let Some(result) = result? else {
@@ -1086,6 +1167,8 @@ impl Vm {
     }
 
     fn enter(&mut self, function: usize) -> Result<usize> {
+        #[cfg(test)]
+        self.spend()?;
         if self.stack.len() >= MAX_STACK_DEPTH {
             bail!("stack overflow");
         }
@@ -1112,6 +1195,8 @@ impl Vm {
 
     /// A built-in call, timed when profiling.
     fn call_builtin(&mut self, n: u32, builtins: &mut dyn Builtins) -> Result<()> {
+        #[cfg(test)]
+        self.spend()?;
         if self.profile.is_none() {
             return builtins.call(self, n);
         }
@@ -1203,6 +1288,10 @@ impl Vm {
         let b = |v: bool| if v { 1.0f32.to_bits() } else { 0 };
         loop {
             self.statement = pc;
+            #[cfg(test)]
+            if let Some(ran) = self.covered.get_mut(pc) {
+                *ran = true;
+            }
             let st = self.progs.statements[pc];
             let (a, bb, c) = (st.a as usize, st.b as usize, st.c as usize);
             let g = &mut self.globals;
@@ -1666,6 +1755,63 @@ mod tests {
         assert_eq!(vm.call(1, &[], &mut Test::default()).unwrap()[0], fl(1.0));
         assert_eq!(vm.rules[0].rust, 1);
         assert_eq!(vm.temp_strings_len(), 0);
+    }
+
+    /// A rule following a chain that closes on itself (entity 1's
+    /// `nextthink` is 1) stops with an error.
+    #[test]
+    fn rules_following_a_closed_chain_stop() {
+        static CLOSED: &[Rule] = &[Rule {
+            function: "acting",
+            cvar: "",
+            code: ACTING_CODE,
+            parms: &[],
+            returns: 0,
+            fields: &["nextthink"],
+            globals: &[],
+            calls: &[],
+            strings: &[],
+            run: RuleRun::Acts(|env, _| {
+                let mut e = 1;
+                while e != 0 {
+                    e = env.field(e, 0)?;
+                }
+                Ok(Some([0; 3]))
+            }),
+        }];
+        let name = b"\0nextthink\0frame\0think\0origin\0self\0time\0".len() as i32;
+        let mut acting = func(1, 40, 0, &[]);
+        acting.name = name;
+        let mut vm = Vm::new(program(vec![st(op::DONE, 0, 0, 0); 2], vec![func(0, 0, 0, &[]), acting], vec![0; 32], b"acting\0"), &[], &[], 4);
+        assert!(vm.install_rules(CLOSED).is_empty());
+        let nextthink = vm.progs.field("nextthink").unwrap().ofs;
+        let at = (vm.entity_fields + nextthink) as usize;
+        vm.fields[at] = 1;
+        let error = vm.call(1, &[], &mut Test::default()).unwrap_err();
+        assert!(error.root_cause().to_string().contains("runaway loop"), "{error:#}");
+        vm.fields[at] = 0;
+        assert!(vm.call(1, &[], &mut Test::default()).is_ok());
+    }
+
+    /// A rule calling itself without end stops with the QuakeC's error,
+    /// on a stack of the size servers run with, and the VM goes on.
+    #[test]
+    fn rules_without_end_stop_at_the_stack_limit() {
+        let endless = || {
+            static ENDLESS: &[Rule] =
+                &[Rule { function: "acting", cvar: "", code: ACTING_CODE, parms: &[], returns: 1, fields: &[], globals: &[], calls: &["acting"], strings: &[], run: RuleRun::Acts(|env, _| env.call(0, &[]).map(Some)) }];
+            let code = vec![st(op::DONE, 0, 0, 0), st(op::DONE, 0, 0, 0)];
+            let name = b"\0nextthink\0frame\0think\0origin\0self\0time\0".len() as i32;
+            let mut acting = func(1, 40, 0, &[]);
+            acting.name = name;
+            let mut vm = Vm::new(program(code, vec![func(0, 0, 0, &[]), acting], vec![0; 32], b"acting\0"), &[], &[], 4);
+            assert!(vm.install_rules(ENDLESS).is_empty());
+            for _ in 0..2 {
+                assert_eq!(vm.call(1, &[], &mut Test::default()).unwrap_err().root_cause().to_string(), "stack overflow");
+                assert_eq!(vm.acting, 0);
+            }
+        };
+        std::thread::Builder::new().stack_size(crate::host::STACK_SIZE).spawn(endless).unwrap().join().unwrap();
     }
 
     /// Temporary strings: past the old 1 MiB in one run, as the engine's

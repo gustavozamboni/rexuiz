@@ -36,6 +36,12 @@ impl Default for Options {
     }
 }
 
+/// Stack size, in bytes, for the thread that calls [`run`]: the game's
+/// rules may call one another [`crate::vm::MAX_STACK_DEPTH`] deep before
+/// the program's own "stack overflow" error, and a thread's usual 2 MiB
+/// would end the process first. Only what is used takes memory.
+pub const STACK_SIZE: usize = 64 << 20;
+
 /// Start a server with `options` and run it until `quit` comes from
 /// `control` (one console line a message), or `control`'s sender is
 /// dropped. `print` gets the console's output, line by line without

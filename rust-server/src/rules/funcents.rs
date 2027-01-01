@@ -10,7 +10,7 @@
 //! - `self.count * (self.size_x / 1024)` is computed with the folded
 //!   `1/1024` (`0.0009765625`), left to right.
 
-use super::{arg, ent, float, vec3};
+use super::{arg, ent, float, qdiv, vec3};
 use crate::vm::{Rule, RuleEnv, RuleRun, Vm};
 use rexuiz_game::quakec::{add, bitand, bitor, scale, sub};
 
@@ -1311,7 +1311,7 @@ pub(super) const SPAWNFUNC_FUNC_FOURIER: Rule = Rule {
                 env.set_field_float(me, 6, 32.0)?;
             }
             env.set_field_vec(me, 7, env.field_vec(me, 8)?)?;
-            let cnt = 360.0 / env.field_float(me, 5)?;
+            let cnt = qdiv(360.0, env.field_float(me, 5)?);
             env.set_field_float(me, 9, cnt)?;
             Ok(())
         })?;

@@ -275,7 +275,7 @@ mod tests {
         let (t1, t2) = ((150.0f32 / 400.0).sqrt(), (50.0f32 / 400.0).sqrt());
         assert_eq!(t, t1 + t2);
         let across = [300.0, 0.0, -50.0];
-        let (dir, vs) = (normalize(across), vlen(across) / (t1 + t2));
+        let (dir, vs) = (normalize(across), qdiv(vlen(across), t1 + t2));
         assert_eq!(v, [dir[0] * vs, 0.0, dir[2] * vs + t1 * 800.0]);
         assert!(v[0] > 0.0 && v[2] > 0.0);
     }

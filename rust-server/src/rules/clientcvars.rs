@@ -3,7 +3,7 @@
 //! `sv_rust_client_cvars`), and its saved state at connection
 //! (`client_parms_decode`, by `sv_rust_client_put`).
 
-use super::{arg, ent};
+use super::{arg, ent, qdiv};
 use crate::vm::{Rule, RuleEnv, RuleRun, Vm};
 use rexuiz_game::quakec::{bitand, bitor};
 
@@ -118,10 +118,10 @@ fn stuff_number(env: &mut RuleEnv, head: usize, v: f32) -> anyhow::Result<()> {
 /// `max(a / sys_ticrate, 1.8 / cvar("sv_clmovement_inputtimeout"))`
 /// rounded up, the network rate a client must keep.
 fn required(env: &mut RuleEnv, a: f32) -> anyhow::Result<f32> {
-    let first = a / env.global_float(G_TICRATE);
+    let first = qdiv(a, env.global_float(G_TICRATE));
     let name = env.string(S_INPUTTIMEOUT);
     let timeout = f32::from_bits(env.call(F_CVAR, &[name])?[0]);
-    let most = env.call(F_MAX, &[arg(first), arg(1.8 / timeout)])?;
+    let most = env.call(F_MAX, &[arg(first), arg(qdiv(1.8, timeout))])?;
     Ok(f32::from_bits(env.call(F_CEIL, &[most])?[0]))
 }
 

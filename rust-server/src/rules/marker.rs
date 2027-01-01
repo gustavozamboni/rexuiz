@@ -3,7 +3,7 @@
 //! links and radar icons. Their network message (`marker_SendEntity`)
 //! stays QuakeC. Switched by `sv_rust_marker`.
 
-use super::{arg, ent};
+use super::{arg, ent, qdiv};
 use crate::vm::{Rule, RuleEnv, RuleRun, Vm};
 use rexuiz_game::quakec::{bitand, bitor, bound};
 
@@ -288,7 +288,7 @@ fn fade_out_in(env: &mut RuleEnv, a: &[[u32; 3]]) -> anyhow::Result<Option<[u32;
     } else if t < env.field_float(e, TELEPORT_TIME)? - now {
         let current = env.field_float(e, TELEPORT_TIME)? - now;
         env.set_field_float(e, TELEPORT_TIME, now + t)?;
-        let fade = env.field_float(e, FADE_TIME)? * t / current;
+        let fade = qdiv(env.field_float(e, FADE_TIME)? * t, current);
         env.set_field_float(e, FADE_TIME, fade)?;
     }
     send(env, e, 16)?;

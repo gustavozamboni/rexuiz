@@ -780,7 +780,7 @@ fn player_sound_voice_message(env: &mut RuleEnv, args: &[[u32; 3]]) -> anyhow::R
     if flood {
         return Ok(Some([env.vm.globals[0]; 3]));
     }
-    let chosen = env.field_by_ofs(me, sample)?.unwrap_or(0);
+    let chosen = env.field_at(me, sample)?;
     let s = env.call(F_RANDOM, &[[chosen, 0, 0]])?;
     let sound_to = |env: &mut RuleEnv, from: u32, vol: f32, atten: f32| {
         env.call(F_SOUND_TO, &[arg(MSG_ONE), ent(from), arg(CHAN_VOICE), s, arg(vol), arg(atten)]).map(|_| ())

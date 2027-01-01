@@ -455,7 +455,7 @@ fn powerup_drop(env: &mut RuleEnv, args: &[[u32; 3]]) -> anyhow::Result<Option<[
     const S_DROPPED: usize = 0;
     let (field, spawnfunc) = (args[0][0], args[1][0]);
     let done = Ok(Some([env.vm.globals[0]; 3]));
-    let value = |env: &RuleEnv, e: u32| -> anyhow::Result<f32> { Ok(f32::from_bits(env.field_by_ofs(e, field)?.unwrap_or(0))) };
+    let value = |env: &RuleEnv, e: u32| -> anyhow::Result<f32> { Ok(f32::from_bits(env.field_at(e, field)?)) };
     if !(value(env, env.global(G_SELF))? > env.global_float(G_TIME)) {
         return done;
     }

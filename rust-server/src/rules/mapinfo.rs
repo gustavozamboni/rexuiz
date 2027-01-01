@@ -2,7 +2,7 @@
 //! `server/map_info.qc`): the maps found, filtered and sorted, their
 //! flags and recent maps. Switched by `sv_rust_map_info`.
 
-use super::arg;
+use super::{arg, qdiv};
 use crate::vm::{Rule, RuleEnv, RuleRun, Vm};
 use rexuiz_game::quakec::{bitand, bitor};
 
@@ -535,7 +535,7 @@ pub(super) const MAP_INFO_FILTER_GAME_TYPE: Rule = Rule {
             let name = env.call(1, &[arg(i)])?;
             let got = f32::from_bits(env.call(2, &[name, arg(1.0), arg(0.0)])?[0]);
             if got == 2.0 && Vm::truth(abort.to_bits()) {
-                env.set_global_float(5, i / env.global_float(4));
+                env.set_global_float(5, qdiv(i, env.global_float(4)));
                 return Ok(Some(arg(0.0)));
             }
             let flags = env.global_float(7);

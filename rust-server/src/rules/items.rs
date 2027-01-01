@@ -59,7 +59,7 @@ fn item_powerup_give_to(env: &mut RuleEnv, a: &[[u32; 3]]) -> anyhow::Result<Opt
     let Some(given) = env.field_by_ofs(item, field)?.map(f32::from_bits) else { return Ok(None) };
     let now = env.global_float(1);
     if t(given) {
-        let had = f32::from_bits(env.field_by_ofs(player, field)?.unwrap_or(0));
+        let had = f32::from_bits(env.field_at(player, field)?);
         if env.global_true(0) {
             env.set_field_by_ofs(player, field, (max(&[had, now]) + given).to_bits())?;
             return Ok(Some(arg(1.0)));

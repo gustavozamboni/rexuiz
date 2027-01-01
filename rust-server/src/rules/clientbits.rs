@@ -87,9 +87,9 @@ pub(super) const CLIENT_VERSION_BASICS_END: Rule = Rule {
                 if !same(env, env.field(e, 1)?, env.string(3)[0]) {
                     continue;
                 }
-                let value = env.field_by_ofs(e, old)?.unwrap_or(0);
+                let value = env.field_at(e, old)?;
                 env.call(6, &[ent(e), [env.global(G_SCORE), 0, 0], [value, 0, 0]])?;
-                let value = env.field_by_ofs(e, old)?.unwrap_or(0);
+                let value = env.field_at(e, old)?;
                 let field = env.global(G_FIELD);
                 env.set_field_by_ofs(e, field, value)?;
             }

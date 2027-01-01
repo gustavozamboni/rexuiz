@@ -7,7 +7,7 @@
 //! and shockwaves of `server/effect.qc` (`sv_rust_model_effects`). All
 //! default to 1; 0 leaves them to the QuakeC.
 
-use super::{arg, ent, vec3};
+use super::{arg, ent, qdiv, vec3};
 use crate::vm::{Rule, RuleEnv, RuleRun, Vm};
 use rexuiz_assets::math;
 use rexuiz_game::quakec::max;
@@ -448,7 +448,7 @@ pub(super) const EFFECT_MODEL_SPAWN: Rule = Rule {
         for (size, field) in [(f32::from_bits(a[7][0]), 9), (f32::from_bits(a[8][0]), 12)] {
             let v = if size >= 0.0 {
                 let (mins, maxs) = (env.field_vec(e, MINS)?, env.field_vec(e, MAXS)?);
-                size / max(&[0.0 - mins[0], 0.0 - mins[1], 0.0 - mins[2], maxs[0], maxs[1], maxs[2]])
+                qdiv(size, max(&[0.0 - mins[0], 0.0 - mins[1], 0.0 - mins[2], maxs[0], maxs[1], maxs[2]]))
             } else {
                 0.0 - size
             };

@@ -10,7 +10,7 @@
 //! set; `self.model = ""` without `setmodel` when there is no broken
 //! model; the respawn time's sum taken before `random_2()` is called.
 
-use super::{arg, ent, vec3};
+use super::{arg, ent, qdiv, vec3};
 use crate::vm::{Rule, RuleEnv, RuleRun, Vm};
 use rexuiz_game::quakec::bitand;
 
@@ -47,7 +47,7 @@ pub(super) const FUNC_BREAKABLE_COLORMOD: Rule = Rule {
         if bitand(env.field_float(me, 0)?, 2) == 0.0 {
             return void(env);
         }
-        let h = env.field_float(me, 1)? / env.field_float(me, 2)?;
+        let h = qdiv(env.field_float(me, 1)?, env.field_float(me, 2)?);
         let c = if h < 0.25 {
             [1.0, 0.0, 0.0]
         } else if h <= 0.75 {

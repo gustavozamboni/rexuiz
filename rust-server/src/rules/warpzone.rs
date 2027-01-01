@@ -8,7 +8,7 @@
 //! until `warpzone_init` puts the `_real` one in): the rules call them
 //! the same way, by the global's name.
 
-use super::{arg, ent, float, vec3};
+use super::{arg, ent, float, qdiv, vec3};
 use crate::vm::{Rule, RuleEnv, RuleRun, Vm};
 use rexuiz_game::quakec::{add, dot, sub};
 
@@ -1135,7 +1135,7 @@ fn warpzone_teleport(env: &mut RuleEnv, args: &[[u32; 3]]) -> anyhow::Result<Opt
     env.set_field_float(e, TELEPORT_TIME, time)?;
     env.set_field_float(e, FINISHTIME, env.global_float(G_TIME))?;
     env.set_field(e, ZONE, wz)?;
-    let dt = dot(sub(o1, o10), v1) * (1.0 / dot(v1, v1));
+    let dt = dot(sub(o1, o10), v1) * qdiv(1.0, dot(v1, v1));
     if dt < env.global_float(G_FRAMETIME) {
         let finish = env.field_float(e, FINISHTIME)? + (env.global_float(G_FRAMETIME) - dt);
         env.set_field_float(e, FINISHTIME, finish)?;
@@ -1701,7 +1701,7 @@ fn projectile_impact_check(env: &mut RuleEnv, _: &[[u32; 3]]) -> anyhow::Result<
         let dpd = dot(dir, env.field_vec(s(env), TARGETFORWARD)?);
         let origin = env.field_vec(s(env), ORIGIN)?;
         let dir = vector(env.call(F_NORMALIZE, &[vec3(env.field_vec(s(env), VELOCITY)?)])?);
-        env.call(F_SETORIGIN, &[ent(s(env)), vec3(add(origin, scale(dir, (mpd - pd) / dpd)))])?;
+        env.call(F_SETORIGIN, &[ent(s(env)), vec3(add(origin, scale(dir, qdiv(mpd - pd, dpd))))])?;
         if !Vm::truth(env.call(F_OUT_OF_SOLID, &[ent(s(env)), arg(MOVE_WORLDONLY)])?[0]) {
             env.call(F_SETORIGIN, &[ent(s(env)), vec3(o0)])?;
             env.set_field_vec(s(env), ANGLES, a0)?;
@@ -1906,7 +1906,7 @@ pub fn plane_and_line_cross(p: [f32; 3], n: [f32; 3], l: [f32; 3], v: [f32; 3]) 
         cross[k] = if v[k] == 0.0 {
             l[k]
         } else {
-            (v[k] * (p[k] * n[k] + n[a] * (p[a] - l[a]) + n[b] * (p[b] - l[b])) + l[k] * (n[a] * v[a] + n[b] * v[b])) / denom
+            qdiv(v[k] * (p[k] * n[k] + n[a] * (p[a] - l[a]) + n[b] * (p[b] - l[b])) + l[k] * (n[a] * v[a] + n[b] * v[b]), denom)
         };
     }
     cross
@@ -2716,8 +2716,8 @@ fn init_update_transform(env: &mut RuleEnv, _: &[[u32; 3]]) -> anyhow::Result<Op
     };
     let zero = f32::from_bits(env.vm.globals[0]);
     if area > 0.0 {
-        norm = scale(norm, 1.0 / area);
-        point = scale(point, 1.0 / (3.0 * area));
+        norm = scale(norm, qdiv(1.0, area));
+        point = scale(point, qdiv(1.0, 3.0 * area));
         if vlen(env, norm)? < 0.99 {
             let at = env.field_vec(env.field(me, AIMENT)?, ORIGIN)?;
             print(env, &[Part::S(2), Part::V(at), Part::S(3)])?;
@@ -2919,7 +2919,7 @@ fn toss_trough_zone(env: &mut RuleEnv, args: &[[u32; 3]]) -> anyhow::Result<Opti
             env.set_field_vec(e, VELOCITY, v)?;
             let gone = f32::from_bits(env.call(F_VLEN, &[vec3(sub(env.field_vec(e, ORIGIN)?, o0))])?[0]);
             let speed = f32::from_bits(env.call(F_VLEN, &[vec3(env.field_vec(e, VELOCITY)?)])?[0]);
-            env.set_global_float(G_TOSS_TIME, env.global_float(G_TOSS_TIME) + gone / speed);
+            env.set_global_float(G_TOSS_TIME, env.global_float(G_TOSS_TIME) + qdiv(gone, speed));
             if env.global_float(G_FRACTION) >= 1.0 {
                 break;
             }
@@ -2984,7 +2984,7 @@ fn toss_stub(env: &mut RuleEnv, args: &[[u32; 3]], cb: u32) -> anyhow::Result<Op
     let gone = f32::from_bits(env.call(1, &[vec3(sub(env.global_vec(1), env.field_vec(me, 0)?))])?[0]);
     let speed = f32::from_bits(env.call(1, &[vec3(env.field_vec(me, 1)?)])?[0]);
     let mut v = env.global_vec(2);
-    v[2] -= env.global_float(3) * (gone / speed);
+    v[2] -= env.global_float(3) * qdiv(gone, speed);
     env.set_global_vec(2, v);
     void(env)
 }

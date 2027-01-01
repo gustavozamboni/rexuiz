@@ -161,8 +161,20 @@ the hand-written ones (a function keeps its first rule).
     cargo run -p rexuiz-server --bin qc2rs -- progs.dat sv_rust_generated name... | --all
 
 The ignored lockstep tests build faster with `--profile qc-test`
-(the server at `opt-level` 1, incremental, the dependencies as in a
+(the server at `opt-level` 2, incremental, the dependencies as in a
 release).
+
+`every_rule_answers_like_quakec`, one of them, calls every rule directly,
+with many arguments and entities, in games of 12 kinds, and compares its
+answer and the game after it with the QuakeC's: it reaches what bots
+never do. It takes about 15 minutes; `REXUIZ_TEST_ONLY=name,name` and
+`REXUIZ_TEST_GAMES=text` limit it to some rules and games, and
+`REXUIZ_TEST_COVERAGE=file` lists the QuakeC statements that ran. Run it
+without network access: nothing in it needs any.
+
+A rule stops with the QuakeC's own errors where its loops or calls would
+never end: 1,024 calls deep, or 10 million fields read by one rule. The
+thread that runs a server needs `host::STACK_SIZE` bytes of stack for it.
 
 - `sv_rust_rules` (1): 0 runs the QuakeC of every rule, 1 the Rust
   rules, 2 both: the QuakeC result is used, and a Rust result that

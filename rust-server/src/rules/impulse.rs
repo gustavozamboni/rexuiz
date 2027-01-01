@@ -10,7 +10,7 @@
 //!   of the entity it is given (the same in every call);
 //! - `flags & ~FLAG_ONGROUND` is a bitwise and with -513.
 
-use super::{arg, ent};
+use super::{arg, ent, qdiv};
 use crate::vm::{Rule, RuleEnv, RuleRun, Vm};
 use rexuiz_game::quakec::bitand;
 
@@ -190,9 +190,9 @@ pub(super) const TRIGGER_IMPULSE_TOUCH3: Rule = Rule {
         let me = env.global(0);
         let falloff = env.field_float(me, FALLOFF)?;
         s = if falloff == 1.0 {
-            (1.0 - s / env.field_float(me, RADIUS)?) * env.field_float(me, STRENGTH)?
+            (1.0 - qdiv(s, env.field_float(me, RADIUS)?)) * env.field_float(me, STRENGTH)?
         } else if falloff == 2.0 {
-            (s / env.field_float(me, RADIUS)?) * env.field_float(me, STRENGTH)?
+            qdiv(s, env.field_float(me, RADIUS)?) * env.field_float(me, STRENGTH)?
         } else {
             env.field_float(me, STRENGTH)?
         };

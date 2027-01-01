@@ -9672,7 +9672,7 @@ pub(super) const WEAPON_CLIP_CHECKMAXBULLETS: Rule = Rule {
             let size = env.field_float(me, AMMOCLIPMAX)?;
             let ammo = read(env, me, ammofield)?;
             let cost = f32::from_bits(env.call(0, &[a[2], a[3]])?[0]);
-            let shots = env.call(1, &[arg(ammo / cost)])?;
+            let shots = env.call(1, &[arg(qdiv(ammo, cost))])?;
             f32::from_bits(env.call(0, &[arg(size), shots])?[0])
         };
         let me = env.global(0);

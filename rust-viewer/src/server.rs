@@ -896,7 +896,7 @@ impl Hosted {
         let (bound_tx, bound) = std::sync::mpsc::channel::<anyhow::Result<u16>>();
         let thread = {
             let log = log.clone();
-            std::thread::Builder::new().name("rust-server".into()).spawn(move || {
+            std::thread::Builder::new().name("rust-server".into()).stack_size(rexuiz_server::host::STACK_SIZE).spawn(move || {
                 let print_log = log.clone();
                 let mut print = |line: &str| print_log.lock().unwrap_or_else(|e| e.into_inner()).push(line.to_string());
                 let listened = bound_tx.clone();

@@ -50,7 +50,11 @@ fn main() -> Result<()> {
             }
         }
     });
-    let result = host::run(options, &lines, &mut |line| eprintln!("{line}"), &mut |port| eprintln!("listening on UDP port {port}"));
+    let game = std::thread::Builder::new()
+        .name("rexuiz-server".into())
+        .stack_size(host::STACK_SIZE)
+        .spawn(move || host::run(options, &lines, &mut |line| eprintln!("{line}"), &mut |port| eprintln!("listening on UDP port {port}")))?;
+    let result = game.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic));
     if let Err(e) = &result {
         eprintln!("error: {e:#}");
     }

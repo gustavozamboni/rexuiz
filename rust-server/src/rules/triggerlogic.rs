@@ -10,7 +10,7 @@
 //!   `floor((time + phase) / (wait + respawntime)) * (wait + respawntime) - phase`,
 //!   left to right, and its next think adds `0.01` last.
 
-use super::{arg, ent};
+use super::{arg, ent, qdiv};
 use crate::vm::{Rule, RuleEnv, RuleRun, Vm};
 use rexuiz_game::quakec::bitand;
 
@@ -622,7 +622,7 @@ pub(super) const TRIGGER_MULTIVIBRATOR_SEND: Rule = Rule {
         let me = env.global(0);
         let time = env.global_float(1);
         let (phase, wait, off) = (env.field_float(me, PHASE)?, env.field_float(me, WAIT)?, env.field_float(me, RESPAWNTIME)?);
-        let cycles = f32::from_bits(env.call(0, &[arg((time + phase) / (wait + off))])?[0]);
+        let cycles = f32::from_bits(env.call(0, &[arg(qdiv(time + phase, wait + off))])?[0]);
         let me = env.global(0);
         let (wait, off, phase) = (env.field_float(me, WAIT)?, env.field_float(me, RESPAWNTIME)?, env.field_float(me, PHASE)?);
         let start = cycles * (wait + off) - phase;

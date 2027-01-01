@@ -11,7 +11,7 @@
 //! - a null `waypointsprite_visible_for_player` stops the QuakeC with its
 //!   error: that case stays with it.
 
-use super::{arg, ent, vec3};
+use super::{arg, ent, qdiv, vec3};
 use crate::vm::{Rule, RuleEnv, RuleRun, Vm};
 use rexuiz_game::quakec::{bitand, bitor};
 
@@ -98,7 +98,7 @@ pub(super) const MARKER_SENDENTITY: Rule = Rule {
         if bitand(sf, 0x80) != 0.0 {
             let me = env.global(0);
             if Vm::truth(env.field(me, MAX_HEALTH)?) {
-                let h = env.field_float(me, 2)? / env.field_float(me, MAX_HEALTH)? * 191.0;
+                let h = qdiv(env.field_float(me, 2)?, env.field_float(me, MAX_HEALTH)?) * 191.0;
                 env.call(0, &[msg, arg(h)])?;
             } else {
                 let dt = env.field_float(me, PAIN_FINISHED)? - env.global_float(2);

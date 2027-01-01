@@ -4365,7 +4365,27 @@ mod real {
             server.spawn(map).unwrap();
             server
         };
-        (start("0"), start("1"))
+        let (mut quakec, rust) = (start("0"), start("1"));
+        quakec.vm.covered = vec![false; quakec.vm.progs.statements.len()];
+        (quakec, rust)
+    }
+
+    /// The statements `quakec` ran, compared alike by now, added to those
+    /// of the whole test; written one number a line in the file
+    /// `REXUIZ_TEST_COVERAGE` names, if any, when `write`.
+    fn add_coverage(quakec: &Server, write: bool) {
+        static COVERED: std::sync::Mutex<Vec<bool>> = std::sync::Mutex::new(Vec::new());
+        let Some(path) = std::env::var_os("REXUIZ_TEST_COVERAGE") else { return };
+        let mut covered = COVERED.lock().unwrap();
+        covered.resize(quakec.vm.covered.len(), false);
+        for (all, &ran) in covered.iter_mut().zip(&quakec.vm.covered) {
+            *all |= ran;
+        }
+        if !write {
+            return;
+        }
+        let text: String = covered.iter().enumerate().filter(|(_, ran)| **ran).map(|(k, _)| format!("{k}\n")).collect();
+        std::fs::write(path, text).unwrap();
     }
 
     /// Panics, naming the first slots that differ, unless both servers'
@@ -4385,6 +4405,12 @@ mod real {
     }
 
     fn assert_same_games(quakec: &Server, rust: &Server, globals: &[(usize, String)], what: &str) {
+        same_games(quakec, rust, globals, what).unwrap_or_else(|e| panic!("{e}"));
+    }
+
+    /// `Err`, naming the first slots that differ, unless both servers'
+    /// games are the same.
+    fn same_games(quakec: &Server, rust: &Server, globals: &[(usize, String)], what: &str) -> Result<(), String> {
         // The messages too: effects, sounds and casings leave nothing in
         // the fields. (The test clients have no connection: a client's
         // own message goes to the reliable datagram, a broadcast only to
@@ -4393,19 +4419,42 @@ mod real {
         for (name, x, y) in [("datagram", &quakec.engine.datagram, &rust.engine.datagram), ("broadcast", &quakec.engine.broadcasts, &rust.engine.broadcasts), ("reliable datagram", &quakec.engine.reliable_datagram, &rust.engine.reliable_datagram), ("entity message", &quakec.engine.entity_message, &rust.engine.entity_message)] {
             if x != y {
                 let at = x.iter().zip(y.iter()).position(|(p, q)| p != q).unwrap_or(x.len().min(y.len()));
-                panic!("{what}: the {name}s differ from byte {at} (lengths {} / {}): {:?} / {:?}", x.len(), y.len(), &x[at..x.len().min(at + 24)], &y[at..y.len().min(at + 24)]);
+                return Err(format!("{what}: the {name}s differ from byte {at} (lengths {} / {}): {:?} / {:?}", x.len(), y.len(), &x[at..x.len().min(at + 24)], &y[at..y.len().min(at + 24)]));
+            }
+        }
+        // The same bits everywhere, as nearly always, and the same texts
+        // (a handle may hold another): nothing differs.
+        let used = |server: &Server| (server.engine.num_edicts * server.vm.entity_fields) as usize;
+        let same_text = |x: u32, y: u32| quakec.vm.string(x as i32) == rust.vm.string(y as i32);
+        if used(quakec) == used(rust)
+            && quakec.vm.fields[..used(quakec)] == rust.vm.fields[..used(rust)]
+            && globals.iter().all(|(at, _)| quakec.vm.globals[*at] == rust.vm.globals[*at])
+        {
+            let mut compared = vec![false; quakec.vm.globals.len()];
+            globals.iter().for_each(|(at, _)| compared[*at] = true);
+            let global_texts = quakec.vm.progs.globals.iter().filter(|d| d.kind == crate::progs::Type::String && compared[d.ofs as usize]).all(|d| same_text(quakec.vm.globals[d.ofs as usize], rust.vm.globals[d.ofs as usize]));
+            let texts: Vec<usize> = quakec.vm.progs.fields.iter().filter(|d| d.kind == crate::progs::Type::String).map(|d| d.ofs as usize).collect();
+            let entities = quakec.vm.fields[..used(quakec)].chunks(quakec.vm.entity_fields as usize);
+            if global_texts && entities.flat_map(|e| texts.iter().map(|&f| e[f])).all(|v| v == 0 || same_text(v, v)) {
+                return Ok(());
             }
         }
         let (a, b) = (game_state(quakec, globals), game_state(rust, globals));
-        assert_eq!(a.len(), b.len(), "{what}: entities in use differ");
-        if a != b {
+        if a.len() != b.len() {
+            return Err(format!("{what}: entities in use differ"));
+        }
+        // (Any NaN is one: its sign depends on how the compiler orders
+        // an addition, and the game cannot read it.)
+        let differs = |k: &usize| a[*k] != b[*k] && !(f32::from_bits(a[*k]).is_nan() && f32::from_bits(b[*k]).is_nan());
+        if (0..a.len()).any(|k| differs(&k)) {
             let differ: Vec<String> = (0..a.len())
-                .filter(|&k| a[k] != b[k])
+                .filter(differs)
                 .take(12)
                 .map(|k| format!("{}: {:#x} / {:#x} ({} / {})", state_slot_name(&quakec.vm, globals, k), a[k], b[k], f32::from_bits(a[k]), f32::from_bits(b[k])))
                 .collect();
-            panic!("{what}, QuakeC / Rust:\n{}", differ.join("\n"));
+            return Err(format!("{what}, QuakeC / Rust:\n{}", differ.join("\n")));
         }
+        Ok(())
     }
 
     /// The rules' calls by function, and the generated ones' names.
@@ -4446,6 +4495,7 @@ mod real {
                 }
                 assert!(died || !deaths, "{settings}: nobody died");
                 eprintln!("{settings}: {frames} frames identical");
+                add_coverage(&quakec, true);
                 let mut results = results.lock().unwrap();
                 for r in &rust.vm.rules {
                     *results.0.entry(r.rule.function).or_default() += r.calls;
@@ -5546,6 +5596,354 @@ mod real {
         }
         never.sort();
         assert!(never.is_empty(), "never called: {never:?}");
+    }
+
+    /// Every rule, generated ones (`qc2rs`) with them when the build has
+    /// them, called as no game would: on many
+    /// entities, with many arguments, in games of several types; its
+    /// result, its error, the commands it queues and the game after it
+    /// must be the QuakeC's. Finds what bots never do (records, chess
+    /// moves, commands). Nothing is sent to the web and no queued command
+    /// runs. `REXUIZ_TEST_ONLY=a,b`: only the functions whose name holds
+    /// `a` or `b`; `REXUIZ_TEST_SEEDS=n`: calls of each in each game (6);
+    /// `REXUIZ_TEST_GAMES=a`: only the games whose settings hold `a`.
+    #[test]
+    #[ignore = "needs Rexuiz's data in ~/Rexuiz/data"]
+    fn every_rule_answers_like_quakec() {
+        use crate::progs::op;
+        let worlds = [
+            "rm 1; g_buffs 1; g_nadgets 1",
+            "map accident; _gametype ctf; g_runes 1; g_runes_fixedspawns 0; g_soulmates 1",
+            "map bleach; _gametype kh; g_minstagib 1",
+            "map tomb; _gametype ons; g_nadgets 1",
+            "map racetrack; _gametype race",
+            "map rink_nexball_hockey_r1; _gametype nexball",
+            "map q2edge-jb-beta9; _gametype jb",
+            "map rexsp08_wastefactory_alpha; _gametype coop",
+            "map minimanq3_double_nex; _gametype tdm; g_jetpack 1",
+            "map turret_test; _gametype tdm",
+            "g_chess_bot_vs_bot 1; _gametype chess",
+            "map fuse; _gametype ft; sv_stat 1; sv_stat_bots 1",
+        ];
+        let only = std::env::var("REXUIZ_TEST_ONLY").ok();
+        let seeds: u32 = std::env::var("REXUIZ_TEST_SEEDS").ok().and_then(|n| n.parse().ok()).unwrap_or(6);
+                // A map with many entities takes longer: its rules are shared among
+        // several games, the longest first.
+        let mut jobs: Vec<(&str, usize, usize)> = Vec::new();
+        let only_world = std::env::var("REXUIZ_TEST_GAMES").unwrap_or_default();
+        for world in worlds.into_iter().filter(|w| w.contains(&only_world)) {
+            let parts = if world.contains("rexsp08") { 8 } else if world.contains("turret_test") || world.contains("racetrack") || world.contains("q2edge") || world.contains("map fuse") { 3 } else { 1 };
+            jobs.extend((0..parts).map(|part| (world, part, parts)));
+        }
+        jobs.sort_by_key(|&(_, _, parts)| std::cmp::Reverse(parts));
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        // By function: the calls that agreed, and the first difference.
+        let results: std::sync::Mutex<std::collections::BTreeMap<&str, (u64, Option<String>)>> = std::sync::Mutex::default();
+        let fresh = |world: &str| {
+            let (mut quakec, mut rust) = lockstep_pair(world);
+            for server in [&mut quakec, &mut rust] {
+                server.engine.web.offline = true;
+                for _ in 0..180 {
+                    server.frame(1.0 / 60.0).unwrap();
+                }
+            }
+            (quakec, rust)
+        };
+        /// A game to come back to.
+        struct Saved {
+            vm: crate::vm::VmState,
+            cvars: crate::console::Cvars,
+            aliases: HashMap<String, String>,
+            edicts: Vec<Edict>,
+            links: Vec<Link>,
+            clients: Vec<Client>,
+            sending: crate::entframes::Sending,
+            light_styles: Vec<Vec<u8>>,
+            stats: Vec<(i32, i32, u32)>,
+            buffers: usize,
+            num_edicts: u32,
+            rng: u64,
+            times: [f64; 4],
+        }
+        impl Saved {
+            fn of(server: &Server) -> Self {
+                let e = &server.engine;
+                Self {
+                    vm: server.vm.save(e.num_edicts),
+                    cvars: e.console.cvars.clone(),
+                    aliases: e.console.aliases.clone(),
+                    edicts: e.edicts.clone(),
+                    links: e.links.clone(),
+                    clients: e.clients.clone(),
+                    sending: e.sending.clone(),
+                    light_styles: e.light_styles.clone(),
+                    stats: e.stats.clone(),
+                    buffers: e.buffers.len(),
+                    num_edicts: e.num_edicts,
+                    rng: e.rng,
+                    times: [e.time, e.frame_time, e.realtime, e.last_check_time],
+                }
+            }
+            fn restore(&self, server: &mut Server) {
+                server.vm.restore(&self.vm, server.engine.num_edicts);
+                let e = &mut server.engine;
+                e.console.take_text();
+                e.console.output.clear();
+                e.console.cvars.clone_from(&self.cvars);
+                e.console.aliases.clone_from(&self.aliases);
+                e.edicts.clone_from(&self.edicts);
+                e.links.clone_from(&self.links);
+                e.clients.clone_from(&self.clients);
+                e.sending.clone_from(&self.sending);
+                e.light_styles.clone_from(&self.light_styles);
+                e.stats.clone_from(&self.stats);
+                e.buffers.truncate(self.buffers);
+                (e.num_edicts, e.rng) = (self.num_edicts, self.rng);
+                [e.time, e.frame_time, e.realtime, e.last_check_time] = self.times;
+                (e.touch_depth, e.paused, e.loadgame, e.surface_cache) = (0, false, false, None);
+                for bytes in [&mut e.datagram, &mut e.broadcasts, &mut e.reliable_datagram, &mut e.entity_message] {
+                    bytes.clear();
+                }
+                e.open_files.clear();
+                e.searches.clear();
+                e.prints.clear();
+            }
+        }
+        // A call or frame that may also panic (the engine given nonsense).
+        fn tried<T>(trace: bool, run: impl FnOnce() -> anyhow::Result<T>) -> Result<T, String> {
+            match std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)) {
+                Ok(done) => done.map_err(|e| {
+                    if trace {
+                        eprintln!("TRACE {e:#}");
+                    }
+                    e.root_cause().to_string()
+                }),
+                Err(_) => Err("a panic".into()),
+            }
+        }
+        fn stopped<T>(answer: &Result<T, String>) -> bool {
+            answer.as_ref().is_err_and(|e| e.contains("runaway loop") || e.contains("stack overflow"))
+        }
+        // What each thread calls and since when: a call without end, in a
+        // rule's own loop, is named after 20 s.
+        let running: std::sync::Mutex<HashMap<std::thread::ThreadId, (String, std::time::Instant)>> = std::sync::Mutex::default();
+        let play = || {
+            while let Some(&(world, part, parts)) = jobs.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
+                // Each function is called in the same game, put back
+                // before it: what one breaks is not the next one's.
+                let (mut quakec, mut rust) = fresh(world);
+                let (quakec, rust) = (&mut quakec, &mut rust);
+                let saved = [Saved::of(quakec), Saved::of(rust)];
+                let (mut done, began_all) = (0, std::time::Instant::now());
+                let globals = compared_globals(&quakec.vm);
+                // `REXUIZ_TEST_TRACE`: errors with the calls they came by.
+                let trace = std::env::var_os("REXUIZ_TEST_TRACE").is_some();
+                let rules: Vec<&'static crate::vm::Rule> = rust.vm.rules.iter().map(|r| r.rule).filter(|r| only.as_ref().is_none_or(|o| o.split(',').any(|w| r.function.contains(w)))).skip(part).step_by(parts).collect();
+                for rule in &rules {
+                    let began = std::time::Instant::now();
+                    let Some(function) = quakec.vm.progs.function(rule.function) else { continue };
+                    let f = &quakec.vm.progs.functions[function];
+                    if f.first_statement <= 0 {
+                        continue;
+                    }
+                    // What each parameter is, by the first opcode that
+                    // tells: an entity, a text, a float; else any.
+                    let (first, mut at) = (f.first_statement as usize, f.parm_start);
+                    let code: Vec<_> = quakec.vm.progs.statements[first..].iter().take_while(|st| st.op != op::DONE).copied().collect();
+                    let kinds: Vec<(u8, char)> = f.parm_size[..f.num_parms as usize]
+                        .iter()
+                        .map(|&size| {
+                            let o = at;
+                            at += u32::from(size);
+                            let kind = code.iter().find_map(|st| {
+                                let (a, b) = (u32::from(st.a) == o, u32::from(st.b) == o);
+                                match st.op {
+                                    op::LOAD_F..=op::ADDRESS if a => Some('e'),
+                                    op::EQ_S | op::NE_S if a || b => Some('s'),
+                                    op::STORE_ENT | op::STOREP_ENT | op::NOT_ENT if a => Some('e'),
+                                    op::STORE_FNC | op::STOREP_FNC | op::NOT_FNC | op::CALL0..=op::CALL8 if a => Some('n'),
+                                    op::STORE_S | op::STOREP_S | op::NOT_S if a => Some('s'),
+                                    op::MUL_F..=op::SUB_F | op::LE..=op::GT | op::AND..=op::BITOR | op::EQ_F | op::NE_F if a || b => Some('f'),
+                                    _ => None,
+                                }
+                            });
+                            (size, kind.unwrap_or('?'))
+                        })
+                        .collect();
+                    let texts: Vec<u32> = ["1", "0", "red", "marine", "1 2 3", "yes", "help", "player", ""].iter().filter_map(|t| quakec.vm.progs.string_constant_value(t.as_bytes())).collect();
+                    let nothing = quakec.vm.progs.function("SUB_Null").unwrap_or(0) as u32;
+                    // The parameters past the 8th, passed in globals.
+                    let past: Vec<usize> = quakec.vm.progs.globals.iter().filter(|d| quakec.vm.progs.string(d.name).starts_with(b"EXTPARM#")).map(|d| d.ofs as usize).collect();
+                    let global = |name: &str| quakec.vm.progs.global(name).unwrap().ofs as usize;
+                    let (self_, other) = (global("self"), global("other"));
+                    let mut difference;
+                    let mut agreed;
+                    // The games are compared after all the calls; when they
+                    // differ, again after each, to name the one.
+                    let mut careful = false;
+                    loop {
+                        saved[0].restore(quakec);
+                        saved[1].restore(rust);
+                        let mut state = (function as u32).wrapping_mul(2_654_435_761) ^ world.len() as u32;
+                        let mut random = |n: u32| {
+                            state ^= state << 13;
+                            state ^= state >> 17;
+                            state ^= state << 5;
+                            state % n.max(1)
+                        };
+                        difference = None;
+                        agreed = 0;
+                        let mut endless = false;
+                        for seed in 0..seeds {
+                            let used: Vec<u32> = (1..quakec.engine.num_edicts).filter(|&n| !quakec.engine.is_free(n)).collect();
+                            let entity = |random: &mut dyn FnMut(u32) -> u32| if random(2) == 0 { 1 + random(4) } else { used[random(used.len() as u32) as usize] };
+                            let who = [entity(&mut random), entity(&mut random)];
+                            let args: Vec<[u32; 3]> = kinds
+                                .iter()
+                                .map(|&(size, kind)| {
+                                    let mut number = || [0.0f32, 1.0, 2.0, -1.0, 0.5, 5.0, 14.0, 100.0, 1000.0][random(9) as usize].to_bits();
+                                    if size == 3 {
+                                        return [number(), number(), number()];
+                                    }
+                                    let kind = if kind == '?' { ['e', 's', 'f'][random(3) as usize] } else { kind };
+                                    let value = match kind {
+                                        'e' => entity(&mut random),
+                                        'n' => nothing,
+                                        's' => texts[random(texts.len() as u32) as usize],
+                                        _ => [0.0f32, 1.0, 2.0, 3.0, -1.0, 0.5, 5.0, 14.0, 100.0][random(9) as usize].to_bits(),
+                                    };
+                                    [value, 0, 0]
+                                })
+                                .collect();
+                            let more: Vec<u32> = past.iter().map(|_| texts[random(texts.len() as u32) as usize]).collect();
+                            let what = format!("{} (self {}, other {}, {args:x?}) in {world}, call {seed}", rule.function, who[0], who[1]);
+                            running.lock().unwrap().insert(std::thread::current().id(), (what.clone(), std::time::Instant::now()));
+                        let mut answers = [&mut *quakec, &mut *rust].map(|server: &mut Server| {
+                                for (&at, &value) in past.iter().zip(&more) {
+                                    server.vm.globals[at..at + 3].copy_from_slice(&[value, 0, 0]);
+                                }
+                                let before = [server.vm.globals[self_], server.vm.globals[other]];
+                                (server.vm.globals[self_], server.vm.globals[other]) = (who[0], who[1]);
+                                server.vm.budget = 100_000;
+                                let answer = tried(trace, || server.vm.call(function, &args, &mut server.engine));
+                                (server.vm.globals[self_], server.vm.globals[other]) = (before[0], before[1]);
+                                (answer.map(|v| v[..rule.returns.min(3)].to_vec()), server.engine.console.take_text())
+                            });
+                            // A text returned: by its characters.
+                            for (answer, server) in answers.iter_mut().zip([&*quakec, &*rust]) {
+                                if let (Ok(v), 1) = (&mut answer.0, rule.returns)
+                                    && v[0] as usize >= server.vm.progs.strings.len()
+                                    && f32::from_bits(v[0]).abs() < 1e-30
+                                {
+                                    *v = server.vm.string(v[0] as i32).iter().map(|&b| u32::from(b)).collect();
+                                }
+                            }
+                            running.lock().unwrap().remove(&std::thread::current().id());
+                        let [x, y] = &answers;
+                            // An endless loop or recursion, stopped: each
+                            // counts its turns its own way.
+                            if stopped(&x.0) || stopped(&y.0) {
+                                endless = true;
+                                break;
+                            }
+                            // An error is one whatever its words: the rule's
+                            // trace has no QuakeC function to name. A text is
+                            // one whichever copy of it (`""`) is returned.
+                            let alike = match (&x.0, &y.0) {
+                                (Ok(v), Ok(w)) => v == w || (v.len() == w.len() && v.iter().zip(w).all(|(p, q)| p == q || (f32::from_bits(*p).is_nan() && f32::from_bits(*q).is_nan()))) || (v.len() == 1 && w.len() == 1 && v[0] != 0 && w[0] != 0 && v[0].max(w[0]) < quakec.vm.progs.strings.len() as u32 && quakec.vm.string(v[0] as i32) == rust.vm.string(w[0] as i32)),
+                                (Err(v), Err(w)) => (v == "a panic") == (w == "a panic"),
+                                _ => false,
+                            };
+                            let same = if !alike || x.1 != y.1 { Err(format!("{what}: QuakeC {x:?}, Rust {y:?}")) } else if !careful && seed + 1 < seeds { Ok(()) } else { same_games(quakec, rust, &globals, &what).map_err(|e| format!("{e}\n  answers: QuakeC {x:?}, Rust {y:?}")) };
+                            if let Err(e) = same {
+                                difference = Some(e);
+                                break;
+                            }
+                            agreed += u64::from(x.0.is_ok());
+                            if x.0.as_ref().is_err_and(|e| e == "a panic") {
+                                difference = Some(format!("{what}: the engine panics for both"));
+                                break;
+                            }
+                        }
+                        // What it set going: two frames more.
+                        let mut broken = difference.is_some() || endless;
+                        for frame in 0..2 {
+                            if broken {
+                                break;
+                            }
+                            let what = format!("{} in {world}, frame {frame} after", rule.function);
+                            let [x, y] = [&mut *quakec, &mut *rust].map(|server| {
+                                server.vm.budget = 1_000_000;
+                                tried(trace, || server.frame(1.0 / 60.0))
+                            });
+                            if stopped(&x) || stopped(&y) {
+                                break;
+                            }
+                            broken = x.is_err() || y.is_err();
+                            let same = if x.is_ok() != y.is_ok() { Err(format!("{what}: QuakeC {x:?}, Rust {y:?}")) } else if !careful && frame == 0 { Ok(()) } else { same_games(quakec, rust, &globals, &what) };
+                            if let Err(e) = same {
+                                difference = Some(e);
+                                broken = true;
+                            }
+                        }
+                        if difference.is_none() || careful {
+                            break;
+                        }
+                        careful = true;
+                    }
+                    if difference.is_none() {
+                        add_coverage(quakec, std::ptr::eq(*rule, *rules.last().unwrap()));
+                    }
+                    if began.elapsed().as_secs() >= 2 {
+                        eprintln!("{:.1} s {} in {world}", began.elapsed().as_secs_f32(), rule.function);
+                    }
+                    if let Some(d) = &difference {
+                        eprintln!("DIFFERENT {d}");
+                    }
+                    done += 1;
+                    if done % 250 == 0 {
+                        eprintln!("{done} rules in {:.0} s: {world}", began_all.elapsed().as_secs_f32());
+                    }
+                    let mut results = results.lock().unwrap();
+                    let result = results.entry(rule.function).or_default();
+                    result.0 += agreed;
+                    result.1 = result.1.take().or(difference);
+                }
+            }
+        };
+        let ended = std::sync::atomic::AtomicUsize::new(0);
+        let threads = std::thread::available_parallelism().map_or(1, |n| n.get() * 2 / 3).clamp(1, 8);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                while ended.load(std::sync::atomic::Ordering::Relaxed) < threads {
+                    std::thread::sleep(std::time::Duration::from_secs(1));
+                    running.lock().unwrap().retain(|_, (what, since)| {
+                        let stuck = since.elapsed().as_secs() >= 20;
+                        if stuck {
+                            eprintln!("STUCK for 20 s: {what}");
+                        }
+                        !stuck
+                    });
+                }
+            });
+            for _ in 0..threads {
+                // Calls without end stop at the VM's limit, not the thread's.
+                std::thread::Builder::new().stack_size(crate::host::STACK_SIZE).spawn_scoped(scope, || {
+                    play();
+                    ended.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                }).unwrap();
+            }
+        });
+        let results = results.into_inner().unwrap();
+        for (function, (agreed, _)) in &results {
+            eprintln!("  {function}: {agreed} calls in Rust");
+        }
+        let different: Vec<&String> = results.values().filter_map(|(_, d)| d.as_ref()).collect();
+        for d in &different {
+            eprintln!("DIFFERENT {d}");
+        }
+        eprintln!("{} generated rules called, {} of them never without an error", results.len(), results.values().filter(|(n, _)| *n == 0).count());
+        assert!(different.is_empty(), "{} rules differ", different.len());
     }
 
     /// The game types, monsters, vehicles, turrets and optional features,

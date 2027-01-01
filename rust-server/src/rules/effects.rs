@@ -5,7 +5,7 @@
 //! Switched by `sv_rust_effects`; the messages are the QuakeC's, byte for
 //! byte.
 
-use super::{arg, ent, vec3};
+use super::{arg, ent, qdiv, vec3};
 use crate::vm::{Rule, RuleEnv, RuleRun};
 use rexuiz_game::quakec::{add, bitor, scale, sub};
 
@@ -63,7 +63,7 @@ fn casing_spawn(env: &mut RuleEnv, args: &[[u32; 3]]) -> anyhow::Result<Option<[
     let mut org = add(env.field_vec(me, ORIGIN)?, env.field_vec(me, VIEW_OFS)?);
     let spawn = |env: &RuleEnv, k: u32| -> anyhow::Result<f32> {
         let gun = env.field(env.global(G_SELF), WEAPONENTITY)?;
-        Ok(f32::from_bits(env.field_by_ofs(gun, env.field_ofs(SPAWNORIGIN) + k)?.unwrap_or(0)))
+        Ok(f32::from_bits(env.field_at(gun, env.field_ofs(SPAWNORIGIN) + k)?))
     };
     let along = |env: &RuleEnv, g: usize| -> [f32; 3] { env.global_vec(g) };
     org = add(org, scale(along(env, G_FORWARD), spawn(env, 0)?));
@@ -305,7 +305,7 @@ pub(super) const EFFECT_CURVEPARTICLES_FROM_TRACETOSS: Rule = Rule {
         let mut vecxy = sub(end, start);
         vecxy[2] = 0.0;
         let velxy = [vel[0], vel[1], 0.0];
-        let end_dz = if vlen(velxy) < 0.000_001 * vel[2].abs() { 0.0 } else { vlen(vecxy) / vlen(velxy) * vel[2] - (end[2] - start[2]) };
+        let end_dz = if vlen(velxy) < 0.000_001 * vel[2].abs() { 0.0 } else { qdiv(vlen(vecxy), vlen(velxy)) * vel[2] - (end[2] - start[2]) };
         env.call(0, &[a[0], a[1], a[2], arg(end_dz), arg(vlen(vel))])?;
         Ok(Some([env.vm.globals[0]; 3]))
     }),

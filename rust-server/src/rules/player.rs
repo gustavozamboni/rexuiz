@@ -192,7 +192,7 @@ fn player_post_think(env: &mut RuleEnv, _: &[[u32; 3]]) -> anyhow::Result<Option
     let me = env.global(G_SELF);
     env.set_field_float(me, LTIME, env.global_float(G_TIME))?;
     let flag = |b: bool| if b { 1.0 } else { 0.0 };
-    let field = |env: &RuleEnv, ofs: u32| -> anyhow::Result<f32> { Ok(f32::from_bits(env.field_by_ofs(me, ofs)?.unwrap_or(0))) };
+    let field = |env: &RuleEnv, ofs: u32| -> anyhow::Result<f32> { Ok(f32::from_bits(env.field_at(me, ofs)?)) };
     let movement = env.field_vec(me, MOVEMENT)?;
     let mut buttons = env.field_float(me, BUTTONS[0])?;
     for (k, weight) in BUTTONS.into_iter().zip([1.0, 2.0, 4.0, 8.0, 16.0]).skip(1) {

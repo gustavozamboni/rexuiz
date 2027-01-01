@@ -8,7 +8,7 @@
 //! lists below), so their indices are this module's constants. The list
 //! is a string buffer (`str_array_*`, the `bufstr` built-ins).
 
-use super::{arg, ent};
+use super::{arg, ent, qdiv};
 use crate::vm::{Rule, RuleEnv, RuleRun, Vm};
 use rexuiz_game::quakec::bitand;
 
@@ -597,7 +597,7 @@ pub(super) const MAP_LIST_METHOD_SHUFFLE: Rule = rule("map_list_method_shuffle",
     while i <= TRIES {
         let list = env.call(F_CREATE, &[])?;
         let x = env.call(F_RANDOM, &[])?;
-        let place = float(env.call(F_POW, &[x, arg(1.0 / exponent)])?);
+        let place = float(env.call(F_POW, &[x, arg(qdiv(1.0, exponent))])?);
         let place = place * (env.global_float(G_COUNT) - 1.0);
         let place = float(env.call(F_CEIL, &[arg(place)])?) + 1.0;
         let mut j = 1.0;

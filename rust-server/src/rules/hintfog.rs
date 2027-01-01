@@ -9,7 +9,7 @@
 //! - a null function in a plugin chain, or a write to the world, stops
 //!   the QuakeC with its error: those cases stay with it.
 
-use super::{arg, ent, vec3};
+use super::{arg, ent, qdiv, vec3};
 use crate::vm::{Rule, RuleEnv, RuleRun, Vm};
 use rexuiz_game::quakec::{bitand, sub};
 
@@ -389,7 +389,7 @@ pub(super) const WARFOG_PLAYER_ALPHA_MOD: Rule = Rule {
             let d = f(env.call(0, &[vec3(sub(env.field_vec(plr, 0)?, env.field_vec(viewer, 0)?))])?);
             let fade_start = env.global_float(0) - env.global_float(1);
             if d > fade_start {
-                let part = (d - fade_start) / env.global_float(1);
+                let part = qdiv(d - fade_start, env.global_float(1));
                 let mut fog = 1.0 - f(env.call(1, &[arg(part), arg(1.0)])?);
                 let mates = Vm::truth(env.global(2)) && env.field_float(plr, 1)? == env.field_float(viewer, 1)?;
                 if mates || Vm::truth(env.call(2, &[ent(plr)])?[0]) {

@@ -36,12 +36,15 @@ pub struct Web {
     /// Packs being downloaded, by file name: a second `curl` for one
     /// waits for the first (`Curl_Begin`'s existing download).
     packs: HashSet<String>,
+    /// Start nothing: each request is taken as started and never ends.
+    /// For tests, which call the game's functions with any address.
+    pub offline: bool,
 }
 
 impl Default for Web {
     fn default() -> Self {
         let (sender, receiver) = channel();
-        Self { sender, receiver, packs: HashSet::new() }
+        Self { sender, receiver, packs: HashSet::new(), offline: false }
     }
 }
 
@@ -52,6 +55,9 @@ impl Web {
     pub fn uri_get(&self, url: &str, id: f32, program: u64, post: Option<(String, Vec<u8>)>) -> bool {
         if !dlc::valid_repo(url) {
             return false;
+        }
+        if self.offline {
+            return true;
         }
         let (url, sender) = (url.to_string(), self.sender.clone());
         std::thread::spawn(move || {
@@ -70,6 +76,9 @@ impl Web {
     pub fn pak(&mut self, url: &str, name: &str, dir: &Path) -> bool {
         if !dlc::valid_repo(url) || !dlc::valid_pak_name(name) || !self.packs.insert(name.to_string()) {
             return false;
+        }
+        if self.offline {
+            return true;
         }
         let (url, name, dir, sender) = (url.to_string(), name.to_string(), dir.to_path_buf(), self.sender.clone());
         std::thread::spawn(move || {
