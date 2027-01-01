@@ -65,6 +65,7 @@ mod physics;
 mod player;
 mod powerup;
 mod score;
+mod clientbits;
 mod infomessages;
 mod databases;
 mod infonet;
@@ -1551,6 +1552,19 @@ pub static RULES: &[Rule] = &[
     funcents::FUNC_TIMER_USE,
     funcents::FUNC_TIMER_RESET,
     funcents::SPAWNFUNC_FUNC_TIMER,
+    clientbits::CLIENT_VERSION_BASICS_END,
+    clientbits::CLIENT_VERSION_SET_DELAYED,
+    clientbits::CLIENT_VERSION_SET,
+    clientbits::CLIENT_VERSION_CMD_CLIENT_HANDLE,
+    clientbits::CLIENT_VERSION_CLIENT_CONNECT,
+    clientbits::CLIENT_VERSION_INIT,
+    clientbits::ANTILAG_HAVE,
+    clientbits::PLAYER_SOUND_INIT,
+    clientbits::SPECTATOR_NOTE_UPDATE,
+    clientbits::SPAWNFUNC_WORLDSPAWN,
+    clientbits::ANIM_PARSELINE,
+    clientbits::PLAYER_INFO_INIT,
+    clientbits::SPAWN_INIT,
     infomessages::INFOMESSAGES_THINK,
     infomessages::INFOMESSAGES_INIT,
     infomessages::INFOMESSAGES_SHUTDOWN,

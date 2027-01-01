@@ -5490,6 +5490,14 @@ mod real {
                 // The server's messages: none set here.
                 "infomessages_shutdown",
                 "infomessages_think",
+                // Real clients' versions, lag compensation asked and animation
+                // files read.
+                "anim_parseline",
+                "antilag_have",
+                "client_version_cmd_client_handle",
+                "client_version_set",
+                "client_version_set_delayed",
+                "spectator_note_update",
             ];
             // The array accessors: `rust_array_accessors_match` calls each.
             if *n == 0 && !unused.contains(function) && !function.contains("##") {
@@ -10489,6 +10497,45 @@ mod real {
             ("info messages, one more turn", vec![], Call::OnSelf("stdproc_nothing", 0)),
             ("info messages, stopped", vec![], Call::Strs("localcmd", 0, &["set sv_infomessages_interval 0\nset sv_infomessage1 \"\"\n"])),
             ("info messages, stopped, at once", vec![(0, "infomessage", V::Raw(0))], Call::OnSelf("infomessages_init", 0)),
+            // Client versions and small player setup pieces: player 4's
+            // version set by each name (and an unknown one); a version
+            // for an entity without scores kept by a helper (made, then
+            // found), which gives up on a player that is no real client;
+            // the `clientversion` command and another one; lag
+            // compensation for a player, an entity, the world; the cvar
+            // caches; the spectator note; animation lines read from a
+            // file (`testdata/models/anim/test.animinfo`: good, bogus
+            // first frame, count, rate, too short, then its end).
+            ("client bits, a new Rexuiz, at once", vec![], Call::StrAt("client_version_set", 0, &[[E4, 0.0, 0.0]], 1, "newrexuiz")),
+            ("client bits, a Rexuiz, at once", vec![], Call::StrAt("client_version_set", 0, &[[E4, 0.0, 0.0]], 1, "rexuiz")),
+            ("client bits, a Nexuiz, at once", vec![], Call::StrAt("client_version_set", 0, &[[E4, 0.0, 0.0]], 1, "nexuiz")),
+            ("client bits, an old Nexuiz, at once", vec![], Call::StrAt("client_version_set", 0, &[[E4, 0.0, 0.0]], 1, "oldnexuiz")),
+            ("client bits, an unknown client, at once", vec![], Call::StrAt("client_version_set", 0, &[[E4, 0.0, 0.0]], 1, "player")),
+            ("client bits, a bot again, at once", vec![], Call::StrAt("client_version_set", 0, &[[E4, 0.0, 0.0]], 1, "bot")),
+            ("client bits, no scores: a new entity, at once", vec![], Call::OnSelf("spawn", 0)),
+            ("client bits, no scores, at once", vec![], Call::StrAt("client_version_set", 0, &[[0.0, 0.0, 0.0]], 1, "rexuiz")),
+            ("client bits, no scores again", vec![], Call::StrAt("client_version_set", 0, &[[0.0, 0.0, 0.0]], 1, "nexuiz")),
+            ("client bits, a helper for a bot: a new entity, at once", vec![], Call::OnSelf("spawn", 0)),
+            ("client bits, a helper for a bot", vec![(NEWEST, "owner", V::Ent(4)), (NEWEST, "cnt", V::F(3.0))], Call::OnSelf("client_version_set_delayed", NEWEST)),
+            ("client bits, a command's words, at once", vec![], Call::Strs("tokenize_console", 0, &["clientversion rexuiz"])),
+            ("client bits, the command, at once", vec![], Call::StrAt("client_version_cmd_client_handle", 4, &[[2.0, 0.0, 0.0]], 0, "clientversion")),
+            ("client bits, the command short, at once", vec![], Call::StrAt("client_version_cmd_client_handle", 4, &[[1.0, 0.0, 0.0]], 0, "clientversion")),
+            ("client bits, another command, at once", vec![], Call::StrAt("client_version_cmd_client_handle", 4, &[[2.0, 0.0, 0.0]], 0, "rexuiz")),
+            ("client bits, a player's lag, at once", vec![], Call::Args("antilag_have", 0, &[[E4, 0.0, 0.0]])),
+            ("client bits, an entity's lag, at once", vec![], Call::Args("antilag_have", 0, &[[E2, 0.0, 0.0]])),
+            ("client bits, the world's lag, at once", vec![], Call::Args("antilag_have", 0, &[[0.0, 0.0, 0.0]])),
+            ("client bits, the info cache, at once", vec![], Call::OnSelf("player_info_init", 0)),
+            ("client bits, the spawn cache, at once", vec![], Call::OnSelf("spawn_init", 0)),
+            ("client bits, the spectator note, at once", vec![], Call::OnSelf("spectator_note_update", 0)),
+            ("client bits, an animation file, at once", vec![], Call::StrAt("fopen", 0, &[[0.0, 0.0, 0.0]], 0, "models/anim/test.animinfo")),
+            ("client bits, an animation, at once", vec![], Call::FieldAt("anim_parseline", 0, &[[E4, 0.0, 0.0], [0.0, 0.0, 0.0]], 2, "anim_fire1")),
+            ("client bits, another animation, at once", vec![], Call::FieldAt("anim_parseline", 0, &[[E4, 0.0, 0.0], [0.0, 0.0, 0.0]], 2, "anim_fire2")),
+            ("client bits, a bogus first frame, at once", vec![], Call::FieldAt("anim_parseline", 0, &[[E4, 0.0, 0.0], [0.0, 0.0, 0.0]], 2, "anim_idle")),
+            ("client bits, a bogus count, at once", vec![], Call::FieldAt("anim_parseline", 0, &[[E4, 0.0, 0.0], [0.0, 0.0, 0.0]], 2, "anim_reload")),
+            ("client bits, a bogus rate, at once", vec![], Call::FieldAt("anim_parseline", 0, &[[E4, 0.0, 0.0], [0.0, 0.0, 0.0]], 2, "anim_fire1")),
+            ("client bits, a short line, at once", vec![(0, "anim_parseerror", V::F(0.0))], Call::FieldAt("anim_parseline", 0, &[[E4, 0.0, 0.0], [0.0, 0.0, 0.0]], 2, "anim_fire2")),
+            ("client bits, the file's end, at once", vec![(0, "anim_parseerror", V::F(0.0))], Call::FieldAt("anim_parseline", 0, &[[E4, 0.0, 0.0], [0.0, 0.0, 0.0]], 2, "anim_idle")),
+            ("client bits, the file closed", vec![(0, "anim_parseerror", V::F(0.0))], Call::Args("fclose", 0, &[[0.0, 0.0, 0.0]])),
             // The world's setup: the dynamic inits again (cvars read
             // back), the static ones (outside and in a campaign), a reset
             // without respawns (one entity's saved team back or not), the

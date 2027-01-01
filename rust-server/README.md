@@ -826,6 +826,13 @@ checked for its own function only.
     (`server/infomessages.qc`): `sv_infomessage1`, `2`, ... printed in
     turn every `sv_infomessages_interval` minutes, the turn kept across
     maps. Default `1`; `0` leaves them to the QuakeC.
+  - `sv_rust_client_bits`: the client versions
+    (`server/client_version.qc`: the `cv` score column, the
+    `clientversion` command, the bots' version) and small pieces of the
+    players' setup: `antilag_have`, `anim_parseline`, the cvar caches
+    of `player_info_init`, `spawn_init` and `player_sound_init`,
+    `spectator_note_update` and `spawnfunc_worldspawn`. Default `1`;
+    `0` leaves them to the QuakeC.
   - `sv_rust_field_arrays`: the compiler's accessors of arrays
     (`name##GET`, `name##SET` of a global array, `name##GETFP`,
     `name##SETF` of a per-entity one): the weapons' and projectiles'
