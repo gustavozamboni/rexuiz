@@ -822,6 +822,10 @@ checked for its own function only.
     `server/db.qc`, `client-server/db.qc`): their buckets, reads,
     writes, files (`server.db`, `server-temp.db`) and key searches.
     Default `1`; `0` leaves them to the QuakeC.
+  - `sv_rust_info_messages`: the information messages
+    (`server/infomessages.qc`): `sv_infomessage1`, `2`, ... printed in
+    turn every `sv_infomessages_interval` minutes, the turn kept across
+    maps. Default `1`; `0` leaves them to the QuakeC.
   - `sv_rust_field_arrays`: the compiler's accessors of arrays
     (`name##GET`, `name##SET` of a global array, `name##GETFP`,
     `name##SETF` of a per-entity one): the weapons' and projectiles'

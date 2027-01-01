@@ -5487,6 +5487,9 @@ mod real {
                 "db_is_modified",
                 "db_save",
                 "db_shutdown",
+                // The server's messages: none set here.
+                "infomessages_shutdown",
+                "infomessages_think",
             ];
             // The array accessors: `rust_array_accessors_match` calls each.
             if *n == 0 && !unused.contains(function) && !function.contains("##") {
@@ -10467,6 +10470,25 @@ mod real {
             ("databases, shut down again, at once", vec![], Call::OnSelf("db_shutdown", 0)),
             ("databases, made once more, at once", vec![], Call::OnSelf("db_init", 0)),
             ("databases, a new one, at once", vec![], Call::OnSelf("db_create", 0)),
+            // The information messages (`server/infomessages.qc`): none
+            // without an interval; two messages in turn (every 0.12 s, a
+            // kept part of the interval first), past the last back to the
+            // first, an empty first message only waiting; restarted
+            // without a kept turn; the part left kept at shutdown (also
+            // without messages: the world).
+            ("info messages, none kept, at once", vec![(0, "infomessage", V::Raw(0))], Call::OnSelf("infomessages_shutdown", 0)),
+            ("info messages, no interval, at once", vec![], Call::OnSelf("infomessages_init", 0)),
+            ("info messages, two", vec![], Call::Strs("localcmd", 0, &["set sv_infomessages_interval 0.002\nset sv_infomessage1 \"first message\"\nset sv_infomessage2 second\nset _sv_infomessages_firstintervalfactor 0.5\n"])),
+            ("info messages, started, at once", vec![], Call::OnSelf("infomessages_init", 0)),
+            ("info messages, in turn (8 a second)", vec![], Call::OnSelf("stdproc_nothing", 0)),
+            ("info messages, the part left, at once", vec![], Call::OnSelf("infomessages_shutdown", 0)),
+            ("info messages, an empty first", vec![], Call::Strs("localcmd", 0, &["set sv_infomessage1 \"\"\nset sv_infomessage2 \"\"\n"])),
+            ("info messages, the empty first waiting", vec![], Call::OnSelf("stdproc_nothing", 0)),
+            ("info messages, restarted without a kept turn", vec![], Call::Strs("localcmd", 0, &["set _sv_infomessage_current 0\nset _sv_infomessages_firstintervalfactor 0\nset sv_infomessage1 one\n"])),
+            ("info messages, restarted, at once", vec![], Call::OnSelf("infomessages_init", 0)),
+            ("info messages, one more turn", vec![], Call::OnSelf("stdproc_nothing", 0)),
+            ("info messages, stopped", vec![], Call::Strs("localcmd", 0, &["set sv_infomessages_interval 0\nset sv_infomessage1 \"\"\n"])),
+            ("info messages, stopped, at once", vec![(0, "infomessage", V::Raw(0))], Call::OnSelf("infomessages_init", 0)),
             // The world's setup: the dynamic inits again (cvars read
             // back), the static ones (outside and in a campaign), a reset
             // without respawns (one entity's saved team back or not), the

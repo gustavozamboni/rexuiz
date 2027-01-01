@@ -65,6 +65,7 @@ mod physics;
 mod player;
 mod powerup;
 mod score;
+mod infomessages;
 mod databases;
 mod infonet;
 mod cvarsetup;
@@ -1550,6 +1551,9 @@ pub static RULES: &[Rule] = &[
     funcents::FUNC_TIMER_USE,
     funcents::FUNC_TIMER_RESET,
     funcents::SPAWNFUNC_FUNC_TIMER,
+    infomessages::INFOMESSAGES_THINK,
+    infomessages::INFOMESSAGES_INIT,
+    infomessages::INFOMESSAGES_SHUTDOWN,
     databases::DB_SAVE,
     databases::DB_LOAD,
     databases::DB_INIT,
