@@ -83,6 +83,7 @@ mod csqc;
 use rexuiz_assets::entframe;
 mod lerp;
 mod mapvote;
+mod mirror;
 mod markers;
 mod radar;
 mod saves;
@@ -474,6 +475,8 @@ struct App {
     /// The map's `func_camera` view, found at the first frame: eye,
     /// forward and up ([`func_camera_view`]).
     camera_point: std::cell::OnceCell<Option<CameraPoint>>,
+    /// The surfaces that reflect, when reflections are drawn.
+    mirrors: mirror::Mirrors,
     /// The view on its way to what changed in the map: from, to (place,
     /// yaw, pitch), and how far along (0 to 1).
     camera_flight: Option<((Vec3, f32, f32), (Vec3, f32, f32), f32)>,
@@ -3964,10 +3967,11 @@ impl App {
                     // the camera's visible set and a cube of `radius` around
                     // the origin in the frustum. Off without culling and on maps
                     // with `dp_camera` screens, which show other places.
-                    let pre_cull = self.culling && point.is_none();
                     let planes = frustum_planes(view_proj);
                     let bsp = &self.map.bsp;
                     let camera_cluster = bsp.cluster_at(self.camera.position.into());
+                    let mirror = (self.mirrors.len() > 0).then(|| bsp.visible_faces(camera_cluster, |leaf| box_in_frustum(&planes, ivec(leaf.mins), ivec(leaf.maxs)))).and_then(|seen| self.mirrors.choose(drawn.position, &seen));
+                    let pre_cull = self.culling && point.is_none() && mirror.is_none();
                     let in_sight = |center: Vec3, radius: f32| {
                         !pre_cull
                             || !radius.is_finite()
@@ -3978,7 +3982,7 @@ impl App {
                     };
                     // A light that reaches nothing in view costs each pixel
                     // of the screen a test.
-                    let lights: Vec<_> = lights.iter().filter(|l| point.is_some() || box_in_frustum(&planes, l.origin - Vec3::splat(l.radius), l.origin + Vec3::splat(l.radius))).copied().collect();
+                    let lights: Vec<_> = lights.iter().filter(|l| !pre_cull || box_in_frustum(&planes, l.origin - Vec3::splat(l.radius), l.origin + Vec3::splat(l.radius))).copied().collect();
                     let net_placed = match &mut self.net {
                         Some(net) => {
                             let s = &net.connection.joined.session;
@@ -4026,12 +4030,14 @@ impl App {
                     });
                     let camera_view = point.as_ref().map(|p| (p.eye + ride.unwrap_or(Vec3::ZERO), p.forward, p.up)).map(|(eye, forward, up)| {
                         let wide = std::f32::consts::FRAC_PI_2;
-                        (
-                            perspective(wide, 1.0, 4.0, 65536.0) * look_to(eye, forward, up),
-                            perspective(wide, 1.0, 1.0, 1000.0) * look_to(Vec3::ZERO, forward, up),
+                        render::SecondView {
+                            view_proj: perspective(wide, 1.0, 4.0, 65536.0) * look_to(eye, forward, up),
+                            sky_view_proj: perspective(wide, 1.0, 1.0, 1000.0) * look_to(Vec3::ZERO, forward, up),
                             eye,
-                        )
+                            mirror: None,
+                        }
                     });
+                    let camera_view = camera_view.or_else(|| Some(mirror::view(view_proj, drawn.sky_view_proj(aspect), drawn.position, mirror?)));
                     // Cluster visibility and the view frustum change with every
                     // camera move, so the visible set is rebuilt each frame.
                     if let Some((particles, _)) = &mut self.particles {
@@ -4050,8 +4056,10 @@ impl App {
                         let mut instances: Vec<bool> = self.instance_bounds.iter().map(|b| seen(cluster, &planes, b)).collect();
                         // What the `func_camera` sees too, for its screens
                         // (drawn in both views, the depth test sorting it).
-                        if let Some((camera_proj, _, eye)) = camera_view {
-                            let cluster = bsp.cluster_at(eye.into());
+                        if let Some(render::SecondView { view_proj: camera_proj, eye, mirror, .. }) = camera_view {
+                            // A mirror's eye is behind the surface, out of
+                            // the map: all that is in front of it counts.
+                            let cluster = if mirror.is_some() { -1 } else { bsp.cluster_at(eye.into()) };
                             let planes = frustum_planes(camera_proj);
                             let more = bsp.visible_faces(cluster, |leaf| box_in_frustum(&planes, ivec(leaf.mins), ivec(leaf.maxs)));
                             for (face, more) in faces.iter_mut().zip(more) {
@@ -5488,6 +5496,7 @@ fn build_game_with(o: &Options, mut vfs: Vfs, map_name: Option<String>, connecti
     println!("{} game cvars", cvars::load(&vfs));
     let mut shaders = ShaderLibrary::load(&vfs);
     shaders.detail = quality.detailed();
+    shaders.reflections = quality.water;
     let start = Instant::now();
     let mut map = Map::load(&vfs, &shaders, &map_name)?;
     // A `.map` opened (realtime mode): its editor, on the file itself.
@@ -6134,6 +6143,10 @@ fn build_game_with(o: &Options, mut vfs: Vfs, map_name: Option<String>, connecti
         },
         ..weapons::Params::default()
     };
+    let mirrors = if quality.water { mirror::Mirrors::find(&map) } else { Default::default() };
+    if quality.water {
+        println!("reflections: {} planes", mirrors.len());
+    }
     let speakers = speakers::speakers(&map);
     // The touch controls' layout, the player's edits over the game's.
     let touch_areas = if config.touch_enabled() {
@@ -6169,6 +6182,7 @@ fn build_game_with(o: &Options, mut vfs: Vfs, map_name: Option<String>, connecti
         editor,
         camera_flight: None,
         camera_point: Default::default(),
+        mirrors,
         third_person: false,
         quality,
         instance_bounds,

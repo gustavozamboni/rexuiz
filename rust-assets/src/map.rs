@@ -48,7 +48,7 @@ impl Material {
                 .collect(),
             _ => Vec::new(),
         };
-        let detail = if shaders.detail {
+        let detail = if shaders.detail || shaders.reflections && info.as_ref().is_some_and(|i| i.reflection.is_some()) {
             let (normal, gloss) = image::load_detail(vfs, shaders, image_name);
             Detail { normal, gloss }
         } else {

@@ -117,6 +117,22 @@ pub struct ShaderInfo {
     /// turned off) and bias, the height drawn at the surface's own level
     /// counted down from the top.
     pub relief: [f32; 2],
+    /// `dp_water` or `dp_reflect`: the surface reflects the world.
+    pub reflection: Option<Reflection>,
+}
+
+/// How a surface reflects ([`ShaderInfo::reflection`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Reflection {
+    /// `dp_water`: the share reflected looking straight down and along the
+    /// surface. `None` for `dp_reflect`, which reflects `amount` always.
+    pub water: Option<[f32; 2]>,
+    pub amount: f32,
+    /// How much the surface's relief shakes the reflection.
+    pub distortion: f32,
+    pub color: [f32; 3],
+    /// How much of the surface's own picture is kept over water.
+    pub alpha: f32,
 }
 
 impl Default for ShaderInfo {
@@ -141,6 +157,7 @@ impl Default for ShaderInfo {
             camera: false,
             gloss: [1.0, 1.0],
             relief: [1.0, 0.0],
+            reflection: None,
         }
     }
 }
@@ -151,6 +168,8 @@ pub struct ShaderLibrary {
     /// Load the materials' relief and gloss images too
     /// ([`crate::map::Detail`]): only when they are drawn.
     pub detail: bool,
+    /// Load the relief of the surfaces that reflect.
+    pub reflections: bool,
 }
 
 fn tokens(text: &str) -> Vec<String> {
@@ -321,6 +340,12 @@ impl ShaderLibrary {
                     },
                     "nopicmip" if depth == 1 => info.no_picmip = true,
                     "dp_camera" if depth == 1 => info.camera = true,
+                    "dp_water" if depth == 1 && args.len() >= 11 => {
+                        info.reflection = Some(Reflection { water: Some([number(0), number(1)]), amount: 0.0, distortion: number(3), color: [number(7), number(8), number(9)], alpha: number(10) });
+                    }
+                    "dp_reflect" if depth == 1 && args.len() >= 5 => {
+                        info.reflection = Some(Reflection { water: None, amount: number(4), distortion: number(0), color: [number(1), number(2), number(3)], alpha: 1.0 });
+                    }
                     "dpglossintensitymod" if depth == 1 && !args.is_empty() => info.gloss[0] = number(0),
                     "dpglossexponentmod" if depth == 1 && !args.is_empty() => info.gloss[1] = number(0),
                     "dpoffsetmapping" if depth == 1 && !args.is_empty() => {
@@ -399,6 +424,15 @@ impl ShaderLibrary {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn reflecting_surfaces_are_read() {
+        let mut lib = super::ShaderLibrary::default();
+        lib.add_script("t/w\n{\n\tdp_water 0.1 0.8  3 4  1 1 1  0.5 1 0.25  0.125\n}\nt/m\n{\n\tdp_reflect 2 1 0.4 1 0.5\n}\n");
+        let (w, m) = (lib.get("t/w").unwrap().reflection.unwrap(), lib.get("t/m").unwrap().reflection.unwrap());
+        assert_eq!((w.water, w.distortion, w.color, w.alpha), (Some([0.1, 0.8]), 4.0, [0.5, 1.0, 0.25], 0.125));
+        assert_eq!((m.water, m.distortion, m.color, m.amount), (None, 2.0, [1.0, 0.4, 1.0], 0.5));
+    }
+
     #[test]
     fn gloss_and_relief_keywords_are_read() {
         let mut lib = super::ShaderLibrary::default();

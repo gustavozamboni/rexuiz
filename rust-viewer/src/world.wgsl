@@ -18,6 +18,8 @@ struct Camera {
     extra: vec4<f32>,
     // xyz: the eye's position (for the armour aura), w unused.
     eye: vec4<f32>,
+    // The plane reflected in: normal, distance; zero for none.
+    mirror: vec4<f32>,
     lights: array<Light, 32>,
 };
 
@@ -301,4 +303,47 @@ fn fs_alpha_test_detail(v: VertexOut) -> @location(0) vec4<f32> {
         discard;
     }
     return graded(vec4<f32>(c.rgb, 1.0));
+}
+
+// A reflecting surface (`MirrorUniform`): the share reflected looking
+// straight at it, how much more along it, the distortion, and the surface's
+// own alpha; then the reflection's colour, and 1 for `dp_water`, 0 for
+// `dp_reflect`.
+struct Mirror {
+    share: vec4<f32>,
+    color: vec4<f32>,
+};
+@group(3) @binding(1) var reflected: texture_2d<f32>;
+@group(3) @binding(2) var<uniform> surface: Mirror;
+
+// DarkPlacesRM's `MODE_WATER` without its refraction, then the surface's
+// picture over it; or its `USEREFLECTION`. Alpha premultiplied.
+fn reflecting(v: VertexOut, opaque: bool) -> vec4<f32> {
+    let bump = normalize(textureSample(normal_map, diffuse_sampler, v.texcoord).xyz - 0.5 + vec3<f32>(0.0, 0.0, 1e-9)).xy;
+    let own = graded(shade(v));
+    let kept = select(own.a, 1.0, opaque);
+    // Faces on another plane than the one reflected in stay plain.
+    if (dot(camera.mirror.xyz, camera.mirror.xyz) < 0.5 || abs(dot(v.world, camera.mirror.xyz) - camera.mirror.w) > 1.0) {
+        return vec4<f32>(own.rgb * kept, kept);
+    }
+    // The reflection is half the size of the frame, both the same view.
+    let at = v.clip.xy / (2.0 * vec2<f32>(textureDimensions(reflected))) + bump * surface.share.z;
+    let mirrored = textureSampleLevel(reflected, lightmap_sampler, at, 0.0).rgb * surface.color.rgb;
+    let along = 1.0 - abs(dot(normalize(camera.eye.xyz - v.world), camera.mirror.xyz));
+    let share = surface.share.x + surface.share.y * along * along;
+    let over = select(1.0, surface.share.w, surface.color.w > 0.5) * kept;
+    if (surface.color.w > 0.5) {
+        return vec4<f32>(own.rgb * over + (1.0 - over) * share * mirrored, 1.0 - (1.0 - over) * (1.0 - share));
+    }
+    return vec4<f32>(mix(own.rgb * kept, mirrored, share), mix(kept, 1.0, share));
+}
+
+@fragment
+fn fs_mirror_detail(v: VertexOut) -> @location(0) vec4<f32> {
+    return reflecting(v, false);
+}
+
+@fragment
+fn fs_mirror_opaque_detail(v: VertexOut) -> @location(0) vec4<f32> {
+    return vec4<f32>(reflecting(v, true).rgb, 1.0);
 }

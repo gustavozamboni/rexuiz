@@ -282,7 +282,7 @@ impl Bsp {
             first_mesh_vert: i32_at(r, 20),
             mesh_vert_count: i32_at(r, 24),
             lightmap: i32_at(r, 28),
-            normal: vec3_at(r, 88),
+            normal: vec3_at(r, 84),
             patch_size: [i32_at(r, 96), i32_at(r, 100)],
         })?;
         let lightmap_bytes = INTERNAL_LIGHTMAP_SIZE * INTERNAL_LIGHTMAP_SIZE * 3;
@@ -821,6 +821,16 @@ mod tests {
         let mut r = name.as_bytes().to_vec();
         r.resize(72, 0);
         r
+    }
+
+    /// `q3dface_t`: the lightmap's origin and two vectors take the 36
+    /// bytes before the normal.
+    #[test]
+    fn a_faces_normal_is_read() {
+        let mut record = face_record(0, 1, 0, 0, 0, 0, [0, 0]);
+        record[84..96].copy_from_slice(&[0.0f32, 0.0, 1.0].map(f32::to_le_bytes).concat());
+        let bsp = Bsp::parse(&file(&[(FACES, record)])).unwrap();
+        assert_eq!(bsp.faces[0].normal, [0.0, 0.0, 1.0]);
     }
 
     #[test]

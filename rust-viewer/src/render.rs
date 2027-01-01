@@ -71,6 +71,30 @@ struct GpuMaterial {
     full_size: bool,
     /// Its relief and gloss, when it has them and they are drawn.
     detail: Option<wgpu::BindGroup>,
+    /// What a reflecting surface binds, when reflections are drawn: its
+    /// relief, its [`MirrorUniform`], and with them the reflected world,
+    /// once it has a texture.
+    reflection: Option<Reflecting>,
+}
+
+#[derive(Clone)]
+struct Reflecting {
+    normal: wgpu::TextureView,
+    numbers: wgpu::Buffer,
+    group: Option<wgpu::BindGroup>,
+}
+
+/// A view drawn before the frame's own, to lay on surfaces of the world: a
+/// `func_camera`'s or a mirror's ([`crate::mirror::view`]).
+#[derive(Clone, Copy)]
+pub struct SecondView {
+    pub view_proj: glam::Mat4,
+    /// The sky's: no translation.
+    pub sky_view_proj: glam::Mat4,
+    pub eye: glam::Vec3,
+    /// The plane it is the reflection in: normal, then distance. `None` for
+    /// a camera's view.
+    pub mirror: Option<glam::Vec4>,
 }
 
 /// The images a material shows in turn: its frames, else its one image,
@@ -127,6 +151,8 @@ struct CameraUniform {
     extra: [f32; 4],
     /// The eye's position, for the armour aura (`fs_aura`).
     eye: [f32; 4],
+    /// The plane reflected in (normal, distance), zero for none.
+    mirror: [f32; 4],
     /// Per light: centre and radius, then colour.
     lights: [[f32; 8]; MAX_LIGHTS],
 }
@@ -137,6 +163,10 @@ enum Pass {
     /// or gloss ([`GpuMaterial::detail`]). Not in a batch: chosen when drawn.
     OpaqueDetail,
     AlphaTestDetail,
+    /// A reflecting surface ([`GpuMaterial::reflection`]), opaque or not.
+    /// Chosen when drawn too.
+    OpaqueMirror,
+    Mirror,
     /// The opaque surfaces' depth alone, drawn first.
     Depth,
     Opaque,
@@ -260,6 +290,8 @@ pub struct Quality {
     /// Surfaces with depth, on materials with a height image
     /// (`r_glsl_offsetmapping` with `r_glsl_offsetmapping_reliefmapping`).
     pub relief: bool,
+    /// Water and mirrors reflect the world (`r_water`; [`crate::mirror`]).
+    pub water: bool,
 }
 
 impl Quality {
@@ -271,7 +303,7 @@ impl Quality {
 
 impl Default for Quality {
     fn default() -> Self {
-        Self { picmip: 0, picmip_world: 0, lightmaps: true, sky: true, anisotropy: 1, samples: 1, gloss: false, relief: false }
+        Self { picmip: 0, picmip_world: 0, lightmaps: true, sky: true, anisotropy: 1, samples: 1, gloss: false, relief: false, water: false }
     }
 }
 
@@ -399,7 +431,7 @@ pub struct Gpu {
 /// (`true`), and the sky's, for a multisample count and frame format.
 #[derive(Clone)]
 struct Pipelines {
-    made_for: (u32, wgpu::TextureFormat, bool, bool),
+    made_for: (u32, wgpu::TextureFormat, [bool; 3]),
     world: Vec<(Pass, bool, wgpu::RenderPipeline)>,
     sky: wgpu::RenderPipeline,
 }
@@ -750,7 +782,7 @@ pub struct Renderer {
     camera_view_group: wgpu::BindGroup,
     /// The `func_camera` view this frame: view-projection, the sky's,
     /// and the eye ([`Renderer::set_camera_view`]).
-    camera_view: Option<(glam::Mat4, glam::Mat4, glam::Vec3)>,
+    camera_view: Option<SecondView>,
     camera_target: Option<CameraTarget>,
     clamp: wgpu::Sampler,
     /// Each pass's pipeline, two-sided (false) and one-sided (true).
@@ -795,6 +827,7 @@ pub struct Renderer {
     model_materials: Vec<Vec<Option<usize>>>,
     /// What [`Renderer::set_part_image`] needs to rebuild a material.
     material_layout: wgpu::BindGroupLayout,
+    detail_layout: wgpu::BindGroupLayout,
     repeat: wgpu::Sampler,
     identity: wgpu::Buffer,
     /// The `tcMod` materials' texture matrices, one slot each (aligned
@@ -1240,6 +1273,17 @@ impl Renderer {
                 ],
             }))
         };
+        let reflecting = |material: &Material| {
+            let r = material.info.as_ref().and_then(|i| i.reflection).filter(|_| quality.water)?;
+            let [low, high] = r.water.unwrap_or([r.amount; 2]);
+            // `r_water_reflectdistort` 0.01.
+            let numbers = [[low, high - low, r.distortion * 0.01, r.alpha], [r.color[0], r.color[1], r.color[2], f32::from(u8::from(r.water.is_some()))]];
+            Some(Reflecting {
+                normal: material.detail.normal.as_ref().map_or_else(|| flat.clone(), |n| upload(n, true)),
+                numbers: device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("reflection"), contents: bytemuck::bytes_of(&numbers), usage: wgpu::BufferUsages::UNIFORM }),
+                group: None,
+            })
+        };
         let gpu_material = |material: &Material, picmip: u32| {
             let tc_mods = material.info.as_ref().map(|i| i.tc_mods.clone()).unwrap_or_default();
             let transform = (!tc_mods.is_empty()).then(|| {
@@ -1257,6 +1301,7 @@ impl Renderer {
                 tc_mods,
                 transform,
                 detail: detail_group(material, picmip),
+                reflection: reflecting(material),
             }
         };
         let mut materials: Vec<GpuMaterial> = map.materials.iter().map(|m| gpu_material(m, quality.picmip_world)).collect();
@@ -1381,7 +1426,7 @@ impl Renderer {
         batches.sort_by_key(|b| b.pass);
 
         // Compiled once for this format, multisampling and detail.
-        let made_for = (samples, config.format, quality.gloss, quality.relief);
+        let made_for = (samples, config.format, [quality.gloss, quality.relief, quality.water]);
         let compile = || {
         let source = format!("{}{GRADE_WGSL}", include_str!("world.wgsl"));
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("world"), source: wgpu::ShaderSource::Wgsl(source.into()) });
@@ -1480,6 +1525,10 @@ impl Renderer {
         ];
         let passes = || {
             let mut passes = passes();
+            if quality.water {
+                passes.push((Pass::OpaqueMirror, pipeline("fs_mirror_opaque_detail", None, true, LessEqual)));
+                passes.push((Pass::Mirror, pipeline("fs_mirror_detail", Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING), false, LessEqual)));
+            }
             if quality.detailed() {
                 passes.push((Pass::OpaqueDetail, pipeline("fs_opaque_detail", None, true, LessEqual)));
                 passes.push((Pass::AlphaTestDetail, pipeline("fs_alpha_test_detail", None, true, LessEqual)));
@@ -1582,6 +1631,7 @@ impl Renderer {
             let mut renderer = Self {
                 model_materials,
                 material_layout,
+                detail_layout,
                 repeat,
                 transforms_data: vec![0; transforms.size() as usize],
                 transforms,
@@ -1763,7 +1813,7 @@ impl Renderer {
                 let picmip = if like.full_size { 0 } else { self.picmip };
                 let frames = material_images(&part.material).iter().map(|image| self.material_group(image, picmip, like.transform)).collect();
                 let material = self.materials.len() + materials.len();
-                materials.push(GpuMaterial { frames, frequency: like.frequency, tc_mods: like.tc_mods.clone(), transform: like.transform, full_size: like.full_size, detail: like.detail.clone() });
+                materials.push(GpuMaterial { frames, frequency: like.frequency, tc_mods: like.tc_mods.clone(), transform: like.transform, full_size: like.full_size, detail: like.detail.clone(), reflection: like.reflection.clone() });
                 own[p] = Some(material);
                 let mut parts = Vec::with_capacity(model.instances.len());
                 for (n, instance) in model.instances.iter().enumerate() {
@@ -1875,9 +1925,9 @@ impl Renderer {
     /// Draw the world, then `pics` over it on a console `console_width`
     /// units wide.
     /// The `func_camera` view to show on `dp_camera` surfaces this frame:
-    /// its view-projection, the sky's (no translation) and the eye;
-    /// `None` hides those surfaces.
-    pub fn set_camera_view(&mut self, view: Option<(glam::Mat4, glam::Mat4, glam::Vec3)>) {
+    /// or the reflection to lay on mirrors; `None` hides the former and
+    /// draws the latter plain.
+    pub fn set_camera_view(&mut self, view: Option<SecondView>) {
         self.camera_view = view;
     }
 
@@ -1949,7 +1999,7 @@ impl Renderer {
         // Intel UHD 630). Phones' GPUs sort that out by themselves.
         let first = (!cfg!(target_os = "android")).then(|| self.batches.iter().filter(|b| b.pass == Pass::Opaque).map(|b| (Pass::Depth, b)));
         for (step, batch) in first.into_iter().flatten().chain(self.batches.iter().map(|b| (b.pass, b))).filter(|(_, b)| !b.runs.is_empty()) {
-            if batch.pass == Pass::Camera && (camera_view || camera_group.is_none() || self.camera_view.is_none()) {
+            if batch.pass == Pass::Camera && (camera_view || camera_group.is_none() || self.camera_view.is_none_or(|v| v.mirror.is_some())) {
                 continue;
             }
             if camera_view && batch.view_model {
@@ -1963,8 +2013,18 @@ impl Renderer {
                 bind(pass);
                 current = None;
             }
-            let detail = self.materials[batch.material].detail.as_ref();
+            // In the mirror itself, surfaces that reflect are left out: the
+            // one reflected in would hide the rest.
+            let material = &self.materials[batch.material];
+            let mirror = self.camera_view.is_some_and(|v| v.mirror.is_some());
+            if camera_view && mirror && material.reflection.is_some() {
+                continue;
+            }
+            let reflection = material.reflection.as_ref().filter(|_| mirror).and_then(|r| r.group.as_ref());
+            let detail = material.detail.as_ref().filter(|_| reflection.is_none());
             let step = match (step, detail) {
+                (Pass::Opaque | Pass::AlphaTest, _) if reflection.is_some() => Pass::OpaqueMirror,
+                (Pass::Blend | Pass::Additive, _) if reflection.is_some() => Pass::Mirror,
                 (Pass::Opaque, Some(_)) => Pass::OpaqueDetail,
                 (Pass::AlphaTest, Some(_)) => Pass::AlphaTestDetail,
                 _ => step,
@@ -1973,10 +2033,12 @@ impl Renderer {
                 front = batch.view_model;
                 pass.set_viewport(0.0, 0.0, width, height, 0.0, if front { 0.0625 } else { 1.0 });
             }
-            if current != Some((step, batch.one_sided)) {
-                let pipeline = &self.pipelines.iter().find(|(p, o, _)| *p == step && *o == batch.one_sided).unwrap().2;
+            // A mirror turns the triangles round: back faces are not told.
+            let one_sided = batch.one_sided && !(camera_view && mirror);
+            if current != Some((step, one_sided)) {
+                let pipeline = &self.pipelines.iter().find(|(p, o, _)| *p == step && *o == one_sided).unwrap().2;
                 pass.set_pipeline(pipeline);
-                current = Some((step, batch.one_sided));
+                current = Some((step, one_sided));
             }
             let group = match (batch.pass, camera_group) {
                 (Pass::Camera, Some(g)) => g,
@@ -1984,7 +2046,7 @@ impl Renderer {
             };
             pass.set_bind_group(1, group, &[]);
             pass.set_bind_group(2, &self.lightmaps[batch.lightmap], &[]);
-            if let Some(detail) = detail.filter(|_| step != Pass::Depth) {
+            if let Some(detail) = reflection.or(detail).filter(|_| step != Pass::Depth) {
                 pass.set_bind_group(3, detail, &[]);
             }
             match &self.indirect {
@@ -2046,6 +2108,7 @@ impl Renderer {
             ramp: settings.color.uniform()[0],
             extra: [settings.color.saturation, settings.ambient / 64.0, 0.0, 0.0],
             eye: [settings.eye.x, settings.eye.y, settings.eye.z, 0.0],
+            mirror: self.camera_view.and_then(|v| v.mirror).map_or([0.0; 4], |m| m.to_array()),
             lights: packed,
         };
         let sky_uniform = |view_proj: glam::Mat4| CameraUniform {
@@ -2054,6 +2117,7 @@ impl Renderer {
             ramp: settings.color.uniform()[0],
             extra: [settings.color.saturation, 0.0, 0.0, 0.0],
             eye: [0.0; 4],
+            mirror: [0.0; 4],
             lights: [[0.0; 8]; MAX_LIGHTS],
         };
         // The texture matrices, written in one go when one moved.
@@ -2121,15 +2185,29 @@ impl Renderer {
             }
         };
         // A `dp_camera` surface in sight: its camera's view first.
-        let camera_view = self.camera_view.filter(|_| self.batches.iter().any(|b| b.pass == Pass::Camera && !b.runs.is_empty()));
-        if let Some((view_proj, sky_view_proj, eye)) = camera_view {
+        // Or a mirror's.
+        let shown = |b: &DrawBatch, mirror: bool| !b.runs.is_empty() && if mirror { self.materials[b.material].reflection.is_some() } else { b.pass == Pass::Camera };
+        self.camera_view = self.camera_view.filter(|v| self.batches.iter().any(|b| shown(b, v.mirror.is_some())));
+        if let Some(SecondView { view_proj, sky_view_proj, eye, mirror }) = self.camera_view {
             // Square, as its 90° view: half the screen's height.
             let side = (width.min(height) / 2).max(1);
-            let size = (side, side);
+            let size = if mirror.is_some() { ((width / 2).max(1), (height / 2).max(1)) } else { (side, side) };
             if self.camera_target.as_ref().is_none_or(|t| t.size != size) {
-                self.camera_target = Some(self.camera_target(size));
+                let target = self.camera_target(size);
+                for r in self.materials.iter_mut().filter_map(|m| m.reflection.as_mut()) {
+                    r.group = Some(self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                        label: Some("reflection"),
+                        layout: &self.detail_layout,
+                        entries: &[
+                            wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&r.normal) },
+                            wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&target.color) },
+                            wgpu::BindGroupEntry { binding: 2, resource: r.numbers.as_entire_binding() },
+                        ],
+                    }));
+                }
+                self.camera_target = Some(target);
             }
-            let camera = CameraUniform { view_proj: view_proj.to_cols_array_2d(), eye: [eye.x, eye.y, eye.z, 0.0], ..uniform };
+            let camera = CameraUniform { view_proj: view_proj.to_cols_array_2d(), eye: [eye.x, eye.y, eye.z, 0.0], mirror: [0.0; 4], ..uniform };
             self.queue.write_buffer(&self.camera_view_buffer, 0, bytemuck::bytes_of(&camera));
             if let Some(sky) = &self.sky {
                 self.queue.write_buffer(&sky.camera_view_buffer, 0, bytemuck::bytes_of(&sky_uniform(sky_view_proj)));
