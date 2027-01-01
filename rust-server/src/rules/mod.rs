@@ -104,6 +104,7 @@ mod weapons;
 mod weaponspawn;
 mod worldprecache;
 mod world;
+mod worldinit;
 
 use crate::console::Cvars;
 use crate::vm::{Rule, RuleMode, RuleRun, Vm};
@@ -1541,6 +1542,13 @@ pub static RULES: &[Rule] = &[
     funcents::FUNC_TIMER_USE,
     funcents::FUNC_TIMER_RESET,
     funcents::SPAWNFUNC_FUNC_TIMER,
+    worldinit::WORLD_STATIC_INIT,
+    worldinit::WORLD_DYNAMIC_INIT,
+    worldinit::WORLD_END_OF_TIME,
+    worldinit::WORLD_WAIT_LOCAL_CLIENT,
+    worldinit::RESTORE_GAME,
+    worldinit::SV_SHUTDOWN,
+    worldinit::WORLD_RESET,
     models::MODEL_SETUP_SIZE,
     models::MODEL_SETUP_NO_LOD,
     models::MODEL_LOD_CUSTOMIZE,

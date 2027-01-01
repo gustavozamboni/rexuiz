@@ -770,6 +770,12 @@ checked for its own function only.
     `model_setup` and `model_client_send` stay under
     `sv_rust_entity_setup` and `sv_rust_send`. Default `1`; `0` leaves
     them to the QuakeC.
+  - `sv_rust_world_setup`: the world's setup and teardown
+    (`server/world.qc`): its static and dynamic inits, the reset of
+    every entity and player on a match or round restart, the server's
+    shutdown, a restored save game, the restart asked after too long a
+    run, the wait for a listen server's own client. Default `1`; `0`
+    leaves them to the QuakeC.
   - `sv_rust_field_arrays`: the compiler's accessors of arrays
     (`name##GET`, `name##SET` of a global array, `name##GETFP`,
     `name##SETF` of a per-entity one): the weapons' and projectiles'

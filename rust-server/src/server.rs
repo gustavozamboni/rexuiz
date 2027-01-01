@@ -5420,6 +5420,13 @@ mod real {
                 "model_reset",
                 "model_setcolormaptoactivator",
                 "model_setup_no_lod",
+                // The world's reset, shutdown, restored save game, restart and
+                // wait for a local client: not in these games.
+                "RestoreGame",
+                "SV_Shutdown",
+                "world_end_of_time",
+                "world_reset",
+                "world_wait_local_client",
             ];
             // The array accessors: `rust_array_accessors_match` calls each.
             if *n == 0 && !unused.contains(function) && !function.contains("##") {
@@ -9955,6 +9962,27 @@ mod real {
             ("map model, the test's helper removed, at once", vec![(4, "flags", V::F(4616.0))], Call::EntArgs("remove", NEWEST, &[])),
             ("map model, removed, at once", vec![], Call::EntArgs("remove", BODY, &[])),
             ("map model, forgotten, at once", vec![(0, "body", V::Raw(0))], Call::Strs("vm_cvar_set", 0, &["loddebug", "0"])),
+            // The world's setup: the dynamic inits again (cvars read
+            // back), the static ones (outside and in a campaign), a reset
+            // without respawns (one entity's saved team back or not), the
+            // wait for a local client (none here), a restart (players
+            // respawned), the shutdown's early paths (already shutting
+            // down; the world never initialized, or failed), the match's
+            // state put back.
+            ("world setup, a fall cvar changed, at once", vec![(0, "g_balance_falldamage_factor", V::F(123.0)), (0, "slowmo_factor", V::F(3.0))], Call::OnSelf("world_dynamic_init", 0)),
+            ("world setup, the static inits, at once", vec![(0, "map_starttime", V::F(-1.0)), (0, "world_dedicated", V::F(5.0))], Call::OnSelf("world_static_init", 0)),
+            ("world setup, the static inits in a campaign, at once", vec![(0, "g_campaign", V::F(1.0))], Call::OnSelf("world_static_init", 0)),
+            ("world setup: a new entity, at once", vec![], Call::OnSelf("spawn", 0)),
+            ("world setup, a team kept, at once", vec![(NEWEST, "team_saved", V::F(5.0)), (NEWEST, "team", V::F(14.0))], Call::Args("world_reset", 0, &[[0.0; 3]])),
+            ("world setup, no team kept, at once", vec![(0, "g_campaign", V::F(0.0)), (NEWEST, "team_saved", V::F(0.0)), (NEWEST, "team", V::F(13.0))], Call::Args("world_reset", 0, &[[0.0; 3]])),
+            ("world setup, waiting for a local client, at once", vec![], Call::OnSelf("world_wait_local_client", NEWEST)),
+            ("world setup, still waiting, at once", vec![(2, "netaddress", V::Str("local"))], Call::OnSelf("world_wait_local_client", NEWEST)),
+            ("world setup, the waiting entity removed, at once", vec![(2, "netaddress", V::Copy(3))], Call::EntArgs("remove", NEWEST, &[])),
+            ("world setup, a restart", vec![(2, "killcount", V::F(4.0)), (3, "velocity", V::F(100.0)), (4, "movement", V::F(50.0))], Call::Args("world_reset", 2, &[[1.0, 0.0, 0.0]])),
+            ("world setup, shutting down already, at once", vec![(0, "map_finished", V::F(2.0))], Call::OnSelf("SV_Shutdown", 0)),
+            ("world setup, shut down before the world, at once", vec![(0, "map_finished", V::F(0.0)), (0, "world_initialized", V::F(0.0)), (0, "require_spawnfunc_prefix", V::F(1.0))], Call::OnSelf("SV_Shutdown", 0)),
+            ("world setup, shut down after a failed world, at once", vec![(0, "map_finished", V::F(0.0)), (0, "world_initialized", V::F(-1.0))], Call::OnSelf("SV_Shutdown", 0)),
+            ("world setup, back, at once", vec![(0, "map_finished", V::F(0.0)), (0, "world_initialized", V::F(1.0)), (0, "require_spawnfunc_prefix", V::F(0.0))], Call::OnSelf("world_dynamic_init", 0)),
             // Spawns run out (`world_check_rules_run_out_spawns`): with
             // Breakable brushes on new entities with the first
             // teleporter's brush; their targets used leave a delayed use
