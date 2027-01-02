@@ -5914,6 +5914,7 @@ mod real {
     /// A test's own instruction to one server (never over a network),
     /// several in the same frame between ` ;; `:
     /// - `@set 4.scorekeeper FIELD VALUE`: an entity's field;
+    /// - (the entity of these two may be `#NAME`, held by a global)
     /// - `@call SELF FUNCTION A|B`: a function, its arguments `e4` an
     ///   entity, `#NAME` a global, a number, else a text;
     /// - `@text` ...: the same for a function that answers a text, printed;
@@ -5938,14 +5939,18 @@ mod real {
             server.vm.globals[at] = before;
             answer
         };
+        // An entity by number, or the one a global holds (`#name`), then
+        // through its fields (`.owner`).
+        let entity = |server: &Server, path: &str| {
+            let mut steps = path.split('.');
+            let first = steps.next().unwrap();
+            let first = first.strip_prefix('#').map_or_else(|| first.parse().unwrap(), |name| global(server, name));
+            steps.fold(first, |e, step| server.vm.field_int(e, server.vm.progs.field(step).unwrap().ofs as u32) as u32)
+        };
         match word {
             "@set" => {
                 let [path, name, value] = rest.splitn(3, ' ').collect::<Vec<_>>()[..] else { panic!("{instruction}") };
-                let mut steps = path.split('.');
-                let mut e: u32 = steps.next().unwrap().parse().unwrap();
-                for step in steps {
-                    e = server.vm.field_int(e, server.vm.progs.field(step).unwrap().ofs as u32) as u32;
-                }
+                let e = entity(server, path);
                 assert!(e != 0, "{instruction}: the world");
                 let field = server.vm.progs.field(name).unwrap_or_else(|| panic!("no field {name}"));
                 let (at, kind) = ((e * server.vm.entity_fields) as usize + field.ofs as usize, field.kind);
@@ -5980,7 +5985,7 @@ mod real {
                         [value, 0, 0]
                     })
                     .collect();
-                let answer = call(server, this.parse().unwrap(), function, &args)[0];
+                let answer = call(server, entity(server, this), function, &args)[0];
                 if word == "@text" {
                     let answer = format!("{}\n", server.vm.string(answer as i32).escape_ascii());
                     server.engine.print(answer);

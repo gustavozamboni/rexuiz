@@ -1124,3 +1124,53 @@ g_nadgets 1; g_nadgets_type linker; g_nadgets_linker_sharefactor 0.5; g_nadgets_
 
 g_nadgets 1; g_nadgets_type translocator; skill 9; timelimit 0
 @wait 30
+
+map runningmanctf; _gametype ctf; g_ctf_win_mode 2; skill 0; timelimit 0; bot_nofire 1; g_ctf_flag_pickup_effects 1; g_ctf_flag_capture_effects 1; g_ctf_captimerecord_always 1; g_ctf_delay_collect 0
+@wait 2
+@set #ctf_worldflaglist cnt 3 ;; @set #ctf_worldflaglist team 5 ;; @set #ctf_worldflaglist dropperid 3 ;; @set #ctf_worldflaglist playerid 99 ;; @set 4 team 5 ;; @global other e4 ;; @call #ctf_worldflaglist ctf_flag_touch -
+@set #ctf_worldflaglist cnt 3 ;; @set #ctf_worldflaglist team 14 ;; @set #ctf_worldflaglist playerid 99 ;; @set 4 team 14 ;; @global other e4 ;; @call #ctf_worldflaglist ctf_flag_touch -
+@set #ctf_worldflaglist cnt 3 ;; @set #ctf_worldflaglist team 14 ;; @set 4 playerid 77 ;; @set #ctf_worldflaglist playerid 77 ;; @set 4 team 14 ;; @global other e4 ;; @call #ctf_worldflaglist ctf_flag_touch -
+@set #ctf_worldflaglist cnt 3 ;; @set #ctf_worldflaglist playerid 77 ;; @set 4 team 13 ;; @global other e4 ;; @call #ctf_worldflaglist ctf_flag_touch -
+@set #ctf_worldflaglist cnt 3 ;; @set #ctf_worldflaglist playerid 99 ;; @set 4 team 13 ;; @global other e4 ;; @call #ctf_worldflaglist ctf_flag_touch -
+@set #ctf_worldflaglist cnt 3 ;; @set #ctf_worldflaglist team 14 ;; @set 4 team 5 ;; @global other e4 ;; @call #ctf_worldflaglist ctf_flag_touch -
+@wait 2
+4 dropflag
+@wait 1
+sv_cmd teamstatus
+
+map runningmanctf; _gametype ctf; g_ctf_win_mode 0; skill 0; timelimit 0; bot_nofire 1; g_ctf_flag_pickup_effects 1; g_ctf_flag_capture_effects 1; g_ctf_captimerecord_always 1
+@wait 2
+@set #ctf_worldflaglist cnt 3 ;; @set #ctf_worldflaglist team 14 ;; @set 4 playerid 77 ;; @set #ctf_worldflaglist playerid 77 ;; @set 4 team 14 ;; @global other e4 ;; @call #ctf_worldflaglist ctf_flag_touch -
+@set #ctf_worldflaglist cnt 3 ;; @set #ctf_worldflaglist playerid 77 ;; @set 4 team 13 ;; @global other e4 ;; @call #ctf_worldflaglist ctf_flag_touch -
+@set #ctf_worldflaglist cnt 3 ;; @set #ctf_worldflaglist playerid 99 ;; @set 4 team 13 ;; @global other e4 ;; @call #ctf_worldflaglist ctf_flag_touch -
+@set #ctf_worldflaglist cnt 1 ;; @set #ctf_worldflaglist.enemy cnt 1 ;; @set #ctf_worldflaglist team 14 ;; @set #ctf_worldflaglist.enemy team 5 ;; @set 4 team 5 ;; @set 4 next_take_time 0 ;; @global other e4 ;; @call #ctf_worldflaglist ctf_flag_touch -
+@wait 3
+@global other e4 ;; @call #ctf_worldflaglist.enemy ctf_flag_touch -
+@set #ctf_worldflaglist cnt 1 ;; @set 4 next_take_time 0 ;; @global other e4 ;; @call #ctf_worldflaglist ctf_flag_touch -
+@wait 1
+@set 4 netname other ;; @global other e4 ;; @call #ctf_worldflaglist.enemy ctf_flag_touch -
+@set #ctf_worldflaglist cnt 1 ;; @set 4 next_take_time 0 ;; @global other e4 ;; @call #ctf_worldflaglist ctf_flag_touch -
+@wait 5
+@set 4 netname third ;; @global other e4 ;; @call #ctf_worldflaglist.enemy ctf_flag_touch -
+@wait 1
+
+map rink_nexball_hockey_r1; _gametype nexball; skill 0; timelimit 0; bot_nofire 1; g_nexball_ball_explosive_damage 50
+@wait 3
+@set 3 classname nexball_hockey ;; @set 3 modelindex 0 ;; @set 2 modelindex 0 ;; @set 3 cnt 0 ;; @set 3 pusher 4 ;; @set 3 team 5 ;; @set 2 team 5 ;; @global other e3 ;; @call 2 nexball_goal_touch -
+@set 3 classname nexball_hockey ;; @set 2 modelindex 0 ;; @set 3 cnt 0 ;; @set 3 pusher 4 ;; @set 3 team 5 ;; @set 2 team -1 ;; @global other e3 ;; @call 2 nexball_goal_touch -
+@set 3 classname nexball_hockey ;; @set 2 modelindex 0 ;; @set 3 cnt 0 ;; @set 3 pusher 4 ;; @set 3 team 5 ;; @set 2 team -2 ;; @global other e3 ;; @call 2 nexball_goal_touch -
+@set 3 classname nexball_football ;; @set 2 modelindex 0 ;; @set 3 cnt 0 ;; @set 3 pusher 4 ;; @set 3 owner 4 ;; @set 3 team 5 ;; @set 2 team -2 ;; @set 2 spawnflags 1 ;; @global other e3 ;; @call 2 nexball_goal_touch -
+@set 3 classname nexball_football ;; @set 2 modelindex 0 ;; @set 3 cnt 0 ;; @set 3 pusher 4 ;; @set 3 owner 0 ;; @set 3 explosive 1 ;; @set 3 team 5 ;; @set 2 team 14 ;; @global other e3 ;; @call 2 nexball_goal_touch -
+@global nexball_teams 3 ;; @set 3 classname nexball_football ;; @set 2 modelindex 0 ;; @set 3 cnt 0 ;; @set 3 explosive 0 ;; @set 3 pusher 4 ;; @set 3 team 5 ;; @set 2 team -1 ;; @global other e3 ;; @call 2 nexball_goal_touch - ;; @set 3 classname player ;; @set 2 classname player
+
+g_nadgets 1; timelimit 0; skill 0; bot_nofire 1; g_nadgets_normal_speedscale 1; g_nadgets_normal_delayvelocity 1; g_nadgets_normal_noverticalvelocity 1; g_nadgets_normal_launch_fullforce_explodes_in_yo_face 1; g_nadgets_normal_launchspeed 0
+@wait 2
+@set 4 hg_power 1 ;; @call 4 nadget_GenericProjectile 100|0|0
+@wait 1
+@set 4 effective_buffs 16777215 ;; @call 4 nadget_GenericProjectile 101|0|0
+@set 4 effective_buffs 16777215 ;; @call 4 nadget_GenericProjectile 104|0|0
+@set 4 effective_buffs 16777215 ;; @set 4 button5 1 ;; @call 4 nadget_GenericProjectile 104|0|0
+@set 4 effective_buffs 16777215 ;; @call 4 nadget_GenericProjectile 111|0|0
+@set 4 effective_buffs 16777215 ;; @call 4 nadget_GenericProjectile 107|0|1
+@set 4 effective_buffs 0 ;; @set 4 button5 1 ;; @call 4 nadget_GenericProjectile 104|0|1
+@wait 3
