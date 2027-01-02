@@ -1416,3 +1416,32 @@ sv_rm_gametypevote "dm tdm ctf"; sv_rm_gametypevote_timeout 4; timelimit 0; skil
 @wait 4
 @call 0 rm_game_type_vote_think -
 @wait 1
+
+timelimit 0; skill 0; bot_nofire 1; g_tdm_use_dm_maps 1; g_cts_use_race_maps 1; g_tdm_use_ctf_maps 1; g_dm_use_tdm_maps 1; g_kh_use_tdm_maps 1; g_mapinfo_settemp_acl +*
+@call 0 map_info_get_by_name zz_probe|0|0
+@call 0 map_info_get_by_name bad/name|0|0
+@call 0 map_info_get_by_name nowhere|0|0
+@global map_info_load_map_settings_processing 1 ;; @call 0 map_info_get_by_name zz_probe|0|1
+@global map_info_load_map_settings_processing 1 ;; @call 0 map_info_get_by_name zz_probe|0|8
+@global map_info_load_map_settings_processing 0
+
+timelimit 0; skill 0; bot_nofire 1
+@call 0 map_info_generate zz_probe_big
+@call 0 map_info_generate zz_probe_ctf
+@call 0 map_info_generate zz_probe_race
+@call 0 map_info_generate zz_probe_norace
+@call 0 map_info_generate zz_probe_open
+@call 0 map_info_generate nowhere
+
+timelimit 0; skill 0; bot_nofire 1; sv_logscore_file 1; sv_logscore_filename probe_scores.log; sv_logscore_bots 1; _gametype tdm
+@wait 2
+@call 4 player_body_animation_q3_load e4|models/player/q3test.md3
+@wait 1
+sv_cmd printstats
+
+timelimit 0; skill 0; bot_nofire 1; g_maplist_votable 6; g_maplist_votable_abstain 1; g_maplist "aggressor dance warfare"
+@wait 1
+@call 0 map_vote_add_votable aggressor|0
+@call 0 map_vote_add_votable dance|0
+@call 0 map_vote_send e4|1
+@call 0 map_vote_send e4|2

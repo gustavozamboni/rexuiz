@@ -1,0 +1,21 @@
+{
+"classname" "worldspawn"
+"message" "Probe"
+}
+{
+"classname" "trigger_race_checkpoint"
+"origin" "0 0 0"
+}
+{
+"classname" "info_player_race"
+"origin" "0 0 0"
+"race_place" "1"
+}
+{
+"classname" "nexball_football"
+"origin" "1 1 1"
+}
+{
+"classname" "ball"
+"origin" "2 2 2"
+}

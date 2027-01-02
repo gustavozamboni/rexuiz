@@ -1,0 +1,28 @@
+# A made-up map's description, for the tests of its reading
+
+// a comment
+_q3map line
+title Probe
+description A probe of every line
+author nobody
+has weapons
+has nothing
+hidden
+frustrating
+type dm 30 20
+gametype ctf 300 20 10
+type rc 20 5 7 15
+type nonsense
+size 1 2 3 4 5
+size 1 2 3 4 5 6 7
+size 4 5 6 1 2 3
+size -64 -64 -64 64 64 64
+settemp_for_type all g_probe_setting 1
+settemp_for_type ctf g_probe_setting 2
+clientsettemp_for_type all cl_probe 1
+clientsettemp_for_type dm cl_probe;quit 1
+clientsettemp_for_type dm cl_probe 1;quit
+require_dlc probe
+fog 0.1 1 1 1 1
+cdtrack 3
+unknown line

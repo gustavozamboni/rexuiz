@@ -1,0 +1,74 @@
+{
+"classname" "worldspawn"
+"message" "Probe by nobody"
+"music" "sound/probe.ogg"
+"_description" "big"
+}
+{
+"classname" "info_player_deathmatch"
+"origin" "-3600 -3000 24"
+}
+{
+"classname" "info_player_deathmatch"
+"origin" "-3000 -2500 24"
+}
+{
+"classname" "info_player_deathmatch"
+"origin" "-2400 -2000 24"
+}
+{
+"classname" "info_player_deathmatch"
+"origin" "-1800 -1500 24"
+}
+{
+"classname" "info_player_deathmatch"
+"origin" "-1200 -1000 24"
+}
+{
+"classname" "info_player_deathmatch"
+"origin" "-600 -500 24"
+}
+{
+"classname" "info_player_deathmatch"
+"origin" "0 0 24"
+}
+{
+"classname" "info_player_deathmatch"
+"origin" "600 500 24"
+}
+{
+"classname" "info_player_deathmatch"
+"origin" "1200 1000 24"
+}
+{
+"classname" "info_player_deathmatch"
+"origin" "1800 1500 24"
+}
+{
+"classname" "info_player_deathmatch"
+"origin" "2400 2000 24"
+}
+{
+"classname" "info_player_deathmatch"
+"origin" "3000 2500 24"
+}
+{
+"classname" "dom_controlpoint"
+"origin" "0 0 0"
+}
+{
+"classname" "onslaught_generator"
+"origin" "0 0 0"
+}
+{
+"classname" "weapon_nex"
+"origin" "0 0 0"
+}
+{
+"classname" "shootingrange_target"
+"origin" "0 0 0"
+}
+{
+"classname" "info_player_start"
+"origin" "0 0 0"
+}

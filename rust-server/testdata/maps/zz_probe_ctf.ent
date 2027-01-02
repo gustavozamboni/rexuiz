@@ -1,0 +1,22 @@
+{
+"classname" "worldspawn"
+"author" "somebody"
+"message" "Two bases by nobody"
+"noise" "probe.wav"
+}
+{
+"classname" "item_flag_team2"
+"origin" "0 0 0"
+}
+{
+"classname" "team_CTF_blueflag"
+"origin" "9 9 9"
+}
+{
+"classname" "info_player_team1"
+"origin" "0 0 0"
+}
+{
+"classname" "info_player_team2"
+"origin" "9 9 9"
+}

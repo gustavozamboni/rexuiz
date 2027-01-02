@@ -1,0 +1,11 @@
+{
+"classname" "worldspawn"
+}
+{
+"classname" "trigger_race_checkpoint"
+"origin" "0 0 0"
+}
+{
+"classname" "target_startTimer"
+"origin" "0 0 0"
+}
