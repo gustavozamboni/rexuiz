@@ -5914,7 +5914,8 @@ mod real {
     /// A test's own instruction to one server (never over a network),
     /// several in the same frame between ` ;; `:
     /// - `@set 4.scorekeeper FIELD VALUE`: an entity's field;
-    /// - (the entity of these two may be `#NAME`, held by a global)
+    /// - (an entity may also be `monster:2`, the second of a class, or
+    ///   `#NAME`, held by a global, then `.FIELD`)
     /// - `@call SELF FUNCTION A|B`: a function, its arguments `e4` an
     ///   entity, `#NAME` a global, a number, else a text;
     /// - `@text` ...: the same for a function that answers a text, printed;
@@ -5939,12 +5940,20 @@ mod real {
             server.vm.globals[at] = before;
             answer
         };
-        // An entity by number, or the one a global holds (`#name`), then
-        // through its fields (`.owner`).
+        // An entity by number, as the second of a class (`monster:2`) or
+        // held by a global (`#name`), then through its fields (`.owner`).
         let entity = |server: &Server, path: &str| {
             let mut steps = path.split('.');
             let first = steps.next().unwrap();
-            let first = first.strip_prefix('#').map_or_else(|| first.parse().unwrap(), |name| global(server, name));
+            let first = if let Some(name) = first.strip_prefix('#') {
+                global(server, name)
+            } else if let Some((class, nth)) = first.split_once(':') {
+                let classname = server.vm.progs.field("classname").unwrap().ofs as u32;
+                let mut found = (1..server.engine.num_edicts).filter(|&e| !server.engine.is_free(e) && server.vm.string(server.vm.field_int(e, classname)) == class.as_bytes());
+                found.nth(nth.parse::<usize>().unwrap() - 1).unwrap_or_else(|| panic!("{instruction}: none"))
+            } else {
+                first.parse().unwrap()
+            };
             steps.fold(first, |e, step| server.vm.field_int(e, server.vm.progs.field(step).unwrap().ofs as u32) as u32)
         };
         match word {
@@ -5964,7 +5973,10 @@ mod real {
             "@global" => {
                 let (name, value) = rest.split_once(' ').unwrap();
                 let at = server.vm.progs.global(name).unwrap_or_else(|| panic!("no global {name}")).ofs as usize;
-                server.vm.globals[at] = value.strip_prefix('e').map_or_else(|| value.parse::<f32>().unwrap().to_bits(), |n| n.parse().unwrap());
+                server.vm.globals[at] = match value.strip_prefix('e') {
+                    Some(n) => entity(server, n),
+                    None => value.parse::<f32>().unwrap().to_bits(),
+                };
             }
             "@call" | "@text" => {
                 let [this, function, args] = rest.splitn(3, ' ').collect::<Vec<_>>()[..] else { panic!("{instruction}") };
@@ -6027,13 +6039,10 @@ mod real {
                 server.vm.call(f, &[], &mut server.engine).unwrap_or_else(|e| panic!("{instruction}: {e:#}"));
             }
             "@goto" => {
-                let [e, class, nth] = rest.splitn(3, ' ').collect::<Vec<_>>()[..] else { panic!("{instruction}") };
-                let field = |name: &str| server.vm.progs.field(name).unwrap().ofs as u32;
-                let (classname, origin) = (field("classname"), field("origin"));
-                let mut found = (1..server.engine.num_edicts).filter(|&e| !server.engine.is_free(e) && server.vm.string(server.vm.field_int(e, classname)) == class.as_bytes());
-                let to = found.nth(nth.parse::<usize>().unwrap() - 1).unwrap_or_else(|| panic!("{instruction}: none"));
+                let (e, to) = rest.split_once(' ').unwrap();
+                let origin = server.vm.progs.field("origin").unwrap().ofs as u32;
                 let at = |e: u32| ((e * server.vm.entity_fields) + origin) as usize;
-                let (from, to) = (at(to), at(e.parse().unwrap()));
+                let (from, to) = (at(entity(server, &to.replace(' ', ":"))), at(e.parse().unwrap()));
                 server.vm.fields.copy_within(from..from + 3, to);
             }
             "@ext" => server.engine.extresponses.push_back(rest.to_string()),

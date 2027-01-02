@@ -1174,3 +1174,87 @@ g_nadgets 1; timelimit 0; skill 0; bot_nofire 1; g_nadgets_normal_speedscale 1; 
 @set 4 effective_buffs 16777215 ;; @call 4 nadget_GenericProjectile 107|0|1
 @set 4 effective_buffs 0 ;; @set 4 button5 1 ;; @call 4 nadget_GenericProjectile 104|0|1
 @wait 3
+
+_gametype chess; g_chess_type classic; skill 0; timelimit 0; bot_nofire 1
+@wait 6
+@global chess_turn 0 ;; @set 4 team 5 ;; @set 4 v_angle 90 0 0 ;; @set 4 view_ofs 0 0 60 ;; @set 4 button0 1 ;; @set 4 button3 0 ;; @set 4 buttons_old 0 ;; @goto 4 chess_piece 1 ;; @call 4 chess_physics_frame_begin_hook -
+@wait 0.1
+@global chess_turn 1 ;; @set 4 team 14 ;; @set 4 v_angle 90 0 0 ;; @set 4 view_ofs 0 0 60 ;; @set 4 button0 1 ;; @set 4 button3 0 ;; @set 4 buttons_old 0 ;; @goto 4 chess_piece 1 ;; @call 4 chess_physics_frame_begin_hook -
+@wait 0.1
+@global chess_turn 0 ;; @set 4 team 5 ;; @set 4 v_angle 90 0 0 ;; @set 4 view_ofs 0 0 60 ;; @set 4 button0 1 ;; @set 4 button3 0 ;; @set 4 buttons_old 0 ;; @goto 4 chess_piece 9 ;; @call 4 chess_physics_frame_begin_hook -
+@wait 0.1
+@global chess_turn 1 ;; @set 4 team 14 ;; @set 4 v_angle 90 0 0 ;; @set 4 view_ofs 0 0 60 ;; @set 4 button0 1 ;; @set 4 button3 0 ;; @set 4 buttons_old 0 ;; @goto 4 chess_piece 9 ;; @call 4 chess_physics_frame_begin_hook -
+@wait 0.1
+@global chess_turn 0 ;; @set 4 team 5 ;; @set 4 v_angle 90 0 0 ;; @set 4 view_ofs 0 0 60 ;; @set 4 button0 1 ;; @set 4 button3 0 ;; @set 4 buttons_old 0 ;; @goto 4 chess_piece 12 ;; @call 4 chess_physics_frame_begin_hook -
+@wait 0.1
+@global chess_turn 1 ;; @set 4 team 14 ;; @set 4 v_angle 90 0 0 ;; @set 4 view_ofs 0 0 60 ;; @set 4 button0 1 ;; @set 4 button3 0 ;; @set 4 buttons_old 0 ;; @goto 4 chess_piece 12 ;; @call 4 chess_physics_frame_begin_hook -
+@wait 0.1
+@global chess_turn 0 ;; @set 4 team 5 ;; @set 4 v_angle 90 0 0 ;; @set 4 view_ofs 0 0 60 ;; @set 4 button0 1 ;; @set 4 button3 0 ;; @set 4 buttons_old 0 ;; @goto 4 chess_piece 20 ;; @call 4 chess_physics_frame_begin_hook -
+@wait 0.1
+@global chess_turn 1 ;; @set 4 team 14 ;; @set 4 v_angle 90 0 0 ;; @set 4 view_ofs 0 0 60 ;; @set 4 button0 1 ;; @set 4 button3 0 ;; @set 4 buttons_old 0 ;; @goto 4 chess_piece 20 ;; @call 4 chess_physics_frame_begin_hook -
+@wait 0.1
+@global chess_turn 0 ;; @set 4 team 5 ;; @set 4 v_angle 90 0 0 ;; @set 4 view_ofs 0 0 60 ;; @set 4 button0 1 ;; @set 4 button3 0 ;; @set 4 buttons_old 0 ;; @goto 4 chess_piece 28 ;; @call 4 chess_physics_frame_begin_hook -
+@wait 0.1
+@global chess_turn 1 ;; @set 4 team 14 ;; @set 4 v_angle 90 0 0 ;; @set 4 view_ofs 0 0 60 ;; @set 4 button0 1 ;; @set 4 button3 0 ;; @set 4 buttons_old 0 ;; @goto 4 chess_piece 28 ;; @call 4 chess_physics_frame_begin_hook -
+@wait 0.1
+@global chess_turn 0 ;; @set 4 team 5 ;; @set 4 v_angle 90 0 0 ;; @set 4 view_ofs 0 0 60 ;; @set 4 button0 1 ;; @set 4 button3 0 ;; @set 4 buttons_old 0 ;; @goto 4 chess_piece 9 ;; @call 4 chess_physics_frame_begin_hook - ;; @goto 4 #chess_allowed_moves ;; @set 4 button0 0 ;; @call 4 chess_physics_frame_begin_hook - ;; @set 4 button0 1 ;; @call 4 chess_physics_frame_begin_hook -
+@wait 1
+@global chess_turn 1 ;; @set 4 team 14 ;; @set 4 v_angle 90 0 0 ;; @set 4 view_ofs 0 0 60 ;; @set 4 button0 1 ;; @set 4 button3 0 ;; @set 4 buttons_old 0 ;; @goto 4 chess_piece 28 ;; @call 4 chess_physics_frame_begin_hook - ;; @goto 4 #chess_allowed_moves.enemy ;; @set 4 button0 0 ;; @call 4 chess_physics_frame_begin_hook - ;; @set 4 button0 1 ;; @call 4 chess_physics_frame_begin_hook -
+@wait 1
+@global chess_turn 0 ;; @set 4 team 5 ;; @set 4 v_angle 90 0 0 ;; @set 4 view_ofs 0 0 60 ;; @set 4 button0 1 ;; @set 4 button3 0 ;; @set 4 buttons_old 0 ;; @goto 4 chess_piece 10 ;; @call 4 chess_physics_frame_begin_hook - ;; @set 4 button3 1 ;; @call 4 chess_physics_frame_begin_hook - ;; @set 4 button3 0
+@global chess_turn 0 ;; @set 4 team 5 ;; @global chess_promotion echess_piece:9 ;; @global chess_promotion_started -20 ;; @call 4 chess_physics_frame_begin_hook -
+@wait 1
+@global chess_turn 1 ;; @global chess_move_number 5 ;; @global chess_timer_black -1 ;; @call 0 chess_winning_condition 0|0
+@wait 1
+
+_gametype chess; g_chess_type checkers; skill 0; timelimit 0; bot_nofire 1
+@wait 6
+@global chess_turn 0 ;; @set 4 team 5 ;; @set 4 v_angle 90 0 0 ;; @set 4 view_ofs 0 0 60 ;; @set 4 button0 1 ;; @set 4 button3 0 ;; @set 4 buttons_old 0 ;; @goto 4 chess_piece 9 ;; @call 4 chess_physics_frame_begin_hook -
+@global chess_turn 0 ;; @set 4 team 5 ;; @set 4 v_angle 90 0 0 ;; @set 4 view_ofs 0 0 60 ;; @set 4 button0 1 ;; @set 4 button3 0 ;; @set 4 buttons_old 0 ;; @goto 4 chess_piece 10 ;; @call 4 chess_physics_frame_begin_hook - ;; @goto 4 #chess_allowed_moves ;; @set 4 button0 0 ;; @call 4 chess_physics_frame_begin_hook - ;; @set 4 button0 1 ;; @call 4 chess_physics_frame_begin_hook -
+@wait 1
+@global chess_turn 0 ;; @global chess_move_number 5 ;; @global chess_timer_white -1 ;; @call 0 chess_winning_condition 0|0
+@wait 1
+
+_gametype tdm; g_nadgets 1; g_nadgets_type linker; g_nadgets_linker_sharefactor 0.5; g_nadgets_linker_hps 5; g_nadgets_linker_range 4000; timelimit 0; skill 0; bot_nofire 1
+@wait 2
+@set 4 team 5 ;; @set 3 team 5 ;; @set 2 team 5 ;; @set 1 team 14 ;; @set 4 owner 4 ;; @set 4 cnt 999 ;; @set 4 hg_adept 1 ;; @set 4 owner 4 ;; @set 4 hg_linker_nexteffect 0 ;; @set 3 health 40 ;; @set 3 armorvalue 90 ;; @set 2 health 150 ;; @call 4 nadget_Linker_Think - ;; @set 4 hg_linker_nexteffect 0 ;; @set 3 hg_linker_effecttime 0 ;; @set 2 hg_linker_effecttime 0 ;; @call 4 nadget_Linker_Think - ;; @set 4 owner 0 ;; @set 4 hg_adept 0 ;; @set 4 nextthink 0
+@set 4 team 5 ;; @set 3 team 5 ;; @set 2 team 5 ;; @set 1 team 14 ;; @set 1 hg_linker 4 ;; @set 3 deadflag 5 ;; @set 4 owner 4 ;; @set 4 hg_linker_nexteffect 0 ;; @call 4 nadget_Linker_Think - ;; @set 3 deadflag 0 ;; @set 4 owner 0 ;; @set 4 hg_adept 0 ;; @set 4 nextthink 0
+@global team_teams 0 ;; @set 4 owner 4 ;; @set 4 hg_linker_nexteffect 0 ;; @call 4 nadget_Linker_Think - ;; @set 4 owner 0 ;; @set 4 hg_adept 0 ;; @set 4 nextthink 0
+@wait 1
+
+map rrrcoopa02; _gametype coop; skill 0; timelimit 0; bot_nofire 1
+@wait 2
+@goto 4 monster 1 ;; @set monster:1 health 100 ;; @set monster:1 nextstep 0 ;; @set monster:1 watersound_finished -20 ;; @set monster:1 noise4 misc/hit.wav misc/talk.wav ;; @set monster:2 noise4 misc/hit.wav ;; @set monster:1 waterlevel 1 ;; @call 0 monster_world_frame_start -
+@goto 4 monster 1 ;; @set monster:1 health 100 ;; @set monster:1 nextstep 0 ;; @set monster:1 watersound_finished -20 ;; @set monster:1 noise4 misc/hit.wav misc/talk.wav ;; @set monster:2 noise4 misc/hit.wav ;; @set monster:1 waterlevel 0 ;; @set monster:1 flags 544 ;; @set monster:1 noise 10 0.2 0.1 2 misc/hit.wav ;; @set monster:1 velocity 50 0 0 ;; @call 0 monster_world_frame_start -
+@goto 4 monster 1 ;; @set monster:1 health 100 ;; @set monster:1 nextstep 0 ;; @set monster:1 watersound_finished -20 ;; @set monster:1 noise4 misc/hit.wav misc/talk.wav ;; @set monster:2 noise4 misc/hit.wav ;; @set monster:1 waterlevel 0 ;; @set monster:1 flags 0 ;; @call 0 monster_world_frame_start -
+@wait 1
+
+g_maplist_votable 6; g_maplist_votable_abstain 1; g_maplist_votable_detail 1; g_maplist "aggressor bleach accident fuse"; skill 0; bot_nofire 1
+@wait 1
+sv_cmd endmatch
+@wait 14
+@call 4 map_vote_send e4|7
+@call 4 map_vote_send e4|6
+@wait 2
+
+_gametype tdm; skill 0; timelimit 0; bot_nofire 1
+@wait 1
+@text 0 score_team_string 0|0
+@text 0 score_team_string 0|1
+@text 0 score_team_string 0|2
+@text 0 score_team_string 5|0
+@text 0 score_team_string 5|1
+@text 0 score_team_string 5|2
+@text 0 score_team_string 14|0
+@text 0 score_team_string 14|1
+@text 0 score_team_string 14|2
+
+sv_gametypevote "dm tdm ctf ca"; sv_gametypevote_time 6; sv_gametypevote_same_limit 2; timelimit 0; skill 0; bot_nofire 1
+@wait 1
+sv_cmd endmatch
+@wait 10
+@set 4 impulse 2
+@set 3 impulse 2
+@wait 1
+@set 2 mapvote 2 ;; @set 1 mapvote 1
+@wait 8
