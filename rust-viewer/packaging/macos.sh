@@ -6,14 +6,16 @@
 #       builds for TARGET (x86_64-apple-darwin or aarch64-apple-darwin)
 #       into OUT/rexuiz-viewer-TARGET; REXUIZ_BUILD and REXUIZ_BUILD_DATE
 #       are passed on to the build.
-#   macos.sh package BUILD INTEL APPLE OUT
+#   macos.sh package BUILD INTEL APPLE OUT [APP]
 #       joins the two binaries INTEL and APPLE into one for both
 #       processors, OUT/rexuiz-viewer-macos-universal (the binary the
 #       installed viewers update themselves with, src/update.rs), and
 #       makes OUT/rexuiz-viewer-macos.dmg (Rexuiz viewer.app, to drag to
 #       Applications), version 0.BUILD. The licences (licenses.py, which
 #       needs cargo and python3) are in the app's Contents/Resources/licenses
-#       and beside it in the disk image.
+#       and beside it in the disk image. The app alone also goes to
+#       the folder APP, if given, as rexuiz-viewer-macos-app.tar.gz, for
+#       standalone.sh.
 #
 # The two builds can run on two machines at once (the Viewer packages
 # workflow does). The bundle is signed ad hoc, not with an Apple
@@ -32,7 +34,7 @@ build)
     cp "target/$TARGET/release/rexuiz-viewer" "$OUT/rexuiz-viewer-$TARGET"
     ;;
 package)
-    BUILD=$2 INTEL=$3 APPLE=$4 OUT=$5
+    BUILD=$2 INTEL=$3 APPLE=$4 OUT=$5 APP_OUT=${6:-}
     mkdir -p "$OUT"
     lipo -create -output "$OUT/rexuiz-viewer-macos-universal" "$INTEL" "$APPLE"
     codesign --force --sign - "$OUT/rexuiz-viewer-macos-universal"
@@ -57,11 +59,16 @@ package)
     "$HERE/licenses.py" "$APP/Contents/Resources/licenses" x86_64-apple-darwin aarch64-apple-darwin
     cp -R "$APP/Contents/Resources/licenses" "$WORK/dmg/Licenses"
     codesign --force --deep --sign - "$APP"
+    if [ -n "$APP_OUT" ]; then
+        mkdir -p "$APP_OUT"
+        # Without macOS's own attributes, which others unpack as files.
+        COPYFILE_DISABLE=1 tar -czf "$APP_OUT/rexuiz-viewer-macos-app.tar.gz" -C "$WORK/dmg" "Rexuiz viewer.app"
+    fi
     ln -s /Applications "$WORK/dmg/Applications"
     hdiutil create -volname "Rexuiz viewer" -srcfolder "$WORK/dmg" -ov -format UDZO "$OUT/rexuiz-viewer-macos.dmg"
     ;;
 *)
-    echo "usage: $0 build TARGET OUT | package BUILD INTEL APPLE OUT" >&2
+    echo "usage: $0 build TARGET OUT | package BUILD INTEL APPLE OUT [APP]" >&2
     exit 1
     ;;
 esac

@@ -112,6 +112,7 @@ Each release (`viewer-bN` on GitHub) holds:
 | Windows 10 and later, x86_64 and Arm64 | `rexuiz-viewer-windows-ARCH-setup.exe` (installs for the current user, no administrator rights), or the bare `rexuiz-viewer-windows-ARCH.exe` (`ARCH`: `x86_64` or `aarch64`) |
 | macOS 11 and later, Intel and Apple | `rexuiz-viewer-macos.dmg` (drag the app to Applications; signed ad hoc, so the first launch needs a right click then Open) |
 | Linux x86_64 and aarch64 | `rexuiz-viewer-linux-ARCH.AppImage`, `rexuiz-viewer-linux-ARCH.deb`, or the bare binary `rexuiz-viewer-linux-ARCH` |
+| Windows, macOS and Linux together | `rexuiz-viewer-standalone-without-installing.zip`: unzip and play, without installing or administrator rights |
 | Android 8 and later | `rexuiz-viewer.apk` |
 
 `release.sh` publishes the Linux x86_64 binary and the APK (signed with
@@ -123,7 +124,12 @@ binaries, the AppImage, the Windows installation and the macOS app; the
 `.deb`'s viewer is updated by the package manager. Release builds on
 Windows open no console window.
 
-The installer, the disk image, the AppImage and the `.deb` carry the
+The standalone zip (`packaging/standalone.sh`) holds a folder per system
+and a `README.txt`; a system whose build failed is left out. The game data
+and the settings still go to the user's own folder. On Windows, Microsoft's
+C runtime is built in, so nothing has to be installed beside the viewer.
+
+The installer, the disk image, the AppImage, the zip and the `.deb` carry the
 GPL's text and the licences of the libraries built in
 (`packaging/licenses.py`). The bare binaries and the APK do not yet.
 

@@ -5,7 +5,8 @@ name: Viewer packages
 # APK, signed with the publisher's key): Linux .deb and AppImage
 # (x86_64 and aarch64) and the aarch64 binary, the Windows installers
 # and binaries (x86_64 and Arm64), the macOS disk image and universal
-# binary.
+# binary; then one zip of them all, to play without installing
+# (standalone.sh).
 #
 # Each platform's files go up to the release as soon as they are built.
 # Their names and SHA-256 are added to rexuiz-viewer-version.txt, which
@@ -109,6 +110,9 @@ jobs:
         shell: bash
         run: |
           export REXUIZ_BUILD="${TAG#viewer-b}" REXUIZ_BUILD_DATE="$(git log -1 --format=%cs)"
+          # Microsoft's C runtime built in: a fresh Windows does not have
+          # it, and installing it takes an administrator.
+          export RUSTFLAGS="-C target-feature=+crt-static"
           cargo build --release --locked -p rexuiz-viewer
           mkdir -p out
           cp target/release/rexuiz-viewer.exe out/rexuiz-viewer-windows-${{ matrix.arch }}.exe
@@ -180,7 +184,7 @@ jobs:
       - name: Package
         run: |
           rust-viewer/packaging/macos.sh package "${TAG#viewer-b}" \
-            bin/rexuiz-viewer-x86_64-apple-darwin bin/rexuiz-viewer-aarch64-apple-darwin out
+            bin/rexuiz-viewer-x86_64-apple-darwin bin/rexuiz-viewer-aarch64-apple-darwin out app
       - name: Upload to the release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -189,6 +193,11 @@ jobs:
         with:
           name: macos-universal
           path: out/*
+      # For the standalone zip alone: not a file of the release.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: standalone-macos-app
+          path: app/*
 
   publish:
     needs: [linux, windows, macos]
@@ -198,11 +207,33 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+          persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
           pattern: "{linux-*,windows-*,macos-universal}"
           path: built
           merge-multiple: true
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: standalone-*
+          path: standalone
+          merge-multiple: true
+      - name: One zip to play without installing
+        # Of the files built; a failure here does not hold the release.
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          mkdir -p standalone
+          cp built/rexuiz-viewer-linux-aarch64 built/rexuiz-viewer-windows-*.exe standalone/ || true
+          # release.sh's.
+          gh release download "$TAG" --repo "$REPO" --pattern rexuiz-viewer-linux-x86_64 --dir standalone
+          rust-viewer/packaging/standalone.sh standalone zip
+          gh release upload "$TAG" --repo "$REPO" --clobber zip/*.zip
       - name: Add the files to the version file
         env:
           GH_TOKEN: ${{ github.token }}
