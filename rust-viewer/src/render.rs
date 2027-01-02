@@ -46,6 +46,30 @@ pub struct DynamicLight {
 /// second of game time (`EF_ROTATE` in DarkPlacesRM's `cl_main.c`).
 const SPIN_SPEED: f32 = 100.0 * std::f32::consts::PI / 180.0;
 
+/// Sends the vertices of model copies to the renderer's vertex buffer
+/// ([`Renderer::vertex_sender`]); several threads may use it at once.
+pub struct VertexSender<'a> {
+    queue: &'a wgpu::Queue,
+    vertex_buffer: &'a wgpu::Buffer,
+    instance_parts: &'a [Vec<u32>],
+}
+
+impl VertexSender<'_> {
+    /// Replace the vertices of copy `instance` by `parts`, as
+    /// [`Renderer::update_instance`].
+    pub fn send(&self, instance: usize, parts: &[Vec<Vertex>]) {
+        let Some(firsts) = self.instance_parts.get(instance) else { return };
+        for (&first, vertices) in firsts.iter().zip(parts) {
+            // Straight into the memory the GPU copies from. One write for
+            // all the parts of a frame was tried: slower, with long stalls.
+            const SIZE: usize = std::mem::size_of::<GpuVertex>();
+            let Some(bytes) = std::num::NonZeroU64::new((vertices.len() * SIZE) as u64) else { continue };
+            let Some(mut to) = self.queue.write_buffer_with(self.vertex_buffer, u64::from(first) * SIZE as u64, bytes) else { continue };
+            to.slice(..).into_chunks::<SIZE>().0.write_iter(vertices.iter().map(|v| bytemuck::cast::<GpuVertex, [u8; SIZE]>(GpuVertex::still(v))));
+        }
+    }
+}
+
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct TexUniform {
@@ -1779,15 +1803,13 @@ impl Renderer {
     /// Replace the vertices of model copy `instance` (in instance order)
     /// with placed vertices of the same layout, such as a new pose.
     pub fn update_instance(&mut self, instance: usize, parts: &[Vec<Vertex>]) {
-        let Some(firsts) = self.instance_parts.get(instance) else { return };
-        for (&first, vertices) in firsts.iter().zip(parts) {
-            // Straight into the memory the GPU copies from. One write for
-            // all the parts of a frame was tried: slower, with long stalls.
-            const SIZE: usize = std::mem::size_of::<GpuVertex>();
-            let Some(bytes) = std::num::NonZeroU64::new((vertices.len() * SIZE) as u64) else { continue };
-            let Some(mut to) = self.queue.write_buffer_with(&self.vertex_buffer, u64::from(first) * SIZE as u64, bytes) else { continue };
-            to.slice(..).into_chunks::<SIZE>().0.write_iter(vertices.iter().map(|v| bytemuck::cast::<GpuVertex, [u8; SIZE]>(GpuVertex::still(v))));
-        }
+        self.vertex_sender().send(instance, parts);
+    }
+
+    /// What sends copies' vertices ([`Renderer::update_instance`]), from
+    /// any thread.
+    pub fn vertex_sender(&self) -> VertexSender<'_> {
+        VertexSender { queue: &self.queue, vertex_buffer: &self.vertex_buffer, instance_parts: &self.instance_parts }
     }
 
     /// The GPU drawn with.

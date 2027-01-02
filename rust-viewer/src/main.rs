@@ -3985,13 +3985,11 @@ impl App {
                             let s = &net.connection.joined.session;
                             let mut view = netview::View::new(s.view_entity, self.camera.position, self.camera.pitch, self.camera.yaw);
                             view.chase = self.third_person;
-                            let mut upload = std::time::Duration::ZERO;
-                            let (placed, retextures) = net.models.place(&s.state, &s.scores, &view, &self.map, &s.armor_glow, &s.mega, &in_sight, |i, parts| {
-                                let t = Instant::now();
-                                renderer.update_instance(i, parts);
-                                upload += t.elapsed();
-                            });
-                            self.profile.add("entities: upload", upload);
+                            let sender = renderer.vertex_sender();
+                            let (placed, retextures) = net.models.place(&s.state, &s.scores, &view, &self.map, &s.armor_glow, &s.mega, &in_sight, |i, parts| sender.send(i, parts));
+                            for &(name, time) in &net.models.times {
+                                self.profile.add(name, time);
+                            }
                             // Copies that changed skins or colours.
                             let t = Instant::now();
                             for (model, part, image) in &retextures {
@@ -4904,6 +4902,9 @@ fn run(arguments: Vec<String>, event_loop: impl FnOnce() -> Result<EventLoop<()>
             let started = Instant::now();
             let mut last = started;
             let mut seen = std::collections::BTreeSet::new();
+            // The frame profile without a window: the models placed as for
+            // drawing, seen from the player.
+            let mut steps = profile::Profile::from_env();
             while !game.disconnected() && started.elapsed().as_secs() < 600 {
                 if game.level_changed() {
                     let c = game.take_connection().context("a demo game")?;
@@ -4918,6 +4919,25 @@ fn run(arguments: Vec<String>, event_loop: impl FnOnce() -> Result<EventLoop<()>
                     net.connection.poll()?;
                     let s = &net.connection.joined.session;
                     seen.extend(s.state.entities.iter().filter(|(_, e)| e.active).map(|(n, _)| *n));
+                    if steps.enabled() {
+                        steps.begin();
+                        let eye = s.state.entities.get(&s.view_entity).map_or([0.0; 3], |e| e.origin);
+                        let bsp = &game.map.bsp;
+                        let from = bsp.cluster_at(eye);
+                        let in_sight = |center: Vec3, _: f32| {
+                            let cluster = bsp.cluster_at(center.into());
+                            from < 0 || cluster < 0 || bsp.visibility.bits.is_empty() || bsp.visibility.can_see(from, cluster)
+                        };
+                        let view = netview::View::new(s.view_entity, eye.into(), 0.0, 0.0);
+                        net.models.place(&s.state, &s.scores, &view, &game.map, &s.armor_glow, &s.mega, &in_sight, |_, parts| {
+                            std::hint::black_box(parts);
+                        });
+                        steps.part("entities");
+                        for &(name, time) in &net.models.times {
+                            steps.add(name, time);
+                        }
+                        steps.end();
+                    }
                 }
                 last = now;
                 if !*timedemo {

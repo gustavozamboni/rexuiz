@@ -427,16 +427,29 @@ impl AnimatedModel {
     /// [`Self::pose_with_bones`] for scenes blended by weight, `(scene,
     /// seconds played, weight)`: see [`skeletal::blend_scenes`].
     pub fn blend_with_bones(&self, groups: &[(usize, f32, f32)]) -> (Vec<Vec<Vertex>>, Vec<[f32; 12]>) {
+        self.posed(self.blended_bones(groups))
+    }
+
+    /// The bones' matrices alone of [`Self::blend_with_bones`], much
+    /// quicker: for what hangs from a bone, or [`Self::skinned`] later.
+    pub fn blended_bones(&self, groups: &[(usize, f32, f32)]) -> Vec<[f32; 12]> {
         let blend = skeletal::blend_scenes(&self.scenes, groups);
         if blend.is_empty() {
-            return self.pose_with_bones(0, 0.0);
+            let (a, b, lerp) = self.scenes.first().map_or((0, 0, 0.0), |s| skeletal::scene_frame(s, 0.0));
+            return self.skeleton.bone_matrices(a, b, lerp);
         }
-        self.posed(self.skeleton.blended_bone_matrices(&blend))
+        self.skeleton.blended_bone_matrices(&blend)
     }
 
     /// The parts' vertices for bone matrices, and the matrices.
     fn posed(&self, bones: Vec<[f32; 12]>) -> (Vec<Vec<Vertex>>, Vec<[f32; 12]>) {
-        let positions = self.skeleton.skin(&bones);
+        (self.skinned(&bones, |v| v), bones)
+    }
+
+    /// The parts' vertices, in model space, for bone matrices, each passed
+    /// through `finish` (to place it in the world, for example).
+    pub fn skinned(&self, bones: &[[f32; 12]], finish: impl Fn(Vertex) -> Vertex) -> Vec<Vec<Vertex>> {
+        let positions = self.skeleton.skin(bones);
         let mut normals = vec![[0.0f32; 3]; positions.len()];
         for triangle in self.skeleton.surfaces.iter().flat_map(|s| &s.triangles) {
             let [p0, p1, p2] = triangle.map(|i| positions[i as usize]);
@@ -454,23 +467,23 @@ impl AnimatedModel {
                 *n = n.map(|x| x / length);
             }
         }
-        let parts = self
-            .parts
+        self.parts
             .iter()
             .map(|part| {
                 part.vertex_ids
                     .iter()
-                    .map(|&v| Vertex {
-                        position: positions[v as usize],
-                        normal: normals[v as usize],
-                        texcoord: self.skeleton.texcoords[v as usize],
-                        color: [255; 4],
-                        ..Default::default()
+                    .map(|&v| {
+                        finish(Vertex {
+                            position: positions[v as usize],
+                            normal: normals[v as usize],
+                            texcoord: self.skeleton.texcoords[v as usize],
+                            color: [255; 4],
+                            ..Default::default()
+                        })
                     })
                     .collect()
             })
-            .collect();
-        (parts, bones)
+            .collect()
     }
 
     /// The parts' materials with the shirt and pants of `colormap_number`

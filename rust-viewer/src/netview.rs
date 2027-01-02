@@ -106,11 +106,27 @@ impl FrameGroups {
     }
 }
 
-/// A skeletal entity posed this frame: its parts and its bones' matrices
-/// (3×4, rows, in model space).
-struct Posed {
+/// A skeletal entity's bones this frame: their matrices (3×4, rows, in
+/// model space).
+type Bones = Vec<[f32; 12]>;
+
+/// A copy placed in the world: its vertices by part, and the box around
+/// them and its origin.
+struct Ready {
     parts: Vec<Vec<Vertex>>,
-    bones: Vec<[f32; 12]>,
+    lo: Vec3,
+    hi: Vec3,
+}
+
+impl Ready {
+    fn new(parts: Vec<Vec<Vertex>>, origin: Vec3) -> Self {
+        let (mut lo, mut hi) = (origin, origin);
+        for v in parts.iter().flatten() {
+            lo = lo.min(Vec3::from(v.position));
+            hi = hi.max(Vec3::from(v.position));
+        }
+        Self { parts, lo, hi }
+    }
 }
 
 /// A bone's 3×4 row matrix as an affine transform.
@@ -403,6 +419,9 @@ pub struct NetModels {
     /// origin (a cube's half side) at scale 1, by model index, for
     /// culling the models before posing them.
     reaches: HashMap<usize, f32>,
+    /// What each step of the last [`NetModels::place`] took, for the frame
+    /// profile.
+    pub times: Vec<(&'static str, std::time::Duration)>,
 }
 
 /// What decides a still model's placed vertices: the model, the
@@ -679,7 +698,7 @@ impl NetModels {
                 NetModel { shape, variants, skins, colored, glow: glow.into_iter().collect(), md3_tags, autosprite }
             }));
         }
-        Self { models: out, names: std::iter::once(String::new()).chain(names.iter().cloned()).collect(), palette: Colormap::load(vfs), started: HashMap::new(), short: Default::default(), still: HashMap::new(), reaches: HashMap::new() }
+        Self { models: out, names: std::iter::once(String::new()).chain(names.iter().cloned()).collect(), palette: Colormap::load(vfs), started: HashMap::new(), short: Default::default(), still: HashMap::new(), reaches: HashMap::new(), times: Vec::new() }
     }
 
     /// The models with skins or colour masks: their index and skins, and
@@ -698,7 +717,7 @@ impl NetModels {
     /// No models: places entities without poses or alias pitch, for
     /// reports.
     pub fn none() -> Self {
-        Self { models: Vec::new(), names: Vec::new(), palette: None, started: HashMap::new(), short: Default::default(), still: HashMap::new(), reaches: HashMap::new() }
+        Self { models: Vec::new(), names: Vec::new(), palette: None, started: HashMap::new(), short: Default::default(), still: HashMap::new(), reaches: HashMap::new(), times: Vec::new() }
     }
 
     /// Where entity `n` stands in the world ([`Self::world`], without
@@ -738,8 +757,14 @@ impl NetModels {
         armor: &HashMap<u32, f32>,
         mega: &std::collections::HashSet<u32>,
         in_sight: &dyn Fn(Vec3, f32) -> bool,
-        mut update: impl FnMut(usize, &[Vec<Vertex>]),
+        update: impl Fn(usize, &[Vec<Vertex>]) + Sync,
     ) -> (Vec<Placement>, Vec<Retexture>) {
+        let mut mark = std::time::Instant::now();
+        let mut times = Vec::new();
+        let mut part = |name: &'static str| {
+            let now = std::time::Instant::now();
+            times.push((name, now - std::mem::replace(&mut mark, now)));
+        };
         let entities = &state.entities;
         let view_entity = view.entity;
         let (time, interval) = (state.clock.time, state.clock.mtime[0] - state.clock.mtime[1]);
@@ -777,8 +802,9 @@ impl NetModels {
                 }
             }
         }
+        part("entities: in sight");
         // Pose the skeletal entities seen and the parents they hang from.
-        // Chosen one by one, then blended on every core.
+        // Their bones alone: the skin follows once placed, for those drawn.
         let mut posing = std::collections::BTreeSet::new();
         for &n in candidates.iter().filter(|n| seen.contains(n)) {
             let mut at = Some(n);
@@ -789,16 +815,14 @@ impl NetModels {
                 at = (e.tag_entity != 0).then_some(e.tag_entity);
             }
         }
-        let posing: Vec<_> = posing.into_iter().filter_map(|k| Some((k, self.pose(k, &entities[&k], time, interval)?))).collect();
-        let models = &self.models;
-        let poses: HashMap<u32, Posed> = posing
-            .into_par_iter()
-            .filter_map(|(k, blend)| {
-                let Some(Some(NetModel { shape: Shape::Animated(model), .. })) = models.get(entities[&k].model as usize) else { return None };
-                let (parts, bones) = model.blend_with_bones(&blend);
-                Some((k, Posed { parts, bones }))
-            })
-            .collect();
+        let mut poses: HashMap<u32, Bones> = HashMap::new();
+        for k in posing {
+            let Some(blend) = self.pose(k, &entities[&k], time, interval) else { continue };
+            if let Some(Some(NetModel { shape: Shape::Animated(model), .. })) = self.models.get(entities[&k].model as usize) {
+                poses.insert(k, model.blended_bones(&blend));
+            }
+        }
+        part("entities: pose");
         // Where each goes; the first-person weapon (`RENDER_VIEWMODEL`)
         // and your own body (`RENDER_EXTERIORMODEL`), with what hangs
         // from them, are not drawn in the world.
@@ -813,8 +837,9 @@ impl NetModels {
         }
         numbers.sort_unstable();
         let (copies, retextures) = self.assign(entities, &numbers, scores);
-        // The moving ones placed and lit, on every core: each with its
-        // frames to blend when it is a model of whole frames.
+        part("entities: copies");
+        // The moving ones skinned, placed, lit and sent, on every core:
+        // each with its frames to blend when it is a model of whole frames.
         let mut moving = Vec::new();
         for (&n, &(index, v, slot)) in numbers.iter().zip(&copies) {
             if slot == usize::MAX || !seen.contains(&n) {
@@ -837,22 +862,37 @@ impl NetModels {
                 }
                 _ => continue,
             };
-            moving.push((n, index, blend));
+            moving.push((n, index, model.variants[v].first + slot, blend));
         }
         let models = &self.models;
-        let mut ready: HashMap<u32, Vec<Vec<Vertex>>> = moving
+        let facing = crate::shots::View { right: -view.left, up: view.up };
+        let turn = |parts: &mut Vec<Vec<Vertex>>, model: &NetModel| {
+            for (part, _) in parts.iter_mut().zip(&model.autosprite).filter(|(_, a)| **a) {
+                crate::shots::face_viewer(part, facing);
+            }
+        };
+        let mut ready: HashMap<u32, Ready> = moving
             .into_par_iter()
-            .filter_map(|(n, index, blend)| {
+            .filter_map(|(n, index, copy, blend)| {
                 let (e, m) = (&entities[&n], matrices[&n]);
-                let parts = match (&models.get(index)?.as_ref()?.shape, poses.get(&n)) {
-                    (_, Some(posed)) => place_entity(map, &posed.parts, e, m),
-                    (Shape::Static(base), None) => place_entity(map, base, e, m),
-                    (Shape::Vertex(vertex), None) => place_entity(map, &vertex.blend(&blend), e, m),
+                let model = models.get(index)?.as_ref()?;
+                let mut parts = match (&model.shape, poses.get(&n)) {
+                    (Shape::Animated(animated), Some(bones)) => {
+                        let light = map.bsp.light_at(m.translation.into(), map.grid_size());
+                        let shading = Shading::of_entity(e);
+                        animated.skinned(bones, |v| place_vertex(&v, m, light.as_ref(), shading))
+                    }
+                    (Shape::Static(base), _) => place_entity(map, base, e, m),
+                    (Shape::Vertex(vertex), _) => place_entity(map, &vertex.blend(&blend), e, m),
                     _ => return None,
                 };
-                Some((n, parts))
+                turn(&mut parts, model);
+                let ready = Ready::new(parts, Vec3::from(m.translation));
+                update(copy, &ready.parts);
+                Some((n, ready))
             })
             .collect();
+        part("entities: place");
         // Glow copies used so far, by model index.
         let mut glows_used: HashMap<usize, usize> = HashMap::new();
         for (n, (index, v, slot)) in numbers.into_iter().zip(copies) {
@@ -883,30 +923,22 @@ impl NetModels {
                 }
                 continue;
             }
-            let placed = match (&model.shape, ready.remove(&n)) {
-                (_, Some(parts)) => parts,
+            let origin = Vec3::from(m.translation);
+            let Ready { parts: placed, lo, hi } = match (&model.shape, ready.remove(&n)) {
+                (_, Some(ready)) => ready,
                 (Shape::Sprite(sprite), None) => {
                     let groups = self.started.entry(n).or_insert(FrameGroups::new(e.frame, time));
                     groups.see(e.frame, time);
                     // `r_lerpsprites 0`: the current frame alone.
                     let (scene, seconds, _) = groups.blend(time, interval)[0];
-                    sprite.place(m, e.scale as f32 / 16.0, view, scene, seconds, e.alpha.clamp(0, 255) as u8)
+                    let mut parts = sprite.place(m, e.scale as f32 / 16.0, view, scene, seconds, e.alpha.clamp(0, 255) as u8);
+                    turn(&mut parts, model);
+                    let ready = Ready::new(parts, origin);
+                    update(copy, &ready.parts);
+                    ready
                 }
                 _ => continue,
             };
-            let mut placed = placed;
-            let facing = crate::shots::View { right: -view.left, up: view.up };
-            for (part, _) in placed.iter_mut().zip(&model.autosprite).filter(|(_, a)| **a) {
-                crate::shots::face_viewer(part, facing);
-            }
-            let origin = Vec3::from(m.translation);
-            let mut lo = origin;
-            let mut hi = lo;
-            for v in placed.iter().flatten() {
-                lo = lo.min(Vec3::from(v.position));
-                hi = hi.max(Vec3::from(v.position));
-            }
-            update(copy, &placed);
             let reach = (lo - origin).abs().max((hi - origin).abs()).max_element() / scale_of(e);
             let known = self.reaches.entry(index).or_insert(0.0);
             *known = known.max(reach);
@@ -928,6 +960,7 @@ impl NetModels {
                 self.still.remove(&copy);
             }
         }
+        part("entities: send");
         let shown: std::collections::HashSet<usize> = out.iter().map(|(c, _)| *c).collect();
         for model in self.models.iter().flatten() {
             let glow = model.glow.iter().map(|&(_, first, count)| first..first + count);
@@ -939,6 +972,8 @@ impl NetModels {
                 }
             }
         }
+        part("entities: hide");
+        self.times = times;
         (out, retextures)
     }
 
@@ -965,7 +1000,7 @@ impl NetModels {
     /// than `depth`. A parent without a skeletal pose hangs it from its
     /// MD3 tag in its current frame (`Mod_Alias_GetTagMatrix`), not
     /// blended with the previous frame.
-    fn world(&self, n: u32, state: &crate::client::ParseState, view_entity: u32, poses: &HashMap<u32, Posed>, depth: usize) -> Option<(Affine3A, i32)> {
+    fn world(&self, n: u32, state: &crate::client::ParseState, view_entity: u32, poses: &HashMap<u32, Bones>, depth: usize) -> Option<(Affine3A, i32)> {
         if depth == 0 {
             return None;
         }
@@ -981,7 +1016,7 @@ impl NetModels {
         let (parent, parent_flags) = self.world(e.tag_entity, state, view_entity, poses, depth - 1)?;
         let tag = (e.tag_index >= 1)
             .then(|| match poses.get(&e.tag_entity) {
-                Some(posed) => posed.bones.get(e.tag_index as usize - 1).map(bone_matrix),
+                Some(bones) => bones.get(e.tag_index as usize - 1).map(bone_matrix),
                 None => {
                     let p = state.entities.get(&e.tag_entity)?;
                     let tags = self.models.get(p.model as usize)?.as_ref()?.md3_tags.as_ref()?;
@@ -1337,7 +1372,7 @@ mod tests {
 
     #[test]
     fn sets_change_looks_only_when_a_new_look_comes() {
-        let mut models = NetModels { models: vec![None, Some(model(true, 1))], names: Vec::new(), palette: None, started: HashMap::new(), short: Default::default(), still: HashMap::new(), reaches: HashMap::new() };
+        let mut models = NetModels { models: vec![None, Some(model(true, 1))], names: Vec::new(), palette: None, started: HashMap::new(), short: Default::default(), still: HashMap::new(), reaches: HashMap::new(), times: Vec::new() };
         let scores = vec![Score { colors: 0x11, ..Score::default() }, Score { colors: 0x22, ..Score::default() }];
         let entity = |slot: i32| NetEntity { active: true, model: 1, colormap: slot, ..NetEntity::default() };
         let entities: Entities = [(3, entity(1)), (4, entity(2)), (5, entity(1))].into_iter().collect();
@@ -1380,7 +1415,7 @@ mod tests {
             let instances = (0..v.pool).map(|_| crate::render::Instance { origin: [0.0; 3], spins: false, parts: vec![Vec::new()] }).collect();
             placed.push(crate::render::PlacedModel { parts: vec![test_part()], instances });
         }
-        let mut models = NetModels { models: vec![None, Some(m)], names: Vec::new(), palette: None, started: HashMap::new(), short: Default::default(), still: HashMap::new(), reaches: HashMap::new() };
+        let mut models = NetModels { models: vec![None, Some(m)], names: Vec::new(), palette: None, started: HashMap::new(), short: Default::default(), still: HashMap::new(), reaches: HashMap::new(), times: Vec::new() };
         let scores = vec![Score::default()];
         // One look more than there are sets: one entity in another's look.
         let many: Entities = (0..=VARIANTS as u32).map(|n| (n + 10, NetEntity { active: true, model: 1, flags: RENDER_COLORMAPPED, colormap: n as i32, ..NetEntity::default() })).collect();
@@ -1417,7 +1452,7 @@ mod tests {
 
     #[test]
     fn attached_entities_follow_their_parent_and_its_bones() {
-        let models = NetModels { models: vec![None], names: Vec::new(), palette: None, started: HashMap::new(), short: Default::default(), still: HashMap::new(), reaches: HashMap::new() };
+        let models = NetModels { models: vec![None], names: Vec::new(), palette: None, started: HashMap::new(), short: Default::default(), still: HashMap::new(), reaches: HashMap::new(), times: Vec::new() };
         let mut state = crate::client::ParseState::default();
         let at = |origin: [f32; 3], yaw: f32| NetEntity { active: true, origin, angles: [0.0, yaw, 0.0], ..NetEntity::default() };
         // A parent turned 90 degrees; a child 10 units ahead of it.
@@ -1427,7 +1462,7 @@ mod tests {
         state.entities.insert(3, NetEntity { tag_entity: 2, tag_index: 2, ..at([0.0; 3], 0.0) });
         let bone = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 5.0];
         let mut poses = HashMap::new();
-        poses.insert(2, Posed { parts: Vec::new(), bones: vec![[0.0; 12], bone] });
+        poses.insert(2, vec![[0.0; 12], bone]);
         let (m, _) = models.world(2, &state, 0, &poses, RECURSION_LIMIT).unwrap();
         assert!((Vec3::from(m.translation) - Vec3::new(100.0, 10.0, 0.0)).length() < 1e-4, "{m:?}");
         let (m, _) = models.world(3, &state, 0, &poses, RECURSION_LIMIT).unwrap();
@@ -1459,7 +1494,7 @@ mod tests {
         let turned_over = [-1.0, 0.0, 0.0, 68.0, 0.0, 1.0, 0.0, 42.0, 0.0, 0.0, -1.0, 24.0];
         let tags = rexuiz_assets::tags::TagModel::Md3 { names: vec!["wheel_f_r".into(), "wheel_f_l".into()], frames: vec![vec![rexuiz_assets::tags::IDENTITY, turned_over]] };
         let car = NetModel { md3_tags: Some(tags), ..model(false, 1) };
-        let models = NetModels { models: vec![None, Some(car)], names: Vec::new(), palette: None, started: HashMap::new(), short: Default::default(), still: HashMap::new(), reaches: HashMap::new() };
+        let models = NetModels { models: vec![None, Some(car)], names: Vec::new(), palette: None, started: HashMap::new(), short: Default::default(), still: HashMap::new(), reaches: HashMap::new(), times: Vec::new() };
         let mut state = crate::client::ParseState::default();
         state.entities.insert(1, NetEntity { active: true, model: 1, origin: [100.0, 0.0, 0.0], angles: [0.0, 90.0, 0.0], ..NetEntity::default() });
         state.entities.insert(2, NetEntity { active: true, tag_entity: 1, tag_index: 2, ..NetEntity::default() });
