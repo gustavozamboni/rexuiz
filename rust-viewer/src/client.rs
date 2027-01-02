@@ -970,6 +970,14 @@ pub struct Session {
     /// `rs_mega` (more health than they spawn with), seen by the same
     /// rule as `armor_glow`; the whole list each time.
     pub mega: std::collections::HashSet<u32>,
+    /// How the server wants those shown, and the powerups' auras: its
+    /// `rs_marks`. `Off` until it tells, so for good on any other server.
+    /// Kept through a level change.
+    pub marks: crate::marks::Style,
+    /// The entities to draw a flag on ([`crate::flags`]), each with its
+    /// player's own (slot + 1), from the server's `rs_flags`; the whole
+    /// list each time, none if it wants no flags or never tells.
+    pub flag_bearers: std::collections::HashMap<u32, u32>,
     /// The Rust server's `rs_os`: the players' systems, by entity (slot
     /// + 1), for the scoreboard; the whole list each time.
     pub player_os: std::collections::HashMap<u32, rexuiz_assets::os::Os>,
@@ -1126,6 +1134,16 @@ impl Session {
                         .collect();
                 }
                 "rs_mega" => self.mega = words[1..].iter().filter_map(|w| w.parse().ok()).collect(),
+                "rs_marks" => self.marks = words.get(1).and_then(|w| w.parse().ok()).and_then(crate::marks::Style::from_number).unwrap_or_default(),
+                "rs_flags" => {
+                    self.flag_bearers = words[1..]
+                        .iter()
+                        .filter_map(|w| {
+                            let (e, player) = w.split_once(':')?;
+                            Some((e.parse().ok()?, player.parse().ok()?))
+                        })
+                        .collect();
+                }
                 "rs_os" => {
                     self.player_os = words[1..]
                         .iter()
@@ -1158,6 +1176,7 @@ impl Session {
                     }
                     self.armor_glow.clear();
                     self.mega.clear();
+                    self.flag_bearers.clear();
                     self.player_os.clear();
                     self.player_build.clear();
                 }
@@ -2135,6 +2154,16 @@ mod tests {
         s.stuff("rs_armor 3:100 9:-5 4:50");
         assert_eq!(s.armor_glow, std::collections::HashMap::from([(3, 100.0), (4, 50.0)]));
         s.stuff("rs_mega 3 x 8");
+        // Nothing shows before the server tells how.
+        assert_eq!(s.marks, crate::marks::Style::Off);
+        s.stuff("rs_marks 2");
+        assert_eq!(s.marks, crate::marks::Style::Glow);
+        s.stuff("rs_flags 84:3 x:4 56:5");
+        assert_eq!(s.flag_bearers, std::collections::HashMap::from([(84, 3), (56, 5)]));
+        s.stuff("rs_flags");
+        assert!(s.flag_bearers.is_empty());
+        s.stuff("rs_marks x");
+        assert_eq!(s.marks, crate::marks::Style::Off);
         assert_eq!(s.mega, std::collections::HashSet::from([3, 8]));
         s.signon = 1;
         s.stuff("reconnect");

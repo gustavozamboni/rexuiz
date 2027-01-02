@@ -23,6 +23,8 @@ use rexuiz_assets::shader::{Blend, ShaderInfo};
 use rexuiz_assets::{load_animated_model_skin, load_model_skin, load_vertex_model_skin, skin_count, AnimatedModel, Map, ModelPart, ShaderLibrary, VertexModel, Vfs};
 use rayon::prelude::*;
 
+use crate::flags::{Back, Flag};
+use crate::marks::{Mark, Style};
 use crate::painter::Paint;
 use std::collections::HashMap;
 
@@ -130,7 +132,7 @@ impl Ready {
 }
 
 /// A bone's 3×4 row matrix as an affine transform.
-fn bone_matrix(b: &[f32; 12]) -> Affine3A {
+pub fn bone_matrix(b: &[f32; 12]) -> Affine3A {
     Affine3A::from_mat3_translation(
         Mat3::from_cols(Vec3::new(b[0], b[4], b[8]), Vec3::new(b[1], b[5], b[9]), Vec3::new(b[2], b[6], b[10])),
         Vec3::new(b[3], b[7], b[11]),
@@ -422,6 +424,12 @@ pub struct NetModels {
     /// What each step of the last [`NetModels::place`] took, for the frame
     /// profile.
     pub times: Vec<(&'static str, std::time::Duration)>,
+    /// The players to mark with icons, as of the last [`Self::place`].
+    pub marks: Vec<Mark>,
+    /// The flags on their backs, likewise.
+    pub flags: Vec<Flag>,
+    /// Where each model's goes, by model index, found when first needed.
+    backs: HashMap<usize, Option<Back>>,
 }
 
 /// What decides a still model's placed vertices: the model, the
@@ -698,7 +706,7 @@ impl NetModels {
                 NetModel { shape, variants, skins, colored, glow: glow.into_iter().collect(), md3_tags, autosprite }
             }));
         }
-        Self { models: out, names: std::iter::once(String::new()).chain(names.iter().cloned()).collect(), palette: Colormap::load(vfs), started: HashMap::new(), short: Default::default(), still: HashMap::new(), reaches: HashMap::new(), times: Vec::new() }
+        Self { models: out, names: std::iter::once(String::new()).chain(names.iter().cloned()).collect(), palette: Colormap::load(vfs), started: HashMap::new(), short: Default::default(), still: HashMap::new(), reaches: HashMap::new(), times: Vec::new(), marks: Vec::new(), flags: Vec::new(), backs: HashMap::new() }
     }
 
     /// The models with skins or colour masks: their index and skins, and
@@ -717,7 +725,7 @@ impl NetModels {
     /// No models: places entities without poses or alias pitch, for
     /// reports.
     pub fn none() -> Self {
-        Self { models: Vec::new(), names: Vec::new(), palette: None, started: HashMap::new(), short: Default::default(), still: HashMap::new(), reaches: HashMap::new(), times: Vec::new() }
+        Self { models: Vec::new(), names: Vec::new(), palette: None, started: HashMap::new(), short: Default::default(), still: HashMap::new(), reaches: HashMap::new(), times: Vec::new(), marks: Vec::new(), flags: Vec::new(), backs: HashMap::new() }
     }
 
     /// Where entity `n` stands in the world ([`Self::world`], without
@@ -754,8 +762,7 @@ impl NetModels {
         scores: &[Score],
         view: &View,
         map: &Map,
-        armor: &HashMap<u32, f32>,
-        mega: &std::collections::HashSet<u32>,
+        carried: &Carried,
         in_sight: &dyn Fn(Vec3, f32) -> bool,
         update: impl Fn(usize, &[Vec<Vertex>]) + Sync,
     ) -> (Vec<Placement>, Vec<Retexture>) {
@@ -893,6 +900,8 @@ impl NetModels {
             })
             .collect();
         part("entities: place");
+        self.marks.clear();
+        self.flags.clear();
         // Glow copies used so far, by model index.
         let mut glows_used: HashMap<usize, usize> = HashMap::new();
         for (n, (index, v, slot)) in numbers.into_iter().zip(copies) {
@@ -903,6 +912,16 @@ impl NetModels {
             let Some(Some(model)) = self.models.get(index) else { continue };
             let copy = model.variants[v].first + slot;
             let m = matrices[&n];
+            if e.alpha >= 255 {
+                self.marks.extend(carried.mark(n, e.tag_entity, m.translation.into()));
+                if let (Some(country), Shape::Animated(animated), Some(bones)) = (carried.countries.get(&n), &model.shape, poses.get(&n))
+                    && let Some(back) = self.backs.entry(index).or_insert_with(|| Back::find(animated))
+                    && let Some(bone) = bones.get(back.bone)
+                {
+                    let light = map.bsp.light_at(m.translation.into(), map.grid_size());
+                    self.flags.push(back.flag(country.clone(), bone_matrix(bone), |v| place_vertex(v, m, light.as_ref(), Shading::of_entity(e))));
+                }
+            }
             // A still model (an item, a weapon on the floor) already in
             // this copy as it would be placed now: neither placed nor
             // uploaded again. Not for parts turned toward the viewer.
@@ -912,7 +931,7 @@ impl NetModels {
                 let (origin, lo, hi) = (Vec3::from(m.translation), cached.lo, cached.hi);
                 out.push((copy, Some((origin, lo, hi))));
                 if e.alpha >= 255 {
-                    for (ring, look) in auras(e.effects, mega.contains(&n), armor.get(&n).copied()).into_iter().enumerate() {
+                    for (ring, look) in carried.auras(n, e.effects).into_iter().enumerate() {
                         let used = glows_used.entry(index).or_default();
                         let Some(glow) = model.glow_copy(*used) else { break };
                         *used += 1;
@@ -945,7 +964,7 @@ impl NetModels {
             out.push((copy, Some((origin, lo, hi))));
             if e.alpha >= 255 {
                 // The rings, the most important one closest to the body.
-                for (ring, look) in auras(e.effects, mega.contains(&n), armor.get(&n).copied()).into_iter().enumerate() {
+                for (ring, look) in carried.auras(n, e.effects).into_iter().enumerate() {
                     let used = glows_used.entry(index).or_default();
                     let Some(glow) = model.glow_copy(*used) else { break };
                     *used += 1;
@@ -1158,8 +1177,8 @@ pub fn glow_part(mut part: ModelPart) -> ModelPart {
 }
 
 /// The armour glow's colour for `armor` points: green when low, yellow
-/// at 100, orange at 200 (the most Rexuiz gives) and over, red being the
-/// shield's; and its strength, from a faint 0.35 to 1 at 100 points.
+/// at 100, orange at 200 (the most Rexuiz gives) and over, red being
+/// megahealth's; and its strength, from a faint 0.35 to 1 at 100 points.
 pub fn armor_color(armor: f32) -> (Vec3, f32) {
     let (green, yellow, orange) = (Vec3::new(0.2, 1.0, 0.2), Vec3::new(1.0, 0.9, 0.15), Vec3::new(1.0, 0.45, 0.05));
     let t = (armor / 100.0).clamp(0.0, 2.0);
@@ -1175,22 +1194,56 @@ pub struct AuraLook {
     pub fast: bool,
 }
 
+/// What the server tells of its players ([`crate::client::Session`]'s
+/// `armor_glow` and `mega`, by entity), and how to show it.
+pub struct Carried<'a> {
+    pub style: Style,
+    pub armor: &'a HashMap<u32, f32>,
+    pub mega: &'a std::collections::HashSet<u32>,
+    /// The flag to draw on the back of each entity ([`crate::flags`]).
+    pub countries: &'a HashMap<u32, String>,
+}
+
+impl Carried<'_> {
+    /// The auras of entity `n`.
+    fn auras(&self, n: u32, effects: u32) -> Vec<AuraLook> {
+        auras(self.style, effects, self.mega.contains(&n), self.armor.get(&n).copied())
+    }
+
+    /// The icons of entity `n`, at `origin`, attached to `parent` (0 for
+    /// none), if it has any. A split model's torso hangs from the body, a
+    /// player told too: one of them is marked. The body itself hangs from
+    /// the player's own entity, which is never told.
+    fn mark(&self, n: u32, parent: u32, origin: Vec3) -> Option<Mark> {
+        if self.armor.contains_key(&parent) || self.mega.contains(&parent) {
+            return None;
+        }
+        let mark = Mark { origin, armor: self.armor.get(&n).copied().unwrap_or(0.0), mega: self.mega.contains(&n) };
+        (self.style == Style::Icons && (mark.mega || mark.armor > 0.0)).then_some(mark)
+    }
+}
+
 /// The auras of a player drawn with `effects`, `mega` (a Rust server's
 /// `rs_mega`) and `armor` points (`rs_armor`): at most [`AURA_RINGS`],
 /// the most important first (closest to the body). Order: powerups, as
-/// they matter most in a fight, the shield (`EF_RED`) red and strength
-/// (`EF_BLUE`) blue, pulsing fast; then megahealth pink; then the
-/// armour ([`armor_color`]).
-pub fn auras(effects: u32, mega: bool, armor: Option<f32>) -> Vec<AuraLook> {
+/// they matter most in a fight, the shield (`EF_RED`) purple and strength
+/// (`EF_BLUE`) blue, pulsing fast; then megahealth red; then the armour
+/// ([`armor_color`]). With [`Style::Icons`] the last two are icons
+/// ([`crate::marks`]) instead; with [`Style::Off`] there are none.
+pub fn auras(style: Style, effects: u32, mega: bool, armor: Option<f32>) -> Vec<AuraLook> {
+    if style == Style::Off {
+        return Vec::new();
+    }
+    let (mega, armor) = if style == Style::Glow { (mega, armor) } else { (false, None) };
     let mut out = Vec::new();
     if effects & EF_RED != 0 {
-        out.push(AuraLook { color: Vec3::new(1.0, 0.1, 0.1), fast: true });
+        out.push(AuraLook { color: Vec3::new(0.65, 0.1, 1.0), fast: true });
     }
     if effects & EF_BLUE != 0 {
         out.push(AuraLook { color: Vec3::new(0.2, 0.4, 1.0), fast: true });
     }
     if mega {
-        out.push(AuraLook { color: Vec3::new(1.0, 0.35, 0.75), fast: false });
+        out.push(AuraLook { color: Vec3::new(1.0, 0.1, 0.1), fast: false });
     }
     if let Some(a) = armor.filter(|a| *a > 0.0) {
         let (color, strength) = armor_color(a);
@@ -1289,7 +1342,7 @@ mod tests {
         // Every vertex takes the armour's colour and stands out from the
         // middle (the shader lights the outline).
         let v = |position: [f32; 3]| Vertex { position, texcoord: [0.0; 2], lightmap_coord: [0.0; 2], normal: [0.0, 0.0, -1.0], color: [0; 4] };
-        let look = auras(0, false, Some(200.0))[0];
+        let look = auras(Style::Glow, 0, false, Some(200.0))[0];
         let glow = armor_glow(&[vec![v([10.0, 0.0, 0.0]), v([0.0, -4.0, 0.0])]], look, Vec3::ZERO, GLOW_INFLATE);
         let (a, b) = (glow[0][0], glow[0][1]);
         assert_eq!((a.position, b.position), ([10.0 + GLOW_INFLATE, 0.0, 0.0], [0.0, -4.0 - GLOW_INFLATE, 0.0]));
@@ -1297,24 +1350,39 @@ mod tests {
     }
 
     #[test]
+    fn a_split_model_is_marked_once() {
+        let (armor, mega) = (HashMap::from([(55, 50.0), (56, 50.0)]), std::collections::HashSet::from([55, 56]));
+        let mut carried = Carried { style: Style::Icons, armor: &armor, mega: &mega, countries: &HashMap::new() };
+        // The body, attached to player 3; its torso; someone else.
+        assert_eq!(carried.mark(55, 3, Vec3::X), Some(Mark { origin: Vec3::X, armor: 50.0, mega: true }));
+        assert_eq!((carried.mark(56, 55, Vec3::X), carried.mark(9, 0, Vec3::X)), (None, None));
+        carried.style = Style::Glow;
+        assert_eq!(carried.mark(55, 3, Vec3::X), None);
+    }
+
+    #[test]
     fn powerups_outshine_megahealth_which_outshines_armour() {
-        let red = |l: &AuraLook| l.fast && l.color.x > 0.9 && l.color.z < 0.2;
+        let purple = |l: &AuraLook| l.fast && l.color.x > 0.5 && l.color.z > 0.9;
         let blue = |l: &AuraLook| l.fast && l.color.z > 0.9 && l.color.x < 0.3;
-        let pink = |l: &AuraLook| !l.fast && l.color.x > 0.9 && l.color.z > 0.5 && l.color.y < 0.5;
+        let red = |l: &AuraLook| !l.fast && l.color.x > 0.9 && l.color.y.max(l.color.z) < 0.2;
         let armour = |l: &AuraLook| !l.fast && l.color.y > l.color.x;
         // Two rings at most, the most important inside.
-        let all = auras(EF_RED | EF_BLUE, true, Some(50.0));
-        assert!(all.len() == 2 && red(&all[0]) && blue(&all[1]));
-        let a = auras(EF_BLUE, true, Some(50.0));
-        assert!(blue(&a[0]) && pink(&a[1]));
-        let a = auras(0, true, Some(50.0));
-        assert!(pink(&a[0]) && armour(&a[1]));
-        let a = auras(EF_RED, false, Some(50.0));
+        let all = auras(Style::Glow, EF_RED | EF_BLUE, true, Some(50.0));
+        assert!(all.len() == 2 && purple(&all[0]) && blue(&all[1]));
+        let a = auras(Style::Glow, EF_BLUE, true, Some(50.0));
+        assert!(blue(&a[0]) && red(&a[1]));
+        let a = auras(Style::Glow, 0, true, Some(50.0));
         assert!(red(&a[0]) && armour(&a[1]));
-        assert!(auras(0, false, None).is_empty() && auras(0, false, Some(0.0)).is_empty());
+        let a = auras(Style::Glow, EF_RED, false, Some(50.0));
+        assert!(purple(&a[0]) && armour(&a[1]));
+        // As icons, only the powerups glow; off, nothing does.
+        let a = auras(Style::Icons, EF_RED, true, Some(50.0));
+        assert!(a.len() == 1 && purple(&a[0]));
+        assert!(auras(Style::Off, EF_RED | EF_BLUE, true, Some(50.0)).is_empty());
+        assert!(auras(Style::Glow, 0, false, None).is_empty() && auras(Style::Glow, 0, false, Some(0.0)).is_empty());
         // Their glow's alpha tells the shader the pace.
         let v = Vertex { position: [1.0, 0.0, 0.0], texcoord: [0.0; 2], lightmap_coord: [0.0; 2], normal: [1.0, 0.0, 0.0], color: [0; 4] };
-        assert_eq!(armor_glow(&[vec![v]], auras(EF_RED, false, None)[0], Vec3::ZERO, GLOW_INFLATE)[0][0].color[3], 0);
+        assert_eq!(armor_glow(&[vec![v]], auras(Style::Glow, EF_RED, false, None)[0], Vec3::ZERO, GLOW_INFLATE)[0][0].color[3], 0);
     }
 
     #[test]
@@ -1372,7 +1440,7 @@ mod tests {
 
     #[test]
     fn sets_change_looks_only_when_a_new_look_comes() {
-        let mut models = NetModels { models: vec![None, Some(model(true, 1))], names: Vec::new(), palette: None, started: HashMap::new(), short: Default::default(), still: HashMap::new(), reaches: HashMap::new(), times: Vec::new() };
+        let mut models = NetModels { models: vec![None, Some(model(true, 1))], names: Vec::new(), palette: None, started: HashMap::new(), short: Default::default(), still: HashMap::new(), reaches: HashMap::new(), times: Vec::new(), marks: Vec::new(), flags: Vec::new(), backs: HashMap::new() };
         let scores = vec![Score { colors: 0x11, ..Score::default() }, Score { colors: 0x22, ..Score::default() }];
         let entity = |slot: i32| NetEntity { active: true, model: 1, colormap: slot, ..NetEntity::default() };
         let entities: Entities = [(3, entity(1)), (4, entity(2)), (5, entity(1))].into_iter().collect();
@@ -1415,7 +1483,7 @@ mod tests {
             let instances = (0..v.pool).map(|_| crate::render::Instance { origin: [0.0; 3], spins: false, parts: vec![Vec::new()] }).collect();
             placed.push(crate::render::PlacedModel { parts: vec![test_part()], instances });
         }
-        let mut models = NetModels { models: vec![None, Some(m)], names: Vec::new(), palette: None, started: HashMap::new(), short: Default::default(), still: HashMap::new(), reaches: HashMap::new(), times: Vec::new() };
+        let mut models = NetModels { models: vec![None, Some(m)], names: Vec::new(), palette: None, started: HashMap::new(), short: Default::default(), still: HashMap::new(), reaches: HashMap::new(), times: Vec::new(), marks: Vec::new(), flags: Vec::new(), backs: HashMap::new() };
         let scores = vec![Score::default()];
         // One look more than there are sets: one entity in another's look.
         let many: Entities = (0..=VARIANTS as u32).map(|n| (n + 10, NetEntity { active: true, model: 1, flags: RENDER_COLORMAPPED, colormap: n as i32, ..NetEntity::default() })).collect();
@@ -1452,7 +1520,7 @@ mod tests {
 
     #[test]
     fn attached_entities_follow_their_parent_and_its_bones() {
-        let models = NetModels { models: vec![None], names: Vec::new(), palette: None, started: HashMap::new(), short: Default::default(), still: HashMap::new(), reaches: HashMap::new(), times: Vec::new() };
+        let models = NetModels { models: vec![None], names: Vec::new(), palette: None, started: HashMap::new(), short: Default::default(), still: HashMap::new(), reaches: HashMap::new(), times: Vec::new(), marks: Vec::new(), flags: Vec::new(), backs: HashMap::new() };
         let mut state = crate::client::ParseState::default();
         let at = |origin: [f32; 3], yaw: f32| NetEntity { active: true, origin, angles: [0.0, yaw, 0.0], ..NetEntity::default() };
         // A parent turned 90 degrees; a child 10 units ahead of it.
@@ -1494,7 +1562,7 @@ mod tests {
         let turned_over = [-1.0, 0.0, 0.0, 68.0, 0.0, 1.0, 0.0, 42.0, 0.0, 0.0, -1.0, 24.0];
         let tags = rexuiz_assets::tags::TagModel::Md3 { names: vec!["wheel_f_r".into(), "wheel_f_l".into()], frames: vec![vec![rexuiz_assets::tags::IDENTITY, turned_over]] };
         let car = NetModel { md3_tags: Some(tags), ..model(false, 1) };
-        let models = NetModels { models: vec![None, Some(car)], names: Vec::new(), palette: None, started: HashMap::new(), short: Default::default(), still: HashMap::new(), reaches: HashMap::new(), times: Vec::new() };
+        let models = NetModels { models: vec![None, Some(car)], names: Vec::new(), palette: None, started: HashMap::new(), short: Default::default(), still: HashMap::new(), reaches: HashMap::new(), times: Vec::new(), marks: Vec::new(), flags: Vec::new(), backs: HashMap::new() };
         let mut state = crate::client::ParseState::default();
         state.entities.insert(1, NetEntity { active: true, model: 1, origin: [100.0, 0.0, 0.0], angles: [0.0, 90.0, 0.0], ..NetEntity::default() });
         state.entities.insert(2, NetEntity { active: true, tag_entity: 1, tag_index: 2, ..NetEntity::default() });

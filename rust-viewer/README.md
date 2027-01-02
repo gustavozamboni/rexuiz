@@ -103,6 +103,24 @@ downloaded like any other, or from the folder it names
 is animated, as in Rexuiz. Each flag picture is read the first time a
 player shows it, not with the map.
 
+## Armour, health, power-ups and flags on players
+
+Extras of the Rust server and this viewer; on any other server, nothing of
+this is drawn and players look as the game draws them.
+
+- `viewer_player_marks` (-1, as the server wants): how players show what
+  they carry. 1: icons in the middle of the body, a red heart for more
+  health than players spawn with and a green shield for armour, fainter
+  under 100 points; seen through the body but never through walls. 2:
+  outlines around the body, red and green to orange. With both, strength
+  glows blue and the shield power-up purple. 0: none of it. It never shows
+  more than the server tells (`sv_armor_glow`, `sv_armor_glow_style`, which
+  can differ by game type; see `rust-server/README.md`).
+- `viewer_player_flags` (1): each player's country flag on their back, if
+  the server wants it (`sv_player_flags`) and knows the countries
+  (`sv_ip2country`). It works with every player model that has the game's
+  spine bones; 0 hides them.
+
 ## Downloads and installers
 
 Each release (`viewer-bN` on GitHub) holds:

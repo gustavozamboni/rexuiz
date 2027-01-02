@@ -532,3 +532,10 @@ At its lowest: about {} % more fps.	最低にすると fps が約 {}% 上がり�
 Changed from neutral: about {} % fewer fps.	標準値以外では fps が約 {}% 下がります。
 Point at an option to see what it does and costs. Measured on an Intel UHD 630 at 2560 × 1440; other graphics chips differ.	項目にマウスを重ねると効果と負荷が表示されます。Intel UHD 630、2560 × 1440 での測定値で、他のグラフィックチップでは異なります。
 At 0.5: about {} % more fps.	0.5 にすると fps が約 {}% 上がります。
+Armour and health on players	プレイヤーのアーマーと体力表示
+As the server wants	サーバーの設定に従う
+Icons	アイコン
+Glow	光
+viewer_player_marks: how players' armour, extra health and power-ups show, on servers that offer it	viewer_player_marks: 対応サーバーで、プレイヤーのアーマー、追加の体力、パワーアップをどう表示するか
+Country flags on players	プレイヤーの国旗
+viewer_player_flags: each player's flag on their back, on servers that offer it	viewer_player_flags: 対応サーバーで、各プレイヤーの背中に国旗を表示する

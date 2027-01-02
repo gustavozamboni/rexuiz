@@ -227,7 +227,7 @@ pub fn country_code(field: i32) -> String {
 }
 
 /// `CLIENT_VERSION_BOT` in the `cv` score field.
-const CLIENT_VERSION_BOT: i32 = 7;
+pub const CLIENT_VERSION_BOT: i32 = 7;
 
 /// The systems and builds a Rust server told (`rs_os`, `rs_build`, by
 /// entity: slot + 1) on the scoreboard's players: a player in either is

@@ -85,7 +85,9 @@ mod lerp;
 mod graphics_help;
 mod mapvote;
 mod mirror;
+mod flags;
 mod markers;
+mod marks;
 mod radar;
 mod saves;
 mod i18n;
@@ -509,6 +511,10 @@ struct App {
     particles: Option<(particles::Particles, [usize; 3])>,
     /// A copy for each beam texture and blend, by [`BEAM_TEXTURES`].
     beam_copies: Vec<(&'static str, beams::Blend, usize)>,
+    /// The copy of the players' icons ([`marks`]), on a server.
+    mark_copy: Option<usize>,
+    /// The flags on the players' backs ([`flags`]) and their copy.
+    back_flags: Option<(flags::Atlas, usize)>,
     /// Each weapon's first-person models and their copies: the hand's
     /// and the gun's.
     view_weapons: Vec<(viewmodel::WeaponModel, usize, Option<usize>)>,
@@ -1006,10 +1012,10 @@ impl App {
                 // copies the body's `EF_RED` and `EF_BLUE`), megahealth
                 // from `rs_mega` naming your body (the model not drawn in
                 // first person, `RENDER_EXTERIORMODEL`), your armour from
-                // your stats (any server).
+                // your stats; none on a server without `rs_marks`.
                 let effects = origins.first().and_then(|(n, _, _)| s.state.entities.get(n)).map_or(0, |e| e.effects);
                 let mega = s.state.entities.iter().any(|(k, e)| e.active && e.flags & netview::RENDER_EXTERIORMODEL != 0 && s.mega.contains(k));
-                look = netview::auras(effects, mega, Some(n.armor)).first().copied();
+                look = netview::auras(marks_style(&self.config, s), effects, mega, Some(n.armor)).first().copied();
                 let speed = s.client_data.map_or(0.0, |d| Vec3::from(d.velocity).truncate().length());
                 (true, speed)
             }
@@ -3985,8 +3991,9 @@ impl App {
                             let s = &net.connection.joined.session;
                             let mut view = netview::View::new(s.view_entity, self.camera.position, self.camera.pitch, self.camera.yaw);
                             view.chase = self.third_person;
+                            let countries = back_countries(&self.config, s);
                             let sender = renderer.vertex_sender();
-                            let (placed, retextures) = net.models.place(&s.state, &s.scores, &view, &self.map, &s.armor_glow, &s.mega, &in_sight, |i, parts| sender.send(i, parts));
+                            let (placed, retextures) = net.models.place(&s.state, &s.scores, &view, &self.map, &netview::Carried { style: marks_style(&self.config, s), armor: &s.armor_glow, mega: &s.mega, countries: &countries }, &in_sight, |i, parts| sender.send(i, parts));
                             for &(name, time) in &net.models.times {
                                 self.profile.add(name, time);
                             }
@@ -4085,6 +4092,8 @@ impl App {
                         place_particles(self.particles.as_ref(), &mut self.particles_sent, shots::View::looking(self.camera.forward()), self.settings.overbright, renderer, &mut instances);
                         self.profile.part("scene: particles");
                         place_beams(&self.beam_copies, &beam_list, self.camera.position, self.settings.overbright, renderer, &mut instances);
+                        place_back_flags(self.back_flags.as_ref(), self.net.as_ref(), renderer, &mut instances);
+                        place_marks(self.mark_copy, self.net.as_ref(), &self.map, self.camera.position, self.camera.forward(), self.settings.overbright, renderer, &mut instances);
                         self.profile.part("scene: beams");
                         place_decals(self.decals.as_mut(), renderer, &mut instances);
                         self.profile.part("scene: decals");
@@ -4117,6 +4126,8 @@ impl App {
                         place_debris(&self.debris_copies, &self.debris, &self.map, renderer, &mut instances);
                         place_particles(self.particles.as_ref(), &mut self.particles_sent, shots::View::looking(self.camera.forward()), self.settings.overbright, renderer, &mut instances);
                         place_beams(&self.beam_copies, &beam_list, self.camera.position, self.settings.overbright, renderer, &mut instances);
+                        place_back_flags(self.back_flags.as_ref(), self.net.as_ref(), renderer, &mut instances);
+                        place_marks(self.mark_copy, self.net.as_ref(), &self.map, self.camera.position, self.camera.forward(), self.settings.overbright, renderer, &mut instances);
                         place_decals(self.decals.as_mut(), renderer, &mut instances);
                         recolor_view_weapons(&mut self.view_masks, self.view_palette.as_ref(), self.view_colors, &view_weapon, renderer);
                         show_view_weapon(&self.view_weapons, &self.left_weapons, &self.flash_copies, &self.view_auras, &view_weapon, renderer, &mut instances);
@@ -4659,7 +4670,7 @@ fn run(arguments: Vec<String>, event_loop: impl FnOnce() -> Result<EventLoop<()>
                 println!("server weapons: {:?}", s.weapon_list.iter().map(|(i, n)| format!("{i} {n}")).collect::<Vec<_>>());
                 let mut glow: Vec<_> = s.armor_glow.iter().map(|(e, a)| format!("{e}:{a}")).collect();
                 glow.sort();
-                println!("armour glow (rs_armor): {glow:?}");
+                println!("armour glow (rs_armor): {glow:?}, shown as {:?} (rs_marks), megahealth {:?}", s.marks, s.mega);
                 for p in &s.paks {
                     println!("package asked: {} for {:?} at {}", p.name, p.files, p.url);
                 }
@@ -4929,7 +4940,8 @@ fn run(arguments: Vec<String>, event_loop: impl FnOnce() -> Result<EventLoop<()>
                             from < 0 || cluster < 0 || bsp.visibility.bits.is_empty() || bsp.visibility.can_see(from, cluster)
                         };
                         let view = netview::View::new(s.view_entity, eye.into(), 0.0, 0.0);
-                        net.models.place(&s.state, &s.scores, &view, &game.map, &s.armor_glow, &s.mega, &in_sight, |_, parts| {
+                        let countries = HashMap::new();
+                        net.models.place(&s.state, &s.scores, &view, &game.map, &netview::Carried { style: s.marks, armor: &s.armor_glow, mega: &s.mega, countries: &countries }, &in_sight, |_, parts| {
                             std::hint::black_box(parts);
                         });
                         steps.part("entities");
@@ -5981,6 +5993,30 @@ fn build_game_with(o: &Options, mut vfs: Vfs, map_name: Option<String>, connecti
         });
         beam_copies.push((texture, blend, instance));
     }
+    // The players' flags, in one copy. Lit as the models are.
+    let back_flags = on_server.then(|| flags::Atlas::new(|code| rexuiz_assets::image::load(&vfs, &scoreboard::flag_picture(&scoreboard::flag_folder(""), code, 0.0)))).flatten().map(|atlas| {
+        let info = rexuiz_assets::shader::ShaderInfo { name: flags::TEXTURE.into(), two_sided: true, no_picmip: true, ..Default::default() };
+        let material = rexuiz_assets::Material { name: flags::TEXTURE.into(), info: Some(info), image: Some(atlas.image.clone()), frames: Vec::new(), detail: Default::default() };
+        let vertices = vec![rexuiz_assets::bsp::Vertex::default(); flags::CAPACITY * 4];
+        let instance = models.iter().map(|m| m.instances.len()).sum::<usize>();
+        models.push(PlacedModel {
+            parts: vec![ModelPart { material, vertices: vertices.clone(), indices: particles::quad_indices_for(flags::CAPACITY) }],
+            instances: vec![Instance { origin: [0.0; 3], spins: false, parts: vec![vertices] }],
+        });
+        (atlas, instance)
+    });
+    // The players' icons, likewise.
+    let mark_copy = on_server.then(|| {
+        let info = rexuiz_assets::shader::ShaderInfo { name: marks::TEXTURE.into(), blend: rexuiz_assets::shader::Blend::Alpha, two_sided: true, no_picmip: true, ..Default::default() };
+        let material = rexuiz_assets::Material { name: marks::TEXTURE.into(), info: Some(info), image: Some(marks::icons()), frames: Vec::new(), detail: Default::default() };
+        let vertices = vec![rexuiz_assets::bsp::Vertex::default(); marks::CAPACITY * 4];
+        let instance = models.iter().map(|m| m.instances.len()).sum::<usize>();
+        models.push(PlacedModel {
+            parts: vec![ModelPart { material, vertices: vertices.clone(), indices: particles::quad_indices_for(marks::CAPACITY) }],
+            instances: vec![Instance { origin: [0.0; 3], spins: false, parts: vec![vertices] }],
+        });
+        instance
+    });
     times.part("particles");
     // The first-person weapons, one copy each, posed every frame.
     let mut view_weapons = Vec::new();
@@ -6251,6 +6287,8 @@ fn build_game_with(o: &Options, mut vfs: Vfs, map_name: Option<String>, connecti
         own_gibbed: false,
         particles,
         beam_copies,
+        mark_copy,
+        back_flags,
         view_weapons,
         flash_copies,
         muzzle_flash: None,
@@ -6518,6 +6556,58 @@ fn place_beams(
         if let Some(v) = visible.get_mut(instance) {
             *v = !these.is_empty();
         }
+    }
+}
+
+/// How players show their armour, megahealth and powerups: as the server
+/// wants, or the player's `viewer_player_marks`.
+fn marks_style(config: &config::Config, session: &client::Session) -> marks::Style {
+    marks::Style::chosen(config.game_number("viewer_player_marks", -1.0) as i32, session.marks)
+}
+
+/// The flags to draw on the players' backs, by the entity that has the back:
+/// the scoreboard's countries, [`flags::BOT`] for a bot without one. Only
+/// what the server asks for (`rs_flags`), unless `viewer_player_flags` is 0.
+fn back_countries(config: &config::Config, s: &client::Session) -> HashMap<u32, String> {
+    if s.flag_bearers.is_empty() || config.game_number("viewer_player_flags", 1.0) == 0.0 {
+        return HashMap::new();
+    }
+    let flag = |player: u32| {
+        let row = s.player_scores.values().find(|r| r.slot.is_some_and(|slot| slot as u32 + 1 == player))?;
+        let country = nethud::country_code(row.get(&s.score_labels, "country"));
+        let bot = row.get(&s.score_labels, "cv") == nethud::CLIENT_VERSION_BOT;
+        if country.is_empty() { bot.then(|| flags::BOT.to_string()) } else { Some(country) }
+    };
+    s.flag_bearers.iter().filter_map(|(entity, player)| Some((*entity, flag(*player)?))).collect()
+}
+
+/// Rewrite the flags on the players' backs, shown only while there are some.
+fn place_back_flags(back_flags: Option<&(flags::Atlas, usize)>, net: Option<&NetPlay>, renderer: &mut Renderer, visible: &mut [bool]) {
+    let (Some((atlas, copy)), Some(net)) = (back_flags, net) else { return };
+    let flags = &net.models.flags;
+    if !flags.is_empty() {
+        renderer.update_instance(*copy, &[atlas.vertices(flags)]);
+    }
+    if let Some(v) = visible.get_mut(*copy) {
+        *v = !flags.is_empty();
+    }
+}
+
+/// Rewrite the players' icons, shown only while there are some.
+#[allow(clippy::too_many_arguments)]
+fn place_marks(copy: Option<usize>, net: Option<&NetPlay>, map: &Map, eye: Vec3, forward: Vec3, overbright: f32, renderer: &mut Renderer, visible: &mut [bool]) {
+    let (Some(copy), Some(net)) = (copy, net) else { return };
+    let open = |a: Vec3, b: Vec3| {
+        let t = map.collision.trace(a.into(), b.into(), [0.0; 3], [0.0; 3], CONTENTS_SOLID);
+        t.fraction >= 1.0 && !t.start_solid
+    };
+    let shown: Vec<marks::Mark> = net.models.marks.iter().filter(|m| marks::open_to(m, eye, open)).copied().collect();
+    if !shown.is_empty() {
+        let view = shots::View::looking(forward);
+        renderer.update_instance(copy, &[marks::vertices(&shown, eye, view.right, view.up, overbright)]);
+    }
+    if let Some(v) = visible.get_mut(copy) {
+        *v = !shown.is_empty();
     }
 }
 

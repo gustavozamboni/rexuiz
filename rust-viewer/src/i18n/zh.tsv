@@ -532,3 +532,10 @@ At its lowest: about {} % more fps.	调到最低：帧率约提高 {}%。
 Changed from neutral: about {} % fewer fps.	偏离默认值时：帧率约降低 {}%。
 Point at an option to see what it does and costs. Measured on an Intel UHD 630 at 2560 × 1440; other graphics chips differ.	将鼠标指向选项可查看其作用和代价。数据在 Intel UHD 630、2560 × 1440 下测得；其他显卡会有所不同。
 At 0.5: about {} % more fps.	设为 0.5：帧率约提高 {}%。
+Armour and health on players	玩家身上的护甲和生命
+As the server wants	由服务器决定
+Icons	图标
+Glow	光晕
+viewer_player_marks: how players' armour, extra health and power-ups show, on servers that offer it	viewer_player_marks：在支持此功能的服务器上，如何显示玩家的护甲、额外生命和强化道具
+Country flags on players	玩家身上的国旗
+viewer_player_flags: each player's flag on their back, on servers that offer it	viewer_player_flags：在支持此功能的服务器上，在每位玩家背后显示其国旗

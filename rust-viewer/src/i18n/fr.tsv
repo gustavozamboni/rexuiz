@@ -532,3 +532,10 @@ At its lowest: about {} % more fps.	Au minimum : environ {} % de fps en plus.
 Changed from neutral: about {} % fewer fps.	Hors de sa valeur neutre : environ {} % de fps en moins.
 Point at an option to see what it does and costs. Measured on an Intel UHD 630 at 2560 × 1440; other graphics chips differ.	Pointez une option pour voir ce qu'elle fait et coûte. Mesuré sur un Intel UHD 630 en 2560 × 1440 ; les autres puces graphiques diffèrent.
 At 0.5: about {} % more fps.	À 0.5 : environ {} % de fps en plus.
+Armour and health on players	Armure et santé sur les joueurs
+As the server wants	Au choix du serveur
+Icons	Icônes
+Glow	Halo lumineux
+viewer_player_marks: how players' armour, extra health and power-ups show, on servers that offer it	viewer_player_marks : comment s'affichent l'armure, la santé bonus et les bonus de puissance des joueurs, sur les serveurs qui le proposent
+Country flags on players	Drapeaux sur les joueurs
+viewer_player_flags: each player's flag on their back, on servers that offer it	viewer_player_flags : le drapeau de chaque joueur dans son dos, sur les serveurs qui le proposent

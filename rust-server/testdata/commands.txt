@@ -1036,3 +1036,91 @@ g_akimbo 1; g_akimbo_throwable 1; g_akimbo_weapons "uzi shotgun rocketlauncher";
 
 g_recoil_extra 1; g_recoil_extra_spread 1; g_norecoil 0; skill 9; g_start_weapon_all 1; g_use_ammunition 0; timelimit 0
 @wait 20
+
+map runningmanctf; _gametype catf; skill 0; timelimit 0; bot_nofire 1; g_warmup 0
+@wait 12
+@goto 4 ctf_flag_team 1
+@goto 4 ctf_flag_team 2
+@goto 4 ctf_flag_team 1
+@goto 4 ctf_flag_team 2
+@wait 8
+@goto 1 ctf_flag_team 1
+@goto 1 ctf_flag_team 2
+@goto 1 ctf_flag_team 1
+@goto 2 ctf_flag_team 1
+@goto 2 ctf_flag_team 2
+@goto 2 ctf_flag_team 1
+sv_cmd teamstatus
+
+map runningmanctf; _gametype ctft; skill 0; timelimit 0; bot_nofire 1; g_warmup 0
+@wait 12
+@goto 4 ctf_flag_team 1
+@goto 4 ctf_flag_team 2
+@goto 4 ctf_flag_team 1
+4 kill
+@goto 1 ctf_flag_team 1
+@goto 1 ctf_flag_team 2
+@goto 2 ctf_flag_team 2
+@goto 2 ctf_flag_team 1
+@wait 10
+sv_cmd teamstatus
+
+map runningmanctf; _gametype ctf; g_ctf_win_mode 2; g_ctf_flagscore_return 3; g_ctf_flagscore_return_rogue 2; g_ctf_flagscore_return_by_killer 4; g_ctf_flagscore_return_rogue_by_killer 5; g_ctf_flagpenalty_returned 2; g_ctf_flagscore_pickup_dropped_early 3; g_ctf_flagscore_pickup_dropped_late 1; skill 0; timelimit 0; bot_nofire 1
+@goto 4 ctf_flag_team 1
+@goto 4 ctf_flag_team 2
+4 dropflag
+@wait 2
+@goto 1 ctf_flag_team 1
+@goto 2 ctf_flag_team 2
+@goto 1 ctf_flag_team 2
+@goto 2 ctf_flag_team 1
+1 kill
+2 kill
+@wait 1
+@goto 4 ctf_flag_team 1
+@goto 3 ctf_flag_team 1
+@goto 4 ctf_flag_team 2
+@goto 3 ctf_flag_team 2
+@wait 3
+
+g_minstagib 1; skill 0; timelimit 0; bot_nofire 1; g_warmup 0
+@wait 3
+@set 4 ammo_cells 0
+@wait 13
+@set 1 ammo_cells 0
+@set 2 ammo_cells 0
+@wait 13
+
+_gametype jb; g_jailbreak 1; skill 9; timelimit 0; g_warmup 0
+@wait 15
+1 kill
+2 kill
+3 kill
+4 kill
+@wait 12
+4 kill
+2 kill
+@wait 12
+sv_cmd teamstatus
+
+sv_gametypevote_time 3; g_maplist_votable 9; g_maplist_votable_abstain 1; g_maplist_votable_detail 1; g_maplist_votable_timeout 8; g_maplist "aggressor bleach accident fuse soylent toxic warfare ruiner slimepit darkzone"; timelimit 0; skill 0; bot_nofire 1
+sv_cmd endmatch
+@wait 16
+4 impulse 1
+@wait 2
+4 impulse 9
+@wait 12
+
+sv_gametypevote "dm tdm ctf lms"; sv_gametypevote_time 6; g_maplist "aggressor bleach"; g_maplist_votable 2; g_maplist_votable_timeout 6; timelimit 0; skill 0; bot_nofire 1
+sv_cmd endmatch
+@wait 16
+4 impulse 1
+@wait 5
+4 impulse 2
+@wait 8
+
+g_nadgets 1; g_nadgets_type linker; g_nadgets_linker_sharefactor 0.5; g_nadgets_linker_hps 20; _gametype tdm; skill 9; timelimit 0
+@wait 30
+
+g_nadgets 1; g_nadgets_type translocator; skill 9; timelimit 0
+@wait 30

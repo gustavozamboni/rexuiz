@@ -532,3 +532,10 @@ At its lowest: about {} % more fps.	Pada nilai terendah: fps naik sekitar {} %.
 Changed from neutral: about {} % fewer fps.	Jika bukan nilai netral: fps turun sekitar {} %.
 Point at an option to see what it does and costs. Measured on an Intel UHD 630 at 2560 × 1440; other graphics chips differ.	Arahkan ke sebuah opsi untuk melihat fungsi dan bebannya. Diukur pada Intel UHD 630 di 2560 × 1440; chip grafis lain berbeda.
 At 0.5: about {} % more fps.	Pada 0.5: fps naik sekitar {} %.
+Armour and health on players	Zirah dan kesehatan pada pemain
+As the server wants	Sesuai server
+Icons	Ikon
+Glow	Cahaya
+viewer_player_marks: how players' armour, extra health and power-ups show, on servers that offer it	viewer_player_marks: cara zirah, kesehatan ekstra, dan power-up pemain ditampilkan, di server yang menyediakannya
+Country flags on players	Bendera negara pada pemain
+viewer_player_flags: each player's flag on their back, on servers that offer it	viewer_player_flags: bendera setiap pemain di punggungnya, di server yang menyediakannya

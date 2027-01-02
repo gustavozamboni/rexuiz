@@ -843,6 +843,12 @@ fn interface_settings(ui: &mut egui::Ui, c: &mut crate::config::Config) {
                 game_choice(ui, c, "cl_hidewaypoints", &[(0, "All"), (1, "Team waypoints only"), (2, "None")], 0.0);
                 ui.end_row();
                 let shown = c.game_number("cl_hidewaypoints", 0.0) == 0.0;
+                ui.label(crate::i18n::tr("Armour and health on players")).on_hover_text(crate::i18n::tr("viewer_player_marks: how players' armour, extra health and power-ups show, on servers that offer it"));
+                game_choice(ui, c, "viewer_player_marks", &[(-1, "As the server wants"), (1, "Icons"), (2, "Glow"), (0, "Off")], -1.0);
+                ui.end_row();
+                ui.label(crate::i18n::tr("Country flags on players")).on_hover_text(crate::i18n::tr("viewer_player_flags: each player's flag on their back, on servers that offer it"));
+                game_check(ui, c, "viewer_player_flags", "Show", true);
+                ui.end_row();
                 ui.label(crate::i18n::tr("Waypoint scale"));
                 ui.add_enabled_ui(shown, |ui| game_slider(ui, c, "g_waypointsprite_scale", 0.5..=1.5, 0.01, 1.0));
                 ui.end_row();
@@ -3423,6 +3429,9 @@ impl Shell {
             if let Some(note) = game.mode_note() {
                 egui::Area::new(egui::Id::unique("mode note")).anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 24.0)).interactable(false).show(&ctx, |ui| {
                     egui::Frame::popup(ui.style()).show(ui, |ui| {
+                        // An area stays as narrow as it first was ("Dead",
+                        // "Joining...") and would wrap the next note.
+                        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
                         let mut lines = note.lines();
                         if let Some(title) = lines.next() {
                             ui.vertical_centered(|ui| {

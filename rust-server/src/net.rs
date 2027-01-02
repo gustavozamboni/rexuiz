@@ -209,6 +209,18 @@ pub fn build_line(players: &[(u32, Option<u32>)]) -> String {
     line
 }
 
+/// The `rs_flags` command: `BODY:PLAYER` for each of `bearers`, the entity
+/// to draw a flag on and its player's own (slot + 1), the whole list each
+/// time. The viewer cannot tell whose a body is: it hangs from an entity
+/// of its own.
+pub fn flags_line(bearers: &[(u32, u32)]) -> String {
+    let mut line = String::from("rs_flags");
+    for (body, player) in bearers {
+        line.push_str(&format!(" {body}:{player}"));
+    }
+    line
+}
+
 /// The `rs_armor` command for a viewer of team `viewer`: `ENTITY:ARMOR`
 /// for each living player with armour it may see, the armour rounded to
 /// 5. `mode` is `sv_armor_glow`: 0 nobody, 1 teammates (in a team game,
@@ -2000,7 +2012,7 @@ impl Engine {
         self.flush_broadcast();
         self.update_to_reliable_messages(vm);
         self.send_armor_glow(vm);
-        self.send_os();
+        self.send_os(vm);
         let mut prepared = false;
         for slot in 0..self.clients.len() {
             let c = &self.clients[slot];
@@ -2028,10 +2040,14 @@ impl Engine {
     /// rounded to 5. Sent when that changes, at most every
     /// [`ARMOR_GLOW_INTERVAL`] seconds, and again every
     /// [`ARMOR_GLOW_RESEND`] seconds (a new map clears the viewer's).
+    /// `rs_marks` comes first, `sv_armor_glow_style`: a viewer shows none
+    /// of this, the powerups' auras neither, unless told.
     /// Other clients get nothing: the game's own code never sends other
     /// players' armour.
     fn send_armor_glow(&mut self, vm: &Vm) {
-        let mode = self.console.cvars.number("sv_armor_glow") as i32;
+        // How to show it (`marks::Style` in the viewer); off sends nobody's.
+        let style = (self.console.cvars.number("sv_armor_glow_style") as i32).clamp(0, 2);
+        let mode = if style == 0 { 0 } else { self.console.cvars.number("sv_armor_glow") as i32 };
         let teamplay = self.console.cvars.number("teamplay") > 0.0;
         let f = self.fields;
         // Rexuiz draws a player with another entity, its `body`
@@ -2064,7 +2080,7 @@ impl Engine {
                 continue;
             }
             let viewer = vm.field_float(slot as u32 + 1, f.team);
-            let line = format!("{}\n{}", armor_glow_line(&players, viewer, mode, teamplay), mega_line(&players, viewer, mode, teamplay, above));
+            let line = format!("rs_marks {style}\n{}\n{}", armor_glow_line(&players, viewer, mode, teamplay), mega_line(&players, viewer, mode, teamplay, above));
             let since = realtime - c.armor_glow_time;
             if (line != c.armor_glow && since >= ARMOR_GLOW_INTERVAL) || since >= ARMOR_GLOW_RESEND {
                 self.client_commands(slot, format!("\n{line}\n").as_bytes());
@@ -2077,15 +2093,28 @@ impl Engine {
 
     /// `rs_os` and `rs_build`: send each Rust viewer the systems and
     /// build numbers of the players whose Rust viewer tells them
-    /// (`sv_client_os`, 1; 0 sends none), for its scoreboard: on a
+    /// (`sv_client_os`, 1; 0 sends none), for its scoreboard; and
+    /// `rs_flags`, the bodies to draw a country flag on
+    /// (`sv_player_flags`, 1; 0 sends none). On a
     /// change, at most every [`ARMOR_GLOW_INTERVAL`] seconds, and again
     /// every [`ARMOR_GLOW_RESEND`] seconds.
-    fn send_os(&mut self) {
+    fn send_os(&mut self, vm: &Vm) {
         let share = self.console.cvars.number("sv_client_os") != 0.0;
         let active = || self.clients.iter().enumerate().filter(move |(_, c)| share && c.active);
         let systems: Vec<(u32, Option<rexuiz_assets::os::Os>)> = active().map(|(slot, c)| (slot as u32 + 1, c.os)).collect();
         let builds: Vec<(u32, Option<u32>)> = active().map(|(slot, c)| (slot as u32 + 1, c.build)).collect();
-        let line = format!("{}\n{}", os_line(&systems), build_line(&builds));
+        let flags = self.console.cvars.number("sv_player_flags") != 0.0;
+        let (body, torso) = (vm.progs.field("body").map(|d| d.ofs), vm.progs.field("weaponentity").map(|d| d.ofs));
+        let bearers: Vec<(u32, u32)> = (0..self.clients.len())
+            .filter(|&slot| flags && self.clients[slot].active && self.clients[slot].spawned)
+            .filter_map(|slot| {
+                let player = slot as u32 + 1;
+                let read = |entity, field: Option<u32>| field.map_or(0, |ofs| vm.field_int(entity, ofs).max(0) as u32);
+                // The torso of a split model has the back.
+                Some((*drawn_bodies(player, read, body, torso).last()?, player))
+            })
+            .collect();
+        let line = format!("{}\n{}\n{}", os_line(&systems), build_line(&builds), flags_line(&bearers));
         let realtime = self.realtime;
         for slot in 0..self.clients.len() {
             let c = &self.clients[slot];
@@ -2576,6 +2605,7 @@ mod tests {
             _ => 0,
         };
         assert_eq!(drawn_bodies(3, fields, Some(10), Some(11)), [125, 126]);
+        assert_eq!((flags_line(&[(126, 3), (56, 4)]), flags_line(&[])), ("rs_flags 126:3 56:4".into(), "rs_flags".into()));
         assert_eq!(drawn_bodies(3, fields, None, None), [3]);
         assert_eq!(drawn_bodies(4, fields, Some(10), Some(11)), [4]);
     }

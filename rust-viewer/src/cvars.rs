@@ -147,11 +147,14 @@ pub fn load(vfs: &rexuiz_assets::Vfs) -> usize {
 /// (`CVAR_CACHE_DEF` in `client/cvar_list.qc`, made only when no config
 /// set them) and the engine's (`crosshair*` in `sbar.c` and `view.c`,
 /// `voipvolume` in `snd_main.c`).
-const BUILT_IN: [(&str, &str); 97] = [
+const BUILT_IN: [(&str, &str); 99] = [
     // `CVAR_CACHE_DEF(_radio, 1)`: the radio plays the server's tracks.
     ("_radio", "1"),
     // The viewer's: the menus play `menu_cdtrack`.
     ("viewer_menu_music", "1"),
+    // As the server wants ([`crate::marks::Style::chosen`]).
+    ("viewer_player_marks", "-1"),
+    ("viewer_player_flags", "1"),
     ("cl_casings", "1"),
     ("cl_casings_bronze_time", "5"),
     ("cl_casings_shell_time", "5"),

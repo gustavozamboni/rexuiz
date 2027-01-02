@@ -1018,6 +1018,12 @@ pub const ENGINE_CVARS: &[(&str, &str, bool, bool)] = &[
     // The Rust viewer's armour glow: which players' armour its viewers
     // are told (0 none, 1 teammates, 2 everyone, enemies too).
     ("sv_armor_glow", "1", false, false),
+    // How those viewers show it: 0 not at all (the powerups' auras
+    // neither), 1 icons on the body, 2 glowing outlines.
+    ("sv_armor_glow_style", "1", false, false),
+    // Whether those viewers show each player's country flag
+    // (`sv_ip2country`) on their back.
+    ("sv_player_flags", "1", false, false),
     // The Rust viewer's scoreboard: the systems its viewers tell
     // (`rs_os`) are passed on to the Rust viewers; 0 passes none.
     ("sv_client_os", "1", false, false),

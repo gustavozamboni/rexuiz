@@ -532,3 +532,10 @@ At its lowest: about {} % more fps.	Ở mức thấp nhất: fps tăng khoảng 
 Changed from neutral: about {} % fewer fps.	Khác giá trị trung tính: fps giảm khoảng {} %.
 Point at an option to see what it does and costs. Measured on an Intel UHD 630 at 2560 × 1440; other graphics chips differ.	Trỏ vào một tùy chọn để xem tác dụng và chi phí. Đo trên Intel UHD 630 ở 2560 × 1440; chip đồ họa khác sẽ khác.
 At 0.5: about {} % more fps.	Ở mức 0.5: fps tăng khoảng {} %.
+Armour and health on players	Giáp và máu trên người chơi
+As the server wants	Theo máy chủ
+Icons	Biểu tượng
+Glow	Phát sáng
+viewer_player_marks: how players' armour, extra health and power-ups show, on servers that offer it	viewer_player_marks: cách hiển thị giáp, máu thêm và vật phẩm tăng sức mạnh của người chơi, trên các máy chủ có hỗ trợ
+Country flags on players	Cờ quốc gia trên người chơi
+viewer_player_flags: each player's flag on their back, on servers that offer it	viewer_player_flags: cờ của mỗi người chơi trên lưng, trên các máy chủ có hỗ trợ
