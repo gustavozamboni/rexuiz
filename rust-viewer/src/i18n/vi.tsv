@@ -535,7 +535,9 @@ At 0.5: about {} % more fps.	Ở mức 0.5: fps tăng khoảng {} %.
 Country flags on players	Cờ quốc gia trên người chơi
 Power-up glow	Hào quang vật phẩm sức mạnh
 viewer_powerup_glow: strength glows blue and the shield purple, on servers that offer it	viewer_powerup_glow: sức mạnh phát sáng xanh lam và khiên phát sáng tím, trên các máy chủ có hỗ trợ
-viewer_player_flags: each player's flag before their name, and on their back on servers that offer it	viewer_player_flags: cờ của mỗi người chơi trước tên, và trên lưng ở các máy chủ có hỗ trợ
 Names over players	Tên phía trên người chơi
 Your team in team games	Đội của bạn trong chế độ đội
 cl_shownames: the name of the player you point at	cl_shownames: tên của người chơi bạn đang nhắm
+Country flags before names	Cờ trước tên
+viewer_name_flags: each player's flag before the name over them	viewer_name_flags: cờ của mỗi người chơi trước tên phía trên họ
+viewer_player_flags: each player's flag on their back, on servers that offer it	viewer_player_flags: cờ của mỗi người chơi trên lưng, trên các máy chủ có hỗ trợ

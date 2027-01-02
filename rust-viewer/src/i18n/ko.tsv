@@ -535,7 +535,9 @@ At 0.5: about {} % more fps.	0.5로 하면 fps가 약 {}% 늘어납니다.
 Country flags on players	플레이어의 국기
 Power-up glow	파워업 빛
 viewer_powerup_glow: strength glows blue and the shield purple, on servers that offer it	viewer_powerup_glow: 지원하는 서버에서 힘은 파란색, 방패는 보라색으로 빛남
-viewer_player_flags: each player's flag before their name, and on their back on servers that offer it	viewer_player_flags: 각 플레이어의 이름 앞에, 지원하는 서버에서는 등에도 국기를 표시
 Names over players	플레이어 위의 이름
 Your team in team games	팀 게임에서는 우리 팀만
 cl_shownames: the name of the player you point at	cl_shownames: 가리키는 플레이어의 이름
+Country flags before names	이름 앞의 국기
+viewer_name_flags: each player's flag before the name over them	viewer_name_flags: 플레이어 위의 이름 앞에 국기를 표시
+viewer_player_flags: each player's flag on their back, on servers that offer it	viewer_player_flags: 지원하는 서버에서 각 플레이어의 등에 국기를 표시

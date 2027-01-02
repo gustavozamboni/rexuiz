@@ -1376,7 +1376,7 @@ impl App {
             cos: number("cl_shownames_cos", 0.99),
             alpha: number("sbar_alpha_fg", 1.0),
         };
-        let flags = number("viewer_player_flags", 1.0) != 0.0 && s.score_labels.iter().any(|l| l == "country");
+        let flags = number("viewer_name_flags", 0.0) != 0.0 && s.score_labels.iter().any(|l| l == "country");
         let folder = scoreboard::flag_folder(&s.flag_subpath);
         let time = s.state.clock.time as f32;
         let mut shown = Vec::new();

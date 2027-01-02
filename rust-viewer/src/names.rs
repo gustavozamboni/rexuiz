@@ -1,5 +1,6 @@
 //! The name over each player you point at (`client/player_label.qc`), and,
-//! an addition of this viewer, their country's flag before it.
+//! an addition of this viewer, off by default, their country's flag
+//! before it.
 //!
 //! `cl_shownames` (1): 0 never, 1 whoever you point at, but in team games
 //! only those whose place the server tells (your team), 2 also enemies in
@@ -9,7 +10,7 @@
 //! server does not place is shown only if no wall hides their head.
 //!
 //! The flag is the scoreboard's, on any server that tells the countries
-//! (`sv_ip2country`); `viewer_player_flags 0` hides it.
+//! (`sv_ip2country`); `viewer_name_flags 1` shows it.
 
 use crate::hud::{Pic, Region};
 use crate::radar::Player;

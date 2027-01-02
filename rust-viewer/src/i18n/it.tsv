@@ -535,7 +535,9 @@ At 0.5: about {} % more fps.	A 0.5: circa il {} % di fps in più.
 Country flags on players	Bandiere sui giocatori
 Power-up glow	Bagliore dei potenziamenti
 viewer_powerup_glow: strength glows blue and the shield purple, on servers that offer it	viewer_powerup_glow: la forza brilla di blu e lo scudo di viola, sui server che lo offrono
-viewer_player_flags: each player's flag before their name, and on their back on servers that offer it	viewer_player_flags: la bandiera di ogni giocatore prima del nome, e sulla schiena sui server che lo offrono
 Names over players	Nomi sopra i giocatori
 Your team in team games	La tua squadra nei giochi a squadre
 cl_shownames: the name of the player you point at	cl_shownames: il nome del giocatore che punti
+Country flags before names	Bandiere prima dei nomi
+viewer_name_flags: each player's flag before the name over them	viewer_name_flags: la bandiera di ogni giocatore prima del nome sopra di lui
+viewer_player_flags: each player's flag on their back, on servers that offer it	viewer_player_flags: la bandiera di ogni giocatore sulla schiena, sui server che lo offrono

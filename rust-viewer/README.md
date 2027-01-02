@@ -109,10 +109,11 @@ player shows it, not with the map.
   at, with the health the server lets you know; 1 only your team in team
   games, 2 always, 0 never. `cl_shownames_cos` (0.99) is how near to the
   middle of the view.
-- `viewer_player_flags` (1): each player's country flag before that name,
-  on any server that tells the countries (`sv_ip2country`); and on their
-  back, on a Rust server that wants it (`sv_player_flags`). It works with
-  every player model that has the game's spine bones. 0 hides both.
+- `viewer_name_flags` (0): 1 puts each player's country flag before that
+  name, on any server that tells the countries (`sv_ip2country`).
+- `viewer_player_flags` (1): their flag on their back, on a Rust server
+  that wants it (`sv_player_flags`). It works with every player model
+  that has the game's spine bones. 0 hides it.
 - `viewer_powerup_glow` (1): strength glows blue and the shield purple, on
   a Rust server that wants it (`sv_powerup_glow`). Elsewhere players look
   as the game draws them.

@@ -535,7 +535,9 @@ At 0.5: about {} % more fps.	При 0.5: примерно на {} % больше
 Country flags on players	Флаги стран на игроках
 Power-up glow	Свечение усилений
 viewer_powerup_glow: strength glows blue and the shield purple, on servers that offer it	viewer_powerup_glow: сила светится синим, а щит фиолетовым на серверах, где это есть
-viewer_player_flags: each player's flag before their name, and on their back on servers that offer it	viewer_player_flags: флаг каждого игрока перед именем, а на серверах, где это есть, и на спине
 Names over players	Имена над игроками
 Your team in team games	В командных играх только своя команда
 cl_shownames: the name of the player you point at	cl_shownames: имя игрока, на которого вы смотрите
+Country flags before names	Флаги перед именами
+viewer_name_flags: each player's flag before the name over them	viewer_name_flags: флаг каждого игрока перед именем над ним
+viewer_player_flags: each player's flag on their back, on servers that offer it	viewer_player_flags: флаг каждого игрока на спине на серверах, где это есть

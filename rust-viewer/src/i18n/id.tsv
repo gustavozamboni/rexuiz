@@ -535,7 +535,9 @@ At 0.5: about {} % more fps.	Pada 0.5: fps naik sekitar {} %.
 Country flags on players	Bendera negara pada pemain
 Power-up glow	Cahaya power-up
 viewer_powerup_glow: strength glows blue and the shield purple, on servers that offer it	viewer_powerup_glow: kekuatan bersinar biru dan perisai ungu, di server yang menyediakannya
-viewer_player_flags: each player's flag before their name, and on their back on servers that offer it	viewer_player_flags: bendera setiap pemain di depan namanya, dan di punggungnya di server yang menyediakannya
 Names over players	Nama di atas pemain
 Your team in team games	Tim Anda dalam permainan tim
 cl_shownames: the name of the player you point at	cl_shownames: nama pemain yang Anda tuju
+Country flags before names	Bendera di depan nama
+viewer_name_flags: each player's flag before the name over them	viewer_name_flags: bendera setiap pemain di depan nama di atasnya
+viewer_player_flags: each player's flag on their back, on servers that offer it	viewer_player_flags: bendera setiap pemain di punggungnya, di server yang menyediakannya

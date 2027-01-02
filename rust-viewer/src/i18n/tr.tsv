@@ -535,7 +535,9 @@ At 0.5: about {} % more fps.	0.5 değerinde: fps yaklaşık %{} artar.
 Country flags on players	Oyuncularda ülke bayrakları
 Power-up glow	Güçlendirme parıltısı
 viewer_powerup_glow: strength glows blue and the shield purple, on servers that offer it	viewer_powerup_glow: destekleyen sunucularda güç mavi, kalkan mor parlar
-viewer_player_flags: each player's flag before their name, and on their back on servers that offer it	viewer_player_flags: her oyuncunun bayrağı adının önünde, destekleyen sunucularda sırtında da
 Names over players	Oyuncuların üstünde adlar
 Your team in team games	Takım oyunlarında kendi takımın
 cl_shownames: the name of the player you point at	cl_shownames: nişan aldığın oyuncunun adı
+Country flags before names	Adların önünde bayraklar
+viewer_name_flags: each player's flag before the name over them	viewer_name_flags: her oyuncunun üstündeki adın önünde bayrağı
+viewer_player_flags: each player's flag on their back, on servers that offer it	viewer_player_flags: destekleyen sunucularda her oyuncunun sırtında bayrağı

@@ -535,7 +535,9 @@ At 0.5: about {} % more fps.	0.5 にすると fps が約 {}% 上がります。
 Country flags on players	プレイヤーの国旗
 Power-up glow	パワーアップの光
 viewer_powerup_glow: strength glows blue and the shield purple, on servers that offer it	viewer_powerup_glow: 対応サーバーで、ストレングスは青、シールドは紫に光る
-viewer_player_flags: each player's flag before their name, and on their back on servers that offer it	viewer_player_flags: 各プレイヤーの名前の前に国旗を表示し、対応サーバーでは背中にも表示する
 Names over players	プレイヤーの上の名前
 Your team in team games	チーム戦では味方のみ
 cl_shownames: the name of the player you point at	cl_shownames: 狙っているプレイヤーの名前
+Country flags before names	名前の前の国旗
+viewer_name_flags: each player's flag before the name over them	viewer_name_flags: プレイヤーの上の名前の前に国旗を表示する
+viewer_player_flags: each player's flag on their back, on servers that offer it	viewer_player_flags: 対応サーバーで、各プレイヤーの背中に国旗を表示する
