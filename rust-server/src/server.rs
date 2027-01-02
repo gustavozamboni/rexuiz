@@ -5935,7 +5935,8 @@ mod real {
             let f = server.vm.progs.function(function).unwrap_or_else(|| panic!("no function {function}"));
             let at = server.vm.progs.global("self").unwrap().ofs as usize;
             let before = std::mem::replace(&mut server.vm.globals[at], this);
-            let answer = server.vm.call(f, args, &mut server.engine).unwrap_or_else(|e| panic!("{instruction}: {e:#}"));
+            // (Kept: an answer's text would be dropped before it is read.)
+            let answer = server.vm.call_keeping_temps(f, args, &mut server.engine).unwrap_or_else(|e| panic!("{instruction}: {e:#}"));
             server.vm.globals[at] = before;
             answer
         };
@@ -5952,6 +5953,7 @@ mod real {
                 let (at, kind) = ((e * server.vm.entity_fields) as usize + field.ofs as usize, field.kind);
                 match kind {
                     crate::progs::Type::String => server.vm.fields[at] = server.vm.alloc_string(value.as_bytes()) as u32,
+                    crate::progs::Type::Entity => server.vm.fields[at] = value.parse().unwrap(),
                     _ => value.split(' ').enumerate().for_each(|(k, v)| server.vm.fields[at + k] = v.parse::<f32>().unwrap().to_bits()),
                 }
             }
@@ -5985,8 +5987,9 @@ mod real {
                 for c in (1..=255).map(|b: u8| vec![b]).chain(characters) {
                     let text = server.vm.alloc_string(&[b"a", &c[..], b"b"].concat()) as u32;
                     let answer = call(server, 1, rest, &[[text, 0, 0]])[0] as i32;
-                    let answer = format!("{}\n", server.vm.string(answer).escape_ascii());
-                    server.engine.print(answer);
+                    let answer = server.vm.string(answer).escape_ascii().to_string();
+                    assert!(!c[0].is_ascii_alphanumeric() || !answer.is_empty(), "{instruction}: no answer to a{}b", c.escape_ascii());
+                    server.engine.print(format!("{answer}\n"));
                 }
             }
             "@wait" => {

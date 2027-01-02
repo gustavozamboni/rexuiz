@@ -414,3 +414,210 @@ sv_cmd vote no
 sv_cmd vote stop
 sv_cmd vote master
 sv_cmd vote stop
+
+extra_weapons; skill 0; timelimit 0; bot_nofire 1; g_use_ammunition 0
+@wait 3
+@set 4 enemy 3
+@set 4 weapon 20 ;; @set 4 enemy 3 ;; @call 4 weapon_extra_think 3
+@set 4 weapon 20 ;; @set 4 enemy 3 ;; @call 4 weapon_extra_think 3
+@set 4 weapon 20 ;; @set 4 enemy 3 ;; @call 4 weapon_extra_think 3
+@set 4 weapon 20 ;; @set 4 enemy 3 ;; @call 4 weapon_extra_think 3
+@set 4 weapon 20 ;; @set 4 switchweapon 20 ;; @set 4 button0 1 ;; @call 4 weapon_extra_think 2 ;; @set 4 button0 0 ;; @call 4 weapon_extra_think 2
+@wait 0.3
+@set 4 weapon 20 ;; @set 4 switchweapon 20 ;; @set 4 button0 1 ;; @call 4 weapon_extra_think 2 ;; @set 4 button0 0 ;; @call 4 weapon_extra_think 2
+@wait 0.3
+@set 4 weapon 20 ;; @set 4 switchweapon 20 ;; @set 4 button3 1 ;; @call 4 weapon_extra_think 2 ;; @set 4 button3 0 ;; @call 4 weapon_extra_think 2
+@wait 0.3
+@set 4 weapon 20 ;; @set 4 switchweapon 20 ;; @set 4 button3 1 ;; @call 4 weapon_extra_think 2 ;; @set 4 button3 0 ;; @call 4 weapon_extra_think 2
+@wait 0.3
+@set 4 weapon 20 ;; @call 4 weapon_extra_think 8
+@set 4 weapon 20 ;; @call 4 weapon_extra_think 9
+@set 4 weapon 20 ;; @call 4 weapon_extra_think 4
+@set 4 weapon 20 ;; @call 4 weapon_extra_think 1
+@set 4 weapon 20 ;; @call 4 weapon_extra_think 7
+@set 4 weapon 21 ;; @set 4 enemy 3 ;; @call 4 weapon_extra_think 3
+@set 4 weapon 21 ;; @set 4 enemy 3 ;; @call 4 weapon_extra_think 3
+@set 4 weapon 21 ;; @set 4 enemy 3 ;; @call 4 weapon_extra_think 3
+@set 4 weapon 21 ;; @set 4 enemy 3 ;; @call 4 weapon_extra_think 3
+@set 4 weapon 21 ;; @set 4 switchweapon 21 ;; @set 4 button0 1 ;; @call 4 weapon_extra_think 2 ;; @set 4 button0 0 ;; @call 4 weapon_extra_think 2
+@wait 0.3
+@set 4 weapon 21 ;; @set 4 switchweapon 21 ;; @set 4 button0 1 ;; @call 4 weapon_extra_think 2 ;; @set 4 button0 0 ;; @call 4 weapon_extra_think 2
+@wait 0.3
+@set 4 weapon 21 ;; @set 4 switchweapon 21 ;; @set 4 button3 1 ;; @call 4 weapon_extra_think 2 ;; @set 4 button3 0 ;; @call 4 weapon_extra_think 2
+@wait 0.3
+@set 4 weapon 21 ;; @set 4 switchweapon 21 ;; @set 4 button3 1 ;; @call 4 weapon_extra_think 2 ;; @set 4 button3 0 ;; @call 4 weapon_extra_think 2
+@wait 0.3
+@set 4 weapon 21 ;; @call 4 weapon_extra_think 8
+@set 4 weapon 21 ;; @call 4 weapon_extra_think 9
+@set 4 weapon 21 ;; @call 4 weapon_extra_think 4
+@set 4 weapon 21 ;; @call 4 weapon_extra_think 1
+@set 4 weapon 21 ;; @call 4 weapon_extra_think 7
+@set 4 weapon 22 ;; @set 4 enemy 3 ;; @call 4 weapon_extra_think 3
+@set 4 weapon 22 ;; @set 4 enemy 3 ;; @call 4 weapon_extra_think 3
+@set 4 weapon 22 ;; @set 4 enemy 3 ;; @call 4 weapon_extra_think 3
+@set 4 weapon 22 ;; @set 4 enemy 3 ;; @call 4 weapon_extra_think 3
+@set 4 weapon 22 ;; @set 4 switchweapon 22 ;; @set 4 button0 1 ;; @call 4 weapon_extra_think 2 ;; @set 4 button0 0 ;; @call 4 weapon_extra_think 2
+@wait 0.3
+@set 4 weapon 22 ;; @set 4 switchweapon 22 ;; @set 4 button0 1 ;; @call 4 weapon_extra_think 2 ;; @set 4 button0 0 ;; @call 4 weapon_extra_think 2
+@wait 0.3
+@set 4 weapon 22 ;; @set 4 switchweapon 22 ;; @set 4 button3 1 ;; @call 4 weapon_extra_think 2 ;; @set 4 button3 0 ;; @call 4 weapon_extra_think 2
+@wait 0.3
+@set 4 weapon 22 ;; @set 4 switchweapon 22 ;; @set 4 button3 1 ;; @call 4 weapon_extra_think 2 ;; @set 4 button3 0 ;; @call 4 weapon_extra_think 2
+@wait 0.3
+@set 4 weapon 22 ;; @call 4 weapon_extra_think 8
+@set 4 weapon 22 ;; @call 4 weapon_extra_think 9
+@set 4 weapon 22 ;; @call 4 weapon_extra_think 4
+@set 4 weapon 22 ;; @call 4 weapon_extra_think 1
+@set 4 weapon 22 ;; @call 4 weapon_extra_think 7
+@set 4 weapon 23 ;; @set 4 enemy 3 ;; @call 4 weapon_extra_think 3
+@set 4 weapon 23 ;; @set 4 enemy 3 ;; @call 4 weapon_extra_think 3
+@set 4 weapon 23 ;; @set 4 enemy 3 ;; @call 4 weapon_extra_think 3
+@set 4 weapon 23 ;; @set 4 enemy 3 ;; @call 4 weapon_extra_think 3
+@set 4 weapon 23 ;; @set 4 switchweapon 23 ;; @set 4 button0 1 ;; @call 4 weapon_extra_think 2 ;; @set 4 button0 0 ;; @call 4 weapon_extra_think 2
+@wait 0.3
+@set 4 weapon 23 ;; @set 4 switchweapon 23 ;; @set 4 button0 1 ;; @call 4 weapon_extra_think 2 ;; @set 4 button0 0 ;; @call 4 weapon_extra_think 2
+@wait 0.3
+@set 4 weapon 23 ;; @set 4 switchweapon 23 ;; @set 4 button3 1 ;; @call 4 weapon_extra_think 2 ;; @set 4 button3 0 ;; @call 4 weapon_extra_think 2
+@wait 0.3
+@set 4 weapon 23 ;; @set 4 switchweapon 23 ;; @set 4 button3 1 ;; @call 4 weapon_extra_think 2 ;; @set 4 button3 0 ;; @call 4 weapon_extra_think 2
+@wait 0.3
+@set 4 weapon 23 ;; @call 4 weapon_extra_think 8
+@set 4 weapon 23 ;; @call 4 weapon_extra_think 9
+@set 4 weapon 23 ;; @call 4 weapon_extra_think 4
+@set 4 weapon 23 ;; @call 4 weapon_extra_think 1
+@set 4 weapon 23 ;; @call 4 weapon_extra_think 7
+@set 4 weapon 20 ;; @set 4 enemy 3 ;; @call 4 weapon_extra_think 3
+@set 4 weapon 20 ;; @set 4 enemy 3 ;; @call 4 weapon_extra_think 3
+@set 4 weapon 20 ;; @set 4 enemy 3 ;; @call 4 weapon_extra_think 3
+@set 4 weapon 20 ;; @set 4 enemy 3 ;; @call 4 weapon_extra_think 3
+@set 4 weapon 20 ;; @set 4 switchweapon 20 ;; @set 4 button0 1 ;; @call 4 weapon_extra_think 2 ;; @set 4 button0 0 ;; @call 4 weapon_extra_think 2
+@wait 0.3
+@set 4 weapon 20 ;; @set 4 switchweapon 20 ;; @set 4 button0 1 ;; @call 4 weapon_extra_think 2 ;; @set 4 button0 0 ;; @call 4 weapon_extra_think 2
+@wait 0.3
+@set 4 weapon 20 ;; @set 4 switchweapon 20 ;; @set 4 button3 1 ;; @call 4 weapon_extra_think 2 ;; @set 4 button3 0 ;; @call 4 weapon_extra_think 2
+@wait 0.3
+@set 4 weapon 20 ;; @set 4 switchweapon 20 ;; @set 4 button3 1 ;; @call 4 weapon_extra_think 2 ;; @set 4 button3 0 ;; @call 4 weapon_extra_think 2
+@wait 0.3
+@set 4 weapon 20 ;; @call 4 weapon_extra_think 8
+@set 4 weapon 20 ;; @call 4 weapon_extra_think 9
+@set 4 weapon 20 ;; @call 4 weapon_extra_think 4
+@set 4 weapon 20 ;; @call 4 weapon_extra_think 1
+@set 4 weapon 20 ;; @call 4 weapon_extra_think 7
+@set 4 weapon 20 ;; @set 4 enemy 3 ;; @call 4 weapon_extra_think 3
+@set 4 weapon 20 ;; @set 4 enemy 3 ;; @call 4 weapon_extra_think 3
+@set 4 weapon 20 ;; @set 4 enemy 3 ;; @call 4 weapon_extra_think 3
+@set 4 weapon 20 ;; @set 4 enemy 3 ;; @call 4 weapon_extra_think 3
+@set 4 weapon 20 ;; @set 4 switchweapon 20 ;; @set 4 button0 1 ;; @call 4 weapon_extra_think 2 ;; @set 4 button0 0 ;; @call 4 weapon_extra_think 2
+@wait 0.3
+@set 4 weapon 20 ;; @set 4 switchweapon 20 ;; @set 4 button0 1 ;; @call 4 weapon_extra_think 2 ;; @set 4 button0 0 ;; @call 4 weapon_extra_think 2
+@wait 0.3
+@set 4 weapon 20 ;; @set 4 switchweapon 20 ;; @set 4 button3 1 ;; @call 4 weapon_extra_think 2 ;; @set 4 button3 0 ;; @call 4 weapon_extra_think 2
+@wait 0.3
+@set 4 weapon 20 ;; @set 4 switchweapon 20 ;; @set 4 button3 1 ;; @call 4 weapon_extra_think 2 ;; @set 4 button3 0 ;; @call 4 weapon_extra_think 2
+@wait 0.3
+@set 4 weapon 20 ;; @call 4 weapon_extra_think 8
+@set 4 weapon 20 ;; @call 4 weapon_extra_think 9
+@set 4 weapon 20 ;; @call 4 weapon_extra_think 4
+@set 4 weapon 20 ;; @call 4 weapon_extra_think 1
+@set 4 weapon 20 ;; @call 4 weapon_extra_think 7
+@set 4 weapon 20 ;; @set 4 enemy 3 ;; @call 4 weapon_extra_think 3
+@set 4 weapon 20 ;; @set 4 enemy 3 ;; @call 4 weapon_extra_think 3
+@set 4 weapon 20 ;; @set 4 enemy 3 ;; @call 4 weapon_extra_think 3
+@set 4 weapon 20 ;; @set 4 enemy 3 ;; @call 4 weapon_extra_think 3
+@set 4 weapon 20 ;; @set 4 switchweapon 20 ;; @set 4 button0 1 ;; @call 4 weapon_extra_think 2 ;; @set 4 button0 0 ;; @call 4 weapon_extra_think 2
+@wait 0.3
+@set 4 weapon 20 ;; @set 4 switchweapon 20 ;; @set 4 button0 1 ;; @call 4 weapon_extra_think 2 ;; @set 4 button0 0 ;; @call 4 weapon_extra_think 2
+@wait 0.3
+@set 4 weapon 20 ;; @set 4 switchweapon 20 ;; @set 4 button3 1 ;; @call 4 weapon_extra_think 2 ;; @set 4 button3 0 ;; @call 4 weapon_extra_think 2
+@wait 0.3
+@set 4 weapon 20 ;; @set 4 switchweapon 20 ;; @set 4 button3 1 ;; @call 4 weapon_extra_think 2 ;; @set 4 button3 0 ;; @call 4 weapon_extra_think 2
+@wait 0.3
+@set 4 weapon 20 ;; @call 4 weapon_extra_think 8
+@set 4 weapon 20 ;; @call 4 weapon_extra_think 9
+@set 4 weapon 20 ;; @call 4 weapon_extra_think 4
+@set 4 weapon 20 ;; @call 4 weapon_extra_think 1
+@set 4 weapon 20 ;; @call 4 weapon_extra_think 7
+@set 4 weapon 20 ;; @set 4 enemy 3 ;; @call 4 weapon_extra_think 3
+@set 4 weapon 20 ;; @set 4 enemy 3 ;; @call 4 weapon_extra_think 3
+@set 4 weapon 20 ;; @set 4 enemy 3 ;; @call 4 weapon_extra_think 3
+@set 4 weapon 20 ;; @set 4 enemy 3 ;; @call 4 weapon_extra_think 3
+@set 4 weapon 20 ;; @set 4 switchweapon 20 ;; @set 4 button0 1 ;; @call 4 weapon_extra_think 2 ;; @set 4 button0 0 ;; @call 4 weapon_extra_think 2
+@wait 0.3
+@set 4 weapon 20 ;; @set 4 switchweapon 20 ;; @set 4 button0 1 ;; @call 4 weapon_extra_think 2 ;; @set 4 button0 0 ;; @call 4 weapon_extra_think 2
+@wait 0.3
+@set 4 weapon 20 ;; @set 4 switchweapon 20 ;; @set 4 button3 1 ;; @call 4 weapon_extra_think 2 ;; @set 4 button3 0 ;; @call 4 weapon_extra_think 2
+@wait 0.3
+@set 4 weapon 20 ;; @set 4 switchweapon 20 ;; @set 4 button3 1 ;; @call 4 weapon_extra_think 2 ;; @set 4 button3 0 ;; @call 4 weapon_extra_think 2
+@wait 0.3
+@set 4 weapon 20 ;; @call 4 weapon_extra_think 8
+@set 4 weapon 20 ;; @call 4 weapon_extra_think 9
+@set 4 weapon 20 ;; @call 4 weapon_extra_think 4
+@set 4 weapon 20 ;; @call 4 weapon_extra_think 1
+@set 4 weapon 20 ;; @call 4 weapon_extra_think 7
+
+skill 0; timelimit 0; bot_nofire 1
+@call 0 player_model_path_check models/player/marine.iqm
+@call 0 player_model_path_check models/player/Marine.iqm
+@call 0 player_model_path_check models/player/marine.obj
+@call 0 player_model_path_check models/player/mar ine.zym
+@call 0 player_model_path_check models/player/marine_lod1.zym
+@call 0 player_model_path_check models/player/marine_lod2.zym
+@call 0 player_model_path_check models/player/marine_torso.iqm
+@call 0 player_model_path_check models/player/marine_head.iqm
+@call 0 player_model_path_check models/player/marine_decompiled.psk
+@call 0 player_model_path_check models/player/marine_compiled.dpm
+@call 0 player_model_path_check models/items/a.md3
+@call 0 player_model_path_check marine.md3
+@text 0 race_records_html_escape plain
+@text 0 race_records_html_escape a<b>&"c'd
+@text 0 race_records_html_escape &lt;
+@text 0 race_records_html_escape <
+@text 0 race_records_html_escape >
+@text 0 race_records_html_escape &
+@text 0 race_records_html_escape "
+@text 0 race_records_html_escape 
+
+g_balance_zapper_secondary_shield 2; g_balance_zapper_secondary 1; g_start_weapon_zapper 1; g_use_ammunition 0; skill 0; timelimit 0; bot_nofire 1
+@wait 2
+@set 4 switchweapon 18 ;; @set 4 weapon 18
+@wait 1
+@set 4 button0 1 ;; @set 4 button3 1 ;; @call 4 weapon_zapper 2
+@wait 0.2
+@set 4 button0 1 ;; @set 4 button3 1 ;; @call 4 weapon_zapper 2
+@wait 0.2
+@set 4 button0 1 ;; @set 4 button3 1 ;; @call 4 weapon_zapper 2
+@wait 0.2
+@set 4 button0 1 ;; @set 4 button3 1 ;; @call 4 weapon_zapper 2
+@wait 0.2
+@set 4 button0 1 ;; @set 4 button3 1 ;; @call 4 weapon_zapper 2
+@wait 0.2
+@set 4 button0 1 ;; @set 4 button3 1 ;; @call 4 weapon_zapper 2
+@wait 0.2
+@set 4 zapper_heat 1 ;; @set 4 button0 1 ;; @set 4 button3 1 ;; @call 4 weapon_zapper 2
+@wait 1
+
+g_balance_zapper_secondary_shield 1; g_balance_zapper_secondary 1; g_start_weapon_zapper 1; g_use_ammunition 0; skill 0; timelimit 0; bot_nofire 1
+@wait 2
+@set 4 switchweapon 18 ;; @set 4 weapon 18
+@wait 1
+@set 4 button0 0 ;; @set 4 button3 1 ;; @call 4 weapon_zapper 2
+@wait 0.2
+@set 4 button0 0 ;; @set 4 button3 1 ;; @call 4 weapon_zapper 2
+@wait 0.2
+@set 4 button0 0 ;; @set 4 button3 1 ;; @call 4 weapon_zapper 2
+@wait 0.2
+@set 4 button0 0 ;; @set 4 button3 1 ;; @call 4 weapon_zapper 2
+@wait 0.2
+@set 4 button0 1 ;; @set 4 button3 1 ;; @call 4 weapon_zapper 2
+@wait 0.2
+@set 4 button0 1 ;; @set 4 button3 1 ;; @call 4 weapon_zapper 2
+@wait 0.2
+@set 4 zapper_heat 1 ;; @set 4 button0 1 ;; @set 4 button3 1 ;; @call 4 weapon_zapper 2
+@wait 1
+
+g_waypointeditor 1; skill 0; timelimit 0; bot_nofire 1
+@wait 3
+@call 0 waypoint_show_links -
+4 waypoint spawn
+sv_cmd waypoint spawn
+@wait 2
