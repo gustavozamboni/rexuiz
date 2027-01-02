@@ -143,6 +143,11 @@ of the player in view, as in the game: the server's weapon entity gives
 them (`colormap`), or your own `color` in single player. Without them
 those parts would show black.
 
+These textures and the players' are painted on a thread of their own
+(`painter.rs`): a weapon or a player seen for the first time in new
+colours keeps its former look for the few frames that takes, where
+painting between two frames froze the picture for 10 to 110 ms.
+
 ## Map vote
 
 At a match's end, when the server lets players choose the next map
@@ -284,9 +289,9 @@ Graphics also has the game's Video settings that apply at once:
   gib splash's amount by its share; `cl_gibs_maxcount` (100);
   `cl_casings` (1) and `cl_casings_maxcount` (30); `cl_decals_max` (192,
   at most 4096 drawn) and `cl_decals_time` (2 s, then a 1 s fade).
-  Not read: `r_drawparticles_drawdistance` and
-  `r_drawdecals_drawdistance`, which DarkPlaces multiplies by each
-  particle's or mark's size (1000 and 300 times it: past the maps' reach).
+  `r_drawparticles_drawdistance` (2000) hides a particle farther than so
+  many times its size. Not read: `r_drawdecals_drawdistance` (300 times
+  a mark's size, past the maps' reach).
 
 - Antialiasing, one choice as in the game's menu (off by default):
   `r_fxaa 1`, applied at once, smooths the 3D view's edges in the pass
@@ -1240,6 +1245,12 @@ second:
 | Low (`gl_picmip 4`, `gl_picmip_world 16`, no lightmaps, no sky, `v_gamma 1`) | A | 980 – 1,240 | 1,030 – 1,240 |
 | Low | B | 610 – 795 | 795 – 900 |
 `--no-culling` starts without visibility culling.
+`REXUIZ_FRAME_PROFILE=1` in the environment prints, each second, what each
+part of a frame took (its mean and its worst), and for each map how long
+each step of its loading took.
+A joined game or a demo loads on a thread of its own, the loading screen
+still drawing. Full screen on X11, the viewer asks the desktop not to
+compose its window (`compositor.rs`), as the original game does.
 `--benchmark` measures like DarkPlacesRM's `timerefresh` command: 128 frames
 at the camera position while turning from 0 to 360°, three times.
 `--picmip N`, `--picmip-world N`, `--no-lightmaps` and `--no-sky` follow
