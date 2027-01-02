@@ -174,6 +174,8 @@ struct SkinPart {
     image: Option<Image>,
     shirt: Option<Image>,
     pants: Option<Image>,
+    /// The light it gives off (`_glow`).
+    glow: Option<Image>,
 }
 
 /// A set of copies of a model in the renderer, wearing `look`.
@@ -269,7 +271,7 @@ fn load_sprite(vfs: &Vfs, name: &str) -> Result<(SpriteShape, Vec<ModelPart>), S
                 .map(|&texcoord| Vertex { position: [0.0; 3], texcoord, lightmap_coord: [0.0; 2], normal: [0.0, 0.0, 1.0], color: [255; 4] })
                 .collect();
             parts.push(ModelPart {
-                material: Material { name: info.name.clone(), info: Some(info), image: Some(f.image.clone()), frames: Vec::new(), detail: Default::default() },
+                material: Material { name: info.name.clone(), info: Some(info), image: Some(f.image.clone()), frames: Vec::new(), detail: Default::default(), glows: Vec::new() },
                 vertices,
                 indices: vec![0, 1, 2, 0, 2, 3],
             });
@@ -389,7 +391,7 @@ impl NetModel {
             .map(|part| {
                 let base = part.image.clone()?;
                 let colors = look.colors.zip(palette).filter(|_| part.shirt.is_some() || part.pants.is_some()).map(|(c, palette)| palette.colors(c));
-                Some(Paint { base, shirt: part.shirt.clone(), pants: part.pants.clone(), colors })
+                Some(Paint { base, shirt: part.shirt.clone(), pants: part.pants.clone(), colors, glow: part.glow.clone() })
             })
             .collect()
     }
@@ -584,7 +586,7 @@ impl NetModels {
                 match load_sprite(vfs, name) {
                     Ok((shape, parts)) => {
                         let base: Vec<Vec<Vertex>> = parts.iter().map(|p| p.vertices.clone()).collect();
-                        let skins = vec![parts.iter().map(|p| SkinPart { image: p.material.image.clone(), shirt: None, pants: None }).collect()];
+                        let skins = vec![parts.iter().map(|p| SkinPart { image: p.material.image.clone(), shirt: None, pants: None, glow: p.material.glows.first().cloned().flatten() }).collect()];
                         Some((Shape::Sprite(shape), parts, base, skins))
                     }
                     Err(e) => {
@@ -611,7 +613,7 @@ impl NetModels {
                         let skin = |m: &AnimatedModel| {
                             m.parts
                                 .iter()
-                                .map(|p| SkinPart { image: p.material.image.clone(), shirt: p.shirt.clone(), pants: p.pants.clone() })
+                                .map(|p| SkinPart { image: p.material.image.clone(), shirt: p.shirt.clone(), pants: p.pants.clone(), glow: p.material.glows.first().cloned().flatten() })
                                 .collect::<Vec<_>>()
                         };
                         let mut skins = vec![skin(&m)];
@@ -638,7 +640,7 @@ impl NetModels {
                                 .iter()
                                 .map(|p| {
                                     let (shirt, pants) = colormap::load_masks(vfs, &p.material.name);
-                                    SkinPart { image: p.material.image.clone(), shirt, pants }
+                                    SkinPart { image: p.material.image.clone(), shirt, pants, glow: p.material.glows.first().cloned().flatten() }
                                 })
                                 .collect::<Vec<_>>()
                         };
@@ -1169,6 +1171,7 @@ pub fn glow_part(mut part: ModelPart) -> ModelPart {
         image: Some(white),
         frames: Vec::new(),
         detail: Default::default(),
+        glows: Vec::new(),
     };
     part
 }
@@ -1309,7 +1312,7 @@ mod tests {
     /// A model of one part, with a shirt mask when `colored`, and `skins`
     /// skins, in [`VARIANTS`] sets.
     fn model(colored: bool, skins: usize) -> NetModel {
-        let part = |n: usize| SkinPart { image: Some(image(n as u8 * 10)), shirt: colored.then(|| image(255)), pants: None };
+        let part = |n: usize| SkinPart { image: Some(image(n as u8 * 10)), shirt: colored.then(|| image(255)), pants: None, glow: None };
         NetModel {
             shape: Shape::Static(vec![Vec::new()]),
             variants: (0..VARIANTS)
@@ -1417,7 +1420,7 @@ mod tests {
 
     fn test_part() -> ModelPart {
         ModelPart {
-            material: Material { name: "test".into(), info: None, image: None, frames: Vec::new(), detail: Default::default() },
+            material: Material { name: "test".into(), info: None, image: None, frames: Vec::new(), detail: Default::default(), glows: Vec::new() },
             vertices: Vec::new(),
             indices: Vec::new(),
         }

@@ -1258,3 +1258,161 @@ sv_cmd endmatch
 @wait 1
 @set 2 mapvote 2 ;; @set 1 mapvote 1
 @wait 8
+
+g_nadgets 1; g_nadgets_raze_speedscale 1; g_nadgets_raze_noverticalvelocity 1; g_nadgets_raze_movement_delay 0.1; g_nadgets_raze_lifetime 3; timelimit 0; skill 0; bot_nofire 1
+@wait 2
+@call 4 nadget_GenericProjectile 111|0|0
+@wait 2
+g_nadgets_raze_noverticalvelocity 0
+@call 4 nadget_GenericProjectile 111|0|0
+@wait 2
+@call 3 nadget_GenericProjectile 101|0|0
+@wait 4
+g_nadgets_raze_speedscale 0
+@call 4 nadget_GenericProjectile 111|0|0
+@wait 2
+
+_gametype ft; g_nadgets 1; g_nadgets_transloc_adept_revive 1; g_nadgets_transloc_medic_revive_health_multiplier 0.5; timelimit 0; skill 0; bot_nofire 1
+@wait 6
+@set 4 team 5 ;; @set 3 team 5 ;; @set 3 deadflag 5 ;; @set 4 effective_buffs 16777215 ;; @call 4 nadget_GenericProjectile 104|0|0 ;; @global other e3 ;; @global trace_ent e3 ;; @global trace_dphitq3surfaceflags 0 ;; @set hg_generic_projectile:1 hg_type1 104 ;; @call hg_generic_projectile:1 nadget_GenericProjectile_Touch -
+@wait 1
+g_nadgets_transloc_medic_revive_health_multiplier 2
+@set 4 team 5 ;; @set 3 team 5 ;; @set 3 deadflag 5 ;; @set 4 effective_buffs 16777215 ;; @call 4 nadget_GenericProjectile 104|0|0 ;; @global other e3 ;; @global trace_ent e3 ;; @global trace_dphitq3surfaceflags 0 ;; @set hg_generic_projectile:1 hg_type1 104 ;; @call hg_generic_projectile:1 nadget_GenericProjectile_Touch -
+@wait 1
+@set 4 effective_buffs 0 ;; @call 4 nadget_GenericProjectile 104|0|0 ;; @global other e3 ;; @global trace_ent e3 ;; @global trace_dphitq3surfaceflags 0 ;; @call hg_generic_projectile:1 nadget_GenericProjectile_Touch -
+@wait 2
+
+g_nadgets 1; g_nadgets_transloc_stick 1; timelimit 0; skill 0; bot_nofire 1
+@wait 2
+@call 4 nadget_GenericProjectile 104|0|0 ;; @set hg_generic_projectile:1 hg_type1 104 ;; @global other e0 ;; @call hg_generic_projectile:1 nadget_GenericProjectile_TryStick e3|0
+@wait 1
+@call 4 nadget_GenericProjectile 104|0|0
+@wait 3
+
+map q2edge-jb-beta9; _gametype jb; timelimit 0; skill 0; bot_nofire 1
+@wait 12
+@set 1.scorekeeper team 5
+4 kill
+3 kill
+2 kill
+@wait 3
+1 kill
+5 kill
+6 kill
+7 kill
+8 kill
+@wait 15
+sv_cmd teamstatus
+
+map q2edge-jb-beta9; _gametype jb; timelimit 0; skill 10
+@wait 50
+
+skill 10; timelimit 0; bot_ai_bunnyhop_firstjumpdelay 0; bot_ai_bunnyhop_startdistance 50; bot_ai_bunnyhop_stopdistance 10; bot_nofire 1
+@wait 30
+
+g_monsters_spawn "spider:3 butcher:2 nonsense army"; timelimit 0; skill 0; bot_nofire 1
+@wait 4
+@call 0 monster_monsters_init_delayed -
+@wait 6
+
+sv_vote_call 1; sv_vote_wait 120; sv_vote_master 1; sv_vote_stop 15; sv_vote_change 0; sv_vote_master_password ""; sv_vote_limit_from_single_address 1; sv_announcer_extra_vote_now "misc/talk.wav"; timelimit 0; skill 0; bot_nofire 1
+4 vote call fraglimit 30
+4 vote call fraglimit 30
+3 vote call fraglimit 31
+4 vote yes
+3 vote no
+3 vote yes
+4 vote stop
+4 vote call fraglimit 32
+3 vote stop
+3 vote master
+3 vote master
+3 vote login x
+4 vote do fraglimit 3
+4 vote nonsense
+4 vote help
+sv_vote_call 0
+4 vote call fraglimit 33
+4 vote help
+sv_vote_call 1
+sv_vote_master 0
+@set 4 vote_next 0 ;; @set 3 vote_next 0
+4 vote master
+4 vote login x
+@set 4 vote_next 0
+4 vote call
+4 vote call extendmatchtime
+@wait 40
+
+g_waypointeditor 1; timelimit 0; skill 0; bot_nofire 1
+@wait 1
+@goto 4 waypoint 3 ;; @set waypoint:3 wp00 4 ;; @set waypoint:3 wp01 4 ;; @set waypoint:3 wp02 4 ;; @set waypoint:3 wp03 4 ;; @set waypoint:3 wp04 4 ;; @set waypoint:3 wp05 4 ;; @set waypoint:3 wp06 4 ;; @set waypoint:3 wp07 4 ;; @set waypoint:3 wp08 4 ;; @set waypoint:3 wp09 4 ;; @set waypoint:3 wp10 4 ;; @set waypoint:3 wp11 4 ;; @set waypoint:3 wp12 4 ;; @set waypoint:3 wp13 4 ;; @set waypoint:3 wp14 4 ;; @set waypoint:3 wp15 4 ;; @set waypoint:3 wp16 4 ;; @set waypoint:3 wp17 4 ;; @set waypoint:3 wp18 4 ;; @set waypoint:3 wp19 4 ;; @set waypoint:3 wp20 4 ;; @set waypoint:3 wp21 4 ;; @set waypoint:3 wp22 4 ;; @global waypoint_editorlightningtime 0 ;; @call 0 waypoint_show_links -
+@wait 0.5
+
+_gametype tdm; timelimit 0; skill 0; bot_nofire 1; sv_logscore_bots 1; sv_logscore_console 1
+@wait 3
+sv_cmd printstats
+@text 0 score_team_string 0|0
+@text 0 score_team_string 0|1
+@text 0 score_team_string 0|2
+@text 0 score_team_string 5|0
+@text 0 score_team_string 5|1
+@text 0 score_team_string 14|0
+@text 0 score_team_string 14|2
+4 kill
+@wait 1
+sv_cmd printstats
+
+_gametype ctf; map aggressor; timelimit 0; skill 0; bot_nofire 1; sv_logscore_bots 0
+@wait 3
+@text 0 score_team_string 0|0
+@text 0 score_team_string 5|0
+sv_cmd printstats
+
+set sv_player_hat models/weapons/g_nex.md3; set sv_player_hat_attachment "Bip01 Head"; set sv_player_hat_angles "0 90 90"; set sv_player_hat_origin "0 0 1"; set sv_player_hat_scale 1.1; set sv_player_hat_q3_scale 1; set sv_player_hat_q3_origin "0 0 2"; set sv_player_hat_q3_angles "0 0 0"; timelimit 0; skill 3
+@wait 8
+4 kill
+@wait 4
+3 spectate
+@wait 3
+
+sv_gameplayfix_keys_vanish 0; timelimit 0; skill 0; bot_nofire 1
+@wait 2
+@set 3 items 131072 ;; @set 4 items 0 ;; @set 3 state 1 ;; @call 4 item_key_apply e4|e3
+@set 3 items 262144 ;; @set 3 state 1 ;; @call 4 item_key_apply e4|e3
+@set 3 items 65536 ;; @set 3 state 1 ;; @call 4 item_key_apply e4|e3
+@set 3 items 65536 ;; @set 4 items 65536 ;; @call 4 item_key_apply e4|e3
+@set 3 items 0 ;; @call 4 item_key_apply e4|e3
+
+sv_gameplayfix_keys_vanish 1; timelimit 0; skill 0; bot_nofire 1
+@wait 2
+@set 3 items 458752 ;; @set 4 items 458752 ;; @set 3 state 1 ;; @call 4 item_key_apply e4|e3
+@wait 0.5
+@set 3 items 131072 ;; @set 4 items 131072 ;; @set 3 state 0 ;; @call 4 item_key_apply e4|e3
+@wait 1
+
+g_buffs_meodp 1; g_buffs_meodp_selfdamage 1; g_buffs_meodp_selfdamage_min 5; timelimit 0; skill 0; bot_nofire 1
+@wait 2
+@call 4 rm_buffs_meodp_point_attach e4|0
+@wait 0.5
+@call 4 rm_buffs_meodp_point_detach e4
+@wait 1
+
+g_weaponarena campingrifle; g_balance_campingrifle_magazinecapacity 8; g_balance_campingrifle_secondary 1; g_balance_campingrifle_primary_burstcost 1; g_balance_campingrifle_secondary_burstcost 1; timelimit 0; skill 6
+@wait 25
+
+g_weaponarena campingrifle; g_balance_campingrifle_magazinecapacity 2; g_balance_campingrifle_secondary 1; g_balance_campingrifle_secondary_spread 0.1; timelimit 0; skill 1
+@wait 15
+
+sv_rm_gametypevote "dm tdm ctf"; sv_rm_gametypevote_timeout 4; timelimit 0; skill 0; bot_nofire 1
+@wait 2
+@call 0 rm_game_type_vote_start aggressor
+@wait 1
+@set 4 mapvote 2 ;; @set 3 mapvote 1
+@wait 1
+@call 0 rm_game_type_vote_think -
+@wait 1
+@call 0 rm_game_type_vote_think -
+@wait 4
+@call 0 rm_game_type_vote_think -
+@wait 1

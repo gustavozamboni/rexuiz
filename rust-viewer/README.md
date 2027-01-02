@@ -103,6 +103,13 @@ downloaded like any other, or from the folder it names
 is animated, as in Rexuiz. Each flag picture is read the first time a
 player shows it, not with the map.
 
+## Surfaces that give off light
+
+An image `<image>_glow` (or `<image>_luma`) beside a surface's own is added
+to it, whatever the light there, as DarkPlacesRM does: lamps, screens,
+weapons, a player's stripes, the pumpkin's face. Not done yet: `glowmod`
+(the original tints the glow of some items) and `r_hdr_glowintensity`.
+
 ## Walls, doors and other brush models on a server
 
 As in DarkPlacesRM, the map itself is only its world model: a wall, a door
@@ -617,6 +624,8 @@ angles and bytes), to watch again.
   through and print what it showed (a check, not a benchmark);
   `--slowmo SPEED` plays it at that speed and `--rewind SECONDS` jumps
   that far ahead as it starts.
+- `--screenshots SECONDS[,SECONDS...]` takes one after that many seconds of
+  play (`~/.rexuiz/data/screenshots`), for pictures without a key press.
 - Controls, as DarkPlaces has them: `pausedemo` stops and starts the
   clock (`cls.demopaused`), `slowmo SPEED` sets the playback speed (1 as
   recorded; kept for the next demos), `rewind SECONDS` jumps ahead

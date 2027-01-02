@@ -16,6 +16,8 @@ pub struct Paint {
     pub pants: Option<Image>,
     /// The shirt's and the pants' colour; `None` for the image as it is.
     pub colors: Option<([f32; 3], [f32; 3])>,
+    /// The light it gives off, added as it is (`_glow`).
+    pub glow: Option<Image>,
 }
 
 /// What tells two painted textures apart: the image's pixels (kept alive
@@ -174,7 +176,7 @@ mod tests {
             count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             i.rgba[0]
         });
-        let red = Paint { base: grey(10), shirt: Some(grey(255)), pants: None, colors: Some(([0.5, 0.0, 0.0], [0.0; 3])) };
+        let red = Paint { base: grey(10), shirt: Some(grey(255)), pants: None, colors: Some(([0.5, 0.0, 0.0], [0.0; 3])), glow: None };
         // Two wearers, one painting.
         assert!(p.ask(1, &red, 0).is_none());
         assert!(p.ask(2, &red, 0).is_none());
@@ -191,7 +193,7 @@ mod tests {
     #[test]
     fn the_last_look_asked_wins() {
         let mut p = Painter::new(|i: &Image, _| i.rgba[0]);
-        let paint = |v| Paint { base: grey(v), shirt: None, pants: None, colors: None };
+        let paint = |v| Paint { base: grey(v), shirt: None, pants: None, colors: None, glow: None };
         let (a, b, c) = (paint(1), paint(2), paint(3));
         p.ask(1, &a, 0);
         p.ask(1, &b, 0);

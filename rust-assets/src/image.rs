@@ -273,14 +273,25 @@ pub fn load_for_shader(vfs: &Vfs, shaders: &ShaderLibrary, shader: &str) -> Opti
     scripted.and_then(|image| load(vfs, image)).or_else(|| load(vfs, shader))
 }
 
+/// The name, without extension, of the image [`load_for_shader`] takes.
+fn base_name(shaders: &ShaderLibrary, shader: &str) -> String {
+    let image = shaders.get(shader).and_then(|s| s.image.as_deref()).unwrap_or(shader);
+    image.rsplit_once('.').filter(|(_, e)| !e.contains('/')).map_or(image, |(b, _)| b).to_string()
+}
+
+/// The light given off by the surfaces that wear the image
+/// [`load_for_shader`] takes: `<image>_glow`, or Tenebrae's `<image>_luma`.
+pub fn load_glow(vfs: &Vfs, shaders: &ShaderLibrary, shader: &str) -> Option<Image> {
+    let base = base_name(shaders, shader);
+    load(vfs, &format!("{base}_glow")).or_else(|| load(vfs, &format!("{base}_luma")))
+}
+
 /// The relief and gloss images beside the one [`load_for_shader`] takes
 /// (`<image>_norm` or `<image>_bump`, and `<image>_gloss`), as
 /// DarkPlacesRM's `R_SkinFrame_LoadExternal`: the normals in red, green
 /// and blue (128 is 0) and the height in alpha, then the gloss.
 pub fn load_detail(vfs: &Vfs, shaders: &ShaderLibrary, shader: &str) -> (Option<Image>, Option<Image>) {
-    let strip = |n: &str| n.rsplit_once('.').filter(|(_, e)| !e.contains('/')).map_or(n, |(b, _)| b).to_string();
-    let scripted = shaders.get(shader).and_then(|s| s.image.as_deref()).map(strip);
-    let base = scripted.unwrap_or_else(|| strip(shader));
+    let base = base_name(shaders, shader);
     // Never compressed as colours are: it would show in the reflections.
     let normal = load(vfs, &format!("{base}_norm")).or_else(|| load(vfs, &format!("{base}_bump")).map(|i| normals_from_heights(&i, 4.0)));
     (normal.map(|i| Image { compressed: None, ..i }), load(vfs, &format!("{base}_gloss")))
@@ -405,6 +416,28 @@ mod tests {
         assert_eq!(strip_extension("textures/a/b.tga"), "textures/a/b");
         assert_eq!(strip_extension("textures/a.dir/b"), "textures/a.dir/b");
         assert_eq!(strip_extension("textures/a/b"), "textures/a/b");
+    }
+
+    #[test]
+    fn the_light_a_surface_gives_off_is_found_beside_its_image() {
+        let dir = std::env::temp_dir().join(format!("rexuiz-glow-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("textures")).unwrap();
+        // A TGA of one texel: blue, green, red.
+        let tga = |bgr: [u8; 3]| [&[0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1, 0, 24, 0][..], &bgr].concat();
+        for (name, bgr) in [("lamp", [1, 2, 3]), ("lamp_glow", [10, 20, 30]), ("old", [1, 2, 3]), ("old_luma", [40, 50, 60]), ("wall", [1, 2, 3])] {
+            std::fs::write(dir.join(format!("textures/{name}.tga")), tga(bgr)).unwrap();
+        }
+        let mut vfs = Vfs::new();
+        vfs.mount_game_dir(&dir).unwrap();
+        // Beside the image the shader names, whatever the shader's name.
+        let mut shaders = ShaderLibrary::default();
+        shaders.add_script("hats/pumpkin\n{\n{\nmap textures/lamp.tga\n}\n}\n");
+        let light = |name: &str| load_glow(&vfs, &shaders, name).map(|i| i.rgba[..3].to_vec());
+        assert_eq!(light("hats/pumpkin"), Some(vec![30, 20, 10]));
+        assert_eq!(light("textures/lamp"), Some(vec![30, 20, 10]));
+        assert_eq!(light("textures/old"), Some(vec![60, 50, 40]));
+        assert_eq!(light("textures/wall"), None);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }
 

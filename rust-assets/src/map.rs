@@ -25,6 +25,10 @@ pub struct Material {
     pub frames: Vec<Image>,
     /// Its relief and gloss, when asked for ([`ShaderLibrary::detail`]).
     pub detail: Detail,
+    /// The light the surface gives off (`<image>_glow`), added to what it
+    /// reflects: one for each of `frames`, else one for `image`. Empty when
+    /// none has any.
+    pub glows: Vec<Option<Image>>,
 }
 
 /// The images that light a surface in detail.
@@ -54,7 +58,16 @@ impl Material {
         } else {
             Detail::default()
         };
-        Self { name: name.to_string(), info, image, frames, detail }
+        let animated = info.as_ref().filter(|_| !frames.is_empty()).map(|i| i.anim_frames.as_slice());
+        let mut glows: Vec<Option<Image>> = match animated {
+            Some(names) => names.iter().map(|f| image::load_glow(vfs, shaders, f)).collect(),
+            None if image.is_some() => vec![image::load_glow(vfs, shaders, image_name)],
+            None => Vec::new(),
+        };
+        if glows.iter().all(Option::is_none) {
+            glows.clear();
+        }
+        Self { name: name.to_string(), info, image, frames, detail, glows }
     }
 }
 
@@ -787,7 +800,7 @@ mod tests {
 
     #[test]
     fn vertex_models_blend_their_poses() {
-        let material = Material { name: "m".into(), info: None, image: None, frames: Vec::new(), detail: Default::default() };
+        let material = Material { name: "m".into(), info: None, image: None, frames: Vec::new(), detail: Default::default(), glows: Vec::new() };
         let vertex = Vertex { texcoord: [0.25, 0.5], ..Default::default() };
         let part = ModelPart { material, vertices: vec![vertex], indices: vec![0, 0, 0] };
         let pose = |x: f32, n: [f32; 3]| vec![([x, 0.0, 0.0], n)];
@@ -826,7 +839,7 @@ mod tests {
 
     #[test]
     fn attach_moves_a_part_into_the_bone() {
-        let material = Material { name: "w".into(), info: None, image: None, frames: Vec::new(), detail: Default::default() };
+        let material = Material { name: "w".into(), info: None, image: None, frames: Vec::new(), detail: Default::default(), glows: Vec::new() };
         let vertex = Vertex { position: [1.0, 0.0, 0.0], normal: [1.0, 0.0, 0.0], ..Default::default() };
         let part = ModelPart { material, vertices: vec![vertex], indices: vec![0, 0, 0] };
         // A bone turned 90° about z, at (10, 20, 30), twice as long: the

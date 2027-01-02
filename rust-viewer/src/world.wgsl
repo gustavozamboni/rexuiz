@@ -28,6 +28,7 @@ struct Camera {
 
 
 // Texture coordinate transform of the material (tcMod), one row per axis.
+// `s.w` is 1 when the surface gives off light (`glow`).
 struct TexTransform {
     s: vec4<f32>,
     t: vec4<f32>,
@@ -37,6 +38,7 @@ struct TexTransform {
 @group(1) @binding(0) var diffuse: texture_2d<f32>;
 @group(1) @binding(1) var diffuse_sampler: sampler;
 @group(1) @binding(2) var<uniform> tex_transform: TexTransform;
+@group(1) @binding(3) var glow: texture_2d<f32>;
 @group(2) @binding(0) var lightmap: texture_2d<f32>;
 @group(2) @binding(1) var lightmap_sampler: sampler;
 // Where the lightmap's light comes from, in model space; alpha 0 unknown.
@@ -154,7 +156,12 @@ fn shade(v: VertexOut) -> vec4<f32> {
     // to it.
     let light = textureSample(lightmap, lightmap_sampler, v.lightmap_coord).rgb * v.color.rgb * camera.params.x + dynamic_light(v) + camera.extra.y;
     let albedo = select(base.rgb, vec3<f32>(1.0), camera.params.y > 0.5);
-    return vec4<f32>(min(albedo * light, vec3<f32>(1.0)), base.a * v.color.a);
+    var lit = albedo * light;
+    // The light it gives off, over what it reflects (`USEGLOW`).
+    if (tex_transform.s.w > 0.5 && camera.params.y <= 0.5) {
+        lit = lit + textureSample(glow, diffuse_sampler, v.texcoord).rgb;
+    }
+    return vec4<f32>(min(lit, vec3<f32>(1.0)), base.a * v.color.a);
 }
 
 // DarkPlaces applies the ramp to the whole screen (the display's gamma);
@@ -294,6 +301,9 @@ fn shade_detail(v: VertexOut) -> vec4<f32> {
         // `r_shadow_glossexponent` 32.
         let power = 1.0 + (32.0 * detail.y - 1.0) * gloss.a;
         shine = gloss.rgb * detail.x * light * pow(max(dot(facing, half_way), 0.0), max(power, 0.01));
+    }
+    if (tex_transform.s.w > 0.5 && camera.params.y <= 0.5) {
+        shine = shine + textureSampleGrad(glow, diffuse_sampler, at, dx, dy).rgb;
     }
     let albedo = select(base.rgb, vec3<f32>(1.0), camera.params.y > 0.5);
     return vec4<f32>(min(albedo * (lit + dynamic_light(v) + camera.extra.y) + shine, vec3<f32>(1.0)), base.a * v.color.a);

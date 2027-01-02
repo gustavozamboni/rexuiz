@@ -723,6 +723,8 @@ pub enum EditorFile {
 /// The command line's choices for every game of the run.
 #[derive(Clone)]
 struct Options {
+    /// `--screenshots`: when to take some, in seconds of play, first last.
+    screenshots: Vec<f32>,
     /// `--fullscreen`: open the window borderless on the whole screen.
     fullscreen: bool,
     /// The saved settings ([`config`]), which the menus change.
@@ -878,6 +880,8 @@ struct ViewMask {
     /// The part's own image and its masks.
     image: rexuiz_assets::image::Image,
     shirt: Option<rexuiz_assets::image::Image>,
+    /// The light it gives off.
+    glow: Option<rexuiz_assets::image::Image>,
     pants: Option<rexuiz_assets::image::Image>,
     /// The colours it wears (shirt × 16 + pants), `None` for its own.
     worn: Option<u8>,
@@ -898,7 +902,7 @@ fn recolor_view_weapons(
     let Some(palette) = palette else { return };
     let (shirt, pants) = palette.colors(colors);
     for m in masks.iter_mut().filter(|m| m.worn != Some(colors) && shown.iter().any(|(i, _)| *i == m.instance)) {
-        let paint = painter::Paint { base: m.image.clone(), shirt: m.shirt.clone(), pants: m.pants.clone(), colors: Some((shirt, pants)) };
+        let paint = painter::Paint { base: m.image.clone(), shirt: m.shirt.clone(), pants: m.pants.clone(), colors: Some((shirt, pants)), glow: m.glow.clone() };
         renderer.paint_part(m.model, m.part, &paint);
         m.worn = Some(colors);
     }
@@ -1631,6 +1635,17 @@ impl App {
     pub fn take_console_requests(&mut self) -> Vec<String> {
         std::mem::take(&mut self.console_requests)
     }
+
+    /// Leave a command to the shell's console, as a bound key does.
+    pub fn request(&mut self, command: &str) {
+        self.console_requests.push(command.to_string());
+    }
+
+    /// The time since the game's start, in seconds.
+    pub fn seconds_played(&self) -> f32 {
+        self.started.elapsed().as_secs_f32()
+    }
+
     /// The map vote shown, with the server's time now; none while Tab
     /// shows the scores (`map_vote_draw` gives way to them).
     pub fn map_vote(&self) -> Option<(&mapvote::MapVote, f64)> {
@@ -4513,6 +4528,7 @@ fn run(arguments: Vec<String>, event_loop: impl FnOnce() -> Result<EventLoop<()>
     let mut compress_textures = false;
     let mut compress_etc2 = false;
     let mut fullscreen = saved.fullscreen;
+    let mut screenshots: Vec<f32> = Vec::new();
     let mut particles = saved.particles;
     let mut decals = saved.decals;
     let mut play: Option<std::net::SocketAddr> = None;
@@ -4545,6 +4561,13 @@ fn run(arguments: Vec<String>, event_loop: impl FnOnce() -> Result<EventLoop<()>
             "--etc2" => compress_etc2 = true,
             // Start in borderless fullscreen (F11 or Alt+Enter toggles).
             "--fullscreen" => fullscreen = true,
+            // Take a screenshot after that many seconds of play, several
+            // with commas: no key to press, nor a window on top.
+            "--screenshots" => {
+                let times = args.next().context("--screenshots needs seconds")?;
+                screenshots = times.split(',').map(str::parse).collect::<Result<_, _>>().context("--screenshots needs seconds")?;
+                screenshots.sort_by(|a, b| b.total_cmp(a));
+            }
             "--no-particles" => particles = false,
             "--no-decals" => decals = false,
             // A demo without a window (`--no-window`): played to its end,
@@ -4929,6 +4952,7 @@ fn run(arguments: Vec<String>, event_loop: impl FnOnce() -> Result<EventLoop<()>
     // is 0): waiting spares the GPU and the battery.
     let vsync = vsync && saved.game_number("vid_vsync", 1.0) != 0.0;
     let options = Options {
+        screenshots,
         fullscreen,
         config: saved,
         particles,
@@ -5537,6 +5561,7 @@ impl LoadTimes {
 fn build_game_with(o: &Options, mut vfs: Vfs, map_name: Option<String>, connection: Option<client::Connection>, mixer: Option<audio::SharedMixer>, sounds: audio::SoundCache) -> Result<App> {
     let Options {
         fullscreen: _,
+        screenshots: _,
         config,
         particles: with_particles,
         decals: with_decals,
@@ -5978,7 +6003,7 @@ fn build_game_with(o: &Options, mut vfs: Vfs, map_name: Option<String>, connecti
                 // `gl_picmip` leaves the particle font alone.
                 let info = rexuiz_assets::shader::ShaderInfo { name: particles::FONT.into(), blend, two_sided: true, no_picmip: true, ..Default::default() };
                 let material =
-                    rexuiz_assets::Material { name: particles::FONT.into(), info: Some(info), image: Some(image.clone()), frames: Vec::new(), detail: Default::default() };
+                    rexuiz_assets::Material { name: particles::FONT.into(), info: Some(info), image: Some(image.clone()), frames: Vec::new(), detail: Default::default(), glows: Vec::new() };
                 let vertices = vec![rexuiz_assets::bsp::Vertex::default(); particles::CAPACITY * 4];
                 models.push(PlacedModel {
                     parts: vec![ModelPart { material, vertices: vertices.clone(), indices: particles::quad_indices() }],
@@ -6009,7 +6034,7 @@ fn build_game_with(o: &Options, mut vfs: Vfs, map_name: Option<String>, connecti
             no_picmip: true,
             ..Default::default()
         };
-        let material = rexuiz_assets::Material { name: particles::FONT.into(), info: Some(info), image: Some(image.clone()), frames: Vec::new(), detail: Default::default() };
+        let material = rexuiz_assets::Material { name: particles::FONT.into(), info: Some(info), image: Some(image.clone()), frames: Vec::new(), detail: Default::default(), glows: Vec::new() };
         let vertices = vec![rexuiz_assets::bsp::Vertex::default(); decals::CAPACITY * 4];
         let instance = models.iter().map(|m| m.instances.len()).sum::<usize>();
         let indices = particles::quad_indices_for(decals::CAPACITY);
@@ -6038,7 +6063,7 @@ fn build_game_with(o: &Options, mut vfs: Vfs, map_name: Option<String>, connecti
             beams::Blend::Alpha => rexuiz_assets::shader::Blend::Alpha,
         };
         let info = rexuiz_assets::shader::ShaderInfo { name: texture.into(), blend: blend_mode, two_sided: true, ..Default::default() };
-        let material = rexuiz_assets::Material { name: texture.into(), info: Some(info), image: Some(image), frames: Vec::new(), detail: Default::default() };
+        let material = rexuiz_assets::Material { name: texture.into(), info: Some(info), image: Some(image), frames: Vec::new(), detail: Default::default(), glows: Vec::new() };
         let vertices = vec![rexuiz_assets::bsp::Vertex::default(); beams::CAPACITY * 4];
         let instance = models.iter().map(|m| m.instances.len()).sum::<usize>();
         models.push(PlacedModel {
@@ -6050,7 +6075,7 @@ fn build_game_with(o: &Options, mut vfs: Vfs, map_name: Option<String>, connecti
     // The players' flags, in one copy. Lit as the models are.
     let back_flags = on_server.then(|| flags::Atlas::new(|code| rexuiz_assets::image::load(&vfs, &scoreboard::flag_picture(&scoreboard::flag_folder(""), code, 0.0)))).flatten().map(|atlas| {
         let info = rexuiz_assets::shader::ShaderInfo { name: flags::TEXTURE.into(), blend: rexuiz_assets::shader::Blend::Alpha, two_sided: true, no_picmip: true, ..Default::default() };
-        let material = rexuiz_assets::Material { name: flags::TEXTURE.into(), info: Some(info), image: Some(atlas.image.clone()), frames: Vec::new(), detail: Default::default() };
+        let material = rexuiz_assets::Material { name: flags::TEXTURE.into(), info: Some(info), image: Some(atlas.image.clone()), frames: Vec::new(), detail: Default::default(), glows: Vec::new() };
         let vertices = vec![rexuiz_assets::bsp::Vertex::default(); flags::CAPACITY * 4];
         let instance = models.iter().map(|m| m.instances.len()).sum::<usize>();
         models.push(PlacedModel {
@@ -6077,12 +6102,13 @@ fn build_game_with(o: &Options, mut vfs: Vfs, map_name: Option<String>, connecti
             };
             let hand_parts =
                 model.hand.parts.iter().zip(&hand).map(|(p, v)| ModelPart { material: p.material.clone(), vertices: v.clone(), indices: p.indices.clone() }).collect();
-            // Each part's image and colour masks, where it has a mask.
-            type Masked = Vec<(usize, rexuiz_assets::image::Image, Option<rexuiz_assets::image::Image>, Option<rexuiz_assets::image::Image>)>;
-            let masked = |parts: Vec<(Option<rexuiz_assets::image::Image>, Option<rexuiz_assets::image::Image>, Option<rexuiz_assets::image::Image>)>| -> Masked {
-                parts.into_iter().enumerate().filter_map(|(i, (image, shirt, pants))| (shirt.is_some() || pants.is_some()).then_some((i, image?, shirt, pants))).collect()
+            // Each part's image, glow and colour masks, where it has a mask.
+            type Picture = Option<rexuiz_assets::image::Image>;
+            type Masked = Vec<(usize, rexuiz_assets::image::Image, Picture, Picture, Picture)>;
+            let masked = |parts: Vec<(Picture, Picture, Picture, Picture)>| -> Masked {
+                parts.into_iter().enumerate().filter_map(|(i, (image, glow, shirt, pants))| (shirt.is_some() || pants.is_some()).then_some((i, image?, glow, shirt, pants))).collect()
             };
-            let hand_masked = masked(model.hand.parts.iter().map(|p| (p.material.image.clone(), p.shirt.clone(), p.pants.clone())).collect());
+            let hand_masked = masked(model.hand.parts.iter().map(|p| (p.material.image.clone(), p.material.glows.first().cloned().flatten(), p.shirt.clone(), p.pants.clone())).collect());
             let gun_masked = masked(
                 model
                     .gun
@@ -6092,7 +6118,7 @@ fn build_game_with(o: &Options, mut vfs: Vfs, map_name: Option<String>, connecti
                             .iter()
                             .map(|p| {
                                 let (shirt, pants) = rexuiz_assets::colormap::load_masks(&vfs, &p.material.name);
-                                (p.material.image.clone(), shirt, pants)
+                                (p.material.image.clone(), p.material.glows.first().cloned().flatten(), shirt, pants)
                             })
                             .collect()
                     })
@@ -6101,13 +6127,14 @@ fn build_game_with(o: &Options, mut vfs: Vfs, map_name: Option<String>, connecti
             // The renderer's model of the copy just made.
             let mut note = |models: &Vec<PlacedModel>, masked: &Masked| {
                 let instance = models.iter().map(|m| m.instances.len()).sum::<usize>() - 1;
-                for (part, image, shirt, pants) in masked {
+                for (part, image, glow, shirt, pants) in masked {
                     view_masks.push(ViewMask {
                         model: models.len() - 1,
                         part: *part,
                         instance,
                         image: image.clone(),
                         shirt: shirt.clone(),
+                        glow: glow.clone(),
                         pants: pants.clone(),
                         worn: None,
                     });

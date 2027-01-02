@@ -73,12 +73,14 @@ impl VertexSender<'_> {
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct TexUniform {
+    /// The matrix; then, in the first row, 1 for a surface with a glow.
     rows: [[f32; 4]; 2],
 }
 
 impl TexUniform {
-    fn new(m: [[f32; 3]; 2]) -> Self {
-        Self { rows: m.map(|r| [r[0], r[1], r[2], 0.0]) }
+    fn new(m: [[f32; 3]; 2], glows: bool) -> Self {
+        let [s, t] = m;
+        Self { rows: [[s[0], s[1], s[2], f32::from(u8::from(glows))], [t[0], t[1], t[2], 0.0]] }
     }
 }
 
@@ -93,6 +95,8 @@ struct GpuMaterial {
     transform: Option<u64>,
     /// Its images are not shrunk by picmip (`nopicmip`).
     full_size: bool,
+    /// The light it gives off (`_glow`), the first frame's for an animation.
+    glow: Option<wgpu::TextureView>,
     /// Its relief and gloss, when it has them and they are drawn.
     detail: Option<wgpu::BindGroup>,
     /// What a reflecting surface binds, when reflections are drawn: its
@@ -157,11 +161,12 @@ fn tc_slot(device: &wgpu::Device) -> u64 {
 }
 
 /// A material's texture matrix binding: its slot of `transforms`, or
-/// `identity` for a material without `tcMod`s (`None`).
-fn transform_binding<'a>(transforms: &'a wgpu::Buffer, identity: &'a wgpu::Buffer, offset: Option<u64>) -> wgpu::BindingResource<'a> {
+/// `identity` for a material without `tcMod`s (`None`): the plain one, or
+/// the one of surfaces that glow.
+fn transform_binding<'a>(transforms: &'a wgpu::Buffer, identity: &'a [wgpu::Buffer; 2], offset: Option<u64>, glows: bool) -> wgpu::BindingResource<'a> {
     match offset {
         Some(offset) => wgpu::BindingResource::Buffer(wgpu::BufferBinding { buffer: transforms, offset, size: wgpu::BufferSize::new(std::mem::size_of::<TexUniform>() as u64) }),
-        None => identity.as_entire_binding(),
+        None => identity[usize::from(glows)].as_entire_binding(),
     }
 }
 
@@ -867,9 +872,11 @@ pub struct Renderer {
     model_materials: Vec<Vec<Option<usize>>>,
     /// What [`Renderer::paint_part`] needs to rebuild a material.
     material_layout: wgpu::BindGroupLayout,
+    /// What a surface that gives off no light binds as its glow.
+    dark: wgpu::TextureView,
     detail_layout: wgpu::BindGroupLayout,
     repeat: wgpu::Sampler,
-    identity: wgpu::Buffer,
+    identity: [wgpu::Buffer; 2],
     /// The `tcMod` materials' texture matrices, one slot each (aligned
     /// for a uniform binding), written in one go when some moved: one
     /// write per material and frame took 0.5 ms with 140 of them.
@@ -1203,7 +1210,7 @@ impl Renderer {
                 },
                 wgpu::BindGroupLayoutEntry {
                     binding: 2,
-                    visibility: wgpu::ShaderStages::VERTEX,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
                     ty: wgpu::BindingType::Buffer {
                         ty: wgpu::BufferBindingType::Uniform,
                         has_dynamic_offset: false,
@@ -1211,12 +1218,24 @@ impl Renderer {
                     },
                     count: None,
                 },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
             ],
         });
-        let identity = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("identity transform"),
-            contents: bytemuck::bytes_of(&TexUniform::new(IDENTITY)),
-            usage: wgpu::BufferUsages::UNIFORM,
+        let identity = [false, true].map(|glows| {
+            device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("identity transform"),
+                contents: bytemuck::bytes_of(&TexUniform::new(IDENTITY, glows)),
+                usage: wgpu::BufferUsages::UNIFORM,
+            })
         });
 
         let repeat = device.create_sampler(&wgpu::SamplerDescriptor {
@@ -1263,7 +1282,8 @@ impl Renderer {
             mapped_at_creation: false,
         });
         let tc_next = std::cell::Cell::new(0u64);
-        let material_group = |view: &wgpu::TextureView, sampler: &wgpu::Sampler, transform: wgpu::BindingResource| {
+        let dark = upload(&Image { width: 1, height: 1, rgba: std::sync::Arc::new(vec![0, 0, 0, 255]), compressed: None }, false);
+        let material_group = |view: &wgpu::TextureView, glow: Option<&wgpu::TextureView>, sampler: &wgpu::Sampler, transform: wgpu::BindingResource| {
             device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: None,
                 layout: &material_layout,
@@ -1271,6 +1291,7 @@ impl Renderer {
                     wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(view) },
                     wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(sampler) },
                     wgpu::BindGroupEntry { binding: 2, resource: transform },
+                    wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(glow.unwrap_or(&dark)) },
                 ],
             })
         };
@@ -1338,12 +1359,15 @@ impl Renderer {
                 tc_next.set(offset + tc_slot(&device));
                 offset
             });
-            let binding = || transform_binding(&transforms, &identity, transform);
+            let binding = || transform_binding(&transforms, &identity, transform, !material.glows.is_empty());
             let full_size = full_size(material);
             let picmip = if full_size { 0 } else { picmip };
+            let glows: Vec<_> = material.glows.iter().map(|glow| glow.as_ref().map(|image| upload_reduced(image, true, picmip))).collect();
+            let glow = |n: usize| glows.get(n).and_then(Option::as_ref);
             GpuMaterial {
                 full_size,
-                frames: material_images(material).iter().map(|image| material_group(&upload_reduced(image, true, picmip), &repeat, binding())).collect(),
+                frames: material_images(material).iter().enumerate().map(|(n, image)| material_group(&upload_reduced(image, true, picmip), glow(n), &repeat, binding())).collect(),
+                glow: glow(0).cloned(),
                 frequency: material.info.as_ref().map_or(0.0, |i| i.anim_frequency),
                 tc_mods,
                 transform,
@@ -1671,7 +1695,7 @@ impl Renderer {
                 }),
                 sides: images
                     .iter()
-                    .map(|image| material_group(&upload_reduced(image, false, quality.picmip), &clamp, identity.as_entire_binding()))
+                    .map(|image| material_group(&upload_reduced(image, false, quality.picmip), None, &clamp, identity[0].as_entire_binding()))
                     .collect(),
             }
         });
@@ -1699,6 +1723,7 @@ impl Renderer {
             let mut renderer = Self {
                 model_materials,
                 material_layout,
+                dark,
                 detail_layout,
                 repeat,
                 transforms_data: vec![0; transforms.size() as usize],
@@ -1843,14 +1868,16 @@ impl Renderer {
     pub fn paint_part(&mut self, model: usize, part: usize, paint: &Paint) {
         let Some(&Some(m)) = self.model_materials.get(model).and_then(|p| p.get(part)) else { return };
         let picmip = if self.materials[m].full_size { 0 } else { self.picmip };
+        let glow = paint.glow.as_ref().map(|image| cached_texture(&mut self.textures.borrow_mut(), &self.device, &self.queue, image, true, picmip));
+        self.materials[m].glow = glow;
         // The model's own image, sent already.
         let known = (std::sync::Arc::as_ptr(&paint.base.rgba) as usize, true, picmip);
         if paint.colors.is_none() && self.textures.borrow().get(&known).is_some_and(|(pixels, _)| pixels.strong_count() > 0) {
             self.painter.forget(m);
-            let group = self.material_group(&paint.base, picmip, self.materials[m].transform);
+            let group = self.material_group(&paint.base, self.materials[m].glow.as_ref(), picmip, self.materials[m].transform);
             self.materials[m].frames = vec![group];
         } else if let Some(view) = self.painter.ask(m, paint, picmip).map(|p| p.texture.clone()) {
-            self.materials[m].frames = vec![self.view_group(&view, self.materials[m].transform)];
+            self.materials[m].frames = vec![self.view_group(&view, self.materials[m].glow.as_ref(), self.materials[m].transform)];
         }
     }
 
@@ -1859,19 +1886,19 @@ impl Renderer {
         let mut ready = Vec::new();
         self.painter.ready(|material, painted| ready.push((material, painted.texture.clone())));
         for (m, view) in ready {
-            self.materials[m].frames = vec![self.view_group(&view, self.materials[m].transform)];
+            self.materials[m].frames = vec![self.view_group(&view, self.materials[m].glow.as_ref(), self.materials[m].transform)];
         }
     }
 
     /// What a material binds to draw with `image`, shrunk by `picmip`.
-    fn material_group(&self, image: &Image, picmip: u32, transform: Option<u64>) -> wgpu::BindGroup {
+    fn material_group(&self, image: &Image, glow: Option<&wgpu::TextureView>, picmip: u32, transform: Option<u64>) -> wgpu::BindGroup {
         let view = cached_texture(&mut self.textures.borrow_mut(), &self.device, &self.queue, image, true, picmip);
-        self.view_group(&view, transform)
+        self.view_group(&view, glow, transform)
     }
 
-    /// What a material binds to draw with the texture `view`.
-    fn view_group(&self, view: &wgpu::TextureView, transform: Option<u64>) -> wgpu::BindGroup {
-        let transform = transform_binding(&self.transforms, &self.identity, transform);
+    /// What a material binds to draw with the texture `view`, giving off `glow`.
+    fn view_group(&self, view: &wgpu::TextureView, glow: Option<&wgpu::TextureView>, transform: Option<u64>) -> wgpu::BindGroup {
+        let transform = transform_binding(&self.transforms, &self.identity, transform, glow.is_some());
         self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: None,
             layout: &self.material_layout,
@@ -1879,6 +1906,7 @@ impl Renderer {
                 wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(view) },
                 wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.repeat) },
                 wgpu::BindGroupEntry { binding: 2, resource: transform },
+                wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(glow.unwrap_or(&self.dark)) },
             ],
         })
     }
@@ -1903,9 +1931,9 @@ impl Renderer {
                 let Some(pass) = self.batches.iter().find(|b| b.material == like).map(|b| b.pass) else { continue };
                 let like = &self.materials[like];
                 let picmip = if like.full_size { 0 } else { self.picmip };
-                let frames = material_images(&part.material).iter().map(|image| self.material_group(image, picmip, like.transform)).collect();
+                let frames = material_images(&part.material).iter().map(|image| self.material_group(image, like.glow.as_ref(), picmip, like.transform)).collect();
                 let material = self.materials.len() + materials.len();
-                materials.push(GpuMaterial { frames, frequency: like.frequency, tc_mods: like.tc_mods.clone(), transform: like.transform, full_size: like.full_size, detail: like.detail.clone(), reflection: like.reflection.clone() });
+                materials.push(GpuMaterial { frames, frequency: like.frequency, tc_mods: like.tc_mods.clone(), transform: like.transform, full_size: like.full_size, glow: like.glow.clone(), detail: like.detail.clone(), reflection: like.reflection.clone() });
                 own[p] = Some(material);
                 let mut parts = Vec::with_capacity(model.instances.len());
                 for (n, instance) in model.instances.iter().enumerate() {
@@ -2049,7 +2077,8 @@ impl Renderer {
             entries: &[
                 wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&color) },
                 wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.clamp) },
-                wgpu::BindGroupEntry { binding: 2, resource: self.identity.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 2, resource: self.identity[0].as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&self.dark) },
             ],
         });
         CameraTarget { size, msaa, color, depth, group }
@@ -2242,7 +2271,7 @@ impl Renderer {
         let mut moved = false;
         for material in &self.materials {
             if let Some(offset) = material.transform {
-                let m = TexUniform::new(texture_matrix(&material.tc_mods, time));
+                let m = TexUniform::new(texture_matrix(&material.tc_mods, time), material.glow.is_some());
                 let slot = &mut self.transforms_data[offset as usize..offset as usize + std::mem::size_of::<TexUniform>()];
                 if slot != bytemuck::bytes_of(&m) {
                     slot.copy_from_slice(bytemuck::bytes_of(&m));

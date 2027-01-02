@@ -5361,6 +5361,13 @@ impl ApplicationHandler for Shell {
         self.watch_live();
         self.apply_editor_change();
         self.joycon_keys();
+        // `--screenshots`, on the game's clock.
+        if let Some(game) = &mut self.game
+            && self.options.screenshots.last().is_some_and(|&at| game.seconds_played() >= at)
+        {
+            self.options.screenshots.pop();
+            game.request("screenshot");
+        }
         // The bound commands the game left to the console (F1 to F12...).
         for line in self.game.as_mut().map(App::take_console_requests).unwrap_or_default() {
             for words in crate::client::commands(&line) {
