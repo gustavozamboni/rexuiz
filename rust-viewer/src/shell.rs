@@ -1502,7 +1502,9 @@ fn graphics_quality(ui: &mut egui::Ui, options: &mut crate::Options) {
                     }
                 }
             });
-            ui.label(crate::i18n::tr("In use: {}").replace("{}", &options.adapter)).on_hover_text(crate::i18n::tr("A change applies at the next start."));
+            // Cut at the column's edge: a long name pushed the whole
+            // column under the next one. Whole when pointed at.
+            ui.add(egui::Label::new(crate::i18n::tr("In use: {}").replace("{}", &options.adapter)).truncate()).on_hover_text(crate::i18n::tr("A change applies at the next start."));
         });
         ui.end_row();
         named(ui, "vid_samples", crate::i18n::tr("Antialiasing"));

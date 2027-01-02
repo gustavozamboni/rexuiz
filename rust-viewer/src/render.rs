@@ -470,6 +470,7 @@ struct Pipelines {
     made_for: (u32, wgpu::TextureFormat, [bool; 3]),
     world: Vec<(Pass, bool, wgpu::RenderPipeline)>,
     sky: wgpu::RenderPipeline,
+    background: wgpu::RenderPipeline,
 }
 
 /// How frames are shown. Without `vsync`, full screen: at once, as
@@ -839,6 +840,9 @@ pub struct Renderer {
     lightmaps: Vec<wgpu::BindGroup>,
     batches: Vec<DrawBatch>,
     sky: Option<Sky>,
+    /// Black where nothing else is drawn, without a sky
+    /// ([`Renderer::draw_background`]).
+    background: wgpu::RenderPipeline,
     white_lightmap: usize,
     /// One indexed draw per visible run, used by `multi_draw_indexed_indirect`
     /// when the device supports indirect drawing; `None` otherwise.
@@ -1479,12 +1483,18 @@ impl Renderer {
             bind_group_layouts: &[Some(&camera_layout), Some(&material_layout), Some(&texture_layout)],
             immediate_size: 0,
         });
+        let plain_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("background"), bind_group_layouts: &[], immediate_size: 0 });
         let detailed_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("world, relief and gloss"),
             bind_group_layouts: &[Some(&camera_layout), Some(&material_layout), Some(&texture_layout), Some(&detail_layout)],
             immediate_size: 0,
         });
         let vertex_attributes = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x2, 2 => Float32x2, 3 => Unorm8x4, 4 => Float32x4, 5 => Float32x3];
+        let buffers = [Some(wgpu::VertexBufferLayout {
+            array_stride: std::mem::size_of::<GpuVertex>() as u64,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: &vertex_attributes,
+        })];
         let detail_constants = [("GLOSS", f64::from(u8::from(quality.gloss))), ("RELIEF", f64::from(u8::from(quality.relief)))];
         let pipeline_culled = |entry: &str,
                                blend: Option<wgpu::BlendState>,
@@ -1494,16 +1504,21 @@ impl Renderer {
                                one_sided: bool| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(entry),
-                layout: Some(if entry.ends_with("_detail") { &detailed_layout } else { &layout }),
+                layout: Some(match entry {
+                    "fs_background" => &plain_layout,
+                    _ if entry.ends_with("_detail") => &detailed_layout,
+                    _ => &layout,
+                }),
                 vertex: wgpu::VertexState {
                     module: &module,
-                    entry_point: Some(if entry == "fs_sky" { "vs_sky" } else { "vs_main" }),
+                    entry_point: Some(match entry {
+                        "fs_sky" => "vs_sky",
+                        "fs_background" => "vs_background",
+                        _ => "vs_main",
+                    }),
                     compilation_options: Default::default(),
-                    buffers: &[Some(wgpu::VertexBufferLayout {
-                        array_stride: std::mem::size_of::<GpuVertex>() as u64,
-                        step_mode: wgpu::VertexStepMode::Vertex,
-                        attributes: &vertex_attributes,
-                    })],
+                    // The background's triangle has no vertices stored.
+                    buffers: if entry == "fs_background" { &[] } else { &buffers },
                 },
                 // One-sided surfaces lose their back faces; the map's
                 // triangles are clockwise seen from the front.
@@ -1585,13 +1600,14 @@ impl Renderer {
         // The sky is seen from inside: two-sided.
         one_sided.set(false);
         let sky = pipeline("fs_sky", None, false, LessEqual);
-        Pipelines { made_for, world: pipelines, sky }
+        let background = pipeline("fs_background", None, false, LessEqual);
+        Pipelines { made_for, world: pipelines, sky, background }
         };
         times.part("batches");
         let compiled = gpu.pipelines.borrow_mut().take().filter(|p| p.made_for == made_for).unwrap_or_else(compile);
         times.part("pipelines");
         *gpu.pipelines.borrow_mut() = Some(compiled.clone());
-        let Pipelines { world: pipelines, sky: sky_pipeline, .. } = compiled;
+        let Pipelines { world: pipelines, sky: sky_pipeline, background, .. } = compiled;
 
         // The sky box surrounds the camera, behind everything: at the
         // farthest depth, with a view matrix that has no translation.
@@ -1719,6 +1735,7 @@ impl Renderer {
                 lightmaps,
                 batches,
                 sky,
+                background,
                 white_lightmap,
                 indirect,
                 visible_triangles: 0,
@@ -2039,6 +2056,32 @@ impl Renderer {
     }
 
     /// The sky, where nothing opaque hides it.
+    /// What is seen where no surface is: the sky box, else black. Every
+    /// pixel of the view is so written once at least, and the view needs no
+    /// clearing first ([`Renderer::first_colour`]).
+    fn draw_background(&self, pass: &mut wgpu::RenderPass<'_>, camera_view: bool) {
+        match &self.sky {
+            Some(sky) => self.draw_sky(sky, pass, camera_view),
+            None => {
+                pass.set_pipeline(&self.background);
+                pass.draw(0..3, 0..1);
+            }
+        }
+    }
+
+    /// How the world's picture starts. [`Renderer::draw_background`] writes
+    /// what the surfaces leave, so it is not cleared: filling the screen
+    /// once more took a tenth of a frame (Intel UHD 630, 2560x1440). Phones'
+    /// GPUs clear for nothing, and would read the old picture otherwise.
+    fn first_colour() -> wgpu::LoadOp<wgpu::Color> {
+        if cfg!(target_os = "android") {
+            return wgpu::LoadOp::Clear(SKY_COLOR);
+        }
+        // SAFETY: draw_scene always draws the background, over the whole
+        // view, behind what it drew: no pixel keeps what it held.
+        wgpu::LoadOp::DontCare(unsafe { wgpu::LoadOpDontCare::enabled() })
+    }
+
     fn draw_sky(&self, sky: &Sky, pass: &mut wgpu::RenderPass<'_>, camera_view: bool) {
         pass.set_pipeline(&sky.pipeline);
         pass.set_bind_group(0, if camera_view { &sky.camera_view_group } else { &sky.camera_group }, &[]);
@@ -2064,7 +2107,7 @@ impl Renderer {
             pass.set_index_buffer(self.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
         };
         bind(pass);
-        let mut sky = self.sky.as_ref();
+        let mut background = true;
         let mut current = None;
         let mut front = false;
         let camera_group = self.camera_target.as_ref().map(|t| &t.group);
@@ -2081,10 +2124,10 @@ impl Renderer {
                 continue;
             }
             // Batches are sorted by pass: the first one seen through.
-            if step > Pass::AlphaTest && let Some(sky) = sky.take() {
+            if step > Pass::AlphaTest && std::mem::take(&mut background) {
                 pass.set_viewport(0.0, 0.0, width, height, 0.0, 1.0);
                 front = false;
-                self.draw_sky(sky, pass, camera_view);
+                self.draw_background(pass, camera_view);
                 bind(pass);
                 current = None;
             }
@@ -2136,9 +2179,9 @@ impl Renderer {
                 }
             }
         }
-        if let Some(sky) = sky {
+        if background {
             pass.set_viewport(0.0, 0.0, width, height, 0.0, 1.0);
-            self.draw_sky(sky, pass, camera_view);
+            self.draw_background(pass, camera_view);
         }
     }
 
@@ -2295,7 +2338,7 @@ impl Renderer {
                     depth_slice: None,
                     resolve_target: target.msaa.is_some().then_some(&target.color),
                     ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(SKY_COLOR),
+                        load: Self::first_colour(),
                         store: if target.msaa.is_some() { wgpu::StoreOp::Discard } else { wgpu::StoreOp::Store },
                     },
                 })],
@@ -2316,7 +2359,7 @@ impl Renderer {
                     depth_slice: None,
                     resolve_target: msaa.is_some().then_some(&world_view),
                     ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(SKY_COLOR),
+                        load: Self::first_colour(),
                         store: if msaa.is_some() { wgpu::StoreOp::Discard } else { wgpu::StoreOp::Store },
                     },
                 })],

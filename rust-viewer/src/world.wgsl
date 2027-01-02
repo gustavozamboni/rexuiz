@@ -106,6 +106,18 @@ fn vs_sky(v: VertexIn) -> VertexOut {
     return out;
 }
 
+// Black behind everything, where no sky is drawn: one triangle over the
+// whole view, at the farthest depth.
+@vertex
+fn vs_background(@builtin(vertex_index) n: u32) -> @builtin(position) vec4<f32> {
+    return vec4<f32>(f32(n & 1u) * 4.0 - 1.0, f32(n >> 1u) * 4.0 - 1.0, 1.0, 1.0);
+}
+
+@fragment
+fn fs_background() -> @location(0) vec4<f32> {
+    return vec4<f32>(0.0, 0.0, 0.0, 1.0);
+}
+
 // Dynamic lights as DarkPlacesRM's light pass without shadows: the
 // light's colour times the surface's facing (Lambert) times the
 // attenuation of `R_Shadow_MakeTextures` (`r_shadow_lightattenuation-
