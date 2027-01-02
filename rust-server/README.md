@@ -1881,37 +1881,21 @@ default). The channel (`netchan.rs`) and the message reader and writer
     `models/player/`) plus those two formats. Only Rust viewers draw
     them; a DarkPlaces player sees the model missing. 0 keeps the game's
     own rule.
-  - `sv_armor_glow` (1): the armour of the players a Rust viewer may
-    see, sent as `rs_armor ENTITY:ARMOR...` (rounded to 5, on a change
-    at most 5 times a second, and every 5 s), for the viewer to show on
-    them as `sv_armor_glow_style` says. The entities are the bodies Rexuiz draws
-    players with (`body`, and a split model's torso), not the players'
-    own. By the same rule, `rs_mega ENTITY...` names those with more
-    health than players spawn with (`g_balance_health_start`, at least
-    100): megahealth. 0 sends none, 1 teammates only (team games), 2 everyone, enemies
-    included. The game's own code never sends other players' armour,
-    so other clients see no difference.
-  - `sv_armor_glow_style` (1): how the viewers show it, sent as
-    `rs_marks N`. 1: icons in the middle of the body, seen through it but
-    never through walls, a red heart for megahealth and a green shield for
-    armour, fainter under 100 points. 2: soft outlines that breathe, red
-    for megahealth and green, yellow (100) then orange (200) for armour; up
-    to two rings a player, the most important inside. With both, the
-    powerups glow faster and over these, from the effects every server
-    sends: the shield (`EF_RED`) purple, strength (`EF_BLUE`) blue; your own
-    top outline is also on the weapon in hand. 0: none of it, the powerups'
-    neither. A viewer draws nothing of this on a server that does not send
-    `rs_marks`, and its player can choose another style or none
-    (`viewer_player_marks`), never see more. For a style by game type, use
-    the game's own hooks, `_all` running first:
-    `alias sv_hook_gamestart_all "sv_armor_glow_style 1"` and
-    `alias sv_hook_gamestart_ctf "sv_armor_glow_style 2"`.
+  - `sv_powerup_glow` (1): in Rust viewers, strength (`EF_BLUE`) glows
+    blue and the shield (`EF_RED`) purple, outlines that pulse around the
+    player and the weapon in hand; told by `rs_glow 1`. 0, or a server
+    that does not send it: players look as the game draws them. Each
+    player can turn it off (`viewer_powerup_glow 0`). For a setting by
+    game type, use the game's own hooks, `_all` running first:
+    `alias sv_hook_gamestart_all "sv_powerup_glow 1"` and
+    `alias sv_hook_gamestart_ctf "sv_powerup_glow 0"`.
   - `sv_player_flags` (1): Rust viewers show each player's country flag
     on their back, told by `rs_flags BODY:PLAYER...`, the entity drawn
     and its player's. The countries are the scoreboard's, so this needs
     `sv_ip2country 1` and the flag package (`flagicons`); bots without a
     country (`sv_ip2country_bot_flag`) have a robot flag. 0, or a
-    server that does not send it: no flags. Each player can hide them
+    server that does not send it: none on the back. The flag before the
+    name of a player pointed at needs only the countries. Each player can hide them
     (`viewer_player_flags 0`).
 - **Public server list:** with `sv_public 1` (0 by default) the server
   sends `heartbeat DarkPlaces` from its game port to the masters

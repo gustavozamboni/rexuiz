@@ -195,19 +195,15 @@ fn fs_sky(v: VertexOut) -> @location(0) vec4<f32> {
     return graded(textureSample(diffuse, diffuse_sampler, v.texcoord));
 }
 
-// The aura (added light) of armour, megahealth and powerups: the vertex
-// colour, brightest where the surface turns away from the eye (a soft
-// outline around the player, per pixel). The vertex alpha sets the pace:
-// 1 breathes slowly (armour, megahealth), 0 pulses fast and deeper
-// (powerups).
+// The aura (added light) of a powerup: the vertex colour, brightest where
+// the surface turns away from the eye (a soft outline around the player,
+// per pixel), pulsing about twice a second.
 @fragment
 fn fs_aura(v: VertexOut) -> @location(0) vec4<f32> {
     let n = normalize(v.normal);
     let to_eye = normalize(camera.eye.xyz - v.world);
     let rim = pow(1.0 - abs(dot(n, to_eye)), 2.5);
-    let fast = 1.0 - v.color.a;
-    let depth = 0.2 + 0.15 * fast;
-    let pulse = 1.0 - depth + depth * sin(camera.params.z * (5.0 + 7.0 * fast));
+    let pulse = 0.65 + 0.35 * sin(camera.params.z * 12.0);
     return vec4<f32>(v.color.rgb * rim * pulse, 1.0);
 }
 

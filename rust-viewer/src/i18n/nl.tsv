@@ -532,10 +532,10 @@ At its lowest: about {} % more fps.	Op de laagste stand: ongeveer {} % meer fps.
 Changed from neutral: about {} % fewer fps.	Anders dan neutraal: ongeveer {} % minder fps.
 Point at an option to see what it does and costs. Measured on an Intel UHD 630 at 2560 × 1440; other graphics chips differ.	Wijs een optie aan om te zien wat die doet en kost. Gemeten op een Intel UHD 630 bij 2560 × 1440; andere grafische chips verschillen.
 At 0.5: about {} % more fps.	Op 0.5: ongeveer {} % meer fps.
-Armour and health on players	Pantser en gezondheid op spelers
-As the server wants	Zoals de server wil
-Icons	Pictogrammen
-Glow	Gloed
-viewer_player_marks: how players' armour, extra health and power-ups show, on servers that offer it	viewer_player_marks: hoe pantser, extra gezondheid en power-ups van spelers te zien zijn, op servers die het aanbieden
 Country flags on players	Landvlaggen op spelers
-viewer_player_flags: each player's flag on their back, on servers that offer it	viewer_player_flags: de vlag van elke speler op de rug, op servers die het aanbieden
+Power-up glow	Gloed van power-ups
+viewer_powerup_glow: strength glows blue and the shield purple, on servers that offer it	viewer_powerup_glow: kracht gloeit blauw en het schild paars, op servers die het aanbieden
+viewer_player_flags: each player's flag before their name, and on their back on servers that offer it	viewer_player_flags: de vlag van elke speler voor de naam, en op de rug op servers die het aanbieden
+Names over players	Namen boven spelers
+Your team in team games	Je eigen team in teamspellen
+cl_shownames: the name of the player you point at	cl_shownames: de naam van de speler op wie je richt

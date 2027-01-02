@@ -532,10 +532,10 @@ At its lowest: about {} % more fps.	Auf dem niedrigsten Wert: etwa {} % mehr FPS
 Changed from neutral: about {} % fewer fps.	Abweichend vom neutralen Wert: etwa {} % weniger FPS.
 Point at an option to see what it does and costs. Measured on an Intel UHD 630 at 2560 × 1440; other graphics chips differ.	Zeige auf eine Option, um Wirkung und Kosten zu sehen. Gemessen auf einer Intel UHD 630 bei 2560 × 1440; andere Grafikchips weichen ab.
 At 0.5: about {} % more fps.	Bei 0.5: etwa {} % mehr FPS.
-Armour and health on players	Rüstung und Gesundheit an Spielern
-As the server wants	Wie der Server es will
-Icons	Symbole
-Glow	Leuchten
-viewer_player_marks: how players' armour, extra health and power-ups show, on servers that offer it	viewer_player_marks: wie Rüstung, Extra-Gesundheit und Power-ups der Spieler erscheinen, auf Servern, die es anbieten
 Country flags on players	Länderflaggen an Spielern
-viewer_player_flags: each player's flag on their back, on servers that offer it	viewer_player_flags: die Flagge jedes Spielers auf seinem Rücken, auf Servern, die es anbieten
+Power-up glow	Leuchten der Power-ups
+viewer_powerup_glow: strength glows blue and the shield purple, on servers that offer it	viewer_powerup_glow: Stärke leuchtet blau und der Schild violett, auf Servern, die es anbieten
+viewer_player_flags: each player's flag before their name, and on their back on servers that offer it	viewer_player_flags: die Flagge jedes Spielers vor seinem Namen und auf Servern, die es anbieten, auf dem Rücken
+Names over players	Namen über Spielern
+Your team in team games	In Teamspielen nur das eigene Team
+cl_shownames: the name of the player you point at	cl_shownames: der Name des Spielers, auf den du zielst

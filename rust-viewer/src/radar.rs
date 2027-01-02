@@ -24,6 +24,14 @@ pub struct Player {
     pub yaw: f32,
     /// The server stopped sending the place (`cnt`): not drawn.
     pub hidden: bool,
+    /// The entity of the player's body (`shownames_entnum`), 0 unknown, and
+    /// the top of its box over its origin (`maxs_z`).
+    pub body: u32,
+    pub top: f32,
+    /// Health and armour as sent ([`crate::names`]), 0 when you may not
+    /// know them.
+    pub health: i32,
+    pub armor: i32,
 }
 
 /// An Onslaught link (`radar_link_read`): from `start` to `end`, in the
@@ -59,6 +67,17 @@ impl Radar {
         let f = int("sendflags").unwrap_or(0);
         if let Some(n) = int("sv_entnum") {
             p.slot = usize::try_from(n - 1).ok();
+        }
+        if let Some(n) = int("shownames_entnum") {
+            p.body = u32::try_from(n).unwrap_or(0);
+        }
+        if let Some(top) = int("maxs_z") {
+            p.top = top as f32;
+        }
+        if f & 128 == 0 {
+            p.health = 0;
+        } else if let (Some(health), Some(armor)) = (int("health"), int("armorvalue")) {
+            (p.health, p.armor) = (health, armor);
         }
         if f & 64 != 0 {
             if let (Some(x), Some(y)) = (int("origin_x"), int("origin_y")) {
@@ -456,7 +475,7 @@ mod tests {
         let mut r = Radar::default();
         let e = |f: &[(&str, Value)]| Entity { kind: 1, fields: f.iter().map(|(n, v)| (n.to_string(), v.clone())).collect() };
         r.absorb_player(3, true, &e(&[("sendflags", Value::Int(1 | 2 | 4 | 64)), ("sv_entnum", Value::Int(2)), ("origin_x", Value::Int(10)), ("origin_y", Value::Int(20)), ("origin_z", Value::Int(30)), ("angles_y", Value::Int(90))]));
-        assert_eq!(r.players[&3], Player { slot: Some(1), origin: Vec3::new(10.0, 20.0, 30.0), yaw: 90.0, hidden: false });
+        assert_eq!(r.players[&3], Player { slot: Some(1), origin: Vec3::new(10.0, 20.0, 30.0), yaw: 90.0, ..Default::default() });
         r.absorb_player(3, false, &e(&[("sendflags", Value::Int(0))]));
         assert!(r.players[&3].hidden);
         r.ping(Vec3::ZERO, 1.0);

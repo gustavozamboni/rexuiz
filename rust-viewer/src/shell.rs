@@ -843,10 +843,13 @@ fn interface_settings(ui: &mut egui::Ui, c: &mut crate::config::Config) {
                 game_choice(ui, c, "cl_hidewaypoints", &[(0, "All"), (1, "Team waypoints only"), (2, "None")], 0.0);
                 ui.end_row();
                 let shown = c.game_number("cl_hidewaypoints", 0.0) == 0.0;
-                ui.label(crate::i18n::tr("Armour and health on players")).on_hover_text(crate::i18n::tr("viewer_player_marks: how players' armour, extra health and power-ups show, on servers that offer it"));
-                game_choice(ui, c, "viewer_player_marks", &[(-1, "As the server wants"), (1, "Icons"), (2, "Glow"), (0, "Off")], -1.0);
+                ui.label(crate::i18n::tr("Power-up glow")).on_hover_text(crate::i18n::tr("viewer_powerup_glow: strength glows blue and the shield purple, on servers that offer it"));
+                game_check(ui, c, "viewer_powerup_glow", "Show", true);
                 ui.end_row();
-                ui.label(crate::i18n::tr("Country flags on players")).on_hover_text(crate::i18n::tr("viewer_player_flags: each player's flag on their back, on servers that offer it"));
+                ui.label(crate::i18n::tr("Names over players")).on_hover_text(crate::i18n::tr("cl_shownames: the name of the player you point at"));
+                game_choice(ui, c, "cl_shownames", &[(0, "Never"), (1, "Your team in team games"), (2, "Always")], 1.0);
+                ui.end_row();
+                ui.label(crate::i18n::tr("Country flags on players")).on_hover_text(crate::i18n::tr("viewer_player_flags: each player's flag before their name, and on their back on servers that offer it"));
                 game_check(ui, c, "viewer_player_flags", "Show", true);
                 ui.end_row();
                 ui.label(crate::i18n::tr("Waypoint scale"));

@@ -233,9 +233,9 @@ struct CameraTarget {
     group: wgpu::BindGroup,
 }
 
-/// The material name that draws with the armour aura's shader
+/// The material name that draws with the aura's shader
 /// (`fs_aura`): its vertex colour is the aura's colour.
-pub const AURA_MATERIAL: &str = "rexuiz-rs/armor_glow";
+pub const AURA_MATERIAL: &str = "rexuiz-rs/aura";
 
 struct DrawBatch {
     pass: Pass,

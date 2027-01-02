@@ -532,10 +532,10 @@ At its lowest: about {} % more fps.	En düşükte: fps yaklaşık %{} artar.
 Changed from neutral: about {} % fewer fps.	Nötr değerden farklıysa: fps yaklaşık %{} azalır.
 Point at an option to see what it does and costs. Measured on an Intel UHD 630 at 2560 × 1440; other graphics chips differ.	Ne yaptığını ve maliyetini görmek için bir seçeneğin üzerine gelin. Intel UHD 630 ile 2560 × 1440'ta ölçüldü; diğer grafik yongaları farklıdır.
 At 0.5: about {} % more fps.	0.5 değerinde: fps yaklaşık %{} artar.
-Armour and health on players	Oyuncularda zırh ve sağlık
-As the server wants	Sunucunun istediği gibi
-Icons	Simgeler
-Glow	Parıltı
-viewer_player_marks: how players' armour, extra health and power-ups show, on servers that offer it	viewer_player_marks: destekleyen sunucularda oyuncuların zırhının, ek sağlığının ve güçlendirmelerinin nasıl gösterileceği
 Country flags on players	Oyuncularda ülke bayrakları
-viewer_player_flags: each player's flag on their back, on servers that offer it	viewer_player_flags: destekleyen sunucularda her oyuncunun sırtında bayrağı
+Power-up glow	Güçlendirme parıltısı
+viewer_powerup_glow: strength glows blue and the shield purple, on servers that offer it	viewer_powerup_glow: destekleyen sunucularda güç mavi, kalkan mor parlar
+viewer_player_flags: each player's flag before their name, and on their back on servers that offer it	viewer_player_flags: her oyuncunun bayrağı adının önünde, destekleyen sunucularda sırtında da
+Names over players	Oyuncuların üstünde adlar
+Your team in team games	Takım oyunlarında kendi takımın
+cl_shownames: the name of the player you point at	cl_shownames: nişan aldığın oyuncunun adı

@@ -532,10 +532,10 @@ At its lowest: about {} % more fps.	На минимуме: примерно на
 Changed from neutral: about {} % fewer fps.	При отличии от нейтрального: примерно на {} % меньше fps.
 Point at an option to see what it does and costs. Measured on an Intel UHD 630 at 2560 × 1440; other graphics chips differ.	Наведите указатель на настройку, чтобы узнать, что она делает и чего стоит. Измерено на Intel UHD 630 при 2560 × 1440; на других видеочипах иначе.
 At 0.5: about {} % more fps.	При 0.5: примерно на {} % больше fps.
-Armour and health on players	Броня и здоровье на игроках
-As the server wants	Как задано сервером
-Icons	Значки
-Glow	Свечение
-viewer_player_marks: how players' armour, extra health and power-ups show, on servers that offer it	viewer_player_marks: как показываются броня, дополнительное здоровье и усиления игроков на серверах, где это есть
 Country flags on players	Флаги стран на игроках
-viewer_player_flags: each player's flag on their back, on servers that offer it	viewer_player_flags: флаг каждого игрока на его спине на серверах, где это есть
+Power-up glow	Свечение усилений
+viewer_powerup_glow: strength glows blue and the shield purple, on servers that offer it	viewer_powerup_glow: сила светится синим, а щит фиолетовым на серверах, где это есть
+viewer_player_flags: each player's flag before their name, and on their back on servers that offer it	viewer_player_flags: флаг каждого игрока перед именем, а на серверах, где это есть, и на спине
+Names over players	Имена над игроками
+Your team in team games	В командных играх только своя команда
+cl_shownames: the name of the player you point at	cl_shownames: имя игрока, на которого вы смотрите

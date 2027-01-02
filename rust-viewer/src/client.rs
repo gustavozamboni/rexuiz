@@ -963,17 +963,10 @@ pub struct Session {
     /// (`g_weapon_ammo_warning`: 0 none, 1 big, 2 centred message);
     /// `None` from a server older than Rexuiz 2026-12.
     pub ammo_levels: Option<([f32; 4], i32)>,
-    /// The players' armour by entity, from a Rust server's `rs_armor`
-    /// (`sv_armor_glow`): the players this client may see glow by it.
-    pub armor_glow: std::collections::HashMap<u32, f32>,
-    /// The players with megahealth by entity, from a Rust server's
-    /// `rs_mega` (more health than they spawn with), seen by the same
-    /// rule as `armor_glow`; the whole list each time.
-    pub mega: std::collections::HashSet<u32>,
-    /// How the server wants those shown, and the powerups' auras: its
-    /// `rs_marks`. `Off` until it tells, so for good on any other server.
-    /// Kept through a level change.
-    pub marks: crate::marks::Style,
+    /// Whether the powerups glow ([`crate::netview::auras`]): a Rust
+    /// server's `rs_glow`; `false` until it tells, so for good on any
+    /// other server, where players look as its game draws them.
+    pub glow: bool,
     /// The entities to draw a flag on ([`crate::flags`]), each with its
     /// player's own (slot + 1), from the server's `rs_flags`; the whole
     /// list each time, none if it wants no flags or never tells.
@@ -1122,19 +1115,7 @@ impl Session {
                     let name = self.download.take().map(|d| d.name).unwrap_or_default();
                     self.download_end = Some(DownloadEnd::Failed(name, "stopped by the server".into()));
                 }
-                // The Rust server's armour glow: `ENTITY:ARMOR` pairs, the
-                // whole list each time.
-                "rs_armor" => {
-                    self.armor_glow = words[1..]
-                        .iter()
-                        .filter_map(|w| {
-                            let (e, a) = w.split_once(':')?;
-                            Some((e.parse().ok()?, a.parse::<f32>().ok().filter(|a| a.is_finite() && *a > 0.0)?))
-                        })
-                        .collect();
-                }
-                "rs_mega" => self.mega = words[1..].iter().filter_map(|w| w.parse().ok()).collect(),
-                "rs_marks" => self.marks = words.get(1).and_then(|w| w.parse().ok()).and_then(crate::marks::Style::from_number).unwrap_or_default(),
+                "rs_glow" => self.glow = words.get(1).is_some_and(|w| w == "1"),
                 "rs_flags" => {
                     self.flag_bearers = words[1..]
                         .iter()
@@ -1174,8 +1155,6 @@ impl Session {
                     if self.signon != 0 {
                         self.signon = 0;
                     }
-                    self.armor_glow.clear();
-                    self.mega.clear();
                     self.flag_bearers.clear();
                     self.player_os.clear();
                     self.player_build.clear();
@@ -2148,26 +2127,20 @@ mod tests {
     #[test]
     fn files_download_over_the_game_connection() {
         let mut s = Session::new(PlayerInfo::default());
-        // A Rust server's armour glow list replaces the last one; junk
-        // pairs are skipped, and a new level forgets it.
-        s.stuff("rs_armor 3:150 5:x 7:25");
-        s.stuff("rs_armor 3:100 9:-5 4:50");
-        assert_eq!(s.armor_glow, std::collections::HashMap::from([(3, 100.0), (4, 50.0)]));
-        s.stuff("rs_mega 3 x 8");
-        // Nothing shows before the server tells how.
-        assert_eq!(s.marks, crate::marks::Style::Off);
-        s.stuff("rs_marks 2");
-        assert_eq!(s.marks, crate::marks::Style::Glow);
+        // Nothing glows before a Rust server tells.
+        assert!(!s.glow);
+        s.stuff("rs_glow 1");
+        assert!(s.glow);
+        s.stuff("rs_glow 0");
+        assert!(!s.glow);
         s.stuff("rs_flags 84:3 x:4 56:5");
         assert_eq!(s.flag_bearers, std::collections::HashMap::from([(84, 3), (56, 5)]));
         s.stuff("rs_flags");
         assert!(s.flag_bearers.is_empty());
-        s.stuff("rs_marks x");
-        assert_eq!(s.marks, crate::marks::Style::Off);
-        assert_eq!(s.mega, std::collections::HashSet::from([3, 8]));
+        s.stuff("rs_flags 84:3");
         s.signon = 1;
         s.stuff("reconnect");
-        assert!(s.armor_glow.is_empty() && s.mega.is_empty());
+        assert!(s.flag_bearers.is_empty());
         // The players' systems, likewise; unknown names are skipped.
         s.stuff("rs_os 1:linux 2:beos 3:android");
         s.stuff("rs_build 1:885 3:x");

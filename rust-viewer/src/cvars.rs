@@ -152,8 +152,7 @@ const BUILT_IN: [(&str, &str); 99] = [
     ("_radio", "1"),
     // The viewer's: the menus play `menu_cdtrack`.
     ("viewer_menu_music", "1"),
-    // As the server wants ([`crate::marks::Style::chosen`]).
-    ("viewer_player_marks", "-1"),
+    ("viewer_powerup_glow", "1"),
     ("viewer_player_flags", "1"),
     ("cl_casings", "1"),
     ("cl_casings_bronze_time", "5"),

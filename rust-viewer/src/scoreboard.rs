@@ -274,6 +274,18 @@ impl Font {
         font
     }
 
+    /// `drawcolorcodedstring`: `text` from `pos`, `size` units a cell.
+    pub fn draw(&self, pics: &mut Vec<Pic>, pos: Vec2, text: &str, size: f32, alpha: f32) {
+        let mut x = pos.x;
+        for (ch, color, alpha) in colored(text, Vec3::ONE, alpha) {
+            let width = self.widths[usize::from(ch)];
+            if ch != b' ' {
+                pics.push(Pic { name: FONT.into(), pos: Vec2::new(x, pos.y), size: Vec2::new(size * width, size), color, alpha, additive: false, region: Region::Glyph { ch, width } });
+            }
+            x += width * size;
+        }
+    }
+
     /// `stringwidth(text, colors)` without a size: in character cells.
     /// With `colors`, colour codes take no room.
     pub fn width(&self, text: &str, colors: bool) -> f32 {

@@ -103,23 +103,19 @@ downloaded like any other, or from the folder it names
 is animated, as in Rexuiz. Each flag picture is read the first time a
 player shows it, not with the map.
 
-## Armour, health, power-ups and flags on players
+## Names, flags and power-ups on players
 
-Extras of the Rust server and this viewer; on any other server, nothing of
-this is drawn and players look as the game draws them.
-
-- `viewer_player_marks` (-1, as the server wants): how players show what
-  they carry. 1: icons in the middle of the body, a red heart for more
-  health than players spawn with and a green shield for armour, fainter
-  under 100 points; seen through the body but never through walls. 2:
-  outlines around the body, red and green to orange. With both, strength
-  glows blue and the shield power-up purple. 0: none of it. It never shows
-  more than the server tells (`sv_armor_glow`, `sv_armor_glow_style`, which
-  can differ by game type; see `rust-server/README.md`).
-- `viewer_player_flags` (1): each player's country flag on their back, if
-  the server wants it (`sv_player_flags`) and knows the countries
-  (`sv_ip2country`). It works with every player model that has the game's
-  spine bones; 0 hides them.
+- `cl_shownames` (1), as in the game: the name over the player you point
+  at, with the health the server lets you know; 1 only your team in team
+  games, 2 always, 0 never. `cl_shownames_cos` (0.99) is how near to the
+  middle of the view.
+- `viewer_player_flags` (1): each player's country flag before that name,
+  on any server that tells the countries (`sv_ip2country`); and on their
+  back, on a Rust server that wants it (`sv_player_flags`). It works with
+  every player model that has the game's spine bones. 0 hides both.
+- `viewer_powerup_glow` (1): strength glows blue and the shield purple, on
+  a Rust server that wants it (`sv_powerup_glow`). Elsewhere players look
+  as the game draws them.
 
 ## Downloads and installers
 

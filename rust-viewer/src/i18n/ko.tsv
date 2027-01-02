@@ -532,10 +532,10 @@ At its lowest: about {} % more fps.	가장 낮추면 fps가 약 {}% 늘어납니
 Changed from neutral: about {} % fewer fps.	기본값이 아니면 fps가 약 {}% 줄어듭니다.
 Point at an option to see what it does and costs. Measured on an Intel UHD 630 at 2560 × 1440; other graphics chips differ.	항목에 마우스를 올리면 기능과 부담이 표시됩니다. Intel UHD 630, 2560 × 1440에서 측정했으며 다른 그래픽 칩에서는 다릅니다.
 At 0.5: about {} % more fps.	0.5로 하면 fps가 약 {}% 늘어납니다.
-Armour and health on players	플레이어의 방어구와 체력 표시
-As the server wants	서버 설정대로
-Icons	아이콘
-Glow	빛
-viewer_player_marks: how players' armour, extra health and power-ups show, on servers that offer it	viewer_player_marks: 지원하는 서버에서 플레이어의 방어구, 추가 체력, 파워업을 표시하는 방식
 Country flags on players	플레이어의 국기
-viewer_player_flags: each player's flag on their back, on servers that offer it	viewer_player_flags: 지원하는 서버에서 각 플레이어의 등에 국기를 표시
+Power-up glow	파워업 빛
+viewer_powerup_glow: strength glows blue and the shield purple, on servers that offer it	viewer_powerup_glow: 지원하는 서버에서 힘은 파란색, 방패는 보라색으로 빛남
+viewer_player_flags: each player's flag before their name, and on their back on servers that offer it	viewer_player_flags: 각 플레이어의 이름 앞에, 지원하는 서버에서는 등에도 국기를 표시
+Names over players	플레이어 위의 이름
+Your team in team games	팀 게임에서는 우리 팀만
+cl_shownames: the name of the player you point at	cl_shownames: 가리키는 플레이어의 이름

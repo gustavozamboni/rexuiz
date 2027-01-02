@@ -29,7 +29,7 @@ pub const TEXTURE: &str = "rexuiz-rs/player_flags";
 const BONE: &str = "bip01 spine2";
 /// The flag's half width and half height, and how high its middle is over
 /// the bone, in units.
-const HALF: (f32, f32) = (5.4, 3.6);
+const HALF: (f32, f32) = (8.1, 5.4);
 const RAISED: f32 = 4.0;
 /// Units between the flag and the farthest point of the back.
 const CLEAR: f32 = 0.5;

@@ -238,10 +238,6 @@ pub struct Client {
     /// What the client said it is (`clientversion`), such as
     /// `rexuiz-rs-b818` for the Rust viewer; empty until then.
     pub version: String,
-    /// The players' armour last sent to this Rust viewer (`rs_armor`,
-    /// [`crate::net::armor_glow_line`]), and when, in real seconds.
-    pub armor_glow: String,
-    pub armor_glow_time: f64,
     /// Its system, when a Rust viewer tells it in its `clientversion`
     /// ([`rexuiz_assets::os::Os::from_client_version`]).
     pub os: Option<rexuiz_assets::os::Os>,

@@ -87,11 +87,11 @@ mod mapvote;
 mod mirror;
 mod flags;
 mod markers;
-mod marks;
 mod radar;
 mod saves;
 mod i18n;
 mod music;
+mod names;
 mod fire;
 mod health;
 mod hud;
@@ -511,8 +511,6 @@ struct App {
     particles: Option<(particles::Particles, [usize; 3])>,
     /// A copy for each beam texture and blend, by [`BEAM_TEXTURES`].
     beam_copies: Vec<(&'static str, beams::Blend, usize)>,
-    /// The copy of the players' icons ([`marks`]), on a server.
-    mark_copy: Option<usize>,
     /// The flags on the players' backs ([`flags`]) and their copy.
     back_flags: Option<(flags::Atlas, usize)>,
     /// Each weapon's first-person models and their copies: the hand's
@@ -1007,15 +1005,11 @@ impl App {
                     return Vec::new();
                 }
                 view.weapon = n.current;
-                // Your aura, as others see it ([`netview::auras`]): the
-                // powerups from the weapon's effects (`weapon_model_think`
-                // copies the body's `EF_RED` and `EF_BLUE`), megahealth
-                // from `rs_mega` naming your body (the model not drawn in
-                // first person, `RENDER_EXTERIORMODEL`), your armour from
-                // your stats; none on a server without `rs_marks`.
+                // Your aura, as others see it ([`netview::auras`]): from the
+                // weapon's effects (`weapon_model_think` copies the
+                // body's `EF_RED` and `EF_BLUE`).
                 let effects = origins.first().and_then(|(n, _, _)| s.state.entities.get(n)).map_or(0, |e| e.effects);
-                let mega = s.state.entities.iter().any(|(k, e)| e.active && e.flags & netview::RENDER_EXTERIORMODEL != 0 && s.mega.contains(k));
-                look = netview::auras(marks_style(&self.config, s), effects, mega, Some(n.armor)).first().copied();
+                look = if powerup_glow(&self.config, s) { netview::auras(effects).first().copied() } else { None };
                 let speed = s.client_data.map_or(0.0, |d| Vec3::from(d.velocity).truncate().length());
                 (true, speed)
             }
@@ -1072,7 +1066,7 @@ impl App {
                     let (lo, hi) = parts.iter().flatten().fold((Vec3::splat(f32::MAX), Vec3::splat(f32::MIN)), |(lo, hi), v| {
                         (lo.min(Vec3::from(v.position)), hi.max(Vec3::from(v.position)))
                     });
-                    Some((aura, netview::armor_glow(parts, look, (lo + hi) / 2.0, VIEW_AURA_INFLATE)))
+                    Some((aura, netview::aura(parts, look, (lo + hi) / 2.0, VIEW_AURA_INFLATE)))
                 })
                 .collect();
             posed.extend(auras);
@@ -1200,7 +1194,8 @@ impl App {
     fn net_hud(&mut self, console_width: f32) -> Vec<hud::Pic> {
         // The waypoint sprites first, under the HUD (`draw2d` before
         // `sbar_draw`).
-        let marker_pics = self.marker_pics(console_width);
+        let mut marker_pics = self.marker_pics(console_width);
+        self.name_pics(console_width, &mut marker_pics);
         let radar_pics = self.radar_pics(console_width);
         let (backgrounds, hidden) = self.hud_backgrounds();
         let score_background = self.score_background();
@@ -1248,18 +1243,7 @@ impl App {
                 let wanted = std::iter::once(String::new())
                     .chain(scores.players.iter().map(|p| p.country.clone()).filter(|c| !c.is_empty()))
                     .map(|c| scoreboard::flag_picture(folder, &c, time));
-                for name in wanted {
-                    if self.hud_pictures.iter().any(|(p, _)| *p == name) || !self.late_pictures.insert(name.clone()) {
-                        continue;
-                    }
-                    if let Some(image) = rexuiz_assets::image::load(self.sounds.files(), &name) {
-                        let picture = (name, image);
-                        if let Some(r) = &mut self.renderer {
-                            r.load_pictures(std::slice::from_ref(&picture));
-                        }
-                        self.hud_pictures.push(picture);
-                    }
-                }
+                load_late(wanted, &mut self.hud_pictures, &mut self.late_pictures, self.sounds.files(), self.renderer.as_mut());
             }
             let pictures = &self.hud_pictures;
             let size = |name: &str| pictures.iter().find(|(p, _)| p == name).map(|(_, i)| glam::Vec2::new(i.width as f32, i.height as f32));
@@ -1361,6 +1345,56 @@ impl App {
         };
         let settings = markers::Settings::from_cvars(&|name, fallback| self.config.game_number(name, fallback));
         markers::draw(&s.markers, &settings, &view)
+    }
+
+    /// The names over the players pointed at ([`names`]), with their flags.
+    fn name_pics(&mut self, console_width: f32, pics: &mut Vec<hud::Pic>) {
+        let Some(net) = &self.net else { return };
+        let s = &net.connection.joined.session;
+        let number = |name: &str, fallback: f32| self.config.game_number(name, fallback);
+        let mode = number("cl_shownames", 1.0);
+        if mode < 1.0 || s.radar.players.is_empty() {
+            return;
+        }
+        let view_proj = self.camera.view_proj(console_width / hud::CONSOLE_HEIGHT);
+        let project = |p: Vec3| {
+            let c = view_proj * p.extend(1.0);
+            let (x, y) = if c.w != 0.0 { (c.x / c.w, c.y / c.w) } else { (0.0, 0.0) };
+            Vec3::new((x + 1.0) * 0.5 * console_width, (1.0 - y) * 0.5 * hud::CONSOLE_HEIGHT, c.w)
+        };
+        let collision = &self.map.collision;
+        let open = |a: Vec3, b: Vec3| collision.trace(a.into(), b.into(), [0.0; 3], [0.0; 3], CONTENTS_SOLID).fraction >= 1.0;
+        let teams = s.teams.is_some_and(|t| t.0 > 1);
+        let view = names::View {
+            project: &project,
+            open: &open,
+            eye: self.camera.position,
+            forward: self.camera.forward(),
+            size: glam::Vec2::new(console_width, hud::CONSOLE_HEIGHT),
+            teams,
+            mode,
+            cos: number("cl_shownames_cos", 0.99),
+            alpha: number("sbar_alpha_fg", 1.0),
+        };
+        let flags = number("viewer_player_flags", 1.0) != 0.0 && s.score_labels.iter().any(|l| l == "country");
+        let folder = scoreboard::flag_folder(&s.flag_subpath);
+        let time = s.state.clock.time as f32;
+        let mut shown = Vec::new();
+        for p in s.radar.players.values() {
+            let body = net.models.matrices.get(&p.body).map(|m| Vec3::from(m.translation));
+            let Some(label) = names::label(p, body, &view) else { continue };
+            let Some(info) = s.scores.get(label.slot) else { continue };
+            let row = s.player_scores.values().find(|r| r.slot == Some(label.slot));
+            let team = teams.then(|| row.map_or(0, |r| r.get(&s.score_labels, "team")));
+            let country = row.map(|r| nethud::country_code(r.get(&s.score_labels, "country"))).filter(|c| flags && !c.is_empty());
+            shown.push((label, names::text(p, &info.name, team), country.map(|c| scoreboard::flag_picture(&folder, &c, time))));
+        }
+        shown.sort_by_key(|(label, _, _)| label.slot);
+        load_late(shown.iter().filter_map(|(_, _, flag)| flag.clone()), &mut self.hud_pictures, &mut self.late_pictures, self.sounds.files(), self.renderer.as_mut());
+        for (label, text, flag) in &shown {
+            let flag = flag.as_deref().filter(|f| self.hud_pictures.iter().any(|(p, _)| p == f));
+            names::draw(pics, label, text, flag, &self.score_font);
+        }
     }
 
     /// The status bar's backgrounds and whether `viewsize` hides it, for
@@ -3993,7 +4027,7 @@ impl App {
                             view.chase = self.third_person;
                             let countries = back_countries(&self.config, s);
                             let sender = renderer.vertex_sender();
-                            let (placed, retextures) = net.models.place(&s.state, &s.scores, &view, &self.map, &netview::Carried { style: marks_style(&self.config, s), armor: &s.armor_glow, mega: &s.mega, countries: &countries }, &in_sight, |i, parts| sender.send(i, parts));
+                            let (placed, retextures) = net.models.place(&s.state, &s.scores, &view, &self.map, &netview::Extras { glow: powerup_glow(&self.config, s), countries: &countries }, &in_sight, |i, parts| sender.send(i, parts));
                             for &(name, time) in &net.models.times {
                                 self.profile.add(name, time);
                             }
@@ -4093,7 +4127,6 @@ impl App {
                         self.profile.part("scene: particles");
                         place_beams(&self.beam_copies, &beam_list, self.camera.position, self.settings.overbright, renderer, &mut instances);
                         place_back_flags(self.back_flags.as_ref(), self.net.as_ref(), renderer, &mut instances);
-                        place_marks(self.mark_copy, self.net.as_ref(), &self.map, self.camera.position, self.camera.forward(), self.settings.overbright, renderer, &mut instances);
                         self.profile.part("scene: beams");
                         place_decals(self.decals.as_mut(), renderer, &mut instances);
                         self.profile.part("scene: decals");
@@ -4127,7 +4160,6 @@ impl App {
                         place_particles(self.particles.as_ref(), &mut self.particles_sent, shots::View::looking(self.camera.forward()), self.settings.overbright, renderer, &mut instances);
                         place_beams(&self.beam_copies, &beam_list, self.camera.position, self.settings.overbright, renderer, &mut instances);
                         place_back_flags(self.back_flags.as_ref(), self.net.as_ref(), renderer, &mut instances);
-                        place_marks(self.mark_copy, self.net.as_ref(), &self.map, self.camera.position, self.camera.forward(), self.settings.overbright, renderer, &mut instances);
                         place_decals(self.decals.as_mut(), renderer, &mut instances);
                         recolor_view_weapons(&mut self.view_masks, self.view_palette.as_ref(), self.view_colors, &view_weapon, renderer);
                         show_view_weapon(&self.view_weapons, &self.left_weapons, &self.flash_copies, &self.view_auras, &view_weapon, renderer, &mut instances);
@@ -4668,9 +4700,7 @@ fn run(arguments: Vec<String>, event_loop: impl FnOnce() -> Result<EventLoop<()>
                 }
                 let hud = nethud::status(&s.stats.0, &s.weapon_list, s.state.clock.time as f32);
                 println!("server weapons: {:?}", s.weapon_list.iter().map(|(i, n)| format!("{i} {n}")).collect::<Vec<_>>());
-                let mut glow: Vec<_> = s.armor_glow.iter().map(|(e, a)| format!("{e}:{a}")).collect();
-                glow.sort();
-                println!("armour glow (rs_armor): {glow:?}, shown as {:?} (rs_marks), megahealth {:?}", s.marks, s.mega);
+                println!("power-up glow {}, flags on {:?}", s.glow, s.flag_bearers);
                 for p in &s.paks {
                     println!("package asked: {} for {:?} at {}", p.name, p.files, p.url);
                 }
@@ -4941,7 +4971,7 @@ fn run(arguments: Vec<String>, event_loop: impl FnOnce() -> Result<EventLoop<()>
                         };
                         let view = netview::View::new(s.view_entity, eye.into(), 0.0, 0.0);
                         let countries = HashMap::new();
-                        net.models.place(&s.state, &s.scores, &view, &game.map, &netview::Carried { style: s.marks, armor: &s.armor_glow, mega: &s.mega, countries: &countries }, &in_sight, |_, parts| {
+                        net.models.place(&s.state, &s.scores, &view, &game.map, &netview::Extras { glow: s.glow, countries: &countries }, &in_sight, |_, parts| {
                             std::hint::black_box(parts);
                         });
                         steps.part("entities");
@@ -6005,18 +6035,6 @@ fn build_game_with(o: &Options, mut vfs: Vfs, map_name: Option<String>, connecti
         });
         (atlas, instance)
     });
-    // The players' icons, likewise.
-    let mark_copy = on_server.then(|| {
-        let info = rexuiz_assets::shader::ShaderInfo { name: marks::TEXTURE.into(), blend: rexuiz_assets::shader::Blend::Alpha, two_sided: true, no_picmip: true, ..Default::default() };
-        let material = rexuiz_assets::Material { name: marks::TEXTURE.into(), info: Some(info), image: Some(marks::icons()), frames: Vec::new(), detail: Default::default() };
-        let vertices = vec![rexuiz_assets::bsp::Vertex::default(); marks::CAPACITY * 4];
-        let instance = models.iter().map(|m| m.instances.len()).sum::<usize>();
-        models.push(PlacedModel {
-            parts: vec![ModelPart { material, vertices: vertices.clone(), indices: particles::quad_indices_for(marks::CAPACITY) }],
-            instances: vec![Instance { origin: [0.0; 3], spins: false, parts: vec![vertices] }],
-        });
-        instance
-    });
     times.part("particles");
     // The first-person weapons, one copy each, posed every frame.
     let mut view_weapons = Vec::new();
@@ -6287,7 +6305,6 @@ fn build_game_with(o: &Options, mut vfs: Vfs, map_name: Option<String>, connecti
         own_gibbed: false,
         particles,
         beam_copies,
-        mark_copy,
         back_flags,
         view_weapons,
         flash_copies,
@@ -6559,10 +6576,32 @@ fn place_beams(
     }
 }
 
-/// How players show their armour, megahealth and powerups: as the server
-/// wants, or the player's `viewer_player_marks`.
-fn marks_style(config: &config::Config, session: &client::Session) -> marks::Style {
-    marks::Style::chosen(config.game_number("viewer_player_marks", -1.0) as i32, session.marks)
+/// Load the HUD pictures `wanted` that are not yet, each looked for once.
+fn load_late(
+    wanted: impl Iterator<Item = String>,
+    pictures: &mut Vec<(String, rexuiz_assets::image::Image)>,
+    asked: &mut std::collections::HashSet<String>,
+    files: &Vfs,
+    mut renderer: Option<&mut Renderer>,
+) {
+    for name in wanted {
+        if pictures.iter().any(|(p, _)| *p == name) || !asked.insert(name.clone()) {
+            continue;
+        }
+        if let Some(image) = rexuiz_assets::image::load(files, &name) {
+            let picture = (name, image);
+            if let Some(r) = &mut renderer {
+                r.load_pictures(std::slice::from_ref(&picture));
+            }
+            pictures.push(picture);
+        }
+    }
+}
+
+/// Whether the powerups glow: as the server wants, unless
+/// `viewer_powerup_glow` is 0.
+fn powerup_glow(config: &config::Config, session: &client::Session) -> bool {
+    session.glow && config.game_number("viewer_powerup_glow", 1.0) != 0.0
 }
 
 /// The flags to draw on the players' backs, by the entity that has the back:
@@ -6590,24 +6629,6 @@ fn place_back_flags(back_flags: Option<&(flags::Atlas, usize)>, net: Option<&Net
     }
     if let Some(v) = visible.get_mut(*copy) {
         *v = !flags.is_empty();
-    }
-}
-
-/// Rewrite the players' icons, shown only while there are some.
-#[allow(clippy::too_many_arguments)]
-fn place_marks(copy: Option<usize>, net: Option<&NetPlay>, map: &Map, eye: Vec3, forward: Vec3, overbright: f32, renderer: &mut Renderer, visible: &mut [bool]) {
-    let (Some(copy), Some(net)) = (copy, net) else { return };
-    let open = |a: Vec3, b: Vec3| {
-        let t = map.collision.trace(a.into(), b.into(), [0.0; 3], [0.0; 3], CONTENTS_SOLID);
-        t.fraction >= 1.0 && !t.start_solid
-    };
-    let shown: Vec<marks::Mark> = net.models.marks.iter().filter(|m| marks::open_to(m, eye, open)).copied().collect();
-    if !shown.is_empty() {
-        let view = shots::View::looking(forward);
-        renderer.update_instance(copy, &[marks::vertices(&shown, eye, view.right, view.up, overbright)]);
-    }
-    if let Some(v) = visible.get_mut(copy) {
-        *v = !shown.is_empty();
     }
 }
 
