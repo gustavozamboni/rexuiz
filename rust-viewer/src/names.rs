@@ -26,7 +26,7 @@ const FAR: f32 = 2500.0;
 const OVER: f32 = 16.0;
 /// The flag, in console units (3 by 2 as the pictures), and the room
 /// between it and the name.
-const FLAG: Vec2 = Vec2::new(24.0, 16.0);
+const FLAG: Vec2 = Vec2::new(12.0, 8.0);
 const GAP: f32 = 4.0;
 
 pub struct View<'a> {
