@@ -88,6 +88,10 @@ pub struct Map {
     pub sky_box: Option<Vec<Image>>,
     /// Solid brushes and curved surfaces, for traces.
     pub collision: Collision,
+    /// The brush models (`*N`) neither drawn nor solid: those of entities
+    /// not in a deathmatch, as the viewer's own game is, or all of them
+    /// once a server tells which there are ([`Map::leave_to_server`]).
+    pub absent: Vec<usize>,
 }
 
 /// Whether the map's lightmaps alternate with light directions in model
@@ -578,7 +582,8 @@ impl Map {
             .map(|s| Material::load(vfs, shaders, &s.name, &s.name))
             .collect();
         let sky_box = Self::find_sky_box(vfs, &materials, &entities);
-        let collision = Self::collision(&bsp, &world, &entities);
+        let absent = Self::absent(&entities, "dm", false);
+        let collision = Self::collision(&bsp, &world, &entities, &absent);
         // A `.map`: its own lights baked, roughly as the compiler would.
         if source {
             use crate::lightbake;
@@ -595,15 +600,15 @@ impl Map {
         }
         let lightmaps = image::load_lightmaps(vfs, &name, &bsp);
         let deluxe = deluxe_mapped(&bsp, &entities, &lightmaps);
-        Ok(Self { name, bsp, world, entities, materials, lightmaps, deluxe, sky_box, collision })
+        Ok(Self { name, bsp, world, entities, materials, lightmaps, deluxe, sky_box, collision, absent })
     }
 
     /// What blocks in the world: its brushes and curves, and the brush
-    /// entities that never move.
-    fn collision(bsp: &Bsp, world: &World, entities: &[Entity]) -> Collision {
+    /// entities that never move, but the `absent` models.
+    fn collision(bsp: &Bsp, world: &World, entities: &[Entity], absent: &[usize]) -> Collision {
         let mut collision = Collision::new(bsp, world);
         for entity in entities.iter().filter(|e| matches!(e.classname(), "func_wall" | "func_clientwall")) {
-            if let Some(index) = entity.get("model").and_then(|m| m.strip_prefix('*')).and_then(|m| m.parse().ok()) {
+            if let Some(index) = entity.brush_model().filter(|i| !absent.contains(i)) {
                 collision.add_model(bsp, index);
             }
         }
@@ -612,7 +617,31 @@ impl Map {
 
     /// [`Map::collision`] from the BSP alone.
     fn world_collision(bsp: &Bsp) -> Collision {
-        Self::collision(bsp, &World::build(bsp), &entities::parse(&bsp.entities))
+        let entities = entities::parse(&bsp.entities);
+        let absent = Self::absent(&entities, "dm", false);
+        Self::collision(bsp, &World::build(bsp), &entities, &absent)
+    }
+
+    /// The brush models of the entities left out of games of type `game`.
+    fn absent(entities: &[Entity], game: &str, teams: bool) -> Vec<usize> {
+        entities.iter().filter(|e| !e.in_game_type(game, teams)).filter_map(Entity::brush_model).collect()
+    }
+
+    /// Leave every brush model to the server: as in DarkPlacesRM, whose
+    /// map is the world model alone, walls, doors... are only there while
+    /// the server sends an entity that shows them.
+    pub fn leave_to_server(&mut self) {
+        self.absent = (1..self.bsp.models.len()).collect();
+        self.collision = Self::collision(&self.bsp, &self.world, &self.entities, &self.absent);
+    }
+
+    /// Take the faces of brush models `hidden` out of `visible`.
+    pub fn hide_models(&self, hidden: impl IntoIterator<Item = usize>, visible: &mut [bool]) {
+        for model in hidden.into_iter().filter_map(|i| self.bsp.models.get(i)) {
+            if let (Ok(first), Ok(n)) = (usize::try_from(model.first_face), usize::try_from(model.face_count)) {
+                visible.iter_mut().skip(first).take(n).for_each(|v| *v = false);
+            }
+        }
     }
 
     /// The sky box named by the first sky shader with `skyparms`, else by a

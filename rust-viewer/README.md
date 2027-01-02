@@ -103,6 +103,16 @@ downloaded like any other, or from the folder it names
 is animated, as in Rexuiz. Each flag picture is read the first time a
 player shows it, not with the map.
 
+## Walls, doors and other brush models on a server
+
+As in DarkPlacesRM, the map itself is only its world model: a wall, a door
+or a pane (`*N`) is drawn and blocks only while the server sends an entity
+that shows it, or the client QuakeC one (`func_clientwall`). So walls of
+another game type (`gametypefilter`) or removed ones are not there. Unlike
+the original, `func_illusionary` never blocks the prediction. In the
+viewer's own game, without a server, entities not meant for a deathmatch
+are left out.
+
 ## Names, flags and power-ups on players
 
 - `cl_shownames` (1), as in the game: the name over the player you point

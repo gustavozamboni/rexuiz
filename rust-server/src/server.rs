@@ -5911,6 +5911,27 @@ mod real {
         assert_eq!(entities("sv_entpatch 1"), entities("sv_entpatch 0") + 2);
     }
 
+    #[test]
+    #[ignore = "needs Rexuiz's data in ~/Rexuiz/data"]
+    fn the_walls_of_races_stand_in_races_alone() {
+        // `aggressor` closes seven passages for races (`gametypefilter`
+        // `+race`): gone in other games, else there with their models for
+        // the clients, which draw no wall the server does not send.
+        let walls = |settings: &str| {
+            let mut server = Server::new(game_files(), 8).unwrap();
+            server.engine.console.add_text(settings);
+            server.run_console();
+            server.spawn("aggressor").unwrap();
+            let field = |name: &str| server.vm.progs.field(name).unwrap().ofs as u32;
+            let (classname, modelindex) = (field("classname"), field("modelindex"));
+            (1..server.engine.num_edicts)
+                .filter(|&e| !server.engine.is_free(e) && server.vm.string(server.vm.field_int(e, classname)) == b"func_wall")
+                .filter(|&e| f32::from_bits(server.vm.field_int(e, modelindex) as u32) > 0.0)
+                .count()
+        };
+        assert_eq!((walls("_gametype dm"), walls("_gametype ctf"), walls("_gametype race")), (0, 0, 7));
+    }
+
     /// A test's own instruction to one server (never over a network),
     /// several in the same frame between ` ;; `:
     /// - `@set 4.scorekeeper FIELD VALUE`: an entity's field;

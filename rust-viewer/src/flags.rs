@@ -31,6 +31,8 @@ const BONE: &str = "bip01 spine2";
 /// the bone, in units.
 const HALF: (f32, f32) = (8.1, 5.4);
 const RAISED: f32 = 4.0;
+/// How opaque the flag is, of 255: the back shows through.
+const ALPHA: u8 = 128;
 /// Units between the flag and the farthest point of the back.
 const CLEAR: f32 = 0.5;
 /// The back is no farther than this from the bone: a tail or a pack
@@ -86,7 +88,7 @@ impl Atlas {
     pub fn vertices(&self, flags: &[Flag]) -> Vec<Vertex> {
         let mut out = Vec::with_capacity(CAPACITY * 4);
         for (flag, [u, v, w, h]) in flags.iter().filter_map(|f| Some((f, *self.cells.get(&f.country)?))).take(CAPACITY) {
-            out.extend(flag.corners.map(|c| Vertex { texcoord: [u + c.texcoord[0] * w, v + c.texcoord[1] * h], ..c }));
+            out.extend(flag.corners.map(|c| Vertex { texcoord: [u + c.texcoord[0] * w, v + c.texcoord[1] * h], color: [c.color[0], c.color[1], c.color[2], ALPHA], ..c }));
         }
         out.resize(CAPACITY * 4, Vertex::default());
         out
@@ -212,6 +214,7 @@ mod tests {
         let flag = |c: &str| Flag { country: c.into(), corners: [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]].map(|texcoord| Vertex { texcoord, color: [255; 4], ..Default::default() }) };
         let v = atlas.vertices(&[flag("fr"), flag("zz"), flag("br"), flag(BOT)]);
         assert_eq!((v.len(), v.iter().filter(|v| v.color[3] > 0).count()), (CAPACITY * 4, 12));
+        assert!(v[..12].iter().all(|v| v.color == [255, 255, 255, ALPHA]));
         let shade = |v: &Vertex| atlas.image.rgba[(((v.texcoord[1] * atlas.image.height as f32) as u32 * atlas.image.width + (v.texcoord[0] * atlas.image.width as f32) as u32) * 4) as usize];
         assert!(v[..4].iter().all(|v| shade(v) == 200) && v[4..8].iter().all(|v| shade(v) == 10));
         assert!(Atlas::new(|_| None).is_none());

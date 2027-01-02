@@ -1363,7 +1363,7 @@ impl App {
             Vec3::new((x + 1.0) * 0.5 * console_width, (1.0 - y) * 0.5 * hud::CONSOLE_HEIGHT, c.w)
         };
         let collision = &self.map.collision;
-        let open = |a: Vec3, b: Vec3| collision.trace(a.into(), b.into(), [0.0; 3], [0.0; 3], CONTENTS_SOLID).fraction >= 1.0;
+        let open = |a: Vec3, b: Vec3| self.movers.trace_mask(collision, a, b, Vec3::ZERO, Vec3::ZERO, CONTENTS_SOLID).fraction >= 1.0;
         let teams = s.teams.is_some_and(|t| t.0 > 1);
         let view = names::View {
             project: &project,
@@ -2093,7 +2093,7 @@ impl App {
                 let (sin, cos) = yaw.sin_cos();
                 let f = aim.forward;
                 let dir = Vec3::new(f.x * cos - f.y * sin, f.x * sin + f.y * cos, f.z);
-                let t = self.map.collision.trace(from.into(), (from + dir * 10000.0).into(), [0.0; 3], [0.0; 3], CONTENTS_SOLID);
+                let t = self.movers.trace_mask(&self.map.collision, from, from + dir * 10000.0, Vec3::ZERO, Vec3::ZERO, CONTENTS_SOLID);
                 let line = beams::Beam { from, to: Vec3::from(t.end), thickness: 5.0, aspect: 0.05, shift, rgb: Vec3::new(1.0, 1.0, 0.35), alpha: 1.0 };
                 out.push((FLAK_GUIDE_TEXTURE, beams::Blend::Add, line));
             }
@@ -2204,16 +2204,20 @@ impl App {
         net.connection.keys = client::MoveKeys { forward: k.forward, back: k.back, left: k.left, right: k.right, touch: self.touch_moves.into(), ..client::MoveKeys::default() };
         let zoom = if self.nex_zooming { client::buttons::ZOOM } else { 0 };
         net.connection.buttons = net_buttons(k, self.fire, net.held | zoom);
-        // Doors, platforms and other brush models (`*N`), on the server's
-        // clock alone.
+        // Doors, walls and other brush models (`*N`), on the server's clock
+        // alone: there while an entity it sends shows them, as
+        // `CL_UpdateNetworkCollisionEntities` has it, one not drawn
+        // blocking too.
         let names = s.info.as_ref().map(|i| i.models.as_slice()).unwrap_or_default();
-        for (number, e) in s.state.entities.iter().filter(|(_, e)| e.active && e.model != 0) {
-            let Some(n) = names.get(e.model as usize - 1).and_then(|m| netview::brush_model(m)) else { continue };
-            let Some((origin, angles)) = s.state.placed(*number) else { continue };
-            if let Some(m) = self.movers.movers.iter_mut().find(|m| m.model == n) {
-                m.set_transform(origin.into(), angles.into());
-            }
-        }
+        let brush = |model: u32| names.get((model as usize).checked_sub(1)?).and_then(|m| netview::brush_model(m));
+        let entities = s.state.entities.iter().filter(|(_, e)| e.active).filter_map(|(number, e)| {
+            let n = brush(e.model)?;
+            let (origin, angles) = s.state.placed(*number)?;
+            Some((n, origin.into(), angles.into(), netview::drawn(e), true))
+        });
+        let statics = s.statics.iter().filter_map(|b| Some((brush(b.model)?, b.origin.into(), b.angles.into(), true, false)));
+        let client = s.client_models.values().filter_map(|m| Some((brush(m.model)?, m.origin.into(), m.angles.into(), true, m.solid)));
+        self.movers.follow(entities.chain(statics).chain(client));
         // Your eyes: predicted from the inputs the server has not run yet
         // (`physics_view_origin`), else the viewed entity's smoothed
         // origin plus the view height. Only your own entity is predicted
@@ -2329,7 +2333,7 @@ impl App {
                     if let Some((decals, _)) = &mut self.decals {
                         let collision = &self.map.collision;
                         let surface = |s: Vec3, e: Vec3| {
-                            let t = collision.trace(s.into(), e.into(), [0.0; 3], [0.0; 3], CONTENTS_SOLID);
+                            let t = self.movers.trace_mask(collision, s, e, Vec3::ZERO, Vec3::ZERO, CONTENTS_SOLID);
                             (t.fraction, Vec3::from(t.end), Vec3::from(t.normal))
                         };
                         for mark in spawned.decals {
@@ -2388,7 +2392,7 @@ impl App {
                     let org = Vec3::from(origin);
                     let dir = netimpact::decompress_direction(force).normalize_or_zero();
                     let collision = &self.map.collision;
-                    let t = collision.trace((org - dir * 16.0).into(), (org + dir * 16.0).into(), [0.0; 3], [0.0; 3], CONTENTS_SOLID);
+                    let t = self.movers.trace_mask(collision, org - dir * 16.0, org + dir * 16.0, Vec3::ZERO, Vec3::ZERO, CONTENTS_SOLID);
                     let backoff = if t.fraction < 1.0 && look.wall_normal { Vec3::from(t.normal) } else { -dir };
                     if !silent && let Some((sound, attenuation)) = netimpact::sound(kind, random(&mut self.rng)) {
                         self.sounds.play(audio::WORLD, audio::CHAN_AUTO, sound, org + backoff * 2.0, audio::VOL_BASE, attenuation);
@@ -2400,7 +2404,7 @@ impl App {
                     let spawned = particles.effect_count(&look.effect, at, velocity, underwater, look.count);
                     if let Some((decals, _)) = &mut self.decals {
                         let surface = |s: Vec3, e: Vec3| {
-                            let t = collision.trace(s.into(), e.into(), [0.0; 3], [0.0; 3], CONTENTS_SOLID);
+                            let t = self.movers.trace_mask(collision, s, e, Vec3::ZERO, Vec3::ZERO, CONTENTS_SOLID);
                             (t.fraction, Vec3::from(t.end), Vec3::from(t.normal))
                         };
                         for mark in spawned.decals {
@@ -4105,6 +4109,14 @@ impl App {
                                 *shown = *shown || seen(cluster, &planes, b);
                             }
                         }
+                        if self.net.is_some() {
+                            let mut hidden = vec![true; bsp.models.len()];
+                            hidden[0] = false;
+                            self.movers.movers.iter().filter(|m| m.shown).for_each(|m| hidden[m.model] = false);
+                            self.map.hide_models((0..hidden.len()).filter(|&n| hidden[n]), &mut faces);
+                        } else {
+                            self.map.hide_models(self.map.absent.iter().copied(), &mut faces);
+                        }
                         if let Some(own) = self.own_figure.and_then(|i| self.figures.get(i)) {
                             for i in std::iter::once(own.instance).chain(own.weapon_instance) {
                                 instances[i] &= own_shown;
@@ -4701,6 +4713,18 @@ fn run(arguments: Vec<String>, event_loop: impl FnOnce() -> Result<EventLoop<()>
                 let hud = nethud::status(&s.stats.0, &s.weapon_list, s.state.clock.time as f32);
                 println!("server weapons: {:?}", s.weapon_list.iter().map(|(i, n)| format!("{i} {n}")).collect::<Vec<_>>());
                 println!("power-up glow {}, flags on {:?}", s.glow, s.flag_bearers);
+                let mut brushes: Vec<usize> = s
+                    .state
+                    .entities
+                    .values()
+                    .filter(|e| e.active)
+                    .map(|e| e.model)
+                    .chain(s.statics.iter().map(|b| b.model))
+                    .chain(s.client_models.values().map(|m| m.model))
+                    .filter_map(|m| netview::brush_model(s.info.as_ref()?.models.get((m as usize).checked_sub(1)?)?))
+                    .collect();
+                brushes.sort_unstable();
+                println!("brush models sent: {brushes:?}, {} by the client QuakeC", s.client_models.len());
                 for p in &s.paks {
                     println!("package asked: {} for {:?} at {}", p.name, p.files, p.url);
                 }
@@ -6025,7 +6049,7 @@ fn build_game_with(o: &Options, mut vfs: Vfs, map_name: Option<String>, connecti
     }
     // The players' flags, in one copy. Lit as the models are.
     let back_flags = on_server.then(|| flags::Atlas::new(|code| rexuiz_assets::image::load(&vfs, &scoreboard::flag_picture(&scoreboard::flag_folder(""), code, 0.0)))).flatten().map(|atlas| {
-        let info = rexuiz_assets::shader::ShaderInfo { name: flags::TEXTURE.into(), two_sided: true, no_picmip: true, ..Default::default() };
+        let info = rexuiz_assets::shader::ShaderInfo { name: flags::TEXTURE.into(), blend: rexuiz_assets::shader::Blend::Alpha, two_sided: true, no_picmip: true, ..Default::default() };
         let material = rexuiz_assets::Material { name: flags::TEXTURE.into(), info: Some(info), image: Some(atlas.image.clone()), frames: Vec::new(), detail: Default::default() };
         let vertices = vec![rexuiz_assets::bsp::Vertex::default(); flags::CAPACITY * 4];
         let instance = models.iter().map(|m| m.instances.len()).sum::<usize>();
@@ -6213,7 +6237,12 @@ fn build_game_with(o: &Options, mut vfs: Vfs, map_name: Option<String>, connecti
         }
     };
     let triggers = triggers::Triggers::new(&map);
-    let movers = movers::Movers::new(&map);
+    let movers = if on_server {
+        map.leave_to_server();
+        movers::Movers::on_server(&map)
+    } else {
+        movers::Movers::new(&map)
+    };
     println!(
         "collision: {} hulls, {} teleporters and jump pads, {} moving brush entities, {} items to pick up",
         map.collision.hull_count(),

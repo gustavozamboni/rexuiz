@@ -1221,7 +1221,7 @@ pub fn aura(placed: &[Vec<Vertex>], color: Vec3, center: Vec3, inflate: f32) -> 
 
 /// Whether an entity is drawn at all: active, with a model, not
 /// `EF_NODRAW`, not fully transparent.
-fn drawn(e: &NetEntity) -> bool {
+pub fn drawn(e: &NetEntity) -> bool {
     e.active && e.model != 0 && e.effects & EF_NODRAW == 0 && e.alpha > 0
 }
 

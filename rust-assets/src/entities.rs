@@ -29,6 +29,25 @@ impl Entity {
     pub fn float(&self, key: &str) -> Option<f32> {
         self.get(key)?.trim().parse().ok()
     }
+
+    /// The brush model it shows (`model` `*N`), if it does.
+    pub fn brush_model(&self) -> Option<usize> {
+        self.get("model")?.strip_prefix('*')?.parse().ok()
+    }
+
+    /// Whether the entity is in games of type `game` (`dm`, `ctf`...), with
+    /// `teams` or not: its `gametypefilter` (`game_type_filter`), a list
+    /// with commas that may hold `teams`, `noteams` and `race` (also true
+    /// for `cts`); after a `-`, the types it is not in. No key: in all.
+    pub fn in_game_type(&self, game: &str, teams: bool) -> bool {
+        let Some(pattern) = self.get("gametypefilter").filter(|p| !p.is_empty()) else { return true };
+        let (not, list) = match pattern.strip_prefix('-') {
+            Some(list) => (true, list),
+            None => (false, pattern.strip_prefix('+').unwrap_or(pattern)),
+        };
+        let named = list.split(',').any(|w| w == game || w == if teams { "teams" } else { "noteams" } || (w == "race" && game == "cts"));
+        named != not
+    }
 }
 
 /// Split into tokens: braces, quoted strings, or bare words. `//` comments
@@ -113,6 +132,16 @@ mod tests {
         assert_eq!(entities[0].get("message"), Some("a { b }"));
         assert_eq!(entities[1].classname(), "info_player_deathmatch");
         assert_eq!(entities[1].vec3("origin"), Some([1.0, -2.0, 3.5]));
+    }
+
+    #[test]
+    fn a_game_type_filter_keeps_or_leaves_out() {
+        let within = |pattern: &str, game: &str, teams: bool| parse(&format!("{{ \"gametypefilter\" \"{pattern}\" }}"))[0].in_game_type(game, teams);
+        assert!(within("", "dm", false) && parse("{ \"classname\" \"func_wall\" }")[0].in_game_type("dm", false));
+        // Race's walls (aggressor), also in the time trials.
+        assert!(!within("+race", "dm", false) && within("+race", "race", false) && within("+race", "cts", false));
+        assert!(within("ctf,tdm", "tdm", true) && !within("ctf,tdm", "dom", true) && within("teams", "dom", true) && !within("teams", "dm", false));
+        assert!(!within("-dm", "dm", false) && within("-dm", "ctf", true) && !within("-noteams", "lms", false));
     }
 
     #[test]

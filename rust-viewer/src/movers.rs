@@ -99,6 +99,8 @@ enum Kind {
     Rotating { avelocity: Vec3 },
     /// Moves `offset * sin(time * cnt + phase)` around `center`.
     Bobbing { center: Vec3, offset: Vec3, cnt: f32, phase: f32 },
+    /// Moved by the server alone, if at all (`func_wall`...).
+    Still,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -115,6 +117,13 @@ struct Motion {
 pub struct Mover {
     /// Brush model index in the map (`*N`).
     pub model: usize,
+    /// Whether it is drawn, and whether it blocks. In a server's game,
+    /// as the server's entities say ([`Movers::follow`]).
+    pub shown: bool,
+    pub solid: bool,
+    /// Never blocks (`func_illusionary`). DarkPlacesRM's clients do not
+    /// know and stop there for a moment ("MISPREDICTED", `func.qc`).
+    passable: bool,
     kind: Kind,
     state: State,
     /// Position and angles (pitch, yaw, roll in degrees). Brush models
@@ -230,7 +239,7 @@ impl Mover {
     fn trace(&self, start: Vec3, end: Vec3, mins: Vec3, maxs: Vec3, mask: i32) -> Trace {
         let (lo, hi) = self.bounds();
         let (slo, shi) = (start.min(end) + mins, start.max(end) + maxs);
-        if shi.cmplt(lo).any() || slo.cmpgt(hi).any() {
+        if !self.solid || shi.cmplt(lo).any() || slo.cmpgt(hi).any() {
             return Trace::miss(end.into());
         }
         self.collision.trace_placed(self.origin.into(), self.angles.into(), start.into(), end.into(), mins.into(), maxs.into(), |c| c & mask != 0)
@@ -265,7 +274,34 @@ impl Mover {
 }
 
 impl Movers {
+    /// The map's brush entities that move, by themselves, as in the
+    /// viewer's own game.
     pub fn new(map: &Map) -> Self {
+        Self::build(map, false)
+    }
+
+    /// Every brush entity of the map, none there until the server shows it
+    /// ([`Movers::follow`]).
+    pub fn on_server(map: &Map) -> Self {
+        Self::build(map, true)
+    }
+
+    /// Take the server's brush entities, each its model, origin, angles
+    /// and whether it blocks: these are there, no other.
+    pub fn follow(&mut self, sent: impl Iterator<Item = (usize, Vec3, Vec3, bool, bool)>) {
+        for m in &mut self.movers {
+            (m.shown, m.solid) = (false, false);
+        }
+        for (model, origin, angles, shown, solid) in sent {
+            if let Some(m) = self.movers.iter_mut().find(|m| m.model == model) {
+                m.set_transform(origin, angles);
+                m.shown |= shown;
+                m.solid |= solid && !m.passable;
+            }
+        }
+    }
+
+    fn build(map: &Map, server: bool) -> Self {
         let mut movers = Vec::new();
         let mut triggers = Vec::new();
         for e in &map.entities {
@@ -416,10 +452,14 @@ impl Movers {
                     }
                     continue;
                 }
+                _ if server => Kind::Still,
                 _ => continue,
             };
             movers.push(Mover {
                 model,
+                passable: matches!(e.classname(), "func_illusionary" | "func_clientillusionary"),
+                shown: !server && !map.absent.contains(&model),
+                solid: !server && !map.absent.contains(&model),
                 kind,
                 state,
                 origin: at,
@@ -964,6 +1004,29 @@ mod real_map {
             }
             movers.update(0.008, Some(player), &map.collision);
         }
+    }
+
+    #[test]
+    #[ignore = "needs the Rexuiz game data"]
+    fn walls_are_there_when_the_game_or_the_server_has_them() {
+        let mut map = load("aggressor");
+        // `*9`, across a passage: seven walls with `gametypefilter` `+race`,
+        // not in the viewer's own deathmatch.
+        let wall = map.bsp.models[9];
+        let middle = (Vec3::from(wall.mins) + Vec3::from(wall.maxs)) / 2.0;
+        let blocks = |map: &Map, movers: &Movers| movers.trace(&map.collision, middle, middle, Vec3::ZERO, Vec3::ZERO).start_solid;
+        let movers = Movers::new(&map);
+        assert_eq!(map.absent.len(), 7);
+        assert!(!blocks(&map, &movers));
+        // On a server, there while it is sent.
+        map.leave_to_server();
+        let mut movers = Movers::on_server(&map);
+        let hidden = |movers: &Movers| movers.movers.iter().find(|m| m.model == 9).is_some_and(|m| !m.shown);
+        assert!(hidden(&movers) && !blocks(&map, &movers));
+        movers.follow([(9, Vec3::ZERO, Vec3::ZERO, true, true)].into_iter());
+        assert!(!hidden(&movers) && blocks(&map, &movers));
+        movers.follow(std::iter::empty());
+        assert!(hidden(&movers) && !blocks(&map, &movers));
     }
 
     #[test]

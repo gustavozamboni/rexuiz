@@ -120,6 +120,39 @@ impl PlayerScores {
     }
 }
 
+/// A model the client QuakeC draws (`func_clientwall`..., `model_read`).
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct ClientModel {
+    /// Its model's index, 0 for none.
+    pub model: u32,
+    pub solid: bool,
+    pub origin: [f32; 3],
+    pub angles: [f32; 3],
+}
+
+impl ClientModel {
+    /// `model_read`: what this update tells, the rest as before.
+    fn absorb(&mut self, e: &crate::csqc::Entity) {
+        use crate::csqc::Value;
+        let int = |name: &str| match e.get(name) {
+            Some(Value::Int(n)) => Some(*n),
+            _ => None,
+        };
+        if let Some(Value::Vector(v)) = e.get("origin") {
+            self.origin = *v;
+        }
+        if int("sendflags").unwrap_or(0) & 4 != 0 {
+            self.angles = match e.get("angles") {
+                Some(Value::Vector(v)) => *v,
+                _ => [0.0; 3],
+            };
+        }
+        if let (Some(model), Some(solid)) = (int("modelindex"), int("solid")) {
+            (self.model, self.solid) = (u32::try_from(model).unwrap_or(0), solid != 0);
+        }
+    }
+}
+
 /// The player score labels of `score_info_read`, by field.
 fn score_labels(e: &crate::csqc::Entity) -> Vec<String> {
     (0..)
@@ -1011,6 +1044,8 @@ pub struct Session {
     /// The static entities (`svc_spawnstatic`, `CL_ParseStatic`): models
     /// placed once, drawn until the next map.
     pub statics: Vec<Baseline>,
+    /// The client QuakeC's models (`NET_CSQC_MODEL`), by entity.
+    pub client_models: std::collections::HashMap<u32, ClientModel>,
     /// The projectiles in flight ([`crate::netproj`]).
     pub projectiles: crate::netproj::Projectiles,
     /// The zapper's beams and shields ([`crate::netzapper`]).
@@ -1394,6 +1429,7 @@ impl Session {
                             self.zappers.remove(*number);
                             self.markers.remove(*number);
                             self.radar.remove(*number);
+                            self.client_models.remove(number);
                         }
                         if let crate::csqc::EntityMessage::Update { number, new, entity } = m {
                             self.physics.absorb(entity, self.state.clock.time);
@@ -1436,6 +1472,13 @@ impl Session {
                                     }
                                 }
                                 "SCORES_INFO" => self.score_labels = score_labels(entity),
+                                "MODEL" => {
+                                    let m = self.client_models.entry(*number).or_default();
+                                    if *new {
+                                        *m = ClientModel::default();
+                                    }
+                                    m.absorb(entity);
+                                }
                                 "DLC_LIST" => {
                                     let words = |name: &str| match entity.get(name) {
                                         Some(crate::csqc::Value::Text(t)) => Some(t.split_whitespace().map(String::from).collect()),
