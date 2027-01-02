@@ -1445,3 +1445,85 @@ timelimit 0; skill 0; bot_nofire 1; g_maplist_votable 6; g_maplist_votable_absta
 @call 0 map_vote_add_votable dance|0
 @call 0 map_vote_send e4|1
 @call 0 map_vote_send e4|2
+
+g_campaign 1; set _campaign_name nonsense; set _campaign_index 0; timelimit 0
+4 vote call fraglimit 30
+4 vote
+
+sv_vote_call 1; sv_vote_master 1; sv_vote_nospectators 1; sv_vote_wait 0; sv_vote_commands "fraglimit"; timelimit 0; skill 0; bot_nofire 1; sv_timeout 1; sv_timeout_leadtime 1; sv_timeout_length 5
+@wait 2
+4 spectate
+@wait 1
+4 vote call fraglimit 30
+4 join
+@wait 1
+@set 4 abuser 1 ;; @set 3 vote_master 0
+4 vote call fraglimit 30
+@set 4 abuser 0
+@global timeout_status 1
+4 vote call fraglimit 30
+@global timeout_status 0
+4 vote call fraglimit 31
+@set 3 vote_master 1
+3 vote stop
+sv_cmd vote call fraglimit 32
+4 vote stop
+3 vote stop
+@set 3 vote_master 1
+3 vote do
+3 vote do nonsense 1
+3 vote do fraglimit 33
+@global g_campaign 0
+
+g_warmup 1; g_chat_flood_spl 3; g_chat_flood_burst 2; g_chat_flood_lmax 2; timelimit 0; skill 0; bot_nofire 1
+@wait 1
+4 say one
+4 say two
+4 say three
+4 say four
+4 say this is a much longer line to see where the chat cuts what somebody says when it is far too long for the flood control of one message and keeps going for a while
+4 tell 3 hello
+4 tell 4 hello
+4 tell 99 hello
+4 tell #3 hello
+@set 4 abuser 1
+4 say five
+@set 4 muted 1
+4 say six
+
+skill 0; timelimit 0; bot_nofire 1
+@wait 1
+sv_cmd bot_cmd Toxic pause
+sv_cmd bot_cmd nobody pause
+sv_cmd bot_cmd * pause
+sv_cmd bot_cmd load probe_bots.cfg
+@wait 2
+sv_cmd gettaginfo models/weapons/h_uzi.iqm 0 1 "echo"
+sv_cmd gettaginfo models/weapons/h_uzi.iqm 0 tag_weapon echo
+sv_cmd gettaginfo nothing 0 1 echo
+sv_cmd movetoteam 3 blue
+sv_cmd movetoteam 3 yellow
+sv_cmd movetoteam 3 pink
+sv_cmd movetoteam 3 nonsense
+
+_gametype tdm; g_tdm_teams 4; g_tdm_teams_override 4; timelimit 0; skill 0; bot_nofire 1
+@wait 2
+sv_cmd movetoteam 3 red
+sv_cmd movetoteam 3 blue
+sv_cmd movetoteam 3 yellow
+sv_cmd movetoteam 3 pink
+sv_cmd movetoteam 3 auto
+sv_cmd teamstatus
+@wait 1
+
+g_nadgets 1; g_nadgets_double 1; g_nadgets_type_selectable_primary "normal fire"; g_nadgets_type_selectable_secondary "normal plasma"; timelimit 0; skill 0; bot_nofire 1
+@wait 2
+4 picknade normal normal
+4 picknade fire nonsense
+4 picknade nonsense plasma
+@set 4 hg_nadesused 1
+4 picknade normal plasma
+4 kill
+@wait 3
+@set 4 hg_type1_picked 1024
+4 picknade fire plasma
