@@ -5925,6 +5925,8 @@ mod real {
     /// - `@wait SECONDS`: nothing typed for so long;
     /// - `@uri NAME+1 STATUS TEXT`: a web answer to the handler in global
     ///   `NAME`, `\\n` a new line;
+    /// - `@global NAME VALUE`: a global of one value, a number or `e4`, an
+    ///   entity;
     /// - `@goto 4 CLASS 2`: player 4 to the second entity of that class;
     /// - `@ext TEXT`: another server's `extResponse`;
     /// - `@use NAME 4`: the entity of that `targetname`, used by player 4.
@@ -5956,6 +5958,12 @@ mod real {
                     crate::progs::Type::Entity => server.vm.fields[at] = value.parse().unwrap(),
                     _ => value.split(' ').enumerate().for_each(|(k, v)| server.vm.fields[at + k] = v.parse::<f32>().unwrap().to_bits()),
                 }
+            }
+            // A global of one value: a number, or `eN` an entity.
+            "@global" => {
+                let (name, value) = rest.split_once(' ').unwrap();
+                let at = server.vm.progs.global(name).unwrap_or_else(|| panic!("no global {name}")).ofs as usize;
+                server.vm.globals[at] = value.strip_prefix('e').map_or_else(|| value.parse::<f32>().unwrap().to_bits(), |n| n.parse().unwrap());
             }
             "@call" | "@text" => {
                 let [this, function, args] = rest.splitn(3, ' ').collect::<Vec<_>>()[..] else { panic!("{instruction}") };

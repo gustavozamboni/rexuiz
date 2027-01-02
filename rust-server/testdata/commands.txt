@@ -621,3 +621,418 @@ g_waypointeditor 1; skill 0; timelimit 0; bot_nofire 1
 4 waypoint spawn
 sv_cmd waypoint spawn
 @wait 2
+
+set _override_parm1 5; set _override_parm2 1; set _override_parm3 2; set _override_parm4 1; set _override_parm5 1; set _override_parm6 1; set _override_parm7 1; set _override_parm8 1; set _override_parm9 1; set _override_parm10 1; set _override_parm11 1; set _override_parm12 1; set _override_parm13 1; set _override_parm14 1; set _override_parm15 1; set _override_parm16 1; timelimit 0; skill 0; bot_nofire 1
+@wait 1
+set _override_parm1 5; set _override_parm2 1; set _override_parm3 2; set _override_parm4 1; set _override_parm5 1; set _override_parm6 1; set _override_parm7 1; set _override_parm8 1; set _override_parm9 1; set _override_parm10 1; set _override_parm11 1; set _override_parm12 1; set _override_parm13 1; set _override_parm14 1; set _override_parm15 1; set _override_parm16 1
+@wait 0.1
+@call 1 client_parms_decode -
+@wait 1
+
+_gametype tdm; g_tdm_teams 2; timelimit 0; skill 0; bot_nofire 1
+@wait 2
+@text 0 score_team_string 0|0
+@text 0 score_team_string 0|1
+@text 0 score_team_string 5|0
+@text 0 score_team_string 14|0
+@text 0 score_team_string 5|2
+
+map fuse; _gametype ctf; timelimit 0; skill 0; bot_nofire 1
+@wait 2
+@text 0 score_team_string 0|0
+@text 0 score_team_string 0|1
+@text 0 score_team_string 5|0
+@text 0 score_team_string 14|0
+@text 0 score_team_string 14|1
+
+timelimit 0; skill 0; bot_nofire 1; sv_maxidle 12
+@wait 2
+@global sv_maxidle 12
+@set 4 parm_idlesince -4 ;; @wait 0.1
+@set 4 parm_idlesince -100 ;; @wait 0.1
+@global sv_maxidle 0 ;; @global sv_maxidle_forcespec 12 ;; @set 3 parm_idlesince -2 ;; @wait 0.1
+@set 3 parm_idlesince -100 ;; @wait 1
+
+timelimit 0; skill 0; bot_nofire 1
+@wait 2
+@global activator e4 ;; @set 3 items 5783552 ;; @set 3 strength_finished 30 ;; @set 3 invincible_finished 30 ;; @set 3 speed_finished 30 ;; @set 3 invisibility_finished 30
+@set 3 spawnflags 0 ;; @set 4 items 0 ;; @call 3 target_items_use -
+@wait 0.1
+@global activator e4 ;; @set 3 spawnflags 1 ;; @set 3 health 50 ;; @call 3 target_items_use -
+@wait 0.1
+@global activator e4 ;; @set 3 spawnflags 2 ;; @set 3 health 180 ;; @set 3 ammo_cells 99 ;; @call 3 target_items_use -
+@wait 0.1
+@global activator e4 ;; @set 3 spawnflags 4 ;; @set 3 items 0 ;; @set 3 health 20 ;; @call 3 target_items_use -
+@wait 0.1
+@global activator e4 ;; @set 3 items 5783552 ;; @set 3 spawnflags 4 ;; @call 3 target_items_use -
+@wait 1
+
+set g_ability_class0_name Scout; set g_ability_class0_value "weapons=laser,shotgun,uzi armor=50 health=80 ammo_nails=100 ammo_shells=20 ammo_rockets=5 ammo_cells=7 viewoffsets=35,20 model=models/player/marine.iqm,models/player/nexus.zym nonsense=1"; set g_ability_class1_name Heavy; set g_ability_class1_value "weapons=rocketlauncher,nonsense armor=100 health=150 ammo_rockets=50"; set g_ability_class_default 0; set g_ability_class_save 1; set g_ability_kill_on_change 1; timelimit 0; skill 0; bot_nofire 1
+@wait 2
+4 pickabilityclass
+4 pickabilityclass 2
+@wait 4
+4 pickabilityclass 1
+@wait 4
+4 pickabilityclass 7
+4 kill
+@wait 4
+
+timelimit 0; skill 0; bot_nofire 1; g_chat_flood_spl 0; g_chat_flood_burst 20; g_chat_flood_lmax 9
+4 say mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm^xf0fnnnnnnnnn
+4 say mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm^3nnnnnnnnn
+4 say mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm^^nnnnnnnnn
+4 say mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm^xnnnnnnnnn
+4 say mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm^xgnnnnnnnnn
+4 say mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm^xannnnnnnnn
+4 say mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm^xf0fnnnnnnnnn
+4 say mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm^3nnnnnnnnn
+4 say mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm^^nnnnnnnnn
+4 say mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm^xnnnnnnnnn
+4 say mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm^xgnnnnnnnnn
+4 say mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm^xannnnnnnnn
+4 say mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm^xf0fnnnnnnnnn
+4 say mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm^3nnnnnnnnn
+4 say mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm^^nnnnnnnnn
+4 say mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm^xnnnnnnnnn
+4 say mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm^xgnnnnnnnnn
+4 say mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm^xannnnnnnnn
+4 say mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm^xf0fnnnnnnnnn
+4 say mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm^3nnnnnnnnn
+4 say mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm^^nnnnnnnnn
+4 say mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm^xnnnnnnnnn
+4 say mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm^xgnnnnnnnnn
+4 say mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm^xannnnnnnnn
+4 say mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm^xf0fnnnnnnnnn
+4 say mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm^3nnnnnnnnn
+4 say mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm^^nnnnnnnnn
+4 say mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm^xnnnnnnnnn
+4 say mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm^xgnnnnnnnnn
+4 say mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm^xannnnnnnnn
+4 say mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm^xf0fnnnnnnnnn
+4 say mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm^3nnnnnnnnn
+4 say mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm^^nnnnnnnnn
+4 say mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm^xnnnnnnnnn
+4 say mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm^xgnnnnnnnnn
+4 say mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm^xannnnnnnnn
+
+timelimit 0; skill 0; bot_nofire 1; g_chat_forbidden_words "darn heck"
+4 say well darn it
+4 say ^1HE^2ck
+4 say fine
+4 say_team darn
+4 tell 3 heck
+
+timelimit 0; skill 0; bot_nofire 1; g_showweaponspawns 1
+@call 4 weapon_carried e4|5|1|1
+@wait 0.3
+@call 4 weapon_carried e4|99|1|1
+@wait 0.3
+@set 4 items 0 ;; @set 4 weapons 16777215 ;; @set 4 ammo_rockets 0 ;; @set 4 ammo_cells 0 ;; @call 4 weapon_carried e4|9|1|1
+@wait 0.3
+@set 4 weapons 1 ;; @call 4 weapon_carried e4|9|1|1
+@wait 1
+
+timelimit 0; skill 0; bot_nofire 1; sv_gameplayfix_keys_vanish 1
+@wait 2
+@set 3 items 131072
+4 kill
+@wait 5
+
+_gametype tdm; sv_gameplayfix_keys_vanish 1; timelimit 0; skill 0; bot_nofire 1
+@wait 2
+@set 3 items 131072 ;; @set 2 items 262144 ;; @set 1 items 524288
+4 kill
+3 kill
+@wait 5
+
+set sv_infomessage1 one; set sv_infomessage2 two; set sv_infomessage3 ""; sv_infomessages_interval 0.05; set _sv_infomessages_firstintervalfactor 0.2; timelimit 0; skill 0; bot_nofire 1
+@wait 14
+set sv_infomessage1 ""
+@wait 8
+
+timelimit 0; skill 0; bot_nofire 1
+@set 4 netaddress 10.1.2.3 ;; @set 3 netaddress 10.1.9.9 ;; @set 2 netaddress nonsense
+sv_cmd ban 10.1.2 60 net
+sv_cmd kickban 3 60 2 why
+@set 1 netaddress 10.1.9.3 ;; @call 0 ban_client_banned e1|-1
+@call 0 ban_client_banned e1|0
+@call 0 ban_client_banned e1|1
+@call 0 ban_client_banned e2|-1
+@call 0 ban_kick e1|60|1|a
+sv_cmd bans
+
+timelimit 0; skill 0; bot_nofire 1
+@set 4 netaddress 2001:db8:1:2:3::4
+@call 0 ban_client_banned e4|-1
+@call 0 ban_kick e4|60|3|a
+sv_cmd bans
+
+timelimit 0; skill 0; bot_nofire 1; sv_stat 1; sv_stat_bots 1
+@set 4 clid 0123456789ABCDEF ;; @set 3 clid FEDCBA9876543210
+@set 4 bullets_fired 0
+@call 4 stat_player_add e4
+@call 4 stat_player_add e3
+@text 0 stat_player_accuracy 0
+@text 0 stat_player_accuracy 1
+@text 0 stat_player_list -
+@text 0 stat_player_score 0
+@text 0 stat_player_score 9
+
+timelimit 0; skill 0; bot_nofire 1; g_start_weapon_all 1; g_use_ammunition 0; skill 9; bot_nofire 0; sv_stat 1; sv_stat_bots 1
+@wait 1
+@set 1 clid A1 ;; @set 2 clid A2 ;; @set 3 clid A3 ;; @set 4 clid A4
+@wait 25
+@call 1 stat_player_add e1
+@call 2 stat_player_add e2
+@call 3 stat_player_add e3
+@call 4 stat_player_add e4
+@call 1 stat_player_add e1
+@text 0 stat_player_accuracy 0
+@text 0 stat_player_accuracy 1
+@text 0 stat_player_accuracy 2
+@text 0 stat_player_accuracy 3
+
+map racetrack; _gametype cts; timelimit 0; skill 0; bot_nofire 1
+@text 0 race_records_html_escape ^1Red^x0f0Green^^Blue^7
+@text 0 race_records_html_escape ^x0f0^xzz0^
+@text 0 race_records_html_escape ^1^2^3
+
+sv_voice_flood 0; _gametype tdm; timelimit 0; skill 0; bot_nofire 1
+@set 4 pusher 3 ;; @set 4 pushltime 999 ;; @set 3 team 5 ;; @set 4 team 14
+4 voice lastattacker hi
+4 voice lastattacker
+@wait 3
+@set 4 pusher 0
+4 voice lastattacker
+4 voice teamshot
+@wait 3
+
+timelimit 0; skill 0; bot_nofire 1; g_pickup_drop_weapon 1; sv_akimbo 1
+@wait 1
+4 impulse 17
+4 dropweapon
+@wait 2
+
+timelimit 0; skill 0; bot_nofire 1
+@wait 2
+@global activator e4 ;; @set 4 velocity 10 -20 30 ;; @set 3 speed 300 ;; @set 3 spawnflags 1 ;; @call 3 target_speed_use -
+@global activator e4 ;; @set 4 velocity 10 -20 30 ;; @set 3 speed 300 ;; @set 3 spawnflags 2 ;; @call 3 target_speed_use -
+@global activator e4 ;; @set 4 velocity 10 -20 30 ;; @set 3 speed 300 ;; @set 3 spawnflags 3 ;; @call 3 target_speed_use -
+@global activator e4 ;; @set 4 velocity 10 -20 30 ;; @set 3 speed 300 ;; @set 3 spawnflags 258 ;; @call 3 target_speed_use -
+@global activator e4 ;; @set 4 velocity 10 -20 30 ;; @set 3 speed 300 ;; @set 3 spawnflags 260 ;; @call 3 target_speed_use -
+@global activator e4 ;; @set 4 velocity 10 -20 30 ;; @set 3 speed 300 ;; @set 3 spawnflags 342 ;; @call 3 target_speed_use -
+@global activator e4 ;; @set 4 velocity 10 -20 30 ;; @set 3 speed 300 ;; @set 3 spawnflags 426 ;; @call 3 target_speed_use -
+@global activator e4 ;; @set 4 velocity 10 -20 30 ;; @set 3 speed 300 ;; @set 3 spawnflags 329 ;; @call 3 target_speed_use -
+@global activator e4 ;; @set 4 velocity 10 -20 30 ;; @set 3 speed 300 ;; @set 3 spawnflags 6 ;; @call 3 target_speed_use -
+@global activator e4 ;; @set 4 velocity 10 -20 30 ;; @set 3 speed 300 ;; @set 3 spawnflags 10 ;; @call 3 target_speed_use -
+@global activator e4 ;; @set 4 velocity 10 -20 30 ;; @set 3 speed 300 ;; @set 3 spawnflags 18 ;; @call 3 target_speed_use -
+@global activator e4 ;; @set 4 velocity 10 -20 30 ;; @set 3 speed 300 ;; @set 3 spawnflags 34 ;; @call 3 target_speed_use -
+@global activator e4 ;; @set 4 velocity 10 -20 30 ;; @set 3 speed 300 ;; @set 3 spawnflags 66 ;; @call 3 target_speed_use -
+@global activator e4 ;; @set 4 velocity 10 -20 30 ;; @set 3 speed 300 ;; @set 3 spawnflags 130 ;; @call 3 target_speed_use -
+@global activator e4 ;; @set 4 velocity 10 -20 30 ;; @set 3 speed 300 ;; @set 3 spawnflags 4 ;; @call 3 target_speed_use -
+@global activator e4 ;; @set 4 velocity 10 -20 30 ;; @set 3 speed 300 ;; @set 3 spawnflags 8 ;; @call 3 target_speed_use -
+@global activator e4 ;; @set 4 velocity 10 -20 30 ;; @set 3 speed 300 ;; @set 3 spawnflags 16 ;; @call 3 target_speed_use -
+@global activator e4 ;; @set 4 velocity 10 -20 30 ;; @set 3 speed 300 ;; @set 3 spawnflags 32 ;; @call 3 target_speed_use -
+@global activator e4 ;; @set 4 velocity 10 -20 30 ;; @set 3 speed 300 ;; @set 3 spawnflags 64 ;; @call 3 target_speed_use -
+@global activator e4 ;; @set 4 velocity 10 -20 30 ;; @set 3 speed 300 ;; @set 3 spawnflags 128 ;; @call 3 target_speed_use -
+@global activator e4 ;; @set 4 velocity 10 -20 30 ;; @set 3 speed 300 ;; @set 3 spawnflags 0 ;; @call 3 target_speed_use -
+@global activator e4 ;; @set 4 velocity 0 0 0 ;; @set 3 spawnflags 0 ;; @call 3 target_speed_use -
+@wait 1
+
+timelimit 0; skill 0; bot_nofire 1; g_chainsaw 1; g_start_weapon_melee 1
+@wait 2
+@set 4 weapon 19 ;; @set 4 switchweapon 19
+@wait 1
+@set 3 origin 0 0 0 ;; @set 4 button0 1 ;; @call 4 weapon_chainsaw 2
+@set 4 button0 1 ;; @call 4 weapon_chainsaw_attack -
+@wait 0.1
+@set 4 dmg 1 ;; @set 4 button0 1 ;; @call 4 weapon_chainsaw_attack -
+@set 4 button0 0 ;; @call 4 weapon_chainsaw_attack -
+@wait 1
+
+timelimit 0; skill 0; bot_nofire 1
+@wait 1
+sv_cmd bot_cmd 1 if health>50
+sv_cmd bot_cmd 1 impulse 2
+sv_cmd bot_cmd 1 else
+sv_cmd bot_cmd 1 impulse 3
+sv_cmd bot_cmd 1 fi
+@wait 0.3
+sv_cmd bot_cmd 1 if health<50
+sv_cmd bot_cmd 1 impulse 2
+sv_cmd bot_cmd 1 else
+sv_cmd bot_cmd 1 impulse 3
+sv_cmd bot_cmd 1 fi
+@wait 0.3
+sv_cmd bot_cmd 1 if health=100
+sv_cmd bot_cmd 1 impulse 2
+sv_cmd bot_cmd 1 else
+sv_cmd bot_cmd 1 impulse 3
+sv_cmd bot_cmd 1 fi
+@wait 0.3
+sv_cmd bot_cmd 1 if 100=100
+sv_cmd bot_cmd 1 impulse 2
+sv_cmd bot_cmd 1 else
+sv_cmd bot_cmd 1 impulse 3
+sv_cmd bot_cmd 1 fi
+@wait 0.3
+sv_cmd bot_cmd 1 if 5>9
+sv_cmd bot_cmd 1 impulse 2
+sv_cmd bot_cmd 1 else
+sv_cmd bot_cmd 1 impulse 3
+sv_cmd bot_cmd 1 fi
+@wait 0.3
+sv_cmd bot_cmd 1 if 1<2
+sv_cmd bot_cmd 1 impulse 2
+sv_cmd bot_cmd 1 else
+sv_cmd bot_cmd 1 impulse 3
+sv_cmd bot_cmd 1 fi
+@wait 0.3
+sv_cmd bot_cmd 1 if health
+sv_cmd bot_cmd 1 impulse 2
+sv_cmd bot_cmd 1 else
+sv_cmd bot_cmd 1 impulse 3
+sv_cmd bot_cmd 1 fi
+@wait 0.3
+sv_cmd bot_cmd 1 if nonsense
+sv_cmd bot_cmd 1 impulse 2
+sv_cmd bot_cmd 1 else
+sv_cmd bot_cmd 1 impulse 3
+sv_cmd bot_cmd 1 fi
+@wait 0.3
+sv_cmd bot_cmd 1 if cvar.skill=0
+sv_cmd bot_cmd 1 impulse 2
+sv_cmd bot_cmd 1 else
+sv_cmd bot_cmd 1 impulse 3
+sv_cmd bot_cmd 1 fi
+@wait 0.3
+sv_cmd bot_cmd 1 if cvar.skill
+sv_cmd bot_cmd 1 impulse 2
+sv_cmd bot_cmd 1 else
+sv_cmd bot_cmd 1 impulse 3
+sv_cmd bot_cmd 1 fi
+@wait 0.3
+sv_cmd bot_cmd 1 if \"time>1\"
+sv_cmd bot_cmd 1 impulse 2
+sv_cmd bot_cmd 1 else
+sv_cmd bot_cmd 1 impulse 3
+sv_cmd bot_cmd 1 fi
+@wait 0.3
+sv_cmd bot_cmd 1 if 0
+sv_cmd bot_cmd 1 impulse 2
+sv_cmd bot_cmd 1 else
+sv_cmd bot_cmd 1 impulse 3
+sv_cmd bot_cmd 1 fi
+@wait 0.3
+sv_cmd bot_cmd 1 impulse 2
+sv_cmd bot_cmd 1 else
+sv_cmd bot_cmd 1 impulse 3
+sv_cmd bot_cmd 1 fi
+@wait 0.3
+@wait 0.3
+
+timelimit 0; skill 0; bot_nofire 1; g_mapinfo_allow_unsupported_modes_and_let_stuff_break 0
+@call 0 map_info_parse_set_temp maps/x.mapinfo|*|"#include nothing.cfg"|1
+@call 0 map_info_parse_set_temp maps/x.mapinfo|*|g_balance_x 5|1
+@call 0 map_info_parse_set_temp maps/x.mapinfo|*|g_mapinfo_x 1|1
+@call 0 map_info_parse_set_temp maps/x.mapinfo|*|skill 3|1
+@call 0 map_info_parse_set_temp maps/x.mapinfo|*|nonsense_cvar 1|1
+@call 0 map_info_parse_set_temp maps/x.mapinfo|*|"g_x ;quit"|1
+@call 0 map_info_parse_set_temp maps/x.mapinfo|*|$a 1|1
+@call 0 map_info_parse_set_temp maps/x.mapinfo|*|"#include a.cfg"|0
+@call 0 map_info_parse_set_temp maps/x.mapinfo|*|"#include default.cfg"|1
+@call 0 map_info_parse_set_temp maps/x.mapinfo|*|"#include quake.rc"|3
+@call 0 map_info_parse_set_temp maps/x.mapinfo|-g_*|g_x 2|1
+
+timelimit 0; skill 0; bot_nofire 1
+@uri IP2C_URI_GET 404 none
+@uri IP2C_URI_GET 0 -- 1.2.3.4
+@uri IP2C_URI_GET 0 FR 1.2.3.5
+sv_cmd ip2c_lookup 1.2.3.5
+sv_cmd ip2c_status
+@uri URI_GET_RADIO 404 x
+@uri URI_GET_RADIO 0 http://127.0.0.1/a.pk3 a.ogg 20 Some title
+@uri URI_GET_RADIO 0 a b
+
+map racetrack; _gametype cts; timelimit 0; skill 0; bot_nofire 1
+@call 0 race_records_put One|0123456789ABCDEF|30|900|1000
+@call 0 race_records_put Two||31|901|1001
+@call 0 race_records_put Three||32|901|1001
+@call 0 race_records_save -
+@text 0 race_world_record_for_map racetrack
+sv_cmd show_id 1
+sv_cmd show_id 2
+sv_cmd show_id 9
+sv_cmd show_id
+sv_cmd link_id_to_name 1
+sv_cmd link_id_to_name 2
+sv_cmd link_id_to_name 1 2
+sv_cmd link_id_to_name 1 1
+sv_cmd link_id_to_name 0 20
+sv_cmd link_id_to_name
+sv_cmd list_ids
+sv_cmd validate
+sv_cmd validate 1
+sv_cmd validate 1 2
+sv_cmd test_html ^1a<b
+sv_cmd merge_ids 0123456789ABCDEF
+sv_cmd merge_ids 0123456789ABCDEF FEDCBA9876543210
+sv_cmd merge_map_records aggressor
+sv_cmd merge_map_records
+sv_cmd clear_record 2
+sv_cmd clear_record 0
+sv_cmd clear_record
+@call 0 race_records_load -
+@text 0 race_world_record_for_map racetrack
+@call 0 race_records_link_name_to_id Two|0123456789ABCDEF
+sv_cmd clear_records aggressor
+sv_cmd clear_records
+4 records
+
+map racetrack; _gametype cts; sv_cts_ghost 1; timelimit 0; skill 0; bot_nofire 1
+@wait 1
+4 sentcvar cl_cts_ghost 1
+4 sentcvar cl_cts_ghost 2
+@wait 1
+@call 0 race_ghost_save -
+@call 0 race_ghost_init -
+
+g_handover 1; g_handover_hat models/hat.md3; g_handover_model models/player/marine.iqm; skill 9; timelimit 0
+@wait 20
+@call 0 handover_score_give_frag_mod e1|e2|1
+@call 0 handover_score_give_frag_mod e2|e1|1
+@call 0 handover_score_give_frag_mod e3|e4|1
+@call 0 handover_score_give_frag_mod e4|e3|1
+@wait 1
+
+timelimit 0; skill 0; bot_nofire 1
+@call 4 sound_stop_to 1|e4|3
+@call 0 campaign_save_cvar g_probe_level|3
+@call 0 campaign_save_cvar g_probe_other|4
+@call 0 campaign_save_cvar g_probe_level|5
+
+g_akimbo 1; g_akimbo_throwable 1; g_akimbo_weapons "uzi shotgun rocketlauncher"; g_start_weapon_all 1; g_pickup_drop_weapon 1; timelimit 0; skill 0; bot_nofire 1
+@wait 2
+@set 4 switchweapon 2 ;; @set 4 weapon 2
+@wait 1
+@call 4 akimbo_weapon_give e4|2|gun
+@call 4 akimbo_weapon_give e4|2|gun
+@call 4 akimbo_weapon_drop e4|2|gun
+@call 4 akimbo_weapon_drop e4|2|gun
+@set 4 switchweapon 3 ;; @set 4 weapon 3
+@wait 1
+@call 4 akimbo_weapon_give e4|3|gun
+@call 4 akimbo_weapon_give e4|3|gun
+@call 4 akimbo_weapon_drop e4|3|gun
+@call 4 akimbo_weapon_drop e4|3|gun
+@set 4 switchweapon 9 ;; @set 4 weapon 9
+@wait 1
+@call 4 akimbo_weapon_give e4|9|gun
+@call 4 akimbo_weapon_give e4|9|gun
+@call 4 akimbo_weapon_drop e4|9|gun
+@call 4 akimbo_weapon_drop e4|9|gun
+@wait 1
+
+g_recoil_extra 1; g_recoil_extra_spread 1; g_norecoil 0; skill 9; g_start_weapon_all 1; g_use_ammunition 0; timelimit 0
+@wait 20
